@@ -22,6 +22,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   CopyMinus,
   CopyPlus,
@@ -81,6 +82,11 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { SelectAllToggle } from "@/components/ui/select-all-toggle";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
@@ -114,7 +120,10 @@ import {
   type WorktreeDeleteStreamOpener,
 } from "@/lib/host/use-worktree-delete-stream-transport";
 import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
-import { useRelativeTimestamp } from "@/lib/relative-time";
+import {
+  useRelativeTimestamp,
+  useSampledNowForDisplay,
+} from "@/lib/relative-time";
 import { useWorktreeTaskTitles } from "./use-worktree-task-titles";
 import { invalidateWorktreeListingAndBindingCaches } from "@/hooks/worktree/invalidations";
 import {
@@ -126,6 +135,7 @@ import {
 } from "@/components/settings/panels/use-worktree-delete-run";
 import { WorktreeDeleteProgressStrip } from "./worktree-delete-progress-strip";
 import { WorktreeDeleteProgressModal } from "@/components/settings/panels/worktree-delete-progress-modal";
+import { InactiveDaysField } from "@/components/settings/panels/inactive-days-field";
 import { WorktreeAutoCleanupChip } from "@/components/settings/panels/worktree-auto-cleanup-chip";
 import { WorktreeAgentCreateChip } from "@/components/settings/panels/worktree-agent-create-chip";
 import { WorktreeRecoverMissingChip } from "@/components/settings/panels/worktree-recover-missing-chip";
@@ -148,6 +158,7 @@ import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
+  WORKTREE_INACTIVE_DAYS_BOUNDS,
   useWorktreesSettingsViewStore,
   type WorktreeSortMode,
 } from "@/stores/settings/worktrees-settings-view-store";
@@ -179,6 +190,7 @@ const STALE_CLASSIFICATION_ENTRY_CACHE = new WeakMap<
   WorktreeHostEntryV14,
   WeakMap<WorktreeHostEntryV14, WorktreeHostEntryV14>
 >();
+const DAY_MS = 24 * 60 * 60 * 1_000;
 const WORKTREES_REFRESH_TIMEOUT_MS = 10_000;
 const EMPTY_REPO_KEY_SET: ReadonlySet<string> = new Set();
 
@@ -317,6 +329,8 @@ interface WorktreesFilterState {
   readonly onClearTierFilters: () => void;
   readonly sortMode: WorktreeSortMode;
   readonly onSortModeChange: (mode: WorktreeSortMode) => void;
+  readonly inactiveDays: number | null;
+  readonly onInactiveDaysChange: (days: number | null) => void;
 }
 
 function WorktreesToolbar(props: {
@@ -451,15 +465,15 @@ function WorktreesFilterControls(props: {
 }): ReactNode {
   const { filters } = props;
   // Search fills the row at every width. Filter and sort share the next row:
-  // equal columns while the toolbar is narrow, and each control's own label
-  // width once it is wide. The empty third column keeps those two from
-  // stretching across the page.
+  // equal columns while the toolbar is narrow, with inactivity on a row of its
+  // own, and each control's own label width once it is wide. The empty last
+  // column keeps the three from stretching across the page.
   return (
-    <div className="grid min-w-0 grid-cols-1 items-center gap-2 @xs/worktrees-toolbar:grid-cols-2 @lg/worktrees-toolbar:grid-cols-[auto_auto_minmax(0,1fr)]">
+    <div className="grid min-w-0 grid-cols-1 items-center gap-2 @xs/worktrees-toolbar:grid-cols-2 @lg/worktrees-toolbar:grid-cols-[auto_auto_auto_minmax(0,1fr)]">
       <WorktreesSearchField
         searchText={filters.searchText}
         onSearchChange={filters.onSearchChange}
-        className="relative min-w-0 @xs/worktrees-toolbar:col-span-2 @lg/worktrees-toolbar:col-span-3"
+        className="relative min-w-0 @xs/worktrees-toolbar:col-span-2 @lg/worktrees-toolbar:col-span-4"
       />
       <WorktreeFilterMenu
         tierFilters={filters.tierFilters}
@@ -471,7 +485,72 @@ function WorktreesFilterControls(props: {
         sortMode={filters.sortMode}
         onSortModeChange={filters.onSortModeChange}
       />
+      <WorktreeInactivityFilter
+        inactiveDays={filters.inactiveDays}
+        onInactiveDaysChange={filters.onInactiveDaysChange}
+      />
     </div>
+  );
+}
+
+/**
+ * Narrows the list to worktrees with no activity for a chosen number of days.
+ * Composes with search and status, so Select all then covers exactly the old
+ * ones.
+ */
+function WorktreeInactivityFilter(props: {
+  readonly inactiveDays: number | null;
+  readonly onInactiveDaysChange: (days: number | null) => void;
+}): ReactNode {
+  const { inactiveDays, onInactiveDaysChange } = props;
+  // Remounts the field on "Any time", so a rejected number goes with it.
+  const [clearCount, setClearCount] = useState(0);
+  const label =
+    inactiveDays === null
+      ? "Last active: any time"
+      : `Last active: ${String(inactiveDays)}+ days ago`;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-w-0 @xs/worktrees-toolbar:col-span-2 @lg/worktrees-toolbar:col-span-1"
+          data-testid="worktrees-inactive-trigger"
+        >
+          <Clock className="size-4" />
+          <span className="min-w-0 truncate">{label}</span>
+          <ChevronDown className="size-4 text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="w-[min(88vw,20rem)]"
+        data-testid="worktrees-inactive-popover"
+      >
+        <InactiveDaysField
+          key={clearCount}
+          days={inactiveDays}
+          bounds={WORKTREE_INACTIVE_DAYS_BOUNDS}
+          disabled={false}
+          onCommitDays={onInactiveDaysChange}
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="self-start"
+          onClick={() => {
+            onInactiveDaysChange(null);
+            setClearCount((count) => count + 1);
+          }}
+          data-testid="worktrees-inactive-clear"
+        >
+          Any time
+        </Button>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -954,6 +1033,22 @@ function useStableRowCallback<Args extends readonly unknown[]>(
   }, []);
 }
 
+/** The saved inactivity filter, and the instant it makes the cutoff right now. */
+function useWorktreeInactivityFilter() {
+  const inactiveDays = useWorktreesSettingsViewStore(
+    (state) => state.inactiveDays,
+  );
+  const setInactiveDays = useWorktreesSettingsViewStore(
+    (state) => state.setInactiveDays,
+  );
+  const now = useSampledNowForDisplay(inactiveDays !== null);
+  return {
+    inactiveDays,
+    setInactiveDays,
+    inactiveCutoff: inactiveDays === null ? null : now - inactiveDays * DAY_MS,
+  };
+}
+
 function usePendingDeleteTargets(canEdit: boolean) {
   const [targets, setTargets] =
     useState<ReadonlyArray<WorktreeHostEntryV14> | null>(null);
@@ -1124,6 +1219,8 @@ export function WorktreesList(props: {
   const clearTierFilters = useWorktreesSettingsViewStore(
     (state) => state.clearTierFilters,
   );
+  const { inactiveDays, setInactiveDays, inactiveCutoff } =
+    useWorktreeInactivityFilter();
   const deferredSearchText = useDeferredValue(searchText);
   const tierFilters = useMemo(
     () => new Set(tierFilterValues),
@@ -1207,6 +1304,9 @@ export function WorktreesList(props: {
   // tier enter the result set. Never-classified rows are accounted for by the
   // checking/unavailable status outside the results, then appear only if their
   // first successful classification matches.
+  //
+  // Inactivity is strict the same way: a row whose last activity is not known
+  // is not shown as old.
   const filteredWorktrees = useMemo(() => {
     const searched = filterWorktrees(
       mergedWorktrees,
@@ -1214,12 +1314,18 @@ export function WorktreesList(props: {
       searchHaystackByPath,
       prHaystackByPath,
     );
-    if (tierFilters.size === 0) return searched;
+    if (tierFilters.size === 0 && inactiveCutoff === null) return searched;
     return searched.filter((entry) => {
-      const classification = classificationEntryByPath.get(entry.worktreePath);
+      const known = classificationEntryByPath.get(entry.worktreePath);
+      if (known === undefined) return false;
+      if (
+        inactiveCutoff !== null &&
+        (known.lastActivityAt === null || known.lastActivityAt > inactiveCutoff)
+      ) {
+        return false;
+      }
       return (
-        classification !== undefined &&
-        tierFilters.has(classifyWorktreeTier(classification))
+        tierFilters.size === 0 || tierFilters.has(classifyWorktreeTier(known))
       );
     });
   }, [
@@ -1228,6 +1334,7 @@ export function WorktreesList(props: {
     searchHaystackByPath,
     prHaystackByPath,
     tierFilters,
+    inactiveCutoff,
     classificationEntryByPath,
   ]);
   // Refresh the host-wide list plus the shared worktree/binding caches the
@@ -1799,6 +1906,8 @@ export function WorktreesList(props: {
             onClearTierFilters: clearTierFilters,
             sortMode,
             onSortModeChange: setSortMode,
+            inactiveDays,
+            onInactiveDaysChange: setInactiveDays,
           }}
         />
         <WorktreeDeleteProgressStrip
@@ -1807,7 +1916,7 @@ export function WorktreesList(props: {
           onDismiss={dismissTerminalBackgrounded}
         />
         {shouldShowWorktreeFilterResolutionStatus(
-          tierFilters,
+          tierFilters.size > 0 || inactiveDays !== null,
           stillCheckingCount,
           unavailableStatusCount,
         ) ? (
@@ -1861,6 +1970,7 @@ export function WorktreesList(props: {
                   : worktreeEmptyStateText(
                       deferredSearchText,
                       tierFilters.size > 0,
+                      inactiveDays,
                     )}
               </WorktreesStateMessage>
             ) : (
@@ -2146,8 +2256,14 @@ function worktreeSearchCheckingNoticeText(checkingCount: number): string {
 function worktreeEmptyStateText(
   searchText: string,
   hasTierFilters: boolean,
+  inactiveDays: number | null,
 ): string {
   if (searchText.trim().length > 0) return "No worktrees match your search.";
+  if (inactiveDays !== null) {
+    return hasTierFilters
+      ? "No worktrees match the selected filters."
+      : `No worktrees have been inactive for ${String(inactiveDays)} ${inactiveDays === 1 ? "day" : "days"}.`;
+  }
   if (hasTierFilters) return "No worktrees match the selected tier filters.";
   return "No worktrees found.";
 }
@@ -2241,11 +2357,11 @@ function worktreeFilterResolutionStatusText(
 }
 
 function shouldShowWorktreeFilterResolutionStatus(
-  tierFilters: WorktreeTierFilterSet,
+  filtersNeedStatus: boolean,
   checkingCount: number,
   unavailableCount: number,
 ): boolean {
-  return tierFilters.size > 0 && (checkingCount > 0 || unavailableCount > 0);
+  return filtersNeedStatus && (checkingCount > 0 || unavailableCount > 0);
 }
 
 /**

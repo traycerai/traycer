@@ -13,6 +13,7 @@ import {
 } from "@traycer-clients/shared/host-update";
 import { isStopIntentWithin } from "@traycer/protocol/config/host-stop-intent";
 import { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
+import { errorFromUnknown, type ILogger } from "../logger";
 import type { Environment } from "../runner/environment";
 import { serviceLabelFor, smAppServiceAgentLabelId } from "../service/label";
 import { hostHomeDir } from "../store/paths";
@@ -78,6 +79,24 @@ export async function consumeHostStartAdoption(
   expectedNonce: string | null,
 ): Promise<HostStartAdoptionConsumeResult> {
   return consumeAtHome(hostHomeDir(environment), serviceLabel, expectedNonce);
+}
+
+/** For `host start --find-adoption-nonce`. A failed read starts the host
+ * without a nonce, as the service wrapper does when its own question fails. */
+export async function findHostStartAdoptionNonce(
+  environment: Environment,
+  serviceLabel: string,
+  logger: ILogger,
+): Promise<string | null> {
+  try {
+    return await readHostStartAdoptionNonce(environment, serviceLabel);
+  } catch (error) {
+    logger.warn("Could not read the host start adoption nonce", {
+      errorName: errorFromUnknown(error).name,
+      errorMessage: errorFromUnknown(error).message,
+    });
+    return null;
+  }
 }
 
 export async function readHostStartAdoptionNonce(

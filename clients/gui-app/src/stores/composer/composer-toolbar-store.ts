@@ -119,13 +119,12 @@ export interface ComposerToolbarCatalog {
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
   /**
-   * The host is a sandbox: the person's pick is presented and sent as it is,
-   * never swapped for the first runnable harness. A sandbox reports a harness
-   * whose install is still running as unavailable, so a swap there replaces
-   * the model the person chose with one they did not; the surface holds the
-   * send until the install is done (the pack gate) and refuses a harness that
-   * cannot run there (`useSandboxAgentGate`). A stage arriving keeps the pick shown at
-   * that moment, a reroute or a healed model included (`shownPickValues`).
+   * The person's pick is presented and sent as it is, never swapped for the
+   * first runnable harness: either the send goes to a sandbox that is staged
+   * or resting, so this catalog is not its destination's, or the picked
+   * agent is downloading on this host and the pack gate holds Send until it is
+   * installed. A stage arriving keeps the pick shown at that moment, a
+   * reroute or a healed model included (`shownPickValues`).
    */
   readonly keepsUnavailablePick: boolean;
   readonly defaultsSignedOutAccount?: boolean;
@@ -201,6 +200,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    * resting one is never described as an offline host.
    */
   readonly sandboxRunTarget: "staged" | "resting" | null;
+  /** The picked agent is downloading on this host, with nothing else to run it. */
+  readonly pickDownloading: boolean;
   /**
    * Where a stage's kept pick (`shownPickValues`) is written: the surface's
    * own draft, so a reload that shows the draft shows that pick. `null` on a
@@ -545,6 +546,7 @@ export function createComposerToolbarStore(
       onSettingsChange: input.onSettingsChange,
       pendingSettingsEmit: false,
       sandboxRunTarget: null,
+      pickDownloading: false,
       onShownPickKept: null,
       modelHeld: false,
       stageKeepsShownPick: false,
@@ -963,6 +965,18 @@ export function settingsFromDerived(
 }
 
 /**
+ * What an agent started while the first message is written launches with, or
+ * `null` while the picked agent downloads. The host fails such a start, and a
+ * failed start is not tried again for the same launch, so a Send after the
+ * install would find no agent started.
+ */
+export function earlyStartSettings(
+  state: ComposerToolbarState,
+): ChatRunSettings | null {
+  return state.pickDownloading ? null : settingsFromDerived(state);
+}
+
+/**
  * A resting chat's Traycer models are listed by the cloud catalog, which does
  * speak for its sandbox: one no longer offered resolves as in an awake chat.
  */
@@ -1161,11 +1175,10 @@ function classifyResolvedSlug(
  * it at Send.
  *
  * Only a stage the person picked: a restored stage returns its draft's own
- * pick, a resting chat keeps its own, and a sandbox host's reroute is an
- * install still running, which keeping exists to ride out. Written to this
- * store and the surface's draft (`onShownPickKept`), never emitted: the
- * surface's emit also writes per-host last-used settings and harness memory,
- * which are not this composer's to move.
+ * pick, a resting chat keeps its own, and an agent downloading on this host is
+ * held as the raw pick. Written to this store and the surface's draft
+ * (`onShownPickKept`), never emitted: the surface's emit also writes per-host
+ * last-used settings and harness memory, which are not this composer's to move.
  */
 function shownPickValues(
   state: ComposerToolbarState,

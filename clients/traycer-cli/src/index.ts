@@ -154,7 +154,10 @@ import {
 import { buildHostRestartCommand } from "./commands/host-restart";
 import type { RunHostStartOptions } from "./commands/host-start";
 import { runHostStartCommand } from "./commands/host-start-command";
-import { readHostStartAdoptionNonce } from "./host/host-start-adoption";
+import {
+  findHostStartAdoptionNonce,
+  readHostStartAdoptionNonce,
+} from "./host/host-start-adoption";
 import { LIFECYCLE_ORIGIN_COMMANDS } from "@traycer/protocol/config/lifecycle-origin-commands";
 import {
   HOST_START_ORIGINS,
@@ -1360,6 +1363,12 @@ function registerHostCommands(program: Command): void {
       )
       .addOption(
         new Option(
+          "--find-adoption-nonce",
+          "Internal: read the service-launch adoption nonce here",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
           "--launcher-retry",
           "Internal: launcher will retry",
         ).hideHelp(),
@@ -1421,7 +1430,15 @@ function registerHostCommands(program: Command): void {
     const probeNonce =
       typeof opts.probeNonce === "string" ? opts.probeNonce : null;
     const adoptionNonce =
-      typeof opts.adoptionNonce === "string" ? opts.adoptionNonce : null;
+      typeof opts.adoptionNonce === "string"
+        ? opts.adoptionNonce
+        : opts.findAdoptionNonce === true && serviceLabel !== null
+          ? await findHostStartAdoptionNonce(
+              config.environment,
+              serviceLabel,
+              logger,
+            )
+          : null;
     const mode = resolveForegroundStartMode({
       // Any identity flag means a registered service definition produced this
       // invocation. Positive evidence, checked before any inference about the

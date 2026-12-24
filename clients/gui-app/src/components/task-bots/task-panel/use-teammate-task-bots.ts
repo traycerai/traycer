@@ -2,7 +2,6 @@ import { createContext, useMemo } from "react";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type {
   ChatProjection,
   ChatsSlice,
@@ -11,7 +10,6 @@ import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
-import { heldParentKindIn } from "./cloud-chat-roles";
 import {
   chatOnHostKey,
   teammateTaskBots,
@@ -28,18 +26,10 @@ export function useTeammateTaskBots(
   epicId: string,
 ): ReadonlyArray<TeammateTaskBot> {
   const rows = useTaskCloudChats(epicId);
-  const held = useHeldParentKindChats();
   const recorded = useRecordedChatKeys(epicId);
   return useMemo(
-    () =>
-      rows === undefined
-        ? []
-        : teammateTaskBots(
-            rows,
-            { heldParentKind: heldParentKindIn(held) },
-            recorded,
-          ),
-    [held, recorded, rows],
+    () => (rows === undefined ? [] : teammateTaskBots(rows, recorded)),
+    [recorded, rows],
   );
 }
 
@@ -71,20 +61,7 @@ function sameRecordKeys(left: ChatProjection, right: ChatProjection): boolean {
   return left.userId === right.userId && left.hostId === right.hostId;
 }
 
-/** What {@link heldParentKindIn} reads of a chat's record. */
-function sameHeldParentKind(
-  left: ChatProjection,
-  right: ChatProjection,
-): boolean {
-  return left.userId === right.userId && left.parentKind === right.parentKind;
-}
-
-/** Whether both hold the same chats, each alike by `same`. */
-function sameChats(
-  left: ChatsSlice,
-  right: ChatsSlice,
-  same: (left: ChatProjection, right: ChatProjection) => boolean,
-): boolean {
+function sameChatsByRecordKey(left: ChatsSlice, right: ChatsSlice): boolean {
   const changed = changedRows(left.byId, right.byId);
   const ids = changed ?? Object.keys(right.byId);
   return (
@@ -93,7 +70,7 @@ function sameChats(
       (id) =>
         Object.hasOwn(left.byId, id) &&
         (left.byId[id] === right.byId[id] ||
-          same(left.byId[id], right.byId[id])),
+          sameRecordKeys(left.byId[id], right.byId[id])),
     )
   );
 }
@@ -126,7 +103,7 @@ function makeRecordedChatKeysReader(
   return ({ chats }) => {
     if (read?.chats === chats) return read.keys;
     const keys =
-      read !== null && sameChats(read.chats, chats, sameRecordKeys)
+      read !== null && sameChatsByRecordKey(read.chats, chats)
         ? read.keys
         : recordedChatKeys(taskId, chats);
     read = { chats, keys };
@@ -138,30 +115,6 @@ function makeRecordedChatKeysReader(
 function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
   const select = useMemo(() => makeRecordedChatKeysReader(taskId), [taskId]);
   return useMaybeEpicStore(select, NO_KEYS);
-}
-
-/**
- * The task's chats as {@link heldParentKindIn} reads them: the same slice until
- * a chat is added or removed or one's owner or parent kind changes, so a new
- * title builds no new list.
- */
-function makeHeldParentKindChatsReader(): (state: OpenEpicState) => ChatsSlice {
-  let read: { readonly chats: ChatsSlice; readonly held: ChatsSlice } | null =
-    null;
-  return ({ chats }) => {
-    if (read?.chats === chats) return read.held;
-    const held =
-      read !== null && sameChats(read.chats, chats, sameHeldParentKind)
-        ? read.held
-        : chats;
-    read = { chats, held };
-    return held;
-  };
-}
-
-function useHeldParentKindChats(): ChatsSlice {
-  const select = useMemo(() => makeHeldParentKindChatsReader(), []);
-  return useMaybeEpicStore(select, EMPTY_PROJECTED_SLICES.chats);
 }
 
 function useTaskCloudChats(

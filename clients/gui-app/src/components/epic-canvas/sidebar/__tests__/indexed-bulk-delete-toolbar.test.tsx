@@ -17,6 +17,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   EpicIndexSummarizeSubtreesRequest,
   EpicIndexSummarizeSubtreesResponse,
@@ -143,10 +148,14 @@ function isDisabled(element: HTMLElement): boolean {
   );
 }
 
+/** What a computer that serves the checked delete negotiated. */
+const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
+
 beforeEach(() => {
   handle = openSeededArtifactStore(EPIC_ID, [], null);
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
   rig.lane.upsert([
     entryOf("a-1", { kind: "spec", title: "Spec one" }),
     entryOf("a-2", { kind: "spec", title: "Spec two" }),
@@ -155,6 +164,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetNegotiatedManifests();
   cleanup();
   handle?.dispose();
   handle = null;

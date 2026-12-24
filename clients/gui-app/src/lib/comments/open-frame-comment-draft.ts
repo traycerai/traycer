@@ -1,8 +1,12 @@
 import { frameLocator } from "@/components/canvas-artifact/canvas-element-locator";
 import { shallow } from "zustand/shallow";
 import type { QueryClient } from "@tanstack/react-query";
+import type { HtmlSource } from "@traycer/html-source";
 import { readBoardText } from "@/components/canvas-artifact/canvas-board-document";
-import type { CanvasSelectionFrame } from "@/components/canvas-artifact/canvas-frame-registry";
+import type {
+  CanvasFrameRegistry,
+  CanvasSelectionFrame,
+} from "@/components/canvas-artifact/canvas-frame-registry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { followInsertedIds } from "./board-file-order";
@@ -109,36 +113,44 @@ function keptFromDraft(
 }
 
 /** Where the text of the page being commented on comes from. */
-type BoardText = Pick<CanvasSelectionFrame, "adoptedText" | "source">;
+interface BoardReader {
+  readonly board: Pick<CanvasSelectionFrame, "adoptedText" | "source">;
+  readonly registry: Pick<CanvasFrameRegistry, "parsedText">;
+  readonly queryClient: QueryClient;
+}
 
 /**
  * The page's text, for a text selection. An element without an id needs it only
- * once its comment is saved, so the read just starts here.
+ * once its comment is saved, so the read and the parse just start here.
  */
 async function readCommentDraftSource(
   epicId: string,
   selection: CanvasSelection,
-  board: BoardText,
-  queryClient: QueryClient,
-): Promise<string | null> {
-  if (selection.textRange !== null)
-    return readBoardText(queryClient, selection, [board]);
+  { board, registry, queryClient }: BoardReader,
+): Promise<HtmlSource | null> {
+  const read = async (): Promise<HtmlSource> =>
+    registry.parsedText(
+      selection.boardPath,
+      await readBoardText(queryClient, selection, [board]),
+    );
+  if (selection.textRange !== null) return read();
   if (selection.element.tid === null && savesInBackground(epicId))
-    void readBoardText(queryClient, selection, [board]).catch(() => undefined);
+    void read()
+      .then((source) => source.document)
+      .catch(() => undefined);
   return null;
 }
 
 export async function openFrameCommentDraft(
-  args: AnchoredDraftOwner & {
-    readonly epicId: string;
-    readonly artifactType: "html" | "canvas";
-    readonly selection: CanvasSelection;
-    readonly bridge: SandboxBridgeHost;
-    readonly frame: HTMLIFrameElement;
-    readonly board: BoardText;
-    readonly queryClient: QueryClient;
-    readonly isCurrent: () => boolean;
-  },
+  args: AnchoredDraftOwner &
+    BoardReader & {
+      readonly epicId: string;
+      readonly artifactType: "html" | "canvas";
+      readonly selection: CanvasSelection;
+      readonly bridge: SandboxBridgeHost;
+      readonly frame: HTMLIFrameElement;
+      readonly isCurrent: () => boolean;
+    },
 ): Promise<string | null> {
   if (
     useAnchoredDraftStore.getState().byEpicId[args.epicId]?.submitting === true
@@ -153,12 +165,7 @@ export async function openFrameCommentDraft(
   const locator = frameLocator(selection.element);
   const [described, servedSource] = await Promise.all([
     locator === null ? null : args.bridge.describeElement(locator),
-    readCommentDraftSource(
-      args.epicId,
-      selection,
-      args.board,
-      args.queryClient,
-    ),
+    readCommentDraftSource(args.epicId, selection, args),
   ]);
   if (!holdsTurn() || !args.isCurrent()) return null;
   const anchor = commentAnchorForSelection(

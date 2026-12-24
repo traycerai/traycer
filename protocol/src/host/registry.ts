@@ -1672,12 +1672,15 @@ import {
 import {
   worktreeGetAutoCleanupPolicyRequestSchema,
   worktreeGetAutoCleanupPolicyResponseSchema,
+  worktreeAutoCleanupPolicyStateSchemaV10,
   worktreeSetAutoCleanupPolicyRequestSchema,
+  worktreeSetAutoCleanupPolicyRequestSchemaV10,
   worktreeSetAutoCleanupPolicyResponseSchema,
   worktreeListAutoCleanupRunsRequestSchema,
   worktreeListAutoCleanupRunsResponseSchema,
   worktreeGetAutoCleanupRunRequestSchema,
   worktreeGetAutoCleanupRunResponseSchema,
+  worktreeGetAutoCleanupRunResponseSchemaV10,
 } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
 import {
   snapshotsClearLocalSnapshotsRequestSchema,
@@ -2569,14 +2572,50 @@ export const worktreeGetAutoCleanupPolicyV10 = defineRpcContract({
   method: "worktree.getAutoCleanupPolicy",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: worktreeGetAutoCleanupPolicyRequestSchema,
+  responseSchema: worktreeAutoCleanupPolicyStateSchemaV10,
+});
+
+// `@1.1` adds the policy's `scope`. A `@1.0` host only removes proven-safe
+// worktrees, which is what `proven` names.
+export const worktreeGetAutoCleanupPolicyV11 = defineRpcContract({
+  method: "worktree.getAutoCleanupPolicy",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: worktreeGetAutoCleanupPolicyRequestSchema,
   responseSchema: worktreeGetAutoCleanupPolicyResponseSchema,
+});
+export const worktreeGetAutoCleanupPolicyUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeGetAutoCleanupPolicyV10,
+  typeof worktreeGetAutoCleanupPolicyV11
+>({
+  from: worktreeGetAutoCleanupPolicyV10.schemaVersion,
+  to: worktreeGetAutoCleanupPolicyV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, scope: "proven" }),
 });
 
 export const worktreeSetAutoCleanupPolicyV10 = defineRpcContract({
   method: "worktree.setAutoCleanupPolicy",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: worktreeSetAutoCleanupPolicyRequestSchemaV10,
+  responseSchema: worktreeAutoCleanupPolicyStateSchemaV10,
+});
+
+// `@1.1` adds `scope` to the write and its answer. A `@1.0` client's screen
+// promises proven-safe removals only, so its write saves `proven`.
+export const worktreeSetAutoCleanupPolicyV11 = defineRpcContract({
+  method: "worktree.setAutoCleanupPolicy",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: worktreeSetAutoCleanupPolicyRequestSchema,
   responseSchema: worktreeSetAutoCleanupPolicyResponseSchema,
+});
+export const worktreeSetAutoCleanupPolicyUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeSetAutoCleanupPolicyV10,
+  typeof worktreeSetAutoCleanupPolicyV11
+>({
+  from: worktreeSetAutoCleanupPolicyV10.schemaVersion,
+  to: worktreeSetAutoCleanupPolicyV11.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, scope: "proven" }),
+  upgradeResponse: (response) => ({ ...response, scope: "proven" }),
 });
 
 /**
@@ -2597,7 +2636,24 @@ export const worktreeGetAutoCleanupRunV10 = defineRpcContract({
   method: "worktree.getAutoCleanupRun",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: worktreeGetAutoCleanupRunRequestSchema,
+  responseSchema: worktreeGetAutoCleanupRunResponseSchemaV10,
+});
+
+// `@1.1` lets a target's `tierAtSelection` be `review`.
+export const worktreeGetAutoCleanupRunV11 = defineRpcContract({
+  method: "worktree.getAutoCleanupRun",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: worktreeGetAutoCleanupRunRequestSchema,
   responseSchema: worktreeGetAutoCleanupRunResponseSchema,
+});
+export const worktreeGetAutoCleanupRunUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeGetAutoCleanupRunV10,
+  typeof worktreeGetAutoCleanupRunV11
+>({
+  from: worktreeGetAutoCleanupRunV10.schemaVersion,
+  to: worktreeGetAutoCleanupRunV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const worktreeSetRepoScriptsV10 = defineRpcContract({
@@ -13591,11 +13647,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.getAutoCleanupPolicy": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeGetAutoCleanupPolicyV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeGetAutoCleanupPolicyV11,
+          upgradeFromPreviousVersion:
+            worktreeGetAutoCleanupPolicyUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -13604,11 +13665,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.setAutoCleanupPolicy": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeSetAutoCleanupPolicyV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeSetAutoCleanupPolicyV11,
+          upgradeFromPreviousVersion:
+            worktreeSetAutoCleanupPolicyUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -13630,11 +13696,18 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.getAutoCleanupRun": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeGetAutoCleanupRunV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeGetAutoCleanupRunV11,
+          upgradeFromPreviousVersion: worktreeGetAutoCleanupRunUpgradeV10ToV11,
+          // `review` is response value growth; the dispatcher serves a 1.0
+          // caller `projectAutoCleanupRunResponseToV10`.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},

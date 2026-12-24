@@ -110,6 +110,7 @@ export function CanvasCommentAction(
             bridge: entry.bridge,
             frame: entry.frame,
             board: entry,
+            registry: props.registry,
             queryClient,
             isCurrent: () =>
               props.registry.get(props.selection.boardPath).bridge ===
@@ -218,7 +219,7 @@ export function CanvasCommentPins(props: {
     document.data?.text ?? null,
     canvasSourceAuthority(entry.source),
   );
-  const source = adoptedFrameText(entry) ?? lastBoardText;
+  const text = adoptedFrameText(entry) ?? lastBoardText;
   const ordered = useOrderedFrameThreads(
     props.scope.epicId,
     props.scope.artifactId,
@@ -241,6 +242,10 @@ export function CanvasCommentPins(props: {
   const { bridge, page } = entry;
   const served = entry.sha256 !== null;
   const { registry, boardPath } = props;
+  const source = useMemo(
+    () => (text === null ? null : registry.parsedText(boardPath, text)),
+    [registry, boardPath, text],
+  );
   const { epicId } = props.scope;
   // A pending comment knows its element's place while the page is still the
   // one it was picked in, as after a failed save.
@@ -523,10 +528,13 @@ export function CanvasCommentIndex(props: {
   );
   const positions = deriveFrameCommentPositions(
     threads ?? [],
-    paths.map((path) => ({
-      path,
-      text: adoptedTexts.get(path) ?? texts.get(path) ?? null,
-    })),
+    paths.map((path) => {
+      const text = adoptedTexts.get(path) ?? texts.get(path) ?? null;
+      return {
+        path,
+        source: text === null ? null : registry.parsedText(path, text),
+      };
+    }),
     view?.noteIds ?? new Set<string>(),
   );
   // A surface with no view yet, or showing a page comments do not anchor to

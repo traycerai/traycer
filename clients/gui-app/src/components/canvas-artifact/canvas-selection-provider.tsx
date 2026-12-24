@@ -147,6 +147,7 @@ export function CanvasSelectionProvider(
         bridge: entry.bridge,
         frame: entry.frame,
         board: entry,
+        registry,
         queryClient,
         isCurrent: () => {
           const { bridge, sha256 } = registry.get(selection.boardPath);

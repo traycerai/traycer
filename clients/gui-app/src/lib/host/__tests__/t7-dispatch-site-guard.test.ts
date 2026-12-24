@@ -504,6 +504,23 @@ const censusRows: ReadonlyArray<{
       },
     ],
   },
+  {
+    firstId: 45,
+    route: "task-session-index-confirmed-delete",
+    exceptionReason:
+      "The fallback is tied to the confirmed index selection and its pins. Passing it to the replayable queue would let it outlive that proof.",
+    sites: [
+      {
+        name: "Indexed artifact Delete on a host without checked Delete",
+        source: "src/hooks/epic/use-epic-index-checked-delete.ts",
+        evidence: "legacyDispatchOptions,",
+        relatedEvidence: [
+          "() => batch.isCurrent() && pinIsCurrent(),",
+          "requester: client.createRequesterForHostId(authority.hostId),",
+        ],
+      },
+    ],
+  },
 ];
 
 const dispatchSites: readonly DispatchSite[] = censusRows.flatMap((row) =>
@@ -608,6 +625,11 @@ const methodCensus: readonly (readonly [
       "epic.updateArtifactStatus": 1,
       "epic.renameArtifact": 1,
     },
+  ],
+  [
+    "src/hooks/epic/use-epic-index-checked-delete.ts",
+    "Addressed indexed Delete under the live summary and pin guard",
+    { "epic.deleteArtifact": 1 },
   ],
   [
     "src/hooks/epic/use-epic-set-pinned-mutation.ts",
@@ -1019,7 +1041,7 @@ describe("T7 task-write dispatch census", () => {
 
   it("generates one source-checkable entry for each audited send marker", () => {
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 44 }, (_, index) => index + 1),
+      Array.from({ length: 45 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {
@@ -1031,6 +1053,7 @@ describe("T7 task-write dispatch census", () => {
           "tab-requester-exception",
           "named-creation-host",
           "original-pin-requester",
+          "task-session-index-confirmed-delete",
         ].includes(site.route)
       ) {
         expect(site.exceptionReason, site.name).not.toBeNull();
@@ -1268,6 +1291,7 @@ describe("T7 task-write dispatch census", () => {
         "task-session-queue",
         "task-session-reparent",
         "task-session-queue-confirmed-delete",
+        "task-session-index-confirmed-delete",
         "task-session-image-finish",
         "task-session-stream",
       ]),
