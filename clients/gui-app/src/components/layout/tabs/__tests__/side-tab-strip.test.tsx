@@ -6567,7 +6567,7 @@ describe("<SideTabStrip />", () => {
         ).toBe(true);
       });
 
-      it("draws tasks in the default Task / Factory section", async () => {
+      it("draws tasks grouped by Task / Factory under their own heading", async () => {
         const strip = await renderPersonalAlpha();
 
         const tablist = within(strip).getByRole("tablist", {
@@ -6577,7 +6577,9 @@ describe("<SideTabStrip />", () => {
         const rows = screen
           .getByTestId("tab-epic-e-alpha")
           .closest("[data-strip-section]");
-        expect(tablist.querySelector("[data-section-fold]")).toBeNull();
+        expect(
+          within(tablist).getByRole("button", { name: "Tasks, 2" }),
+        ).toBeTruthy();
         expect(
           screen
             .getByTestId("tab-epic-e-alpha")
@@ -6692,7 +6694,7 @@ describe("<SideTabStrip />", () => {
       describe.each([
         {
           groupBy: "kind",
-          headingsAlone: 0,
+          headingsAlone: 1,
           extraSection: () => null,
         },
         {
