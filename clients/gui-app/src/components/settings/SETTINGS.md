@@ -6245,11 +6245,31 @@ set-state-in-effect` forbids the effect form, and an effect would also
   keep their own editors. Direct field links and filtered comparisons can
   still open a host editor in place for Save and next.
 
-  A sandbox host's Overview opens with a titled **Sandbox** group (size, region
-  when known, the other rate — awake rate while resting, storage rate
-  otherwise — idle policy including what a suspend keeps, last active,
-  and, on a team sandbox, created by, plus the team pod's
-  room line). On a sandbox, Secrets keeps grants, readiness and network
+  A sandbox host's Overview opens with a titled **Sandbox** group: created for
+  (with **Open task**, and no row when the server does not name the task to
+  this viewer), started by, kept by, size, region when known, the other rate
+  (awake rate while resting, storage rate otherwise), when idle including what
+  a suspend keeps, when asleep unless it is out of credits, the day it is
+  destroyed once one is set, last active, settings, support reference with
+  **Copy**, and the team pod's room line. **Change** beside when idle and when
+  asleep opens the one Idle settings dialog. Settings is how many of its steps
+  the sandbox applied, counting those still arriving, and which, read from its
+  own host only while it is awake.
+  Then **Running N**, on any host that reports its sessions, a computer
+  included: the ones named to this viewer, three at first. It reads the page's
+  own `host.status`. Then a sandbox's **Activity**: its last operation if that
+  failed, with its support reference, and its history, newest first, four at
+  first. While the account's host list shows a sandbox offline, as it does once
+  suspended, its Overview reads only the cloud and sends its host nothing. The
+  page asks no other host the account lists as offline for a previous account's
+  settings either, so that notice waits until the list shows the host reachable.
+  Neither holds for a host this app is connected to, expects back from a restart
+  (**Restarting…**) or finds too old (**Update required**): it can still be asked.
+  A host the account lists as reachable is asked even when this app cannot reach
+  it, and this computer is always asked. A sandbox's More menu adds **Keep this
+  sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
+  sandbox waiting for capacity included.
+  On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts
   with the page rather than on a Secrets tab. Only a registry-confirmed
