@@ -1,3 +1,4 @@
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   readWriteFieldBusy,
   useWriteFieldBusy,
@@ -35,7 +36,7 @@ import {
   selectNestedAgentsKnown,
   type ArtifactDescendantCounts,
 } from "@/lib/epic-tree-cascade";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
@@ -339,6 +340,12 @@ function SwitcherRowMenuItems(props: SwitcherRowMenuItemsProps) {
  */
 export function SwitcherRowActions(props: SwitcherRowActionsProps) {
   const canMutate = isEditableRole(useEpicPermissionRole());
+  const session = useArtifactIndexSession();
+  const projected = useMaybeEpicStore(
+    projectionHasArtifactRecords,
+    projectionHasArtifactRecords(null),
+  );
+  if (props.kind === "artifact" && session === null && !projected) return null;
   if (!canMutate && props.kind !== "artifact") return null;
   // Keyed on the role so a change of access remounts the row's actions: a
   // dialog opened as an editor is gone for good once access is lost, rather
@@ -497,7 +504,12 @@ function SwitcherRowActionsBody(
   );
 
   const confirmDelete = useCallback(() => {
-    if (laneDeleteSession !== null) return;
+    if (
+      laneDeleteSession !== null ||
+      (kind === "artifact" &&
+        !projectionHasArtifactRecords(epicHandle.store.getState()))
+    )
+      return;
     if (kind === "chat")
       deleteChat.mutate({ epicId, chatId: nodeId, hostId: mutationHostId });
     else if (kind === "artifact")
@@ -519,6 +531,7 @@ function SwitcherRowActionsBody(
     confirmedArtifacts,
     deleteArtifact,
     deleteChat,
+    epicHandle,
     epicId,
     kind,
     laneDeleteSession,
