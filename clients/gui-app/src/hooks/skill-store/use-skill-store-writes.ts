@@ -967,9 +967,7 @@ export function useSkillRepositoryImport(
         toast.success("Sent for approval", leftOut);
       } else {
         toast.success(
-          count === 1
-            ? "Imported 1 skill."
-            : `Imported ${String(count)} skills.`,
+          count === 1 ? "Added 1 skill." : `Added ${String(count)} skills.`,
           leftOut,
         );
       }
@@ -985,6 +983,8 @@ export function useSkillRepositoryImport(
 
 export interface SkillRepositoryFollowInput {
   readonly source: SkillRepositorySource;
+  /** What tells it apart from those followed already. */
+  readonly name: string;
   readonly appliesTo: AppliesTo;
   readonly setting: SkillSetting;
   /** New skills are to be raised as pull requests in this repository from now on. */
@@ -1066,11 +1066,11 @@ export function useSkillRepositoryFollow(
         );
         return { sourceId, added, newSkillsFailed };
       }),
-    onSuccess: ({ added, newSkillsFailed }, { source }) => {
+    onSuccess: ({ added, newSkillsFailed }, { name }) => {
       toast.success(
         added === 0
-          ? `Following ${source.label}. Its skills arrive in a minute.`
-          : `Following ${source.label}.`,
+          ? `Following ${name}. Its skills arrive in a minute.`
+          : `Following ${name}.`,
       );
       if (newSkillsFailed)
         toast.error("Couldn't set where new skills go. Set it in Settings.");
@@ -1086,9 +1086,9 @@ export function useSkillRepositoryFollow(
             seconds * 1000,
           );
     },
-    onError: (error, { source }) => {
+    onError: (error, { name }) => {
       if (error instanceof SupersededAuthEraError) return;
-      showFailure(error, `Couldn't follow ${source.label}.`);
+      showFailure(error, `Couldn't follow ${name}.`);
     },
     onSettled: () =>
       rereadAfterRepositoryWrite(queryClient, userId, environmentId),
@@ -1096,7 +1096,7 @@ export function useSkillRepositoryFollow(
 }
 
 /** When to look for the skills that come with a followed repository's first check, which nothing tells the page of. */
-const SKILLS_ARRIVE_AFTER_SECONDS = [10, 20, 40, 60];
+const SKILLS_ARRIVE_AFTER_SECONDS = [10, 20, 40, 60, 90];
 
 /** Everything a write about a repository changes is read again, and with it the bell's rounds. */
 export async function rereadAfterRepositoryWrite(
