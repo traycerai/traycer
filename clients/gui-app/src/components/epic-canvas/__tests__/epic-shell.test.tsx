@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -94,11 +95,18 @@ const authService = {
   revalidateCurrentContext: vi.fn(() => Promise.resolve({ kind: "valid" })),
 };
 
+interface OpeningDirectory {
+  readonly findById: (hostId: string) => object;
+  readonly onChange: () => { readonly dispose: () => void };
+}
+/** Set only by a test whose task opens on a computer the directory names. */
+let hostDirectory: OpeningDirectory | null = null;
+
 vi.mock("@/lib/host", () => ({
   useHostClient: () => hostClient,
   // The SPINE, a separate export.
   useHostRuntimeClient: () => hostClient,
-  useHostBinding: () => ({ hostClient }),
+  useHostBinding: () => ({ hostClient, directory: hostDirectory }),
   useAuthService: () => authService,
 }));
 
@@ -269,7 +277,9 @@ function renderShell(queryClient: QueryClient) {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+          <EpicSurfaceActiveContext value>
+            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSurfaceActiveContext>
         </TestEpicSessionTab>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -296,7 +306,9 @@ function renderShellWithPresentation(
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
           <EpicSessionPresentationContext.Provider value={presentation}>
-            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+            <EpicSurfaceActiveContext value>
+              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+            </EpicSurfaceActiveContext>
           </EpicSessionPresentationContext.Provider>
         </TestEpicSessionTab>
       </TooltipProvider>
@@ -360,6 +372,7 @@ describe("<EpicShell />", () => {
 
   afterEach(() => {
     cleanup();
+    hostDirectory = null;
     __getOpenEpicRegistryForTests().disposeAll();
     // RESTORED, not nulled - see `previousWorkerFactory`.
     __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
@@ -389,7 +402,11 @@ describe("<EpicShell />", () => {
   );
 
   it("renders the stable shell frame while the session is not ready", () => {
-    render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    render(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
 
     const shell = screen.getByTestId("epic-shell");
     const canvas = screen.getByTestId("tile-canvas-loading");
@@ -436,7 +453,11 @@ describe("<EpicShell />", () => {
         selection: null,
       });
     try {
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       expect(screen.queryByTestId("tile-canvas-stub") !== null).toBe(recorded);
       expect(screen.queryByTestId("tile-canvas-loading") !== null).toBe(
@@ -448,8 +469,43 @@ describe("<EpicShell />", () => {
     }
   });
 
+  it("prewarms an opening task on this computer only while it is the active one", () => {
+    hostDirectory = {
+      findById: (hostId) => ({ hostId, kind: "local" }),
+      onChange: () => ({ dispose: () => undefined }),
+    };
+    const opening: EpicSessionPresentation = {
+      ...buildPresentation({
+        kind: "establishing",
+        targetHostId: "host-test",
+        originalHostId: null,
+      }),
+      desktopOwnershipClaimed: true,
+    };
+    const shell = <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />;
+    const surface = (active: boolean) => (
+      <EpicSessionPresentationContext.Provider value={opening}>
+        <EpicSurfaceActiveContext value={active}>
+          {shell}
+        </EpicSurfaceActiveContext>
+      </EpicSessionPresentationContext.Provider>
+    );
+    const { rerender } = render(surface(false));
+    expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
+
+    rerender(surface(true));
+    expect(screen.queryByTestId("chat-stream-prewarm")).not.toBeNull();
+
+    rerender(surface(false));
+    expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
+  });
+
   it("starts the canvas at the top of its column, with no row above it", () => {
-    render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    render(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
 
     expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
     const frame = canvasFrame();
@@ -475,7 +531,11 @@ describe("<EpicShell />", () => {
   });
 
   it("is canvas-only: the sidebar is hoisted out of the keep-alive pane", () => {
-    render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    render(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
 
     expect(screen.queryByTestId("epic-sidebar")).toBeNull();
     expect(screen.queryByTestId("epic-sidebar-rail")).toBeNull();
@@ -827,7 +887,11 @@ describe("<EpicShell />", () => {
       queryClient: QueryClient,
       withSession: boolean,
     ) {
-      const shell = <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />;
+      const shell = (
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
+      );
       return (
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
@@ -897,7 +961,11 @@ describe("<EpicShell />", () => {
   describe("the canvas frame's border (flush surface)", () => {
     it("draws a 1px canvas-border frame around the canvas, on every side while the tabs run across the top", () => {
       placeArrangement({ tabStripPlacement: "top", sidebarSide: "right" });
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       const frame = canvasFrame();
       expect(frame.className).toContain("border");
@@ -908,7 +976,11 @@ describe("<EpicShell />", () => {
     });
 
     it("suppresses its bottom border while the app status bar is shown below it, so the two never double up", () => {
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       // DEFAULT_ARRANGEMENT hosts both readings on the status bar, so it is
       // shown by default - the canvas frame's own border-b would otherwise
@@ -924,7 +996,11 @@ describe("<EpicShell />", () => {
           resourceHost: "header",
         },
       });
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       expect(canvasFrame().className).not.toContain("md:border-b-0");
     });
@@ -938,7 +1014,11 @@ describe("<EpicShell />", () => {
       useLayoutStore.getState().setRegionValues("resourceMonitor", {
         shown: "hidden",
       });
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       expect(canvasFrame().className).not.toContain("md:border-b-0");
     });
@@ -965,7 +1045,11 @@ describe("<EpicShell />", () => {
       "suppresses only the seam-side border where the canvas meets the side strip: strip=$tabStripPlacement, sidebar=$sidebarSide",
       ({ tabStripPlacement, sidebarSide, suppressed }) => {
         placeArrangement({ tabStripPlacement, sidebarSide });
-        render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+        render(
+          <EpicSurfaceActiveContext value>
+            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSurfaceActiveContext>,
+        );
 
         const frame = canvasFrame();
         for (const seamClass of ["md:border-s-0", "md:border-e-0"]) {
@@ -996,7 +1080,9 @@ describe("<EpicShell />", () => {
         <RunnerHostContext value={runnerHost}>
           <TooltipProvider>
             <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+              <EpicSurfaceActiveContext value>
+                <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+              </EpicSurfaceActiveContext>
             </TestEpicSessionTab>
           </TooltipProvider>
         </RunnerHostContext>

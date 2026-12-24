@@ -5865,7 +5865,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
           phase: "handoff",
           created: true,
         });
-        useKeptPicksStore.getState().keep(CHAT, pick, ON_FULL_ACCESS);
+        useKeptPicksStore.getState().keep(CHAT, pick, ON_FULL_ACCESS, null);
         mocks.wake.mockResolvedValue({ kind: "awake" });
         answerSandboxRows([rowIn("awake")], FRESH);
         mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));

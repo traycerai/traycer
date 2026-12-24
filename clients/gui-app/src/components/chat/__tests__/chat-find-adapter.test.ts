@@ -160,7 +160,7 @@ describe("chat find adapter", () => {
     // The reading this exists to prevent: "0 results" over a subset, which is
     // indistinguishable from "not in this chat" without the caveat.
     expect(adapter.getSnapshot()).toMatchObject({
-      status: "ready",
+      status: "partial",
       total: 0,
       coverageMessage: "Partial results: 412 older messages are not loaded.",
     });

@@ -22,9 +22,13 @@ const CHROMIUM_SLOP_DIP = 15;
 const PAST_SLOP_DIP = 2;
 /** A finger this much nearer to its start than it has been has turned back. */
 const TURNED_BACK_DIP = 3;
+/** A phone's own browser scrolls after about this much. */
+const JUDGE_SLOW_AFTER_DIP = 10;
+/** A finger that has been down this long will soon count as a long press. */
+const SLOW_AFTER_MS = 400;
 /** Shared by all the questions of one drag. Without an answer it stays raw. */
 const ANSWER_LIMIT_MS = 100;
-/** A page drawn at its full size scrolls the right way by itself. */
+/** A box the window doesn't shrink scrolls the right way by itself. */
 const FULL_SIZE = 0.99;
 
 /** The phone app's own swipe: `screencast-controller.ts` in gui-app. */
@@ -443,15 +447,19 @@ export class DesktopZoomedDrag {
     const point = input.touchPoints[0];
     if (finger === null || point === undefined) return input;
     const travel = distance(finger, drag.start);
-    if (travel < JUDGE_AFTER_DIP) return input;
+    const heldMs = this.port.now() - drag.startMs;
+    if (
+      travel < (heldMs < SLOW_AFTER_MS ? JUDGE_AFTER_DIP : JUDGE_SLOW_AFTER_DIP)
+    )
+      return input;
     const { under } = drag;
     if (
       under === null ||
       drag.aim === null ||
       !(drag.shownScale > 0) ||
-      drag.shownScale >= FULL_SIZE ||
+      drag.aim.guestScale >= FULL_SIZE ||
       // Held this long, Chromium selects or drags with it.
-      this.port.now() - drag.startMs >= LONG_PRESS_DELAY_MS
+      heldMs >= LONG_PRESS_DELAY_MS
     ) {
       drag.phase = "page";
       return input;
@@ -497,16 +505,19 @@ export class DesktopZoomedDrag {
     }
     drag.phase = "taken";
     const cancelled = this.port.cancelTouch(under.sessionId);
-    // An embedded page whose process is busy answers only when it yields.
-    if (under.sessionId === undefined) await cancelled;
-    drag.judged.resolve();
-    if (this.drag !== drag) return;
     // The page follows from where the drag was judged, as after any slop.
-    const left = 1 - JUDGE_AFTER_DIP / distance(finger, drag.start);
+    const left = Math.max(
+      0,
+      1 - JUDGE_AFTER_DIP / distance(finger, drag.start),
+    );
     this.scrollBy(aim, {
       x: (drag.start.x - finger.x) * left,
       y: (drag.start.y - finger.y) * left,
     });
+    // Not after the cancel is answered: a lift would get past the steps that wait.
+    drag.judged.resolve();
+    // An embedded page whose process is busy answers only when it yields.
+    if (under.sessionId === undefined) await cancelled;
   }
 
   private isJudging(drag: ZoomedDrag): boolean {

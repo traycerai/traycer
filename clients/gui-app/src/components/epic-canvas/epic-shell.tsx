@@ -12,6 +12,8 @@ import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { use, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { OnActiveEpicSurface } from "@/components/epic-tabs/epic-surface-route";
+import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import { displayTaskStore } from "@/lib/perf/open-timing";
 import {
   RestoredCanvasGeometry,
@@ -70,7 +72,6 @@ import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-ope
 interface EpicShellProps {
   readonly epicId: string;
   readonly tabId: string;
-  readonly active: boolean;
 }
 
 /**
@@ -80,12 +81,8 @@ interface EpicShellProps {
  * renders an in-place access-lost banner.
  */
 export function EpicShell(props: EpicShellProps) {
-  const { epicId, tabId, active } = props;
-  const handle = useMaybeOpenEpicHandle();
-  const sessionReady = handle !== null;
-  useLayoutEffect(() => {
-    if (active && handle !== null) return displayTaskStore(tabId, handle.store);
-  }, [active, handle, tabId]);
+  const { epicId, tabId } = props;
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
   const { failure, successor, readOnly } = epicShellPresentation(presentation);
   // A restart can take the entire canvas out through the session gate.
@@ -122,11 +119,7 @@ export function EpicShell(props: EpicShellProps) {
     return tile?.type === "chat" && tile.id === firstChatId;
   });
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);
-  const showPrewarm =
-    !snapshotFailed &&
-    failure === null &&
-    !hasActiveHandoff &&
-    (sessionReady || (active && openingHostId !== null));
+  const prewarms = !snapshotFailed && failure === null && !hasActiveHandoff;
 
   return (
     <div
@@ -137,10 +130,11 @@ export function EpicShell(props: EpicShellProps) {
       data-session-ready={sessionReady ? "true" : "false"}
     >
       <WorkspaceFileIconSpriteSheet />
-      {showPrewarm ? (
-        <ChatStreamPrewarm
+      {prewarms ? (
+        <EpicShellPrewarm
           epicId={epicId}
           tabId={tabId}
+          sessionReady={sessionReady}
           snapshotLoaded={snapshotLoaded}
           openingHostId={openingHostId}
         />
@@ -156,7 +150,6 @@ export function EpicShell(props: EpicShellProps) {
             editorFocusScope={editorFocusScope}
             epicId={epicId}
             tabId={tabId}
-            active={active}
             readOnly={readOnly}
             blockAll={failure !== null}
             sessionReady={sessionReady}
@@ -171,7 +164,40 @@ export function EpicShell(props: EpicShellProps) {
           successor={successor}
         />
       )}
+      <DisplayedTaskStore tabId={tabId} />
     </div>
+  );
+}
+
+/** Names this task's store as the one on display while its surface is active. */
+function DisplayedTaskStore(props: { readonly tabId: string }): null {
+  const { tabId } = props;
+  const active = useEpicSurfaceActive();
+  const handle = useMaybeOpenEpicHandle();
+  useLayoutEffect(() => {
+    if (active && handle !== null) return displayTaskStore(tabId, handle.store);
+  }, [active, handle, tabId]);
+  return null;
+}
+
+/** An opening task prewarms on this computer only while it is the active one. */
+function EpicShellPrewarm(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionReady: boolean;
+  readonly snapshotLoaded: boolean;
+  readonly openingHostId: string | null;
+}) {
+  const { sessionReady, openingHostId } = props;
+  const active = useEpicSurfaceActive();
+  if (!sessionReady && !(active && openingHostId !== null)) return null;
+  return (
+    <ChatStreamPrewarm
+      epicId={props.epicId}
+      tabId={props.tabId}
+      snapshotLoaded={props.snapshotLoaded}
+      openingHostId={openingHostId}
+    />
   );
 }
 
@@ -285,11 +311,13 @@ function EpicShellServices(props: EpicShellProps) {
   useCloseRealTabsWhenNotEditable(props.epicId);
   return (
     <>
-      {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
-      {props.active ? <ChatMigrationProgressWindow /> : null}
-      {/* The task's one Usage dialog for a sandbox's request. The task's
-          own Usage opens from its menu. */}
-      {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
+      <OnActiveEpicSurface>
+        <EpicConnectionToasts epicId={props.epicId} />
+        <ChatMigrationProgressWindow />
+        {/* The task's one Usage dialog for a sandbox's request. The task's
+            own Usage opens from its menu. */}
+        <EpicUsageRequestDialog epicId={props.epicId} />
+      </OnActiveEpicSurface>
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}

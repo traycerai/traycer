@@ -242,7 +242,7 @@ function framesOf<K extends ChatSubscribeClientFrame["kind"]>(
 
 /** The person's pick over a chat that has `own`. */
 function keep(pick: KeptPick, own: ChatRunSettings): void {
-  useKeptPicksStore.getState().keep(CHAT, pick, own);
+  useKeptPicksStore.getState().keep(CHAT, pick, own, null);
 }
 
 /** A message of the person's held for this chat, so what is kept stays. */
@@ -395,6 +395,20 @@ describe("a kept Auto and the chat's own settings", () => {
     );
   });
 
+  it("leaves the box on Full access that was picked in it during the write", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+    useKeptPicksStore.getState().end(CHAT, "permissionMode");
+
+    await answerWrite(chat.writes[0], ON_AUTO);
+
+    expect(chat.host.handle.store.getState().currentComposerSettings).toEqual(
+      FULL_ACCESS,
+    );
+  });
+
   it("is not done while a held message waits, though the chat is on Auto", () => {
     const chat = settling(ON_AUTO);
     chat.host.showChat(view(ON_AUTO));
@@ -405,6 +419,28 @@ describe("a kept Auto and the chat's own settings", () => {
 
     usePendingSandboxSendStore.setState({ sends: {} });
     expect(chat.settled()).toBe(true);
+  });
+
+  it("sends nothing over the record a written pick was made on, and settles from the next one", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    useKeptPicksStore
+      .getState()
+      .keep(CHAT, AUTO, FULL_ACCESS, chat.host.handle.store.getState().chat);
+    chat.start();
+
+    expect(chat.writes).toEqual([]);
+    expect(chat.settled()).toBe(false);
+
+    const sonnet = { ...FULL_ACCESS, model: "sonnet" };
+    chat.host.showChat(view(sonnet));
+    expect(chat.writes.map((write) => write.settings)).toEqual([
+      { ...sonnet, permissionMode: "auto" },
+    ]);
+    await answerWrite(chat.writes[0], chat.writes[0].settings);
+
+    expect(chat.settled()).toBe(true);
+    expect(readKeptPicks(CHAT)).toBeNull();
   });
 
   it("sends nothing to a host too old for Auto, and keeps the pick", () => {

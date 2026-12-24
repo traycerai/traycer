@@ -42,6 +42,7 @@ import {
 } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { ChatOpeningTile } from "@/components/epic-canvas/renderers/chat-opening-tile";
@@ -569,7 +570,9 @@ describe("a New bot dialog opened while the desktop message is on the way", () =
           }
         >
           <TooltipProvider delayDuration={0}>
-            <NewConversationModalHost epicId="epic-1" tabId="tab-2" active />
+            <EpicSurfaceActiveContext value>
+              <NewConversationModalHost epicId="epic-1" tabId="tab-2" />
+            </EpicSurfaceActiveContext>
           </TooltipProvider>
         </QueryClientProvider>
       </RunnerHostContext.Provider>,

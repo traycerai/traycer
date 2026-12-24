@@ -59,6 +59,7 @@ import {
 } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
 import {
   PaneSurfaceActivityContext,
@@ -461,7 +462,11 @@ describe("the tile once the start ended with no chat", () => {
       parentId: null,
       hostId: null,
     });
-    open(<NewConversationModalHost epicId="epic-1" tabId="tab-1" active />);
+    open(
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-1" />
+      </EpicSurfaceActiveContext>,
+    );
     await screen.findByRole("dialog");
 
     // A word held in the tile's box keeps the start from ending in it.
@@ -492,7 +497,11 @@ describe("the tile once the start ended with no chat", () => {
 
   it("mounts a dialog opened after the message was written again, and its first key keeps the text typed below", async () => {
     addTab();
-    open(<NewConversationModalHost epicId="epic-1" tabId="tab-2" active />);
+    open(
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-2" />
+      </EpicSurfaceActiveContext>,
+    );
     // A word held in the tile's box keeps the typed text out of the draft.
     reportChatTileComposing(INSTANCE_ID, true);
     await cancelMessage();
@@ -525,7 +534,11 @@ describe("the tile once the start ended with no chat", () => {
   });
 
   it("takes a later request for the New bot dialog itself, and comes to the front", async () => {
-    open(<NewConversationModalHost epicId="epic-1" tabId="tab-1" active />);
+    open(
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-1" />
+      </EpicSurfaceActiveContext>,
+    );
     await cancelMessage();
     await endedEditor();
     act(() => {
@@ -627,7 +640,9 @@ describe("the control a button that ended the start leaves open", () => {
   it("Use another host, then the tile closed: the next New bot box opens with the list closed", async () => {
     noPick();
     const { tile } = open(
-      <NewConversationModalHost epicId="epic-1" tabId="tab-1" active />,
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-1" />
+      </EpicSurfaceActiveContext>,
     );
     await chooseAnotherHost();
     await endedEditor();
@@ -743,7 +758,9 @@ describe("the control a button that ended the start leaves open", () => {
     answerHost(SANDBOX_HOST, { harnesses: [], providers: [] });
     const opened = modelPicker();
     const showTile = openInOtherTab(
-      <NewConversationModalHost epicId="epic-1" tabId="tab-2" active />,
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-2" />
+      </EpicSurfaceActiveContext>,
     );
 
     await chooseModel();

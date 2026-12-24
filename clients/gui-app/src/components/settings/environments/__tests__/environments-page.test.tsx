@@ -58,6 +58,7 @@ import { makeRegisteredHostItem } from "@/components/settings/move/one-plan/__te
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
+import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
@@ -108,6 +109,7 @@ interface EnvironmentsTestHarnessState {
   environmentsRefetch: () => void;
   invitations: readonly EnvironmentInvitation[];
   hostLists: EnvironmentHostLists;
+  askedIdleSandboxes: Set<IdleSandboxes>;
 }
 
 function makeDefaultHostScope(): HostScope {
@@ -183,6 +185,7 @@ function makeInitialState(): EnvironmentsTestHarnessState {
       failedEnvironmentIds: new Set(),
       retryFailed: () => {},
     },
+    askedIdleSandboxes: new Set(),
   };
 }
 
@@ -269,7 +272,12 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
 }));
 
 vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
-  useEnvironmentHostLists: (ids: readonly string[]) => {
+  useEnvironmentHostLists: (
+    ids: readonly string[],
+    _enabled: boolean,
+    idleSandboxes: IdleSandboxes,
+  ) => {
+    mockState.getState().askedIdleSandboxes.add(idleSandboxes);
     const lists = mockState.getState().hostLists;
     return {
       ...lists,
@@ -488,6 +496,12 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       screen.getByTestId("environments-detail-meta").textContent,
     ).toContain("4 hosts · 1 can update");
     expect(screen.getAllByLabelText("Update available")).toHaveLength(1);
+  });
+
+  it("lists the environments' hosts without the idle sandboxes", () => {
+    renderWithProviders(<EnvironmentsPage />);
+
+    expect(harnessState.askedIdleSandboxes).toEqual(new Set(["left-out"]));
   });
 
   it("uses the raw Personal name for collisions in preview, search and Open", () => {

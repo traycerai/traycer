@@ -23,8 +23,10 @@ import {
   refuseFileAttachment,
   showRemoteAttachRefusedToast,
   showTooManyFilesToast,
+  type FileAttachmentUploadTarget,
   type FileInsertion,
   type FileNodeSettle,
+  type FileUploadGate,
   type PutFileBlob,
 } from "@/lib/composer/file-attachment-upload";
 import { type ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
@@ -54,11 +56,19 @@ interface Attached {
   readonly settle: Mock<FileNodeSettle>;
 }
 
-async function attach(input: {
+function attach(input: {
   readonly file: File;
   readonly hostId: string;
   readonly put: PutFileBlob;
 }): Promise<Attached> {
+  return attachTo(targetFor(input.hostId), input.file, input.put);
+}
+
+async function attachTo(
+  target: FileAttachmentUploadTarget,
+  file: File,
+  put: PutFileBlob,
+): Promise<Attached> {
   const inserted: ComposerFileAttachmentAttrs[] = [];
   const settle = recordingSettle();
   const insert: FileInsertion = (attrs) => {
@@ -66,10 +76,10 @@ async function attach(input: {
     return "inserted";
   };
   await attachFileAttachment({
-    file: input.file,
-    target: targetFor(input.hostId),
+    file,
+    target,
     press: testWritePress().press,
-    put: input.put,
+    put,
     insert,
     settle,
   });
@@ -370,4 +380,152 @@ describe("attachFileAttachment", () => {
       expect(settle).not.toHaveBeenCalled();
     },
   );
+});
+
+type GateReading = "open" | "shut" | "gone";
+
+describe("attachFileAttachment through a sandbox's gate", () => {
+  /** The gate of one sandbox, moved by the test. */
+  function sandboxGate(first: "open" | "shut") {
+    let now: GateReading = first;
+    const listeners = new Set<() => void>();
+    const gate: FileUploadGate = {
+      read: () => now,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+    const turn = (next: GateReading): void => {
+      now = next;
+      for (const listener of listeners) listener();
+    };
+    return { gate, turn };
+  }
+
+  function gatedTarget(gate: FileUploadGate): FileAttachmentUploadTarget {
+    return { ...targetFor(freshHostId("sandbox")), gate };
+  }
+
+  /** Another composer's upload, over by the time this resolves. */
+  async function uploadElsewhere(put: PutFileBlob): Promise<void> {
+    const other = await attach({
+      file: uniqueFile("other.txt"),
+      hostId: freshHostId("host"),
+      put,
+    });
+    await settled(other.attrs.id);
+  }
+
+  function putNames(put: Mock<PutFileBlob>): string[] {
+    return put.mock.calls.map(([variables]) => variables.request.fileName);
+  }
+
+  it("waits for the sandbox, holding up no other upload, and goes up once when it wakes", async () => {
+    const put = okPut();
+    const { gate, turn } = sandboxGate("shut");
+    const { attrs, settle } = await attachTo(
+      gatedTarget(gate),
+      uniqueFile("a.txt"),
+      put,
+    );
+
+    await uploadElsewhere(put);
+
+    expect(putNames(put)).toEqual(["other.txt"]);
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("uploading");
+
+    turn("open");
+    await settled(attrs.id);
+
+    expect(putNames(put)).toEqual(["other.txt", "a.txt"]);
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it.each(["still asleep", "awake again"] as const)(
+    "uploads again a file whose connection was lost on the way, with the sandbox %s when the upload fails",
+    async (atFailure) => {
+      const losses: Array<() => void> = [];
+      const put = okPut().mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            losses.push(() => reject(new Error("socket closed")));
+          }),
+      );
+      const { gate, turn } = sandboxGate("open");
+      const { attrs, settle } = await attachTo(
+        gatedTarget(gate),
+        uniqueFile("a.txt"),
+        put,
+      );
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+
+      turn("shut");
+      if (atFailure === "awake again") turn("open");
+      losses[0]();
+      await uploadElsewhere(put);
+      turn("open");
+      await settled(attrs.id);
+
+      expect(readFileAttachmentUploadStatus(attrs.id)).toBe("stored");
+      expect(putNames(put).filter((name) => name === "a.txt")).toHaveLength(2);
+      expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+      expect(toasts.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it("removes a file whose upload fails while the sandbox stayed awake", async () => {
+    const put = okPut().mockRejectedValueOnce(new Error("socket closed"));
+    const { attrs, settle } = await attachTo(
+      gatedTarget(sandboxGate("open").gate),
+      uniqueFile("a.txt"),
+      put,
+    );
+
+    await settled(attrs.id);
+
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("failed");
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "remove" }]]);
+    expect(toasts.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a waiting file out, and says so, when its sandbox is destroyed", async () => {
+    const put = okPut();
+    const { gate, turn } = sandboxGate("shut");
+    const { attrs, settle } = await attachTo(
+      gatedTarget(gate),
+      uniqueFile("a.txt"),
+      put,
+    );
+
+    turn("gone");
+    await settled(attrs.id);
+
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("failed");
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "remove" }]]);
+    expect(toasts.error).toHaveBeenCalledTimes(1);
+    expect(toasts.error.mock.calls[0][0]).toBe("Couldn't attach a.txt.");
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("never uploads a file the person removed while it waited", async () => {
+    const put = okPut();
+    const { gate, turn } = sandboxGate("shut");
+    const { attrs, settle } = await attachTo(
+      gatedTarget(gate),
+      uniqueFile("a.txt"),
+      put,
+    );
+
+    cancelFileAttachmentUpload(attrs.id);
+    turn("open");
+    await uploadElsewhere(put);
+
+    expect(putNames(put)).toEqual(["other.txt"]);
+    expect(settle).not.toHaveBeenCalled();
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
 });
