@@ -542,7 +542,7 @@ describe("Needs approval rows and Variation A header", () => {
 
 describe("Needs approval bulk Accept and Decline", () => {
   it.each(["Accept", "Decline"])(
-    "keeps the keyboard on %s once it has settled, and hands it to the tab's panel when nothing is left",
+    "keeps the keyboard on %s once it has settled, and hands it to the Needs approval tab when nothing is left",
     async (choice) => {
       const shell = shellWithSettlement([
         ordinaryChangeSkill(
@@ -587,7 +587,9 @@ describe("Needs approval bulk Accept and Decline", () => {
           screen.queryByRole("region", { name: "Needs approval" }),
         ).toBeNull();
       });
-      expect(document.activeElement).toBe(screen.getByRole("tabpanel"));
+      expect(document.activeElement).toBe(
+        screen.getByRole("tab", { name: /^Needs approval/ }),
+      );
       expect(shell.writes().map((write) => write.skillId)).toEqual([
         "triage",
         "notes",

@@ -23,6 +23,7 @@ import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
+  byAgent,
   WHOLE_ENVIRONMENT,
   activityChange,
   activitySkill,
@@ -34,6 +35,7 @@ import {
   mountSkillsPageForPick,
   pullRequestEvent,
   said,
+  skillDecision,
   unmountSkillsPage,
   whenQueryState,
   type ShellCall,
@@ -84,6 +86,7 @@ function answerPeriod(
     readonly seenUpTo: number | null;
     readonly skills: readonly unknown[];
     readonly pullRequests: readonly unknown[];
+    readonly decisions?: readonly unknown[];
   },
 ): void {
   shell.activityAnswer = (environmentId, since) => {
@@ -113,6 +116,39 @@ function spoken(element: HTMLElement): string {
 /** The rows under the heads. */
 function rowsOf(table: HTMLElement): HTMLElement[] {
   return within(table).getAllByRole("row").slice(1);
+}
+
+/**
+ * A time on the reader's yesterday, so saves a case means as one day's never
+ * straddle a midnight the clock happens to be near. An hour past either end of
+ * the day rolls over: -1 is 23:00 the day before.
+ */
+function yesterday(hours: number, minutes: number): number {
+  const day = new Date();
+  day.setDate(day.getDate() - 1);
+  return day.setHours(hours, minutes, 0, 0);
+}
+
+/** Opens Activity on an answer that has all been seen, for an admin. */
+async function openSeenActivity(
+  shell: SkillStoreShell,
+  answer: {
+    readonly skills: readonly unknown[];
+    readonly decisions: readonly unknown[];
+  },
+): Promise<HTMLElement> {
+  answerPeriod(shell, {
+    ...answer,
+    readAt: Date.now(),
+    seenUpTo: Date.now(),
+    pullRequests: [],
+  });
+  mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+  return openActivity(userEvent.setup());
+}
+
+function happenedIn(table: HTMLElement): string[] {
+  return rowsOf(table).map((each) => readRow(each).happened);
 }
 
 function readRow(row: HTMLElement) {
@@ -1067,6 +1103,533 @@ describe("the Activity tab", () => {
 
     expect(rowsOf(table).map((each) => readRow(each).name)).toEqual([
       "migrations",
+    ]);
+  });
+});
+
+describe("Activity's runs of saves", () => {
+  const scribe = byBotChat("chat-scribe", "Scribe", null);
+
+  it("joins the saves one bot or person made of a skill in a day into one row at the newest one's time, which a creation can start", async () => {
+    const dana = byPerson("Dana");
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [
+            activityChange({ at: yesterday(12, 30), by: scribe }),
+            activityChange({ at: yesterday(12, 10), by: scribe }),
+            activityChange({ at: yesterday(12, 0), by: scribe }),
+          ],
+        }),
+        // Another skill's row lies between a run's saves without ending it.
+        activitySkill({
+          skillId: "between",
+          changes: [activityChange({ at: yesterday(12, 20), by: scribe })],
+        }),
+        activitySkill({
+          skillId: "checks",
+          changes: [
+            activityChange({ at: yesterday(11, 50), by: dana }),
+            activityChange({
+              at: yesterday(11, 40),
+              by: dana,
+              kind: "created",
+              before: null,
+            }),
+          ],
+        }),
+      ],
+      decisions: [],
+    });
+
+    expect(
+      rowsOf(table)
+        .map(readRow)
+        .map(({ name, happened, who }) => [name, happened, who]),
+    ).toEqual([
+      ["notes", "Edited 3 times", "Scribe"],
+      ["between", "Edited", "Scribe"],
+      ["checks", "Created and edited", "Dana"],
+    ]);
+  });
+
+  it("gives a run one dot when any of its saves is new to the reader", async () => {
+    const shell = new SkillStoreShell();
+    const saves = (skillId: string, hour: number, newestMine: boolean) =>
+      activitySkill({
+        skillId,
+        changes: [
+          activityChange({
+            at: yesterday(hour, 30),
+            by: scribe,
+            mine: newestMine,
+          }),
+          activityChange({ at: yesterday(hour, 10), by: scribe }),
+        ],
+      });
+    answerPeriod(shell, {
+      readAt: Date.now(),
+      seenUpTo: yesterday(11, 0),
+      // Only the older save of `half` is new to the reader.
+      skills: [saves("half", 12, true), saves("seen", 10, false)],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    const table = await openActivity(userEvent.setup());
+
+    expect(
+      rowsOf(table)
+        .map(readRow)
+        .map(({ name, happened, isNew }) => [name, happened, isNew]),
+    ).toEqual([
+      ["half", "Edited 2 times", true],
+      ["seen", "Edited 2 times", false],
+    ]);
+  });
+
+  it("compares the skill before a run's first save with what its last one made, also when part of the run was seen", async () => {
+    const shell = new SkillStoreShell();
+    const texts = ["no steps", "one step", "two steps", "three steps"];
+    texts.forEach((text, index) =>
+      shell.addVersion(`v${String(index)}`, { "SKILL.md": `${text}\n` }, {}),
+    );
+    const save = (to: number) =>
+      activityChange({
+        at: yesterday(12, to * 10),
+        by: scribe,
+        before: `v${String(to - 1)}`,
+        version: `v${String(to)}`,
+      });
+    answerPeriod(shell, {
+      readAt: Date.now(),
+      seenUpTo: yesterday(12, 15),
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [save(3), save(2), save(1)],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+    const table = await openActivity(user);
+
+    const dialog = await viewRow(user, rowSaying(table, "Edited 3 times"));
+
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["no steps"],
+        added: ["three steps"],
+      });
+    });
+    expect(within(dialog).getByText(/Edited 3 times/)).toBeTruthy();
+  });
+
+  it.each([
+    {
+      what: "somebody else's edit",
+      between: { by: byPerson("Dana") },
+      says: "Edited",
+    },
+    {
+      what: "a change of where it applies",
+      between: { by: scribe, text: false, places: true },
+      says: "Applies to changed",
+    },
+    {
+      what: "a save that edits and moves",
+      between: { by: scribe, places: true },
+      says: "Edited · Applies to changed",
+    },
+    {
+      what: "a removal",
+      between: { by: scribe, kind: "removed" as const },
+      says: "Removed",
+    },
+    {
+      what: "a restore",
+      between: { by: scribe, kind: "restored" as const },
+      says: "Restored",
+    },
+  ])("ends a run at $what", async ({ between, says }) => {
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [
+            activityChange({ at: yesterday(12, 30), by: scribe }),
+            activityChange({ at: yesterday(12, 15), ...between }),
+            activityChange({ at: yesterday(12, 0), by: scribe }),
+          ],
+        }),
+      ],
+      decisions: [],
+    });
+
+    expect(happenedIn(table)).toEqual(["Edited", says, "Edited"]);
+  });
+
+  it("ends a run at a new day in the reader's own time", async () => {
+    // Away from UTC, where the two saves fall on one day.
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [
+            activityChange({ at: yesterday(0, 1), by: scribe }),
+            activityChange({ at: yesterday(-1, 59), by: scribe }),
+          ],
+        }),
+      ],
+      decisions: [],
+    });
+
+    expect(happenedIn(table)).toEqual(["Edited", "Edited"]);
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    {
+      what: "a repository's updates",
+      by: bySource("acme/skills"),
+      says: "Updated from acme/skills",
+    },
+    {
+      what: "the saves of a bot the reader can't open",
+      by: byBotChat("chat-hidden", null, null),
+      says: "Edited",
+    },
+    {
+      what: "the saves of a worker the reader can't open",
+      by: byAgent({ chatId: "chat-hidden", name: null }),
+      says: "Edited",
+    },
+  ])("never joins $what", async ({ by, says }) => {
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [
+            activityChange({ at: yesterday(12, 10), by }),
+            activityChange({ at: yesterday(12, 0), by }),
+          ],
+        }),
+      ],
+      decisions: [],
+    });
+
+    expect(happenedIn(table)).toEqual([says, says]);
+  });
+
+  it.each([
+    {
+      on: "the same skill",
+      skillId: "notes",
+      saves: ["Edited", "Edited 2 times"],
+    },
+    { on: "another skill", skillId: "guide", saves: ["Edited 3 times"] },
+  ])("ends a run at a decision on $on only", async ({ skillId, saves }) => {
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [
+            activityChange({ at: yesterday(12, 20), by: scribe }),
+            activityChange({ at: yesterday(12, 10), by: scribe }),
+            activityChange({ at: yesterday(12, 0), by: scribe }),
+          ],
+        }),
+      ],
+      decisions: [
+        skillDecision({
+          at: yesterday(12, 15),
+          kind: "change",
+          outcome: "declined",
+          skillId,
+        }),
+      ],
+    });
+
+    expect(
+      happenedIn(table).filter((happened) => happened !== "Change declined"),
+    ).toEqual(saves);
+  });
+});
+
+describe("Activity's rows for what admins decided", () => {
+  const scout = byBotChat("chat-scout", "Scout", null);
+
+  it("shows an accepted change once, under the admin, and keeps the row of one that was in use already", async () => {
+    const acceptance = { kind: "change", outcome: "accepted" } as const;
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [activityChange({ at: yesterday(12, 30), by: scout })],
+        }),
+        activitySkill({
+          skillId: "guide",
+          changes: [activityChange({ at: yesterday(11, 0), by: scout })],
+        }),
+      ],
+      decisions: [
+        // It took effect as it was accepted: one moment, one row.
+        skillDecision({
+          ...acceptance,
+          at: yesterday(12, 30),
+          skillId: "notes",
+        }),
+        // It was saved, and in use here, before an admin accepted it.
+        skillDecision({
+          ...acceptance,
+          at: yesterday(12, 0),
+          skillId: "guide",
+        }),
+      ],
+    });
+
+    expect(
+      rowsOf(table)
+        .map(readRow)
+        .map(({ name, happened, who }) => [name, happened, who]),
+    ).toEqual([
+      ["notes", "Change accepted", "Ada"],
+      ["guide", "Change accepted", "Ada"],
+      ["guide", "Edited", "Scout"],
+    ]);
+  });
+
+  it("says each kind of change accepted or declined, and an accepted update by its repository", async () => {
+    const decided = [
+      ["new", "accepted", "New skill accepted"],
+      ["new", "declined", "New skill declined"],
+      ["change", "accepted", "Change accepted"],
+      ["change", "declined", "Change declined"],
+      ["removal", "accepted", "Removal accepted"],
+      ["removal", "declined", "Removal declined"],
+      ["update", "accepted", "Updated from acme/skills"],
+      ["update", "declined", "Update declined"],
+    ] as const;
+
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [],
+      decisions: decided.map(([kind, outcome], index) =>
+        skillDecision({
+          at: yesterday(12, 30 - index),
+          kind,
+          outcome,
+          skillId: `skill-${String(index)}`,
+          askedBy: kind === "update" ? bySource("acme/skills") : scout,
+        }),
+      ),
+    });
+
+    expect(happenedIn(table)).toEqual(decided.map(([, , words]) => words));
+  });
+
+  it("names the admin even when their agent carried the decision, and says on hover whose change it was", async () => {
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [],
+      decisions: [
+        skillDecision({
+          at: yesterday(12, 0),
+          kind: "change",
+          outcome: "accepted",
+          skillId: "notes",
+          by: { ...byAgent({ name: "Reviewer" }), person: "Ada" },
+          askedBy: scout,
+        }),
+      ],
+    });
+    const [row] = rowsOf(table);
+
+    expect(readRow(row).who).toBe("Ada");
+    expect(tooltipTextNear(within(row).getByText("Ada"))).toBe(
+      "Change from Scout · Accepted by Ada",
+    );
+  });
+
+  it("shows an accepted change before and after, a declined one kept beside declined, an accepted removal as the skill was, and nothing for a declined one", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    for (const [version, text] of [
+      ["n0", "old notes"],
+      ["n1", "new notes"],
+      ["g0", "kept guide"],
+      ["g1", "declined guide"],
+      ["r0", "the steps"],
+    ]) {
+      shell.addVersion(version, { "SKILL.md": `${text}\n` }, {});
+    }
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [],
+      decisions: [
+        skillDecision({
+          at: at(5),
+          kind: "change",
+          outcome: "accepted",
+          skillId: "notes",
+          before: "n0",
+          version: "n1",
+          askedBy: scout,
+        }),
+        skillDecision({
+          at: at(6),
+          kind: "change",
+          outcome: "declined",
+          skillId: "guide",
+          before: "g0",
+          version: "g1",
+          askedBy: scout,
+        }),
+        skillDecision({
+          at: at(7),
+          kind: "removal",
+          outcome: "accepted",
+          skillId: "runbook",
+          before: "r0",
+        }),
+        skillDecision({
+          at: at(8),
+          kind: "removal",
+          outcome: "declined",
+          skillId: "checks",
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+    const table = await openActivity(user);
+    const [accepted, declined, removed, kept] = rowsOf(table);
+
+    const change = await viewRow(user, accepted);
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["old notes"],
+        added: ["new notes"],
+      });
+    });
+    expect(within(change).getByText("Before")).toBeTruthy();
+    expect(within(change).getByText("This version")).toBeTruthy();
+    await closeDialog(user, change);
+
+    const refused = await viewRow(user, declined);
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["kept guide"],
+        added: ["declined guide"],
+      });
+    });
+    expect(within(refused).getByText("Kept")).toBeTruthy();
+    expect(within(refused).getByText("Declined")).toBeTruthy();
+    expect(
+      within(refused).getByText("Change from Scout · Declined by Ada · 6m"),
+    ).toBeTruthy();
+    await closeDialog(user, refused);
+
+    const gone = await viewRow(user, removed);
+    expect(await within(gone).findByText("the steps")).toBeTruthy();
+    expect(within(gone).getByText("All of traycerai")).toBeTruthy();
+    expect(diffLines()).toEqual({ removed: [], added: [] });
+    await closeDialog(user, gone);
+
+    expect(within(kept).queryByRole("button", { name: "View" })).toBeNull();
+  });
+
+  it.each([
+    { whose: "their own", mine: true, isNew: false },
+    { whose: "somebody else's", mine: false, isNew: true },
+  ])(
+    "dots a decision only when it is not the reader's: $whose, on its row and on the label",
+    async ({ mine, isNew }) => {
+      const shell = new SkillStoreShell();
+      const { readAt, at } = clock();
+      answerPeriod(shell, {
+        readAt,
+        seenUpTo: at(60),
+        // The reader made the change by hand, so its own row would have no dot.
+        skills: [
+          activitySkill({
+            skillId: "notes",
+            changes: [
+              activityChange({ at: at(30), by: byPerson("Me"), mine: true }),
+            ],
+          }),
+        ],
+        decisions: [
+          skillDecision({
+            at: at(30),
+            kind: "change",
+            outcome: "accepted",
+            skillId: "notes",
+            mine,
+          }),
+        ],
+        pullRequests: [],
+      });
+      const release = shell.hold("activity");
+      const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+      const labelRead = skillStoreQueryKeys.activity(
+        SIGNED_IN_USER,
+        ENVIRONMENT_ID,
+        SINCE_SEEN,
+      );
+      await screen.findByRole("tab", { name: /^Activity/ });
+      await act(async () => {
+        release();
+        await whenQueryState(harness, labelRead, () => {
+          const state = harness.queryClient.getQueryState(labelRead);
+          return state?.status === "success" && state.fetchStatus === "idle";
+        });
+        await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+      });
+      expect(
+        screen.queryByText("New changes since you last looked") !== null,
+      ).toBe(isNew);
+
+      const table = await openActivity(userEvent.setup());
+
+      expect(
+        rowsOf(table)
+          .map(readRow)
+          .map((row) => [row.happened, row.isNew]),
+      ).toEqual([["Change accepted", isNew]]);
+    },
+  );
+
+  it("gives each of several decisions made at one moment its own row, beside the change that none of them accepted", async () => {
+    const moment = yesterday(12, 0);
+    const decline = {
+      at: moment,
+      kind: "change",
+      outcome: "declined",
+      skillId: "notes",
+    } as const;
+
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [activityChange({ at: moment, by: scout })],
+        }),
+      ],
+      decisions: [
+        skillDecision({ ...decline, request: "first" }),
+        skillDecision({ ...decline, request: "second" }),
+      ],
+    });
+
+    expect(happenedIn(table).toSorted()).toEqual([
+      "Change declined",
+      "Change declined",
+      "Edited",
     ]);
   });
 });
