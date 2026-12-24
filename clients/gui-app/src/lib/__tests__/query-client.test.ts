@@ -83,7 +83,7 @@ async function loggedErrorFieldsForQueryFailure(
       })
       .catch(() => undefined);
     const line = warn.mock.calls
-      .map((call) => String(call[0]))
+      .map((call: unknown[]) => String(call[0]))
       .find((text) => text.includes("[query] request failed"));
     if (line === undefined) {
       throw new Error("the query failure was never logged");
@@ -356,5 +356,218 @@ describe("createAppQueryClient exact lookups", () => {
       ["row", "a"],
       ["row", "b"],
     ]);
+  });
+});
+
+describe("createAppQueryClient query error log suppression", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function parsedLogLines(spy: {
+    readonly mock: { readonly calls: ReadonlyArray<ReadonlyArray<unknown>> };
+  }): Array<{
+    readonly message: string;
+    readonly raw: string;
+    readonly fields: Record<string, unknown>;
+  }> {
+    return spy.mock.calls.map((call: ReadonlyArray<unknown>) => {
+      const raw = String(call[0]);
+      const parsed: unknown = JSON.parse(raw.slice(raw.indexOf("{")));
+      const fields =
+        isRecord(parsed) && isRecord(parsed.fields) ? parsed.fields : {};
+      const message =
+        isRecord(parsed) && typeof parsed.message === "string"
+          ? parsed.message
+          : raw;
+      return { message, raw, fields };
+    });
+  }
+
+  it("logs the first failure in full, suppresses repeats with changing messages, and reports suppressedCount after the window or on recovery", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T12:00:00.000Z"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    try {
+      const client = createAppQueryClient();
+      const queryKey = [
+        "host",
+        "authn",
+        "environment.list",
+        {},
+        "secret-account-id-12345",
+      ];
+      let attempt = 0;
+      let shouldFail = true;
+      const runFetch = () =>
+        client
+          .fetchQuery({
+            queryKey,
+            queryFn: () => {
+              attempt += 1;
+              if (shouldFail) {
+                return Promise.reject(
+                  new HostRpcError({
+                    code: "UNAUTHORIZED",
+                    message: `Sign in again (attempt ${attempt})`,
+                    requestId: `req-${attempt}`,
+                    method: "environment.list",
+                    fatalDetails: null,
+                  }),
+                );
+              }
+              return Promise.resolve("ok");
+            },
+            retry: false,
+          })
+          .catch(() => undefined);
+
+      // 1. First failure logs immediately and in full, never leaking the hash/account id.
+      await runFetch();
+      const firstLines = parsedLogLines(warn).filter((l) =>
+        l.raw.includes("[query] request failed"),
+      );
+      expect(firstLines).toHaveLength(1);
+      expect(firstLines[0]?.raw).not.toContain("secret-account-id-12345");
+      expect(firstLines[0]?.fields.suppressedCount).toBeUndefined();
+
+      // 2. Five more failures within 60 s (even with changing messages) are suppressed.
+      for (let i = 0; i < 5; i += 1) {
+        vi.advanceTimersByTime(1_000);
+        await runFetch();
+      }
+      expect(
+        parsedLogLines(warn).filter((l) =>
+          l.raw.includes("[query] request failed"),
+        ),
+      ).toHaveLength(1);
+
+      // 3. Past 60 s, the next failure logs with suppressedCount: 5.
+      vi.advanceTimersByTime(60_000);
+      await runFetch();
+      const afterWindow = parsedLogLines(warn).filter((l) =>
+        l.raw.includes("[query] request failed"),
+      );
+      expect(afterWindow).toHaveLength(2);
+      expect(afterWindow[1]?.fields.suppressedCount).toBe(5);
+      expect(afterWindow[1]?.raw).not.toContain("secret-account-id-12345");
+
+      // 4. Two more suppressed failures, then recovery reports suppressedCount: 2.
+      vi.advanceTimersByTime(1_000);
+      await runFetch();
+      vi.advanceTimersByTime(1_000);
+      await runFetch();
+      shouldFail = false;
+      vi.advanceTimersByTime(1_000);
+      await runFetch();
+      const recoveryLines = parsedLogLines(warn).filter((l) =>
+        l.raw.includes("[query] request recovered"),
+      );
+      expect(recoveryLines).toHaveLength(1);
+      expect(recoveryLines[0]?.fields.suppressedCount).toBe(2);
+      expect(recoveryLines[0]?.raw).not.toContain("secret-account-id-12345");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("logs a distinct error code immediately and leaves mutations unsuppressed", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T12:00:00.000Z"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const client = createAppQueryClient();
+      const queryKey = ["host", "authn", "environment.list", {}];
+      let code: RpcErrorCode = "UNAUTHORIZED";
+      const runFetch = () =>
+        client
+          .fetchQuery({
+            queryKey,
+            queryFn: () =>
+              Promise.reject(
+                new HostRpcError({
+                  code,
+                  message: "failed",
+                  requestId: "r",
+                  method: "environment.list",
+                  fatalDetails: null,
+                }),
+              ),
+            retry: false,
+          })
+          .catch(() => undefined);
+
+      await runFetch();
+      await runFetch();
+      code = "FORBIDDEN";
+      await runFetch();
+      const queryWarns = parsedLogLines(warn).filter((l) =>
+        l.raw.includes("[query] request failed"),
+      );
+      expect(queryWarns).toHaveLength(2);
+
+      // Mutations are never suppressed.
+      for (let i = 0; i < 3; i += 1) {
+        const observer = new MutationObserver(client, {
+          mutationKey: ["save-settings"],
+          mutationFn: () =>
+            Promise.reject(
+              new HostRpcError({
+                code: "UNAUTHORIZED",
+                message: "Sign in again",
+                requestId: "m",
+                method: "environment.configuration.items.put",
+                fatalDetails: null,
+              }),
+            ),
+        });
+        await observer.mutate().catch(() => undefined);
+      }
+      const mutationWarns = parsedLogLines(warn).filter((l) =>
+        l.raw.includes("[mutation] request failed"),
+      );
+      expect(mutationWarns).toHaveLength(3);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("bounds the suppression map so old query hashes are evicted cleanly", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T12:00:00.000Z"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const client = createAppQueryClient();
+      const failKey = (index: number) =>
+        client
+          .fetchQuery({
+            queryKey: ["bounded-test", index],
+            queryFn: () =>
+              Promise.reject(
+                new HostRpcError({
+                  code: "UNAUTHORIZED",
+                  message: "failed",
+                  requestId: "r",
+                  method: "environment.list",
+                  fatalDetails: null,
+                }),
+              ),
+            retry: false,
+          })
+          .catch(() => undefined);
+
+      // Fail key 0 once, then push 512 other distinct queries to evict key 0.
+      await failKey(0);
+      for (let i = 1; i <= 512; i += 1) {
+        await failKey(i);
+      }
+      const before = warn.mock.calls.length;
+      // Key 0 was evicted from the bounded map, so failing it again logs fresh.
+      await failKey(0);
+      expect(warn.mock.calls.length).toBe(before + 1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

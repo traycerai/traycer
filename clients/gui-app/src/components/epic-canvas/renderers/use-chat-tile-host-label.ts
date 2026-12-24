@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostNameFromLabel,
@@ -56,7 +57,13 @@ export function useChatTileHostLabel(
     directoryLabel === null &&
     reachability.status === "unreachable" &&
     authorized;
-  const environments = useEnvironmentListQuery(enabled);
+  // Keep enabled steady once requested while mounted so reachability flaps do
+  // not toggle off/on and bypass the query's mount-retry pause.
+  const [keepListEnabled, setKeepListEnabled] = useState(enabled);
+  if (enabled && !keepListEnabled) {
+    setKeepListEnabled(true);
+  }
+  const environments = useEnvironmentListQuery(enabled || keepListEnabled);
   // Fresh each render is fine: the lists key their requests by the ids' text.
   const environmentIds = enabled
     ? (environments.data?.environments ?? []).map(
