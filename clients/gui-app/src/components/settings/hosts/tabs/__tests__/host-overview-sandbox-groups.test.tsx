@@ -529,7 +529,6 @@ function failedResume(): Extract<
     error: new SandboxOperationError(refusal(502, "provider_failed")),
     code: "provider_failed",
     reference: "SBX-0507",
-    destroyRequest: undefined,
     record: 1,
   };
 }

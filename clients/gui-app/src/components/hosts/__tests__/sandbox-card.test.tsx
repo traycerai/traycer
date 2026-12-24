@@ -1889,7 +1889,7 @@ describe("Automations row", () => {
 });
 
 it.each(["suspend", "destroy"] as const)(
-  "keeps the failed %s details visible and lets a team viewer Retry",
+  "keeps the failed %s details visible and lets a team viewer Retry, a Destroy asking again first",
   async (action) => {
     // Settings can open, so only the header itself keeps Details off.
     setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
@@ -1899,6 +1899,7 @@ it.each(["suspend", "destroy"] as const)(
         : mocks.binding?.auth.runSandboxVerb;
     request?.mockResolvedValueOnce(refusal(502, "provider_failed"));
     const sandbox = sandboxOf("awake", false, {});
+    const onDestroyed = vi.fn<() => void>();
     const queryClient = new QueryClient({
       defaultOptions: {
         mutations: { retry: false },
@@ -1911,22 +1912,21 @@ it.each(["suspend", "destroy"] as const)(
           <SandboxHeaderActions
             hostName="Host name"
             sandbox={sandbox}
-            onDestroyed={null}
+            onDestroyed={onDestroyed}
             renderActions={renderSandboxHeaderActions}
           />
         </ConfigurationSourceContext.Provider>
       </QueryClientProvider>,
     );
-    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
-    if (action === "destroy") {
+    const confirmDestroy = async (): Promise<void> => {
       fireEvent.change(
         await screen.findByTestId("sandbox-confirm-destroy-typed"),
-        {
-          target: { value: NAME },
-        },
+        { target: { value: NAME } },
       );
       fireEvent.click(screen.getByTestId("confirm-action"));
-    }
+    };
+    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
+    if (action === "destroy") await confirmDestroy();
     await screen.findByRole("alert");
 
     const failure = within(screen.getByRole("alert"));
@@ -1937,6 +1937,18 @@ it.each(["suspend", "destroy"] as const)(
     });
     expect(retry.disabled).toBe(false);
     fireEvent.click(retry);
+    if (action === "destroy") {
+      await screen.findByTestId("confirm-destructive-dialog");
+      expect(request).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByTestId("confirm-cancel"));
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull(),
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await confirmDestroy();
+      await waitFor(() => expect(onDestroyed).toHaveBeenCalledTimes(1));
+    }
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   },
 );

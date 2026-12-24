@@ -94,12 +94,6 @@ const SERVER_GUARD: Record<SandboxDestroyBatchGuard, SandboxDestroyGuard> = {
   "not-awake": false,
 };
 
-export function isSandboxDestroyBatchGuard(
-  value: unknown,
-): value is SandboxDestroyBatchGuard {
-  return typeof value === "string" && Object.hasOwn(SERVER_GUARD, value);
-}
-
 /** A batch retry retains its guard and confirming account. */
 export type SandboxDestroyRequest = void | {
   readonly startedBy: string | null;
