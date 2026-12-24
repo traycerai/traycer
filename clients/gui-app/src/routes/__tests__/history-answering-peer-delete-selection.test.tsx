@@ -16,7 +16,6 @@ import {
   LOST_DELETE_REPLY,
   waitForDeleteConfirmationReady,
   findBatchDeleteMutation,
-  startSelectingHistoryTasks,
   leftBehindToastOptions,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
 import { describe, expect, it, vi } from "vitest";
@@ -47,6 +46,7 @@ import {
   poolDeleteSuccess,
   settledComputerCloudPageAt16,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { startSelectingTasks } from "@/components/epics/__tests__/history-more-menu";
 
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
   it("drops a mixed confirmation when the serving peer changes and refuses a racing press", async () => {
@@ -109,7 +109,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    startSelectingHistoryTasks();
+    await startSelectingTasks();
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Select racing-cloud-row" }),
     );
@@ -192,7 +192,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    startSelectingHistoryTasks();
+    await startSelectingTasks();
     for (const id of ["pool-refused-row", "pool-success-row"])
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -292,7 +292,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     const noticesBefore = toast.getToasts().length;
     renderHistoryPanel(queryClient, binding);
     await screen.findByText("pool-delete-rpc-error-row");
-    startSelectingHistoryTasks();
+    await startSelectingTasks();
     fireEvent.click(
       screen.getByRole("checkbox", {
         name: "Select pool-delete-rpc-error-row",
@@ -390,7 +390,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    startSelectingHistoryTasks();
+    await startSelectingTasks();
     for (const id of ids)
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -483,7 +483,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       LIST_CLOUD_TASKS_REQUEST,
     );
     await screen.findByText(taskId);
-    startSelectingHistoryTasks();
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("checkbox", { name: `Select ${taskId}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
     expect(await screen.findByText(`Delete "${taskId}"?`)).toBeTruthy();
@@ -610,7 +610,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    startSelectingHistoryTasks();
+    await startSelectingTasks();
     for (const id of ["accepted-cloud-row", "accepted-local-row"])
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));

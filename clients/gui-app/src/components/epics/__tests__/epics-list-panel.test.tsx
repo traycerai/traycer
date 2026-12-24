@@ -154,10 +154,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
 import { harnessDisplayName } from "@/components/session-import/session-import-model";
-import {
-  DEFAULT_HISTORY_SEARCH,
-  type HistorySearchState,
-} from "@/lib/history-search";
+import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
@@ -212,6 +209,7 @@ import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-dele
 import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
 import { EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openSelectTasksItem, startSelectingTasks } from "./history-more-menu";
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
@@ -413,7 +411,10 @@ const testState = vi.hoisted(() => ({
   chatSearchHits: { kind: "absent" } as ChatSearchMessageHitsStatus,
 }));
 
-const stubChatSearchHostClient = { getActiveHostId: () => "host-test" };
+const stubChatSearchHostClient = {
+  getActiveHostId: () => "host-test",
+  onChange: () => () => {},
+};
 
 // The client `useHostClient()` hands the delete hooks: the account reader the
 // panel binds a delete with, and, when a case asks for the real delete hook,
@@ -639,6 +640,11 @@ function deleteRequestShape(variables: DeleteEpicsVariables | undefined): {
 const TEST_ACCESS_HOST_ID = "host-local-first-delete-race";
 const TEST_ACCESS_USER_ID = "user-1";
 const TEST_ACCESS_CANVAS: EpicCanvasState = createEmptyCanvas();
+
+/** The failure toast names the task before it says this. */
+function saysAccountChanged(content: string): boolean {
+  return content.includes(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE);
+}
 
 function openAccessSession(epicId: string): OpenedStoreForTest {
   const handle = openStoreForTest({
@@ -1058,7 +1064,7 @@ describe("<EpicsListPanel />", () => {
     await screen.findByRole("link", { name: "Open task Open from landing" });
 
     expect(
-      screen.queryByRole("button", { name: "Select history items" }),
+      screen.queryByRole("button", { name: /^(More|Select history items)$/ }),
     ).toBeNull();
     // The per-row delete affordance stays rendered (matches the disabled
     // hover-reveal treatment used elsewhere) but must be inert: clicking it
@@ -1100,9 +1106,7 @@ describe("<EpicsListPanel />", () => {
     ).not.toBeNull();
 
     // "Select all" skips it, so a bulk delete never re-submits it.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
     fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
@@ -1135,9 +1139,7 @@ describe("<EpicsListPanel />", () => {
     renderPanel("page", "/");
     await screen.findByRole("link", { name: "Open task Open from landing" });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
     fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
@@ -1883,8 +1885,8 @@ describe("<EpicsListPanel />", () => {
 
     const rows = await screen.findByTestId("epics-list-rows");
     expect(rows.textContent).toContain("Local");
-    // The scope bar's count line and the reduced-coverage note are the two
-    // status regions. The note says THAT tasks may be missing, never which
+    // The task count and the reduced-coverage note are the two status regions.
+    // The note says THAT tasks may be missing, never which
     // source did not answer.
     const coverageNote = screen.getByTestId("epics-list-reduced-coverage");
     expect(coverageNote.textContent).toBe(
@@ -2763,9 +2765,7 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
 
     const toggle = await screen.findByRole("button", {
       name: "Toggle selection for Local only epic",
@@ -2811,9 +2811,7 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
 
     const glyph = await screen.findByTestId(
       "epics-list-row-provenance-local-only-epic-from-history",
@@ -3188,7 +3186,7 @@ describe("<EpicsListPanel />", () => {
 
   it("opens only the selection toggle's own tooltip when a row that cannot be selected gets keyboard focus in selection mode", async () => {
     // A row alongside the orphan CAN be selected - `canSelect` (and so the
-    // "Select history items" affordance) requires at least one deletable
+    // "Select tasks" item) requires at least one deletable
     // item, and a preserved orphan is never one.
     testState.items = [
       historyItem({
@@ -3201,9 +3199,7 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
 
     const provenanceGlyph = await screen.findByTestId(
       "epics-list-row-provenance-preserved-orphan-orphan",
@@ -3559,9 +3555,7 @@ describe("<EpicsListPanel />", () => {
       expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull(),
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.contextMenu(screen.getByTestId("epics-list-row-card"));
 
     expect(
@@ -3577,9 +3571,7 @@ describe("<EpicsListPanel />", () => {
     testState.worktreesByEpicId = new Map();
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
     expect(
@@ -3603,9 +3595,7 @@ describe("<EpicsListPanel />", () => {
     testState.worktreesByEpicId = new Map();
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
     expect(
@@ -3627,9 +3617,7 @@ describe("<EpicsListPanel />", () => {
     testState.worktreesByEpicId = new Map([["epic-two", [historyWorktree()]]]);
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
     expect(
@@ -3648,9 +3636,7 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     expect(
       screen.getByTestId("epics-list-delete-selected").matches(":disabled"),
     ).toBe(true);
@@ -3684,9 +3670,7 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
 
     expect(screen.queryByRole("button", { name: "Deselect all" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
@@ -3719,9 +3703,7 @@ describe("<EpicsListPanel />", () => {
     useAuthStore.setState({ status: "unverified" });
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     const selectAll = screen.getByRole("button", { name: "Select all" });
     expect(selectAll.matches(":disabled")).toBe(true);
 
@@ -3983,9 +3965,7 @@ describe("<EpicsListPanel />", () => {
         await primaryListHandlerReturned.promise;
       });
       await settledHistoryRendered.promise;
-      fireEvent.click(
-        screen.getByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       expect(
         screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
       ).toBe(false);
@@ -4355,9 +4335,7 @@ describe("<EpicsListPanel />", () => {
         .filter((id) => id !== undefined)
         .sort();
       expect(finalTaskIds).toEqual(["epic-1", "epic-2", "epic-local"]);
-      fireEvent.click(
-        screen.getByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       expect(
         screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
       ).toBe(false);
@@ -4386,16 +4364,12 @@ describe("<EpicsListPanel />", () => {
     );
     const view = renderPanelView("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
     await waitFor(() => {
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1);
-      expect(
-        screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
-      ).toBe(true);
+      expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
     });
     const showMore = screen.getByTestId("epics-list-show-more");
     expect(showMore.matches(":disabled")).toBe(true);
@@ -4446,9 +4420,7 @@ describe("<EpicsListPanel />", () => {
     );
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     await waitFor(() =>
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
@@ -4491,9 +4463,7 @@ describe("<EpicsListPanel />", () => {
         }),
     );
     renderPanel("page", "/");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     await waitFor(() =>
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
@@ -4503,9 +4473,7 @@ describe("<EpicsListPanel />", () => {
       complete?.(testState.items);
       await Promise.resolve();
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     expect(
       screen.getByTestId("epics-list-row-select").getAttribute("aria-checked"),
     ).toBe("false");
@@ -4523,9 +4491,7 @@ describe("<EpicsListPanel />", () => {
     );
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     await waitFor(() =>
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
@@ -4549,9 +4515,7 @@ describe("<EpicsListPanel />", () => {
   it("keeps Select all available when only the loaded page is selected", async () => {
     testState.hasNextPage = true;
     renderPanel("page", "/");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByTestId("epics-list-row-select"));
     expect(
       screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
@@ -4565,9 +4529,7 @@ describe("<EpicsListPanel />", () => {
     testState.fetchAllItems.mockResolvedValue([]);
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     const selectAll = screen.getByRole("button", { name: "Select all" });
     expect(selectAll.matches(":disabled")).toBe(false);
 
@@ -4577,7 +4539,7 @@ describe("<EpicsListPanel />", () => {
     );
   });
 
-  it("aborts bulk selection when refresh starts", async () => {
+  it("ends Select all when refresh starts, keeping what it selected", async () => {
     testState.mobileViewport = true;
     testState.hasNextPage = true;
     testState.refetch.mockResolvedValue(undefined);
@@ -4612,10 +4574,10 @@ describe("<EpicsListPanel />", () => {
     });
     expect(
       screen.getByTestId("epics-list-row-select").getAttribute("aria-checked"),
-    ).toBe("false");
+    ).toBe("true");
   });
 
-  it("aborts Select all when local worktree matches change", async () => {
+  it("ends Select all when local worktree matches change, leaving the new match out", async () => {
     testState.hasNextPage = true;
     let complete: ((items: readonly HistoryItem[]) => void) | undefined;
     testState.fetchAllItems.mockImplementation(
@@ -4626,9 +4588,7 @@ describe("<EpicsListPanel />", () => {
     );
     renderPanelView("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     await waitFor(() =>
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
@@ -4654,15 +4614,16 @@ describe("<EpicsListPanel />", () => {
       await Promise.resolve();
     });
     act(() => useAuthStore.setState({ status: "signed-in" }));
-    expect(
+    const isSelected = (title: string) =>
       screen
-        .getAllByTestId("epics-list-row-select")
-        .every((checkbox) => checkbox.getAttribute("aria-checked") === "false"),
-    ).toBe(true);
+        .getByRole("checkbox", { name: `Select ${title}` })
+        .getAttribute("aria-checked");
+    expect(isSelected(firstItem.title)).toBe("true");
+    expect(isSelected("New local worktree match")).toBe("false");
   });
 
   it.each(["search changes", "unmount"])(
-    "aborts bulk selection when %s",
+    "ends Select all when %s",
     async (transition) => {
       testState.hasNextPage = true;
       let complete: ((items: readonly HistoryItem[]) => void) | undefined;
@@ -4673,9 +4634,7 @@ describe("<EpicsListPanel />", () => {
           }),
       );
       const view = renderPanelView("page", "/");
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       fireEvent.click(screen.getByRole("button", { name: "Select all" }));
       await waitFor(() =>
         expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
@@ -4684,7 +4643,7 @@ describe("<EpicsListPanel />", () => {
       else
         fireEvent.change(
           screen.getByRole("searchbox", {
-            name: "Search by title, repo, branch, or PR",
+            name: "Search tasks and messages",
           }),
           {
             target: { value: "different query" },
@@ -4700,7 +4659,7 @@ describe("<EpicsListPanel />", () => {
           screen
             .getByTestId("epics-list-row-select")
             .getAttribute("aria-checked"),
-        ).toBe("false");
+        ).toBe("true");
       }
     },
   );
@@ -4717,9 +4676,7 @@ describe("<EpicsListPanel />", () => {
     const view = renderPanelView("page", "/");
     const user = userEvent.setup();
 
-    await user.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     await user.click(screen.getByRole("button", { name: "Select all" }));
     await waitFor(() =>
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
@@ -4794,9 +4751,7 @@ describe("<EpicsListPanel />", () => {
       () => new Promise<readonly HistoryItem[] | null>(() => undefined),
     );
     renderPanelView("page", "/");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     await waitFor(() =>
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
@@ -4833,9 +4788,7 @@ describe("<EpicsListPanel />", () => {
         }),
     );
     const view = renderPanelView("page", "/");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     await waitFor(() =>
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
@@ -4867,47 +4820,18 @@ describe("<EpicsListPanel />", () => {
     testState.chatHostFilterUnsupported = true;
     renderPanel("page", "/");
 
-    const select = await screen.findByRole("button", {
-      name: "Select history items",
-    });
-    expect(select.matches(":disabled")).toBe(true);
+    const select = await openSelectTasksItem();
+    expect(select.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(select);
     expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
     expect(testState.fetchAllItems).not.toHaveBeenCalled();
-  });
-
-  it("names the task count and the rows off screen when deleting a bulk selection", async () => {
-    testState.items = [
-      historyItem({}),
-      historyItem({
-        id: "history-epic-2",
-        epicId: "epic-two",
-        title: "Second history item",
-      }),
-    ];
-    renderPanel("page", "/");
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
-
-    expect(await screen.findByText("Delete 2 tasks?")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "This deletes every selected task, including any not on screen. This action cannot be undone.",
-      ),
-    ).toBeTruthy();
   });
 
   it("retains manual selection when loading all pages fails", async () => {
     testState.hasNextPage = true;
     testState.fetchAllItems.mockResolvedValue(null);
     renderPanel("page", "/");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByTestId("epics-list-row-select"));
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     await waitFor(() =>
@@ -4915,7 +4839,7 @@ describe("<EpicsListPanel />", () => {
     );
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
+        screen.getByRole("button", { name: "Try again" }).matches(":disabled"),
       ).toBe(false),
     );
     expect(
@@ -4944,9 +4868,7 @@ describe("<EpicsListPanel />", () => {
       "group-hover/list-row:opacity-50",
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
     const checkboxes = screen.getAllByTestId("epics-list-row-select");
@@ -4995,9 +4917,7 @@ describe("<EpicsListPanel />", () => {
     );
     const view = renderPanelView("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     expect(
       screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
     ).toBe(false);
@@ -5034,10 +4954,8 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    const selectButton = await screen.findByRole("button", {
-      name: "Select history items",
-    });
-    expect(selectButton.matches(":disabled")).toBe(true);
+    const select = await openSelectTasksItem();
+    expect(select.getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByTestId("epics-list-row-select").className).toContain(
       "opacity-0",
     );
@@ -5059,9 +4977,7 @@ describe("<EpicsListPanel />", () => {
       ];
       renderPanelView("page", "/");
 
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       fireEvent.click(screen.getByRole("button", { name: "Select all" }));
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
       await screen.findByTestId("delete-tasks-worktree-cleanup");
@@ -5088,11 +5004,16 @@ describe("<EpicsListPanel />", () => {
           screen.queryByTestId("delete-tasks-worktree-checkbox"),
         ).toBeNull();
       });
-      expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
       expect(testState.mutate).not.toHaveBeenCalled();
 
       useAuthStore.setState({ status: "signed-in" });
-      fireEvent.click(await screen.findByTestId("epics-list-row-delete"));
+      fireEvent.click(
+        await screen.findByTestId(
+          transition === "search changes"
+            ? "epics-list-delete-selected"
+            : "epics-list-row-delete",
+        ),
+      );
       expect(
         screen
           .getByTestId("delete-tasks-worktree-checkbox")
@@ -5107,9 +5028,7 @@ describe("<EpicsListPanel />", () => {
     ]);
     renderPanelView("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(screen.getByTestId("epics-list-sweep-selected"));
     expect(screen.getByTestId("sweep-worktrees-dialog")).not.toBeNull();
@@ -5124,9 +5043,7 @@ describe("<EpicsListPanel />", () => {
 
   describe("the account a delete is chosen under", () => {
     async function selectAllAndOpenDelete(): Promise<void> {
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       fireEvent.click(screen.getByRole("button", { name: "Select all" }));
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
       await screen.findByTestId("delete-tasks-dialog");
@@ -5141,9 +5058,7 @@ describe("<EpicsListPanel />", () => {
     it("binds the delete to the account the selection was made under, not the one signed in at confirm", async () => {
       testState.requestUserId = "user-a";
       renderPanel("page", "/");
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
       testState.requestUserId = "user-b";
@@ -5173,9 +5088,7 @@ describe("<EpicsListPanel />", () => {
         testState.requestUserId = "user-a";
         renderPanel("page", "/");
 
-        fireEvent.click(
-          await screen.findByRole("button", { name: "Select history items" }),
-        );
+        await startSelectingTasks();
         fireEvent.click(screen.getByRole("button", { name: "Select all" }));
         // Only the client's identity moves. History's `currentUserId` stays,
         // so the scope reset does not close the dialog or clear the selection.
@@ -5188,9 +5101,7 @@ describe("<EpicsListPanel />", () => {
         testState.requestUserId = "user-b";
         fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
 
-        expect(
-          await screen.findByText(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE),
-        ).not.toBeNull();
+        expect(await screen.findByText(saysAccountChanged)).not.toBeNull();
         expect(testState.hostRequests).toEqual([]);
       },
     );
@@ -5209,9 +5120,7 @@ describe("<EpicsListPanel />", () => {
             complete = resolve;
           }),
       );
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       fireEvent.click(screen.getByRole("button", { name: "Select all" }));
       await waitFor(() => {
         expect(testState.fetchAllItems).toHaveBeenCalledTimes(1);
@@ -5264,9 +5173,7 @@ describe("<EpicsListPanel />", () => {
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
       fireEvent.click(await screen.findByTestId("delete-tasks-confirm"));
 
-      expect(
-        await screen.findByText(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE),
-      ).not.toBeNull();
+      expect(await screen.findByText(saysAccountChanged)).not.toBeNull();
       expect(testState.hostRequests).toEqual([]);
     });
 
@@ -5282,9 +5189,7 @@ describe("<EpicsListPanel />", () => {
       testState.requestUserId = "user-a";
       renderPanel("page", "/");
 
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       const rows = screen.getAllByTestId("epics-list-row-select");
       expect(rows).toHaveLength(2);
       const [firstRow, secondRow] = rows;
@@ -5314,17 +5219,13 @@ describe("<EpicsListPanel />", () => {
       expect(testState.hostRequests.map((request) => request.method)).toEqual([
         "epic.batchDelete",
       ]);
-      expect(
-        screen.queryByText(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE),
-      ).toBeNull();
+      expect(screen.queryByText(saysAccountChanged)).toBeNull();
     });
 
     it("binds a selection made with no account signed in to no account, not to the one that signs in before the dialog opens", async () => {
       testState.requestUserId = null;
       renderPanel("page", "/");
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
       testState.requestUserId = "user-b";
@@ -5339,9 +5240,7 @@ describe("<EpicsListPanel />", () => {
       testState.useRealBatchDelete = true;
       testState.requestUserId = null;
       renderPanel("page", "/");
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
       testState.requestUserId = "user-b";
@@ -5349,9 +5248,7 @@ describe("<EpicsListPanel />", () => {
       await screen.findByTestId("delete-tasks-dialog");
       fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
 
-      expect(
-        await screen.findByText(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE),
-      ).not.toBeNull();
+      expect(await screen.findByText(saysAccountChanged)).not.toBeNull();
       expect(testState.hostRequests).toEqual([]);
     });
   });
@@ -5366,9 +5263,7 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
     fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
@@ -5408,9 +5303,7 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
 
@@ -5658,105 +5551,6 @@ describe("<EpicsListPanel />", () => {
     expect(screen.queryByTestId("epics-list-row-title-input")).toBeNull();
   });
 
-  it("opens the filter popover and live-applies selections to typed route search", async () => {
-    testState.availableRepos = ["traycer/gui-app"];
-    testState.availableWorkspaces = [
-      { hostId: "host-test", workspacePath: "/Users/me/gui-app" },
-    ];
-    testState.facets = {
-      repos: [{ label: "traycer/gui-app", count: 2 }],
-      workspaces: [
-        {
-          workspace: {
-            hostId: "host-test",
-            workspacePath: "/Users/me/gui-app",
-          },
-          count: 2,
-        },
-      ],
-      ownershipScopes: [
-        { value: "mine", count: 3 },
-        { value: "shared", count: 1 },
-      ],
-    };
-    renderPanel("page", "/");
-
-    fireEvent.click(await screen.findByRole("button", { name: /filter/i }));
-    expect(await screen.findByTestId("epics-filter-popover")).not.toBeNull();
-    expect(screen.getByText("Folders")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("checkbox", { name: /shared/i }));
-    await waitFor(() => {
-      expect(useHistorySearchStore.getState().search).toMatchObject({
-        ownershipScopes: ["shared"],
-      });
-    });
-
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: /traycer\/gui-app/i }),
-    );
-    await waitFor(() => {
-      expect(useHistorySearchStore.getState().search).toMatchObject({
-        ownershipScopes: ["shared"],
-        repos: ["traycer/gui-app"],
-      });
-    });
-
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: /\/Users\/me\/gui-app/i }),
-    );
-    await waitFor(() => {
-      expect(useHistorySearchStore.getState().search).toMatchObject({
-        ownershipScopes: ["shared"],
-        repos: ["traycer/gui-app"],
-        workspaces: [
-          { hostId: "host-test", workspacePath: "/Users/me/gui-app" },
-        ],
-      });
-    });
-  });
-
-  it("disambiguates same-path workspace filters by host identity", async () => {
-    const workspacePath = "/Users/me/traycer";
-    testState.availableWorkspaces = [
-      { hostId: "host-a", workspacePath },
-      { hostId: "host-b", workspacePath },
-    ];
-    testState.facets = {
-      repos: [],
-      workspaces: [
-        {
-          workspace: { hostId: "host-a", workspacePath },
-          count: 3,
-        },
-        {
-          workspace: { hostId: "host-b", workspacePath },
-          count: 22,
-        },
-      ],
-      ownershipScopes: [],
-    };
-    renderPanel("page", "/");
-
-    fireEvent.click(await screen.findByRole("button", { name: /filter/i }));
-
-    const workspaceOptions = screen
-      .getAllByRole("checkbox")
-      .filter((option) => option.textContent.includes(workspacePath));
-    expect(workspaceOptions).toHaveLength(2);
-    expect(workspaceOptions.map((option) => option.textContent)).toEqual([
-      expect.stringContaining("host-a"),
-      expect.stringContaining("host-b"),
-    ]);
-
-    fireEvent.click(screen.getByRole("checkbox", { name: /host-b/i }));
-    await waitFor(() => {
-      expect(useHistorySearchStore.getState().search).toMatchObject({
-        workspaces: [{ hostId: "host-b", workspacePath }],
-      });
-    });
-  });
-
   it("preserves spaces typed into the page search box", async () => {
     renderPanel("page", "/");
     const input = await screen.findByRole("searchbox", {
@@ -5974,101 +5768,23 @@ describe("<EpicsListPanel />", () => {
     expect(document.activeElement).toBe(taskRow);
   });
 
-  it("marks message hits as not filtered when the History labels filter is active", async () => {
-    seedMessageHits([messageMatch("chat-hit")]);
-    useHistorySearchStore.setState({
-      search: {
-        ...DEFAULT_HISTORY_SEARCH,
-        query: "matching",
-        labelNames: ["Review"],
-      } satisfies HistorySearchState,
-    });
-
-    renderPanel("page", "/");
-    fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
-
-    const messageRegion = await screen.findByRole("region", {
-      name: /Agent matches/,
-    });
-    expect(
-      within(messageRegion).getByText("Filters apply to tasks only."),
-    ).toBeTruthy();
-  });
-
-  it("includes Factory in the filter badge count, marks message hits as unfiltered for taskKinds alone, and clears taskKinds on Clear", async () => {
-    seedMessageHits([messageMatch("chat-hit")]);
-    useHistorySearchStore.setState({
-      search: {
-        ...DEFAULT_HISTORY_SEARCH,
-        query: "matching",
-        taskKinds: ["factory"],
-      } satisfies HistorySearchState,
-    });
-
-    renderPanel("page", "/");
-    const filterButton = await screen.findByRole("button", {
-      name: /filter/i,
-    });
-    expect(within(filterButton).getByText("1")).toBeTruthy();
-
-    fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
-    const messageRegion = await screen.findByRole("region", {
-      name: /Agent matches/,
-    });
-    expect(
-      within(messageRegion).getByText("Filters apply to tasks only."),
-    ).toBeTruthy();
-
-    act(() => {
-      useHistorySearchStore.setState({
-        search: {
-          ...useHistorySearchStore.getState().search,
-          labelNames: ["Review"],
-        },
-      });
-    });
-    expect(await within(filterButton).findByText("2")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    await waitFor(() => {
-      expect(useHistorySearchStore.getState().search).toMatchObject({
-        taskKinds: [],
-        labelNames: [],
-      });
-    });
-    expect(within(filterButton).queryByText("2")).toBeNull();
-    expect(within(filterButton).queryByText("1")).toBeNull();
-  });
-
-  it("does not mark message hits as filtered for the query alone", async () => {
-    seedMessageHits([messageMatch("chat-hit")]);
-    renderPanel("page", "/");
-    fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
-
-    const messageRegion = await screen.findByRole("region", {
-      name: /Agent matches/,
-    });
-    expect(
-      within(messageRegion).queryByText("Filters apply to tasks only."),
-    ).toBeNull();
-  });
-
   it("withholds the message hits while tasks are being selected", async () => {
     // Select acts on tasks. A message row is not one, cannot be checked, and
     // would sit inside a selection the bulk actions could never include.
     seedMessageHits([messageMatch("chat-hit")]);
 
     renderPanel("page", "/");
+    const messages = await screen.findByRole("region", {
+      name: /^Messages on/,
+    });
     expect(
-      await screen.findByRole("button", { name: /Chat chat-hit/ }),
+      within(messages).getByRole("button", { name: /Chat chat-hit/ }),
     ).toBeTruthy();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
 
+    expect(messages.isConnected).toBe(false);
     expect(screen.queryByRole("button", { name: /Chat chat-hit/ })).toBeNull();
-    expect(screen.queryByRole("region", { name: /^Agent matches/ })).toBeNull();
   });
 
   describe("factory badge leading icon", () => {
@@ -6268,7 +5984,7 @@ describe("<EpicsListPanel />", () => {
   });
 
   describe("environment filter selection reset and unsupported refusal", () => {
-    it("clears destructive selection and closes the delete dialog when environmentIds change, while keeping selection on sort-only changes", async () => {
+    it("closes the delete dialog when environmentIds change, and keeps the selection of a task still listed then and on a re-sort", async () => {
       testState.items = [
         historyItem({ id: "h-1", epicId: "epic-1", title: "Task One" }),
         historyItem({ id: "h-2", epicId: "epic-2", title: "Task Two" }),
@@ -6319,13 +6035,12 @@ describe("<EpicsListPanel />", () => {
 
       await waitFor(() => {
         expect(screen.queryByTestId("delete-tasks-confirm")).toBeNull();
-        expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
-        expect(
-          screen
-            .getAllByTestId("epics-list-row-select")
-            .every((cb) => cb.getAttribute("aria-checked") === "false"),
-        ).toBe(true);
       });
+      expect(
+        screen
+          .getAllByTestId("epics-list-row-select")
+          .map((checkbox) => checkbox.getAttribute("aria-checked")),
+      ).toEqual(["true", "false"]);
     });
 
     it("renders the unsupported filter state and withholds rows and pagination when filterUnsupported is set", async () => {

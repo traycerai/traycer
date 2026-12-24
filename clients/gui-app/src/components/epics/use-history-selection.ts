@@ -176,36 +176,46 @@ function useHistoryDeleteConfirmation(
     }
     return rows;
   }, [itemsByEpicId, pendingDelete, poolConfigured]);
+  // The computer that deletes each task, so the dialog and the worktree check
+  // name the same one.
+  const rowPeerIds = useMemo(() => {
+    const peers = new Map<string, string | null>();
+    if (!poolConfigured || pendingDelete === null) return peers;
+    const { ids, listPeerId, peerId } = pendingDelete;
+    for (const id of ids) {
+      peers.set(
+        id,
+        historyRowPeerId(listPeerId, peerId, pendingRows.get(id), false),
+      );
+    }
+    return peers;
+  }, [pendingDelete, pendingRows, poolConfigured]);
   const worktreeDeleteIds = useMemo(() => {
     if (pendingDelete === null) return null;
     if (!poolConfigured) return pendingDelete.ids;
     const { ids: pendingIds, listPeerId, peerId } = pendingDelete;
     if (peerId === null || peerId === POOL_HOST_ID) return null;
     if (deletePeerId !== peerId || hostId !== listPeerId) return null;
-    const ids = pendingIds.filter(
-      (id) =>
-        historyRowPeerId(listPeerId, peerId, pendingRows.get(id), false) ===
-        peerId,
-    );
+    const ids = pendingIds.filter((id) => rowPeerIds.get(id) === peerId);
     return ids.length === 0 ? null : ids;
-  }, [deletePeerId, hostId, pendingDelete, pendingRows, poolConfigured]);
+  }, [deletePeerId, hostId, pendingDelete, rowPeerIds, poolConfigured]);
   const request = useMemo<DeleteTasksRequest | null>(() => {
     if (pendingDelete === null) return null;
-    const { ids, rows, listPeerId, peerId } = pendingDelete;
+    const { ids, rows, peerId } = pendingDelete;
     return {
       ids,
       tasks: ids.flatMap((id) => {
         const item = itemsByEpicId.get(id) ?? rows.get(id);
         if (item === undefined) return [];
         const deletingHostId = poolConfigured
-          ? historyRowPeerId(listPeerId, peerId, pendingRows.get(id), false)
+          ? (rowPeerIds.get(id) ?? null)
           : pendingDelete.deletingHostId;
         return [{ item, deletingHostId }];
       }),
       fromSelectAll: pendingDelete.fromSelectAll,
       worktreeHostId: poolConfigured ? peerId : hostId,
     };
-  }, [hostId, itemsByEpicId, pendingDelete, pendingRows, poolConfigured]);
+  }, [hostId, itemsByEpicId, pendingDelete, rowPeerIds, poolConfigured]);
   return {
     itemsByEpicId,
     request,

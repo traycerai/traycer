@@ -80,6 +80,7 @@ function FilterListSection(props: {
                   type="button"
                   variant="muted"
                   size="segment"
+                  className="h-6.5"
                   aria-pressed={mode === value}
                   onClick={() => onModeChange(value)}
                 >
@@ -120,7 +121,7 @@ function FilterListSection(props: {
           variant="muted"
           size="sm"
           aria-expanded={expanded}
-          className="w-fit"
+          className="-ml-0.5 w-fit"
           onClick={() => setExpanded((value) => !value)}
         >
           {expanded ? "Show fewer" : "Show all"}

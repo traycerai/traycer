@@ -166,7 +166,7 @@ function SheetRegionContent({
     <SheetPrimitive.Portal container={container}>
       <SheetPrimitive.Overlay
         data-slot="sheet-overlay"
-        className="absolute inset-0 z-40 bg-black/40 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+        className="absolute inset-0 z-40 bg-black/40 transition-none duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
       />
       <SheetPrimitive.Content
         ref={focusReturnRef}

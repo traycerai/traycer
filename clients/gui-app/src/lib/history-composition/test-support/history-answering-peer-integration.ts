@@ -495,15 +495,6 @@ function settledPoolHistoryPage(
   return settledPoolPageAt16(tasks, position, USER_ID);
 }
 
-/** Starts selecting from the toolbar's More menu. */
-function startSelectingHistoryTasks(): void {
-  fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
-    button: 0,
-    ctrlKey: false,
-  });
-  fireEvent.click(screen.getByRole("menuitem", { name: "Select tasks" }));
-}
-
 /** The outcome toast's options when tasks were left behind to try again. */
 function leftBehindToastOptions(description: string) {
   const anyHandler: unknown = expect.any(Function);
@@ -1031,7 +1022,6 @@ export {
   receivedUnsupportedMethodError,
   mixedHistoryMessenger,
   findBatchDeleteMutation,
-  startSelectingHistoryTasks,
   leftBehindToastOptions,
   runWorktreeCleanupMock,
   OWNER_DELETE_REFUSAL,

@@ -110,6 +110,7 @@ export function HistorySearchInput(
           <InputGroupAddon align="inline-end">
             <InputGroupButton
               size="icon-xs"
+              className={cn(searchesMessages && "size-6.5")}
               tabIndex={searchesMessages ? -1 : 0}
               aria-label="Clear search"
               onClick={() => {
