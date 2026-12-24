@@ -247,15 +247,38 @@ function valueAt(text: string, label: number, at: number): string {
  * starts and no value is read twice, so a long paste is read in one pass.
  */
 function secretsIn(text: string): readonly string[] {
+  return secretsAndPlaces(text).secrets;
+}
+
+/**
+ * The secrets a text holds, and where a short one stands under a secret's
+ * name. A short one is hidden there only: elsewhere it is an ordinary letter.
+ */
+function secretsAndPlaces(text: string): {
+  readonly secrets: readonly string[];
+  readonly places: readonly (readonly [number, number])[];
+} {
   const found = new Set<string>();
+  const places: [number, number][] = [];
+  // `${NAME}` names a variable, and a person has to see which.
   const add = (value: string): void => {
-    // `${NAME}` names a variable, and a person has to see which.
     if (
       value.length >= 6 &&
       !value.includes(MARK) &&
       !/^\$\{\w+\}?$/.test(value)
     )
       found.add(value);
+  };
+  // A value under a secret's name is one whatever its length, `$NAME` aside.
+  const addAt = (value: string, from: number): void => {
+    if (value.length >= 6) add(value);
+    else if (
+      value !== "" &&
+      from >= 0 &&
+      !value.includes(MARK) &&
+      !/^\$\{?\w+\}?$/.test(value)
+    )
+      places.push([from, from + value.length]);
   };
   const addLabelled = (
     labels: RegExp,
@@ -271,7 +294,8 @@ function secretsIn(text: string): readonly string[] {
       if (match.index < read || !isSecret) continue;
       const value = valueAt(text, match.index, at);
       read = at + value.length;
-      add(take(value));
+      const taken = take(value);
+      addAt(taken, text.indexOf(taken, at));
     }
   };
   addLabelled(
@@ -312,15 +336,20 @@ function secretsIn(text: string): readonly string[] {
   // An address with an id like this in it may need no other key.
   for (const [address] of text.matchAll(/:\/\/[^\s"'`<>]+/g))
     for (const [id] of address.matchAll(UUID)) add(id);
-  return [...found];
+  return { secrets: [...found], places };
 }
 
-/** Where a text holds these secrets. Those that overlap or touch are one part. */
+/**
+ * Where a text holds its secrets and these. Those that overlap or touch are one
+ * part.
+ */
 function hiddenParts(
   text: string,
   secrets: readonly string[],
+  at: readonly (readonly [number, number])[],
 ): readonly (readonly [number, number])[] {
-  const parts = secrets.flatMap((secret) => {
+  const { secrets: own, places } = secretsAndPlaces(text);
+  const parts = [...own, ...secrets].flatMap((secret) => {
     const found: [number, number][] = [];
     if (secret === "") return found;
     for (
@@ -332,7 +361,9 @@ function hiddenParts(
     return found;
   });
   const merged: [number, number][] = [];
-  for (const [from, to] of parts.sort(([a], [b]) => a - b)) {
+  for (const [from, to] of [...parts, ...places, ...at].sort(
+    ([a], [b]) => a - b,
+  )) {
     const last = merged.at(-1);
     if (last !== undefined && from <= last[1]) last[1] = Math.max(last[1], to);
     else merged.push([from, to]);
@@ -353,20 +384,22 @@ export function hideSecrets(
 ): { readonly text: string; readonly marks: SecretMarks } {
   return marked(
     text,
-    whole ? [[0, text.length]] : hiddenParts(text, secretsIn(text)),
+    whole ? [[0, text.length]] : hiddenParts(text, [], []),
     [],
   );
 }
 
 /**
- * As `hideSecrets`, and hides `also` too: what a command's own rule finds. Its
- * marks keep no ending, which a value written with escapes would give away.
+ * As `hideSecrets`, and hides what a command's own rule finds too: `also`
+ * wherever it stands, and the parts of the text `at` names. Their marks keep
+ * no ending, which a value written with escapes would give away.
  */
 export function hideSecretsWith(
   text: string,
   also: readonly string[],
+  at: readonly (readonly [number, number])[],
 ): { readonly text: string; readonly marks: SecretMarks } {
-  return marked(text, hiddenParts(text, [...secretsIn(text), ...also]), also);
+  return marked(text, hiddenParts(text, also, at), also);
 }
 
 function marked(
@@ -983,7 +1016,12 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
   let words: readonly string[];
   if (Array.isArray(command)) words = command.map(String);
   else if (typeof command !== "string" || command === "") return null;
-  else words = /\s/.test(command) ? commandWords(command) : [command];
+  // Beside its arguments, a command is one program, spaces in its path and all.
+  else
+    words =
+      /\s/.test(command) && !(Array.isArray(args) && args.length > 0)
+        ? commandWords(command)
+        : [command];
   return commandServer(
     [...words, ...(Array.isArray(args) ? args.map(String) : [])],
     texts(
@@ -1008,13 +1046,44 @@ function looseJson(text: string): unknown {
   const quoted = text.includes('"')
     ? text
     : text.replace(/'/g, '"').replace(/([{,]\s*)([\w-]+)\s*:/g, '$1"$2":');
+  return (
+    (
+      parsedJson(text) ??
+      parsedJson(withoutTrailingCommas(quoted.replace(/^\s*\/\/.*$/gm, "")))
+    )?.value ?? null
+  );
+}
+
+function parsedJson(text: string): { readonly value: unknown } | null {
   try {
-    return JSON.parse(
-      quoted.replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1"),
-    );
+    return { value: JSON.parse(text) };
   } catch {
     return null;
   }
+}
+
+/** JSON without a comma before a closing bracket. Strings stay as written. */
+function withoutTrailingCommas(json: string): string {
+  const closes = /\s*[}\]]/y;
+  let out = "";
+  let quoted = false;
+  for (let i = 0; i < json.length; i += 1) {
+    const char = json.charAt(i);
+    if (quoted) {
+      if (char === "\\") {
+        out += json.slice(i, i + 2);
+        i += 1;
+        continue;
+      }
+      if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === ",") {
+      closes.lastIndex = i + 1;
+      if (closes.test(json)) continue;
+    }
+    out += char;
+  }
+  return out;
 }
 
 function jsonServers(text: string): readonly ServerDraft[] | null {
@@ -1073,30 +1142,43 @@ function tomlValue(text: string): unknown {
 }
 
 function tomlServers(text: string): readonly ServerDraft[] | null {
-  const servers: Record<string, Record<string, unknown>> = {};
-  let table: Record<string, unknown> | null = null;
+  // Maps, so that a table named `__proto__` is a table like any other.
+  const servers = new Map<string, Map<string, unknown>>();
+  let table: Map<string, unknown> | null = null;
   let around = "";
   for (const line of text.split(/\r?\n/)) {
     const heading =
       /^\s*\[mcp_servers\.(?:"([^"]+)"|([\w-]+))(?:\.(\w+))?\]/.exec(line);
     if (heading !== null) {
       const [, quoted, plain = "", part] = heading;
-      const server = (servers[quoted ?? plain] ??= {});
+      const name = quoted ?? plain;
+      const server = servers.get(name) ?? new Map<string, unknown>();
+      servers.set(name, server);
       table = server;
       if (part !== undefined) {
-        table = {};
-        server[part] = table;
+        table = new Map<string, unknown>();
+        server.set(part, table);
       }
       continue;
     }
     const [, name, value] =
       /^\s*"?([\w-]+)"?\s*=\s*(.*\S)\s*$/.exec(line) ?? [];
     if (table !== null && name !== undefined && value !== undefined)
-      table[name] = tomlValue(value);
+      table.set(name, tomlValue(value));
     else around += `${line}\n`;
   }
-  const read = settingsServers(servers);
+  const read = settingsServers(tableFields(servers));
   return read.length > 0 ? read.map((server) => noted(server, around)) : null;
+}
+
+/** A TOML table as fields, each name its own field. */
+function tableFields(table: ReadonlyMap<string, unknown>): Fields {
+  return Object.fromEntries(
+    [...table].map(([name, value]) => [
+      name,
+      value instanceof Map ? tableFields(value) : value,
+    ]),
+  );
 }
 
 /** `claude mcp add …` and the same command of other clients. */

@@ -488,7 +488,33 @@ function hidden(text: string): {
     password,
     password.replace(/["\\$`]/g, "\\$&"),
   ]);
-  return hideSecretsWith(text, passwords);
+  // A short one is hidden where it stands as a word only: `-pa1` keeps `/data1`.
+  const short = passwords.filter((password) => password.length < 6);
+  return hideSecretsWith(
+    text,
+    passwords.filter((password) => password.length >= 6),
+    short.flatMap((password) => wordsOf(text, password)),
+  );
+}
+
+/** Where a text holds this value as a word, or joined to a one-letter option. */
+function wordsOf(
+  text: string,
+  value: string,
+): readonly (readonly [number, number])[] {
+  const found: [number, number][] = [];
+  if (value === "") return found;
+  for (
+    let at = text.indexOf(value);
+    at >= 0;
+    at = text.indexOf(value, at + value.length)
+  ) {
+    const before = text.slice(Math.max(0, at - 3), at).padStart(3, " ");
+    const after = text.charAt(at + value.length);
+    if (/(?:[\s"'=]|[\s"']-[akpPsw])$/.test(before) && !/[\w.@/:-]/.test(after))
+      found.push([at, at + value.length]);
+  }
+  return found;
 }
 
 /** The box once it is read. Spaces around a text that is still typed stay. */

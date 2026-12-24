@@ -91,9 +91,9 @@ describe("Adding a custom connector", () => {
     await waitFor(() => expect(fake.checks()).toHaveLength(2));
     paste("https://api.third.test/mcp");
     await waitFor(() => expect(fake.checks()).toHaveLength(3));
-    second.release(checked({ name: "Stale name", signIn: "key" }));
     third.release(checked({ name: "Third", signIn: "none" }));
     await waitFor(() => expect(field("Name").value).toBe("Third"));
+    second.release(checked({ name: "Stale name", signIn: "key" }));
     await waitFor(() => expect(fake.harness.queryClient.isMutating()).toBe(0));
     expect(field("Name").value).toBe("Third");
     expect(addressBox()).toBe(box);

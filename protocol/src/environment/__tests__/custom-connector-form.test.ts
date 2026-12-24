@@ -65,6 +65,7 @@ import {
   signInLine,
 } from "../custom-connector-form-words";
 import { GITHUB_ACCOUNT_COPY } from "../connector-installs";
+import { shownCommandLine } from "../connector-list";
 import {
   ADDRESS,
   BASIC_LOGIN,
@@ -978,6 +979,67 @@ describe("a saved command", () => {
       command: null,
       args: [],
     });
+  });
+});
+
+describe("a command's password, in the list and in Edit", () => {
+  function shownIn(command: string, args: readonly string[]) {
+    const form = editCommand(command, args);
+    expect(savedAtOnce(form)).toMatchObject({ command, args });
+    return [shownCommandLine(command, args), form.box];
+  }
+
+  it.each<[string, readonly string[], string]>([
+    [
+      "a short value",
+      ["server.js", "--password", "abcde"],
+      "node server.js --password ••••",
+    ],
+    [
+      "one letter, only where the value stands",
+      ["server.js", "--password", "e", "--x", "e"],
+      "node server.js --password •••• --x e",
+    ],
+    [
+      "one digit in an address",
+      ["https://x.test/mcp?token=1&page=1"],
+      "node https://x.test/mcp?token=••••&page=1",
+    ],
+    [
+      "no variable",
+      ["server.js", "--password", "$TOK", "--token", "${TOK}"],
+      "node server.js --password $TOK --token ${TOK}",
+    ],
+  ])("after its own name, hides %s", (_name, args, line) => {
+    expect(shownIn("node", args)).toEqual([line, line]);
+  });
+
+  it.each<[string, readonly string[], string]>([
+    [
+      "mysql",
+      ["-u", "root", "-pa1", "--dir", "/data1"],
+      "mysql -u root -p•••• --dir /data1",
+    ],
+    [
+      "sh",
+      ["-c", "mysql -pa1 --dir /data1"],
+      'sh -c "mysql -p•••• --dir /data1"',
+    ],
+    ["tool", ["-p", "a1", "--name", "a1"], "tool -p •••• --name ••••"],
+  ])(
+    "is hidden in Edit only as a word when it is short: %s %j",
+    (command, args, line) => {
+      const [, box] = shownIn(command, args);
+      expect(box).toBe(line);
+    },
+  );
+
+  it("is hidden whole when a script escapes the quotes in it", () => {
+    const script = 'tool -p "alpha \\"beta gamma\\" delta" --readonly';
+    for (const shown of shownIn("sh", ["-c", script])) {
+      expect(shown).not.toMatch(/alpha|beta|gamma|delta/);
+      expect(shown).toContain("--readonly");
+    }
   });
 });
 
@@ -2009,11 +2071,16 @@ describe("limits", () => {
   it.each([
     ["a key at the limit", keyed(4096)],
     ["a header value at the limit", headed("v".repeat(8192))],
-    ["an address at the limit", addressed(2048)],
-  ])("sends a body authn's schema takes for %s", (_name, form) => {
+  ])("tries %s with a body authn's schema takes", (_name, form) => {
     const body = trialBody(submit(form).form);
-    if (body !== null)
-      expect(customConnectorCheckBodySchema.parse(body)).toEqual(body);
+    expect(body).not.toBeNull();
+    expect(customConnectorCheckBodySchema.parse(body)).toEqual(body);
+  });
+
+  it("checks an address at the limit with a body authn's schema takes", () => {
+    const body = { url: addressToCheck(longAddress(2048)) };
+    expect(body.url).toHaveLength(2048);
+    expect(customConnectorCheckBodySchema.parse(body)).toEqual(body);
   });
 });
 

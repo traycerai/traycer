@@ -73,39 +73,59 @@ describe("A browser login of the custom connector form that goes wrong", () => {
     expect(field("Header value").value).toBe("acme-team");
   });
 
-  it("stays open when the connector it added gets a key but can't be switched on, and tries again on the next press", async () => {
-    const { fake } = await mountBrowserForm({});
-    let refused = true;
-    fake.harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, () =>
-      refused ? json(409, { code: "name_taken" }) : json(200, {}),
-    );
-    await connectWithHeader();
-    await untilWaiting();
-    press("Cancel");
-    await screen.findByText("Sign-in wasn’t finished");
-    fake.check = () => checked({ accepted: true });
-    fireEvent.click(dialog().getByRole("radio", { name: "API key" }));
-    type(field("API key"), KEY);
-    press("Add");
+  it.each([
+    {
+      signIn: "API key",
+      key: KEY,
+      sent: { signIn: "key", pat: KEY },
+      ends: "refused",
+      switchOn: () => json(409, { code: "name_taken" }),
+      line: "Saved. Acme is off. Try turning it on again.",
+    },
+    {
+      signIn: "No login",
+      key: null,
+      sent: { signIn: "none" },
+      ends: "unanswered",
+      switchOn: () => Promise.reject(new Error("The connection dropped.")),
+      line: "Saved. Couldn't confirm whether Acme is on. Refresh and check.",
+    },
+  ])(
+    "closes, and the page says why its row is off, when the connector it added is saved with $signIn and switching it on is $ends",
+    async ({ signIn, key, sent, switchOn, line }) => {
+      const { fake } = await mountBrowserForm({});
+      fake.harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, switchOn);
+      await connectWithHeader();
+      await untilWaiting();
+      press("Cancel");
+      await screen.findByText("Sign-in wasn’t finished");
+      fake.check = () => checked({ accepted: true });
+      const { patch } = fake;
+      fake.patch = (body, serverId) => {
+        // It waits for no browser any more.
+        fake.rows.delete(NEW_ID);
+        return patch(body, serverId);
+      };
+      fireEvent.click(dialog().getByRole("radio", { name: signIn }));
+      if (key !== null) type(field("API key"), key);
+      press("Add");
 
-    expect(
-      await dialog().findByText("Couldn’t add this connector. Try again."),
-    ).toBeTruthy();
-    expect(field("API key").value).toBe(KEY);
-
-    refused = false;
-    press("Add");
-    expect(await screen.findByText("Acme connected")).toBeTruthy();
-    const change = ["PATCH", `${BASE}/mcp-servers/${NEW_ID}`];
-    const switchOn = ["PUT", `${BASE}/items/mcp_server`];
-    expect(fake.saves().map(({ method, path }) => [method, path])).toEqual([
-      ["POST", `${BASE}/mcp-servers`],
-      change,
-      switchOn,
-      change,
-      switchOn,
-    ]);
-  });
+      expect(await screen.findByText(line)).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        await screen.findByRole("button", { name: /^Turn on/ }),
+      ).toBeTruthy();
+      expect(fake.saves()).toMatchObject([
+        { method: "POST", path: `${BASE}/mcp-servers` },
+        {
+          method: "PATCH",
+          path: `${BASE}/mcp-servers/${NEW_ID}`,
+          body: sent,
+        },
+        { method: "PUT", path: `${BASE}/items/mcp_server` },
+      ]);
+    },
+  );
 
   it("asks for the key, with the reason, when a row's own Connect is refused the same way", async () => {
     const fake = mountFormAuthn({

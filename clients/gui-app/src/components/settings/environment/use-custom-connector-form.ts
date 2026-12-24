@@ -430,11 +430,6 @@ export function useCustomConnectorForm(
       };
     const { switchedOn } = answer;
     const stillOff = switchedOn === "refused" || switchedOn === "unknown";
-    if (stillOff && added !== null)
-      return () => {
-        setAdded({ serverId: id, form: next });
-        stop(saveRefused(next, null, null));
-      };
     const outcome = customConnectorOutcome(next, trial);
     return () => {
       setup.onSaved(switchedOn, next.name);
