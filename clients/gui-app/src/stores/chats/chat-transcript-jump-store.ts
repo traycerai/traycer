@@ -79,7 +79,13 @@ export type ChatTranscriptJumpTarget =
    * approval that the generic queue hides). Named by the host's `approvalId`,
    * which is not a transcript block id.
    */
-  | { readonly kind: "approval"; readonly approvalId: string };
+  | { readonly kind: "approval"; readonly approvalId: string }
+  /**
+   * An agent's request to the person (question, permission or secret), named
+   * by the request's id, the only name its notification carries. The chat's
+   * open requests and its cards' stamps say which block draws it.
+   */
+  | { readonly kind: "request"; readonly requestId: string };
 
 /** The two ways a bot's chat or thread is drawn. */
 export type BotChatView = "conversation" | "detailed";
