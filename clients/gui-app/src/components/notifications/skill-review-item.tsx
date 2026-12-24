@@ -10,7 +10,6 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { skillName } from "@/lib/skill-store/skill-store-answers";
 import {
-  authorName,
   authorNameInLine,
   requestLine,
 } from "@/lib/skill-store/skill-store-words";
