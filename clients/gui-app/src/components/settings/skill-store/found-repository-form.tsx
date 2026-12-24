@@ -19,6 +19,7 @@ import {
   type SkillRepositorySource,
   type SkillSetting,
   type SkillSource,
+  type UnreadableSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
@@ -36,6 +37,12 @@ import { SkillModeSelect } from "./skill-mode-select";
 const MAX_IMPORT_SELECTION = 64;
 
 type HowTaken = "follow" | "import";
+
+/** Why the last press added nothing, and whether it was to follow. */
+export interface AddRefusal {
+  readonly words: string;
+  readonly follow: boolean;
+}
 
 interface FollowChoice {
   readonly appliesTo: AppliesTo;
@@ -72,8 +79,8 @@ export function FoundRepositoryForm(props: {
   /** Opened to import more of it, which leaves nothing to choose between. */
   readonly importsMore: boolean;
   readonly pending: boolean;
-  /** Why the last press added nothing; null until one fails. */
-  readonly refusal: string | null;
+  readonly refusal: AddRefusal | null;
+  readonly onForgetRefusal: () => void;
   readonly onChangeSource: () => void;
   readonly onCancel: () => void;
   readonly onFollow: (choice: FollowChoice) => void;
@@ -140,11 +147,13 @@ export function FoundRepositoryForm(props: {
             onChange={(how) => {
               setPickedHow(how);
               setPickedSetting(null);
+              props.onForgetRefusal();
             }}
           />
         ) : null}
         <SkillsFound
           skills={skills}
+          unreadable={found.unreadable}
           ticked={follows ? null : ticked}
           disabled={pending}
           onTicked={setTicked}
@@ -182,7 +191,7 @@ export function FoundRepositoryForm(props: {
         ) : null}
       </div>
       <AddSkillFooter
-        refusal={props.refusal}
+        refusal={refusalBeside(props.refusal, follows, reviewer)}
         label={count === 1 ? "Add 1 skill" : `Add ${String(count)} skills`}
         ready={count > 0}
         pending={pending}
@@ -191,6 +200,20 @@ export function FoundRepositoryForm(props: {
       />
     </>
   );
+}
+
+/**
+ * A refusal, shown while the form is on what was refused. A Follow whose answer
+ * was lost turns to Import by itself once the repository is followed. Whoever
+ * is no longer an admin is turned to Import too, and then it is all that says why.
+ */
+function refusalBeside(
+  refusal: AddRefusal | null,
+  follows: boolean,
+  reviewer: boolean,
+): string | null {
+  if (refusal === null) return null;
+  return refusal.follow === follows || !reviewer ? refusal.words : null;
 }
 
 /** The skill can come: the environment has none of its name, and the name is not Traycer's. */
@@ -300,10 +323,7 @@ function RepositoryNotes(props: {
 }): ReactNode {
   const { source, skills, truncated } = props.found;
   // A repository followed already has its own line for why nothing is left to add.
-  const allHere =
-    !props.followedAlready &&
-    !truncated &&
-    skills.every(({ alreadyHere }) => alreadyHere);
+  const noneComes = !props.followedAlready && !truncated && !skills.some(comes);
   return (
     <>
       {source.refKind === "pinned" ? (
@@ -316,10 +336,9 @@ function RepositoryNotes(props: {
           {source.label} is followed already. Its new skills come by themselves.
         </p>
       ) : null}
-      {allHere ? (
+      {noneComes ? (
         <p className="text-ui-xs text-muted-foreground">
-          All its skills are here already.
-          {props.follows ? " Remove them first to follow it." : null}
+          {whyNoneComes(skills, props.follows)}
         </p>
       ) : null}
       {truncated ? (
@@ -336,6 +355,17 @@ function RepositoryNotes(props: {
       ) : null}
     </>
   );
+}
+
+function whyNoneComes(
+  skills: readonly ScannedRepositorySkill[],
+  follows: boolean,
+): string {
+  if (!skills.every(({ alreadyHere }) => alreadyHere))
+    return "None of its skills can be added.";
+  return follows
+    ? "All its skills are here already. Remove them first to follow it."
+    : "All its skills are here already.";
 }
 
 const HOW_TAKEN: readonly {
@@ -456,6 +486,7 @@ function NewSkillsHereTick(props: {
  */
 function SkillsFound(props: {
   readonly skills: readonly ScannedRepositorySkill[];
+  readonly unreadable: readonly UnreadableSkill[];
   readonly ticked: ReadonlySet<string> | null;
   readonly disabled: boolean;
   readonly onTicked: (ticked: ReadonlySet<string>) => void;
@@ -465,6 +496,7 @@ function SkillsFound(props: {
   const headingId = `${baseId}-heading`;
   const coming = skills.filter(comes).length;
   const full = ticked !== null && importIsFull(skills, ticked);
+  const unread = props.unreadable.length;
   return (
     <div
       role="group"
@@ -485,13 +517,23 @@ function SkillsFound(props: {
         <span id={headingId} className="text-ui-sm font-semibold">
           Skills found
         </span>
-        {coming === 0 ? null : (
-          <span className="ms-auto text-ui-xs text-muted-foreground tabular-nums">
-            {ticked === null
-              ? coming
-              : `${String(ticked.size)} of ${String(coming)}`}
-          </span>
-        )}
+        <span className="ms-auto flex gap-3 text-ui-xs text-muted-foreground tabular-nums">
+          {/* Which and why stands at the end of the list, out of sight in a long one. */}
+          {unread === 0 ? null : (
+            <span>
+              {unread === 1
+                ? "1 skill can't be read"
+                : `${String(unread)} skills can't be read`}
+            </span>
+          )}
+          {coming === 0 ? null : (
+            <span>
+              {ticked === null
+                ? coming
+                : `${String(ticked.size)} of ${String(coming)}`}
+            </span>
+          )}
+        </span>
       </div>
       <div className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto">
         {skills.map((skill) => {
@@ -531,6 +573,14 @@ function SkillsFound(props: {
             </label>
           );
         })}
+        {props.unreadable.map(({ file, message }) => (
+          <p
+            key={file}
+            className="px-3 py-2.5 text-ui-xs text-muted-foreground wrap-anywhere"
+          >
+            {message}
+          </p>
+        ))}
       </div>
     </div>
   );

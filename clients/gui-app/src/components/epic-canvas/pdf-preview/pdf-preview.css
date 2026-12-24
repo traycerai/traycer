@@ -43,6 +43,27 @@
   cursor: pointer;
 }
 
+.pdfViewer .pdf-comment-pin[data-saving]::after {
+  content: attr(data-saving);
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 100%;
+  margin-inline-end: 0.25rem;
+  padding: 0.125rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.pdfViewer .pdf-comment-pin[data-failed] {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+}
+
 [data-pdf-comment-regions] {
   cursor: crosshair;
   touch-action: none;

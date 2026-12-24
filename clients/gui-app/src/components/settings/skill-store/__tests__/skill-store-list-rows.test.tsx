@@ -313,10 +313,10 @@ describe("a row's last change", () => {
       "Last changed by Integration head, 8h ago. Release bot's worker, in Release 2.1.",
     );
     expect(await tooltipOf(within(closedChat).getByText("3h"))).toBe(
-      "Last changed by A bot, 3h ago. In a chat you can't open.",
+      "Last changed by a bot, 3h ago. In a chat you can't open.",
     );
     expect(await tooltipOf(within(erasedAccount).getByText("5h"))).toBe(
-      "Last changed by Someone, 5h ago. A deleted account.",
+      "Last changed by someone, 5h ago. A deleted account.",
     );
     // A worker's picture is the mark the app gives a worker, and an agent in a
     // chat nobody can open the bot mark; a deleted account has initials.
@@ -629,49 +629,56 @@ describe("pressing a row", () => {
 });
 
 describe("a skill a computer sets differently", () => {
-  it("keeps its Differs on link beside its row, and no other row has one", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      skillOn(TEAM_OWNER, "deploy", [WHOLE_ENVIRONMENT]),
-      skillOn(TEAM_OWNER, "notes", [WHOLE_ENVIRONMENT]),
-    ];
-    const { harness } = mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-    });
-    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
-      hosts: [
-        {
-          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
-          hostId: reachableHost.hostId,
-          displayName: "Mac mini",
-        },
-      ],
-    });
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/host-overrides/summary",
-      () =>
-        authnAnswer(200, {
-          hosts: [
-            {
-              hostId: reachableHost.hostId,
-              overrideRevision: "1",
-              entries: [
-                {
-                  kind: "skill_provider_toggle",
-                  key: "claude:store:deploy",
-                  effectiveEnvOs: null,
-                },
-              ],
-            },
-          ],
-        }),
-    );
+  it.each([
+    ["the whole environment", WHOLE_ENVIRONMENT],
+    ["everywhere", EVERYWHERE],
+    ["one bot", RELEASE_BOT],
+  ])(
+    "on %s keeps its Differs on link beside its row, and no other row has one",
+    async (_, place) => {
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        skillOn(TEAM_OWNER, "deploy", [place]),
+        skillOn(TEAM_OWNER, "notes", [place]),
+      ];
+      const { harness } = mountSkillsPageWithHandlers(shell, "team", "admin", {
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      });
+      vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+        hosts: [
+          {
+            ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+            hostId: reachableHost.hostId,
+            displayName: "Mac mini",
+          },
+        ],
+      });
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/host-overrides/summary",
+        () =>
+          authnAnswer(200, {
+            hosts: [
+              {
+                hostId: reachableHost.hostId,
+                overrideRevision: "1",
+                entries: [
+                  {
+                    kind: "skill_provider_toggle",
+                    key: "claude:store:deploy",
+                    effectiveEnvOs: null,
+                  },
+                ],
+              },
+            ],
+          }),
+      );
 
-    const link = await screen.findByTestId("differs-on-link");
+      const link = await screen.findByTestId("differs-on-link");
 
-    expect(link.textContent).toContain("Differs on Mac mini");
-    const row = link.closest('[role="row"]');
-    expect(row?.textContent).toContain("deploy");
-    expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
-  });
+      expect(link.textContent).toContain("Differs on Mac mini");
+      const row = link.closest('[role="row"]');
+      expect(row?.textContent).toContain("deploy");
+      expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
+    },
+  );
 });

@@ -26,6 +26,7 @@ import {
 // - `canvas-selectors.ts`  the selector/hook layer (re-exported below)
 import { create } from "zustand";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { finishClosedDraft } from "@/lib/bots-in-tasks/finish-closed-draft";
 import {
   closeChatDraft,
   keepClosedDraft,
@@ -292,11 +293,15 @@ function trackClosedCanvasTiles(
           ),
       );
       if (userId && !open)
-        void closeChatDraft(userId, tile.id).catch(() =>
-          appLogger.warn("[chat-draft] local cleanup failed", {
-            operation: "close",
-          }),
-        );
+        void closeChatDraft(userId, tile.id)
+          .then((kept) =>
+            kept === undefined ? undefined : finishClosedDraft(kept),
+          )
+          .catch(() =>
+            appLogger.warn("[chat-draft] local cleanup failed", {
+              operation: "close",
+            }),
+          );
       return;
     }
     const target = analyticsTargetForCanvasTileType(tile.type);
@@ -4716,21 +4721,36 @@ function openChatDraftTileIds(): Set<string> {
   return ids;
 }
 
-export function reconcileLocalChatDrafts(): void {
+/**
+ * Removes the signed-in account's drafts whose tab this window has closed.
+ * `showsSavedTabs` says whether the canvas holds that account's saved tabs.
+ * It is asked as each draft is judged, because until the tabs are on the
+ * canvas, and again once another account's replace them, a draft whose tab
+ * is saved reads as closed.
+ */
+export function reconcileLocalChatDrafts(showsSavedTabs: () => boolean): void {
   const userId = useAuthStore.getState().profile?.userId;
   if (!userId || typeof indexedDB === "undefined") return;
-  void sweepClosedChatDrafts(userId, openChatDraftTileIds).catch(() =>
-    appLogger.warn("[chat-draft] local cleanup failed", {
-      operation: "hydrate",
-    }),
-  );
+  void sweepClosedChatDrafts(userId, () =>
+    useAuthStore.getState().profile?.userId === userId && showsSavedTabs()
+      ? openChatDraftTileIds()
+      : null,
+  )
+    .then((owed) => Promise.all(owed.map(finishClosedDraft)))
+    .catch(() =>
+      appLogger.warn("[chat-draft] local cleanup failed", {
+        operation: "hydrate",
+      }),
+    );
 }
 
 useEpicCanvasStore.persist.onFinishHydration(() => {
   const owed = hydrationRulingOwed;
   hydrationRulingOwed = null;
   owed?.();
-  reconcileLocalChatDrafts();
+  // Where the desktop's per-window snapshot holds the saved tabs, a finished
+  // read of this store's own storage has not loaded them.
+  reconcileLocalChatDrafts(() => desktopProjectionBridge === null);
 });
 function placementReceipt(
   state: CanvasTiles,

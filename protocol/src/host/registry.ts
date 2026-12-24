@@ -946,8 +946,10 @@ import {
   epicCreateCommentThreadV11,
   epicCreateCommentThreadV12,
   epicCreateCommentThreadV13,
+  epicCreateCommentThreadV14,
   epicCreateCommentThreadUpgradeV11ToV12,
   epicCreateCommentThreadUpgradeV12ToV13,
+  epicCreateCommentThreadUpgradeV13ToV14,
   epicCreateCommentThreadUpgradeV10ToV11,
   epicCreateV10,
   epicCreateV11,
@@ -10922,7 +10924,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicCreateCommentThreadV10,
@@ -10942,6 +10944,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         3: {
           contract: epicCreateCommentThreadV13,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV12ToV13,
+        },
+        // 1.4 adds the caller's ids and the element id insert. An older host
+        // drops `ids` and mints its own. It drops `insert` but keeps
+        // `anchor.elementId` (1.2 and 1.3; below that the whole anchor goes),
+        // so it saves a comment on an id it never wrote to the page.
+        4: {
+          contract: epicCreateCommentThreadV14,
+          upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},

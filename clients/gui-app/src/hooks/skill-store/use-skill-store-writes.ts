@@ -516,6 +516,7 @@ export type SkillBulkSettleInput =
 
 export interface SkillBulkSettleResult {
   readonly choice: "accept" | "decline";
+  /** The changes to settle. A skill can hold several. */
   readonly total: number;
   readonly settled: readonly {
     readonly skill: ListedSkill;
@@ -621,7 +622,7 @@ export function useSkillBulkSettle(
           }
           return {
             choice: input.choice,
-            total: items.length,
+            total: items.flatMap(({ skill }) => skill.waiting).length,
             settled,
             stale,
             failed,
@@ -632,16 +633,14 @@ export function useSkillBulkSettle(
     onSuccess: (result) => {
       const { choice, total, settled, stale, failed, firstError } = result;
       if (total === 0) return;
-      if (settled.length === total) {
-        if (total === 1) {
-          toast.success(settledNotice(settled[0].skill, settled[0].settlement));
-        } else {
-          toast.success(
-            choice === "accept"
-              ? `Accepted ${String(settled.length)} changes.`
-              : `Declined ${String(settled.length)} changes.`,
-          );
-        }
+      const verb = choice === "accept" ? "Accepted" : "Declined";
+      const changes = settled.flatMap(({ versions }) => versions).length;
+      if (changes === total) {
+        toast.success(
+          settled.length === 1
+            ? settledNotice(settled[0].skill, settled[0].settlement)
+            : `${verb} ${String(changes)} changes.`,
+        );
         return;
       }
       if (settled.length === 0 && stale > 0 && failed === 0) {
@@ -657,9 +656,8 @@ export function useSkillBulkSettle(
         else toast.error(fallback);
         return;
       }
-      const verb = choice === "accept" ? "Accepted" : "Declined";
       toast.info(
-        `${verb} ${String(settled.length)} of ${String(total)}. The rest changed or couldn't be saved.`,
+        `${verb} ${String(changes)} of ${String(total)}. The rest changed or couldn't be saved.`,
       );
     },
     onError: (error, input) => {
@@ -945,20 +943,30 @@ export function useSkillRepositoryImport(
           ),
         );
       }),
-    onSuccess: (result) => {
-      const count = result.skills.length;
+    onSuccess: ({ skills, tooLarge }) => {
+      const leftOut = {
+        description:
+          tooLarge.length === 0
+            ? undefined
+            : `Not added, too large for a skill: ${tooLarge.join(", ")}.`,
+      };
+      const count = skills.length;
       if (count === 0) {
-        toast.info("All selected skills are already here.");
+        toast.info(
+          tooLarge.length === 0
+            ? "All selected skills are already here."
+            : "No skills were added.",
+          leftOut,
+        );
         return;
       }
-      const anyWaiting = result.skills.some((s) => s.status === "waiting");
+      const anyWaiting = skills.some((s) => s.status === "waiting");
       if (anyWaiting) {
-        toast.success("Sent for approval");
+        toast.success("Sent for approval", leftOut);
       } else {
         toast.success(
-          count === 1
-            ? "Imported 1 skill."
-            : `Imported ${String(count)} skills.`,
+          count === 1 ? "Added 1 skill." : `Added ${String(count)} skills.`,
+          leftOut,
         );
       }
     },
@@ -973,6 +981,8 @@ export function useSkillRepositoryImport(
 
 export interface SkillRepositoryFollowInput {
   readonly source: SkillRepositorySource;
+  /** What tells it apart from those followed already. */
+  readonly name: string;
   readonly appliesTo: AppliesTo;
   readonly setting: SkillSetting;
   /** New skills are to be raised as pull requests in this repository from now on. */
@@ -1054,23 +1064,37 @@ export function useSkillRepositoryFollow(
         );
         return { sourceId, added, newSkillsFailed };
       }),
-    onSuccess: ({ added, newSkillsFailed }, { source }) => {
+    onSuccess: ({ added, newSkillsFailed }, { name }) => {
       toast.success(
         added === 0
-          ? `Following ${source.label}. Its skills arrive in a minute.`
-          : `Following ${source.label}.`,
+          ? `Following ${name}. Its skills arrive in a minute.`
+          : `Following ${name}.`,
       );
       if (newSkillsFailed)
         toast.error("Couldn't set where new skills go. Set it in Settings.");
+      if (added === 0)
+        for (const seconds of SKILLS_ARRIVE_AFTER_SECONDS)
+          window.setTimeout(
+            () =>
+              void rereadAfterRepositoryWrite(
+                queryClient,
+                userId,
+                environmentId,
+              ),
+            seconds * 1000,
+          );
     },
-    onError: (error, { source }) => {
+    onError: (error, { name }) => {
       if (error instanceof SupersededAuthEraError) return;
-      showFailure(error, `Couldn't follow ${source.label}.`);
+      showFailure(error, `Couldn't follow ${name}.`);
     },
     onSettled: () =>
       rereadAfterRepositoryWrite(queryClient, userId, environmentId),
   });
 }
+
+/** When to look for the skills that come with a followed repository's first check, which nothing tells the page of. */
+const SKILLS_ARRIVE_AFTER_SECONDS = [10, 20, 40, 60, 90];
 
 /** Everything a write about a repository changes is read again, and with it the bell's rounds. */
 export async function rereadAfterRepositoryWrite(

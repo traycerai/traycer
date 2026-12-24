@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
@@ -45,6 +45,8 @@ afterEach(unmountSkillsPage);
 
 const WHAT_OFF_DOES = "Off: agents get no skill tools, only Traycer's skills.";
 const SKILLS_ARE_OFF = "Skills are off. Agents get only Traycer's skills.";
+const SKILLS_UNREAD = "Couldn't read Acme's skills.";
+const REPOSITORIES_UNREAD = "Couldn't read Acme's repositories.";
 
 /** Still drawn, and out of reach of pointer and keyboard. */
 function isLocked(control: HTMLElement): boolean {
@@ -207,6 +209,16 @@ describe("the Skills switch", () => {
 });
 
 describe("a read that failed on the Settings tab", () => {
+  /** The line stays with its Retry, marked as busy, and the keyboard is where it will not go with them. */
+  function expectRepositoriesReadAgain(): void {
+    const line = screen.getByText(REPOSITORIES_UNREAD);
+    expect(line.closest("[aria-busy=true]")).toBeTruthy();
+    expect(isDisabled(button("Retry"))).toBe(false);
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: "Settings" }),
+    );
+  }
+
   it("draws no setting while the list cannot be read, and draws what is set once Retry reads it", async () => {
     const shell = shellRaisingIn(null);
     shell.failing.set("list", NO_ANSWER);
@@ -214,9 +226,7 @@ describe("a read that failed on the Settings tab", () => {
     await openPageTab("Settings");
     const user = userEvent.setup();
 
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
+    expect(await screen.findByText(SKILLS_UNREAD)).toBeTruthy();
     expect(screen.queryByRole("switch", { name: "Skills" })).toBeNull();
     expect(querySelect("Made here")).toBeNull();
 
@@ -230,16 +240,15 @@ describe("a read that failed on the Settings tab", () => {
     });
   });
 
-  it("keeps the switch and Traycer's skills while only the repositories cannot be read", async () => {
+  it("says that only the repositories cannot be read, keeps what works without them, and reads them again on Retry", async () => {
     const shell = shellRaisingIn(null);
     shell.failing.set("repository/list", NO_ANSWER);
     mountSkillsPage(shell, "team", "admin");
     await openPageTab("Settings");
     const user = userEvent.setup();
 
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
+    expect(await screen.findByText(REPOSITORIES_UNREAD)).toBeTruthy();
+    expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
     expect(skillsSwitch()).toBeTruthy();
     expect(button("Leave it off")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "New skills" })).toBeNull();
@@ -257,11 +266,10 @@ describe("a read that failed on the Settings tab", () => {
     const reads = shell.callsTo("repository/list").length;
     await user.click(button("Retry"));
 
-    // The switch stays while they are read again.
     await waitFor(() => {
       expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
     });
-    await drawn();
+    expectRepositoriesReadAgain();
     expect(skillsSwitch()).toBeTruthy();
     release();
 
@@ -272,6 +280,77 @@ describe("a read that failed on the Settings tab", () => {
     });
     expect(screen.getByRole("heading", { name: "New skills" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: "Settings" }),
+    );
+  });
+
+  it("says only that the skills cannot be read while neither read succeeds, and reads both again on Retry", async () => {
+    const shell = shellRaisingIn(null);
+    shell.failing.set("list", NO_ANSWER);
+    shell.failing.set("repository/list", NO_ANSWER);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    await openPageTab("Settings");
+    const user = userEvent.setup();
+    expect(await screen.findByText(SKILLS_UNREAD)).toBeTruthy();
+
+    shell.failing.clear();
+    await user.click(button("Retry"));
+    await waitFor(() => {
+      expect(modeValue(select("Made here"))).toBe(
+        "Pull request in acme/skills",
+      );
+    });
+
+    // Both fail again, now with the tab drawn.
+    shell.failing.set("list", NO_ANSWER);
+    shell.failing.set("repository/list", NO_ANSWER);
+    await act(() => harness.queryClient.invalidateQueries());
+    await drawn();
+    expect(screen.getByText(SKILLS_UNREAD)).toBeTruthy();
+    expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
+
+    shell.failing.clear();
+    const reads = shell.callsTo("repository/list").length;
+    await user.click(button("Retry"));
+    await waitFor(() => {
+      expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
+      expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
+    });
+  });
+
+  it("keeps everything drawn under the new line when the repositories fail later", async () => {
+    const shell = shellRaisingIn(null);
+    const { harness } = await openSettings(shell, "admin");
+    const user = userEvent.setup();
+
+    shell.failing.set("repository/list", NO_ANSWER);
+    await act(() => harness.queryClient.invalidateQueries());
+
+    const line = await screen.findByText(REPOSITORIES_UNREAD);
+    expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
+    expect(
+      line.compareDocumentPosition(skillsSwitch()) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
+    expect(screen.getByRole("heading", { name: "New skills" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+
+    shell.failing.clear();
+    const release = shell.hold("repository/list");
+    const reads = shell.callsTo("repository/list").length;
+    await user.click(button("Retry"));
+    await waitFor(() => {
+      expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
+    });
+    expectRepositoriesReadAgain();
+    expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+    release();
+    await waitFor(() => {
+      expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
+    });
   });
 });
 

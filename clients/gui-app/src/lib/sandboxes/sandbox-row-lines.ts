@@ -1,5 +1,4 @@
 import {
-  HOST_SANDBOX_STATE_WORDS,
   hostSandboxStateWord,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
@@ -16,6 +15,7 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  sandboxCapacityWait,
   sandboxImageVerificationMessage,
   sandboxImageVerificationStoppedMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -23,6 +23,7 @@ import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sa
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
+import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import {
   AGENT_SANDBOX,
   awakePriceDollars,
@@ -80,6 +81,35 @@ export type SandboxPageConfiguration =
       readonly teamName: string;
       readonly environmentId: string | null;
     };
+
+/** What the page keeps a configuration's own view under. */
+export function configurationKeyOf(
+  configuration: SandboxPageConfiguration,
+): string {
+  return configuration.kind === "personal"
+    ? "personal"
+    : `team:${configuration.teamId}`;
+}
+
+/**
+ * The Environment group's pick as this page's configuration: Personal, or the
+ * team whose environment it names. Personal while that team is unresolved;
+ * its list waits for the teams there.
+ */
+export function configurationForPick(
+  configurations: readonly SandboxPageConfiguration[],
+  pick: EnvironmentPick,
+): SandboxPageConfiguration {
+  const team =
+    pick.kind === "team"
+      ? configurations.find(
+          (candidate) =>
+            candidate.kind === "team" &&
+            candidate.environmentId === pick.environmentId,
+        )
+      : undefined;
+  return team ?? configurations[0];
+}
 
 export function configurationCopy(
   configuration: SandboxPageConfiguration,
@@ -159,20 +189,34 @@ const PUBLIC_STATE: Record<HostSandboxState, SandboxPublicState> = {
   failed: "failed",
 };
 
+/**
+ * What the Sandboxes page means by awake: awake or on its way there, and not
+ * waiting for a machine. Every other row is asleep.
+ */
+export function sandboxRowAwake(summary: SandboxSummary): boolean {
+  return (
+    sandboxPublicState(summary) === "awake" &&
+    sandboxCapacityWait(summary) === null
+  );
+}
+
+export type SandboxSegment = "all" | "awake" | "asleep";
 export type SandboxKindFilter = "all" | SandboxRowKind;
-export type SandboxStateFilter = "all" | HostSandboxState;
 export type SandboxStarterFilter = "anyone" | "you" | "agent" | "others";
 
 export interface SandboxRowFilter {
+  readonly segment: SandboxSegment;
+  /** Only the awake rows whose host reports no session. */
+  readonly nothingRunning: boolean;
   readonly kind: SandboxKindFilter;
-  readonly state: SandboxStateFilter;
   readonly startedBy: SandboxStarterFilter;
   readonly search: string;
 }
 
 export const SANDBOX_ROW_FILTER_NONE: SandboxRowFilter = {
+  segment: "all",
+  nothingRunning: false,
   kind: "all",
-  state: "all",
   startedBy: "anyone",
   search: "",
 };
@@ -182,11 +226,6 @@ export const SANDBOX_KIND_FILTER_LABEL: Record<SandboxKindFilter, string> = {
   sandbox: "Sandboxes",
   agent: "Agent sandboxes",
   automation: "Automations",
-};
-
-export const SANDBOX_STATE_FILTER_LABEL: Record<SandboxStateFilter, string> = {
-  all: "All",
-  ...HOST_SANDBOX_STATE_WORDS,
 };
 
 export const SANDBOX_STARTER_FILTER_LABEL: Record<
@@ -199,12 +238,10 @@ export const SANDBOX_STARTER_FILTER_LABEL: Record<
   others: "Other members",
 };
 
-/** How many of the three radio groups are off their default: the badge. */
+/** How many of the Filter button's groups are off their default: the badge. */
 export function sandboxFilterCount(filter: SandboxRowFilter): number {
   return (
-    (filter.kind === "all" ? 0 : 1) +
-    (filter.state === "all" ? 0 : 1) +
-    (filter.startedBy === "anyone" ? 0 : 1)
+    (filter.kind === "all" ? 0 : 1) + (filter.startedBy === "anyone" ? 0 : 1)
   );
 }
 
@@ -327,17 +364,29 @@ function podEndingLabel(
   return label;
 }
 
+function rowInSegment(
+  summary: SandboxSummary,
+  nothingRunning: boolean,
+  filter: SandboxRowFilter,
+): boolean {
+  if (filter.nothingRunning && !nothingRunning) return false;
+  return (
+    filter.segment === "all" ||
+    sandboxRowAwake(summary) === (filter.segment === "awake")
+  );
+}
+
+/** `nothingRunning` is the row's own report, which `summary` does not carry. */
 export function sandboxRowMatches(
   summary: SandboxSummary,
+  nothingRunning: boolean,
   filter: SandboxRowFilter,
   viewerUserId: string | null,
 ): boolean {
   if (filter.kind !== "all" && sandboxRowKind(summary) !== filter.kind) {
     return false;
   }
-  if (filter.state !== "all" && summary.state !== filter.state) {
-    return false;
-  }
+  if (!rowInSegment(summary, nothingRunning, filter)) return false;
   if (
     filter.startedBy !== "anyone" &&
     rowStarter(summary, viewerUserId) !== filter.startedBy
@@ -368,18 +417,46 @@ export function sortSandboxRows(
   const activity = (row: SandboxSummary): number =>
     row.lastActivityAt ?? row.lastTransitionAt;
   return [...rows].sort((a, b) => {
-    const awakeA = a.state === "awake" ? 0 : 1;
-    const awakeB = b.state === "awake" ? 0 : 1;
+    const awakeA = sandboxRowAwake(a) ? 0 : 1;
+    const awakeB = sandboxRowAwake(b) ? 0 : 1;
     if (awakeA !== awakeB) return awakeA - awakeB;
     return activity(b) - activity(a) || a.id.localeCompare(b.id);
   });
 }
 
-/** The header action is offered with either idle State filter, for any Kind. */
+/**
+ * What the awake rows cost an hour together, from their starting sizes to the
+ * most they can grow to. `from` where a row has no known price, and `null`
+ * where none of them has one.
+ */
+export function sandboxesAwakePrice(
+  rows: readonly SandboxSummary[],
+): string | null {
+  const awake = rows.filter(sandboxRowAwake);
+  const prices = awake.flatMap((row) => row.priceMcPerHour ?? []);
+  if (awake.length > 0 && prices.length === 0) return null;
+  let startAwakeMc = 0;
+  let ceilingAwakeMc = 0;
+  for (const price of prices) {
+    startAwakeMc += price.offer?.startAwakeMc ?? price.awakeMc;
+    ceilingAwakeMc += price.offer?.ceilingAwakeMc ?? price.awakeMc;
+  }
+  const sum = awakePriceDollars(startAwakeMc, { startAwakeMc, ceilingAwakeMc });
+  return prices.length < awake.length ? `from ${sum}` : sum;
+}
+
+/** Whether `Destroy all idle` is offered, and the rows it takes. */
 export function sandboxDestroyAllIdleOffered(
   filter: SandboxRowFilter,
 ): boolean {
-  return filter.state === "suspended" || filter.state === "stopped";
+  return filter.segment === "asleep";
+}
+
+export function sandboxDestroyAllIdleTarget(summary: SandboxSummary): boolean {
+  return (
+    summary.kind !== "automation" &&
+    (summary.state === "suspended" || summary.state === "stopped")
+  );
 }
 
 // ── Who ─────────────────────────────────────────────────────────────────────
@@ -544,8 +621,8 @@ export function sandboxReleasedChatLine(name: string): string {
  * it reads as released, by no one, named `Automations`.
  */
 export function unstartedAutomationsMatches(filter: SandboxRowFilter): boolean {
+  if (filter.segment === "awake" || filter.nothingRunning) return false;
   if (filter.kind !== "all" && filter.kind !== "automation") return false;
-  if (filter.state !== "all" && filter.state !== "released") return false;
   if (filter.startedBy !== "anyone") return false;
   const term = filter.search.trim().toLowerCase();
   return term.length === 0 || "automations".includes(term);
@@ -1563,56 +1640,6 @@ export function sandboxGiveAnotherLabel(
 }
 
 // ── Header ──────────────────────────────────────────────────────────────────
-
-/**
- * `5 sandboxes and Automations · $0.34 today (UTC day), $0.16 of it yours.`
- * The share is left out only when it is none of the day's or not known
- * (`null`); all of it reads `$0.04 of it yours`. The count is of the rows
- * shown, an Automations host not created yet (`unstartedAutomations`)
- * included; Automations with no sandbox reads `Automations only`.
- */
-export function sandboxListHeader(input: {
-  readonly rows: readonly SandboxSummary[];
-  readonly unstartedAutomations: boolean;
-  readonly todayMc: number | null;
-  readonly todayYoursMc: number | null;
-}): string {
-  const automations =
-    input.unstartedAutomations ||
-    input.rows.some((row) => row.kind === "automation");
-  const sandboxes = input.rows.filter(
-    (row) => row.kind !== "automation",
-  ).length;
-  const noun = sandboxes === 1 ? "sandbox" : "sandboxes";
-  let count = `${sandboxes} ${noun}`;
-  if (automations) {
-    count = sandboxes === 0 ? "Automations only" : `${count} and Automations`;
-  }
-  if (input.todayMc === null) return count;
-  const today = `${formatSandboxCost(input.todayMc)} today (UTC day)`;
-  if (input.todayYoursMc === null || input.todayYoursMc <= 0) {
-    return `${count} · ${today}`;
-  }
-  return `${count} · ${today}, ${formatSandboxCost(input.todayYoursMc)} of it yours`;
-}
-
-/** `Showing Suspended. 1 of 3.`: what a filter left of the list. */
-export function sandboxFilterSummary(
-  filter: SandboxRowFilter,
-  shown: number,
-  total: number,
-): string | null {
-  const narrowed = [
-    filter.kind === "all" ? null : SANDBOX_KIND_FILTER_LABEL[filter.kind],
-    filter.state === "all" ? null : SANDBOX_STATE_FILTER_LABEL[filter.state],
-    filter.startedBy === "anyone"
-      ? null
-      : `Started by ${SANDBOX_STARTER_FILTER_LABEL[filter.startedBy].toLowerCase()}`,
-  ].filter((item): item is string => item !== null);
-  if (narrowed.length === 0 && filter.search.trim().length === 0) return null;
-  const label = narrowed.length === 0 ? "matches" : narrowed.join(", ");
-  return `Showing ${label}. ${shown} of ${total}.`;
-}
 
 // ── Period inputs ───────────────────────────────────────────────────────────
 

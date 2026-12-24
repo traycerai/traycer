@@ -8,6 +8,7 @@ import {
 import {
   GITHUB_ACCOUNT_COPY as COPY,
   githubAccountActions,
+  githubStandsConnected,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
@@ -264,7 +265,8 @@ function AccountRow({
           onClick={onConnect}
         >
           {pending === "connect" ? <MutedAgentSpinner /> : null}
-          {COPY.connect}
+          {/* An approved request is finished; an account that was connected comes back. */}
+          {actions.cancel ? COPY.connect : COPY.reconnect}
         </Button>
       ) : null}
       {canEdit && (actions.cancel || actions.disconnect) ? (
@@ -406,11 +408,11 @@ export function GithubConnectorRow({
                   disabled={connection.busy}
                   onClick={() => {
                     setPressed("add");
-                    connection.connect();
+                    connection.connect(null);
                   }}
                 >
                   {pending === "add" ? <MutedAgentSpinner /> : null}
-                  {focused || connection.row?.events.status !== "connected"
+                  {focused || !githubStandsConnected(accounts)
                     ? COPY.connect
                     : COPY.add}
                 </Button>
@@ -434,7 +436,7 @@ export function GithubConnectorRow({
                 }
                 onConnect={() => {
                   setPressed({ kind: "connect", linkId: account.linkId });
-                  connection.connect();
+                  connection.connect(null);
                 }}
                 onDisconnect={pressDisconnect}
                 canEdit={canEdit ? !focused : false}

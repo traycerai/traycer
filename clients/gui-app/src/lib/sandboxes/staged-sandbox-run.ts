@@ -66,8 +66,10 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
   authQueryKeys,
+  hostQueryKeys,
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
@@ -1694,12 +1696,7 @@ async function settleSettings(
       if (!ready) return "waiting";
     }
     report(surfaceKey, "delivering", deps.now());
-    handOff(
-      surfaceKey,
-      started.hostId,
-      deps.windowSurfaceKey(),
-      input.lifetime,
-    );
+    handOff(surfaceKey, started.hostId, deps, input.lifetime);
     return "finished";
   }
   return "waiting";
@@ -1846,7 +1843,7 @@ export function settleVerdict(
 function handOff(
   surfaceKey: string,
   hostId: string,
-  windowSurfaceKey: string,
+  deps: Pick<StagedSandboxRunDeps, "queryClient" | "windowSurfaceKey">,
   lifetime: AccountWriteLifetime,
 ): void {
   const pending = readStagedSandbox(surfaceKey);
@@ -1863,7 +1860,10 @@ function handOff(
       return;
     }
   }
-  const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
+  const pinKey = stagedSandboxPinSurfaceKey(
+    surfaceKey,
+    deps.windowSurfaceKey(),
+  );
   markStagedSandboxInUse(surfaceKey, hostId);
   retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
   applyAccountWrite(lifetime, () => {
@@ -1886,6 +1886,13 @@ function handOff(
     phase: "handoff",
     handedOffSandboxId: stage.createdSandboxId,
   });
+  if (!stage.sendTaken) return;
+  // A held message delivers on its own read of the settings, which would
+  // otherwise repeat only at its next poll.
+  void rereadMountedQueries(
+    deps.queryClient,
+    hostQueryKeys.methodScope(hostId, "environment.status"),
+  );
 }
 
 /**

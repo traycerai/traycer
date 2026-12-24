@@ -37,6 +37,7 @@ import {
   type SkillRepositoryFollowInput,
   type SkillRepositoryImportInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { readErrorMessage } from "@/lib/read-error-message";
@@ -69,14 +70,14 @@ import {
   GivenLine,
 } from "./add-skill-parts";
 import { NewSkillAppliesTo } from "./applies-to-panel";
-import { FoundRepositoryForm } from "./found-repository-form";
+import { FoundRepositoryForm, type AddRefusal } from "./found-repository-form";
 import {
   NAME_IS_TRAYCERS,
   notASkillLine,
   skillModeOptions,
 } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
-import { isFollowed, repositoryName } from "./skill-repository";
+import { followedRepositoryName, isFollowed } from "./skill-repository";
 
 function unreadableRepositoryMessage(
   canShowConnect: boolean,
@@ -217,13 +218,18 @@ export function AddSkillDialog(props: {
             importsMore={search.link === props.repository}
             pending={busy}
             refusal={writes.refusal}
+            onForgetRefusal={writes.forgetRefusal}
             onChangeSource={() => {
               search.clear();
               writes.forgetRefusal();
             }}
             onCancel={props.onClose}
             onFollow={(choice) =>
-              writes.followRepository({ source: found.source, ...choice })
+              writes.followRepository({
+                source: found.source,
+                name: followedRepositoryName(repositories, found.source),
+                ...choice,
+              })
             }
             onImport={(choice) =>
               writes.importSkills({ source: found.source, ...choice })
@@ -269,7 +275,7 @@ function useAddWrites(props: {
 }): {
   readonly busy: boolean;
   readonly following: boolean;
-  readonly refusal: string | null;
+  readonly refusal: AddRefusal | null;
   readonly forgetRefusal: () => void;
   readonly addSkill: (upload: SkillAdd) => void;
   readonly importSkills: (input: SkillRepositoryImportInput) => void;
@@ -278,7 +284,7 @@ function useAddWrites(props: {
   const { environmentId } = props;
   const mark = useJustAddedSkillStore((state) => state.mark);
   const skillsOfRepository = useSkillsOfRepository(environmentId);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<AddRefusal | null>(null);
   const isMountedRef = useRef(false);
   useEffect(() => {
     isMountedRef.current = true;
@@ -287,13 +293,23 @@ function useAddWrites(props: {
     };
   }, []);
   // A write can outlast the dialog, when something else takes the person off the page.
-  const showFailure = (error: Error, said: string): void => {
-    if (isMountedRef.current) setRefusal(refusalWords(error, said));
-    else toastFromAuthError(error, said);
+  const showFailure = (error: Error, said: string, follow: boolean): void => {
+    if (!isMountedRef.current) {
+      toastFromAuthError(error, said);
+      return;
+    }
+    const words = refusalWords(error, said);
+    setRefusal(words === null ? null : { words, follow });
   };
-  const add = useSkillAdd(environmentId, showFailure);
-  const repoImport = useSkillRepositoryImport(environmentId, showFailure);
-  const follow = useSkillRepositoryFollow(environmentId, showFailure);
+  const add = useSkillAdd(environmentId, (error, said) =>
+    showFailure(error, said, false),
+  );
+  const repoImport = useSkillRepositoryImport(environmentId, (error, said) =>
+    showFailure(error, said, false),
+  );
+  const follow = useSkillRepositoryFollow(environmentId, (error, said) =>
+    showFailure(error, said, true),
+  );
   const forgetRefusal = (): void => setRefusal(null);
   const showAdded = (skillIds: readonly string[]): void => {
     mark(skillIds);
@@ -553,9 +569,16 @@ function RepositoryInputSection(props: {
   readonly onConnectGithub: (() => void) | null;
 }): ReactNode {
   const inputId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const { scanning } = props;
   const hasError =
     props.scanError !== null ||
     (props.scanResult !== null && props.scanResult.outcome !== "ok");
+  // The field is off while it is searched, which takes the keyboard from it. On
+  // a touch screen giving it back would open the keyboard over the reason.
+  useEffect(() => {
+    if (hasError && !scanning && !isCoarsePointer()) input.current?.focus();
+  }, [hasError, scanning]);
   return (
     <form
       className="flex flex-col gap-2"
@@ -569,10 +592,11 @@ function RepositoryInputSection(props: {
       </label>
       <div className="flex min-w-0 items-center gap-2">
         <Input
+          ref={input}
           id={inputId}
           type="text"
           value={props.value}
-          disabled={props.scanning}
+          disabled={scanning}
           autoComplete="off"
           spellCheck={false}
           aria-invalid={hasError || undefined}
@@ -583,9 +607,9 @@ function RepositoryInputSection(props: {
         <Button
           type="submit"
           size="sm"
-          disabled={props.value.trim().length === 0 || props.scanning}
+          disabled={props.value.trim().length === 0 || scanning}
         >
-          {props.scanning ? <FilledButtonSpinner /> : null}
+          {scanning ? <FilledButtonSpinner /> : null}
           Find skills
         </Button>
       </div>
@@ -644,6 +668,19 @@ function RepositoryScanFeedback(props: {
       </div>
     );
   }
+  if (result.outcome === "empty" && result.unreadable.length > 0)
+    return (
+      <div
+        role="alert"
+        className="flex max-h-[30dvh] flex-col gap-1 overflow-y-auto text-ui-xs text-destructive"
+      >
+        {result.unreadable.map(({ file, message: why }) => (
+          <p key={file} className="wrap-anywhere">
+            {why}
+          </p>
+        ))}
+      </div>
+    );
   let message =
     "No skills found here. A skill folder needs a SKILL.md with a name and a description.";
   if (result.outcome === "unsupported_host") {
@@ -677,8 +714,7 @@ function ReadSkillForm(props: {
   readonly reviewer: boolean;
   readonly newSkillsMode: NewSkillsMode;
   readonly pending: boolean;
-  /** Why the last press added nothing; null until one fails. */
-  readonly refusal: string | null;
+  readonly refusal: AddRefusal | null;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
   readonly onReplace: () => void;
   readonly onCancel: () => void;
@@ -751,12 +787,13 @@ function ReadSkillForm(props: {
         {proposes ? (
           <PullRequestLine
             repository={repository}
+            repositories={props.repositories}
             unread={props.repositoriesUnread}
           />
         ) : null}
       </div>
       <AddSkillFooter
-        refusal={props.refusal}
+        refusal={props.refusal?.words ?? null}
         label={proposes ? "Open pull request" : "Add"}
         ready={
           list !== null &&
@@ -774,13 +811,15 @@ function ReadSkillForm(props: {
 /** Where the pull request goes, or why that is not known, which keeps "Open pull request" off. */
 function PullRequestLine(props: {
   readonly repository: SkillRepository | null;
+  readonly repositories: readonly SkillRepository[];
   readonly unread: boolean;
 }): ReactNode {
   const { repository } = props;
   if (repository !== null)
     return (
       <p className="text-muted-foreground wrap-anywhere">
-        Becomes a pull request in {repositoryName(repository)}
+        Becomes a pull request in{" "}
+        {followedRepositoryName(props.repositories, repository)}
         {repository.isPublic === true ? ", which is public" : ""}.
       </p>
     );
@@ -952,7 +991,7 @@ function useSkillGithub({
       ? () => {
           if (github.busy) return;
           connectRead.current = latestRead.current;
-          github.connect();
+          github.connect(null);
         }
       : null;
 

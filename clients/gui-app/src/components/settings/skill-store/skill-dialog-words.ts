@@ -1,14 +1,18 @@
-import type {
-  ListedSkillSource,
-  SkillDerivation,
-  SkillMode,
-  SkillOwner,
-  SkillSetting,
-  SkillSource,
-  SkillWithCopy,
-  WaitingChange,
+import {
+  isNewSkill,
+  isRestore,
+  type ListedSkill,
+  type ListedSkillSource,
+  type SkillDerivation,
+  type SkillMode,
+  type SkillOwner,
+  type SkillSetting,
+  type SkillSource,
+  type SkillWithCopy,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  authorNameInLine,
   DECIDE_FIRST,
   frozenDescription,
   sourceUpdateName,
@@ -30,6 +34,15 @@ export const HISTORY_DIFF_HEADINGS: DiffHeadings = {
 export const REVIEW_DIFF_HEADINGS: DiffHeadings = {
   before: "Now",
   after: "Proposed",
+};
+
+/**
+ * A change an admin declined, beside the version it was decided against, which
+ * another change accepted at once may have replaced.
+ */
+export const DECLINED_DIFF_HEADINGS: DiffHeadings = {
+  before: "Before",
+  after: "Declined",
 };
 
 /**
@@ -64,6 +77,9 @@ export const NAME_IS_TRAYCERS =
 
 /** The tooltip on what a member sees and only an admin changes. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
+
+/** The tooltip on what a viewer sees and every other member changes. */
+export const LOCK_TOOLTIP_VIEWER = "Only admins and editors change this.";
 
 /** One choice of a skill's dropdown, and the line under its name: what it means, or why it is off. */
 export interface SkillSettingOption<Setting extends SkillSetting> {
@@ -177,8 +193,8 @@ export function whileInUse(
     inUse.every(({ environment }) => environment.kind === "user");
   const then =
     inUse.length === 1
-      ? `The change in use${onlyMembers ? " in a member's Personal" : ""} then stops until an admin accepts it.`
-      : `The changes in use${onlyMembers ? " in members' Personal" : ""} then stop until an admin accepts them.`;
+      ? `The change in use${onlyMembers ? " in a member's Personal" : ""} then stops and waits.`
+      : `The changes in use${onlyMembers ? " in members' Personal" : ""} then stop and wait.`;
   return options.map((each) =>
     each.setting === "self_evolving"
       ? each
@@ -304,21 +320,48 @@ export function removeTitle(name: string): string {
 export const REMOVE_DESCRIPTION =
   "Agents stop using it. It stays under Deleted.";
 
-/** Remove's sentence for a member on a skill that holds changes, whose removal waits. */
-export const REMOVAL_WAITS = "Sends the removal to an admin for approval.";
+/** What Remove asks, and the line under it; null where nothing said of the removal would come true. */
+export interface RemovalQuestion {
+  readonly title: string;
+  readonly description: string | null;
+}
 
 /**
- * What Remove will do, from the skill as the row shows it: a member's removal
- * of a skill that holds changes waits whole, and one of an Everywhere skill
- * stops here and waits for the rest. The notice afterwards says what the store did.
+ * What Remove asks, from the skill as the row shows it: a member's removal of
+ * a skill that holds changes waits whole, and one of an Everywhere skill stops
+ * here and waits for the rest. The notice afterwards says what the store did.
+ *
+ * `team`: whose the skill is, when it is asked in Personal; null where the
+ * skill is the page's own. A team's skill reaches Personal only as one that
+ * applies Everywhere, so an admin takes it from everyone in the team. The
+ * store refuses a `viewer` of the team.
  */
-export function removeDescription(skill: SkillWithCopy): string {
-  if (!skill.reviewer) {
-    if (skill.mode !== "self_evolving") return REMOVAL_WAITS;
-    if (skill.inUse.places.some((place) => place.kind === "all_users"))
-      return "Stops on these computers. An admin decides for the rest.";
-  }
-  return REMOVE_DESCRIPTION;
+export function removalQuestion(
+  skill: SkillWithCopy,
+  team: string | null,
+  viewer: boolean,
+): RemovalQuestion {
+  const title = removeTitle(skill.inUse.name);
+  if (viewer) return { title, description: null };
+  if (skill.reviewer)
+    return team === null
+      ? { title, description: REMOVE_DESCRIPTION }
+      : {
+          title: `Remove ${skill.inUse.name} from ${team}?`,
+          description: `Agents stop using it for everyone in ${team}. It stays under Deleted in ${team}.`,
+        };
+  const ofTeam = team === null ? "" : ` of ${team}`;
+  if (skill.mode !== "self_evolving")
+    return {
+      title,
+      description: `Sends the removal to an admin${ofTeam} for approval.`,
+    };
+  return {
+    title,
+    description: skill.inUse.places.some((place) => place.kind === "all_users")
+      ? `Stops on these computers. An admin${ofTeam} decides for the rest.`
+      : REMOVE_DESCRIPTION,
+  };
 }
 
 /** The line under a removed skill's name, opened from a chat's card. */
@@ -362,8 +405,13 @@ export function pullRequestLine(who: string, number: number): string {
   return `${who} proposed a change in pull request #${String(number)}.`;
 }
 
-export function changeFrom(who: string, newSkill: boolean): string {
-  return newSkill ? `New skill from ${who}` : `Change from ${who}`;
+/** A review's title line: what is asked, and by whom. */
+export function changeFrom(skill: ListedSkill, change: WaitingChange): string {
+  const who = authorNameInLine(change.by);
+  if (isNewSkill(skill)) return `New skill from ${who}`;
+  if (change.gone) return `Removal from ${who}`;
+  if (isRestore(skill, change)) return `Restore from ${who}`;
+  return `Change from ${who}`;
 }
 
 /** The review of a new skill: where it would apply, and the mode it has once accepted. */

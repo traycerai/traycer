@@ -199,8 +199,9 @@ function parsePersistedTiles(
   if (!isRecord(value)) return out;
   for (const [instanceId, raw] of Object.entries(value)) {
     const local = current?.tilesByInstanceId[instanceId];
-    // A null pending slot may echo after the local tile has already rebound.
-    if (raw === null && local?.type === "browser-session") {
+    // A null slot is a tile that is never saved: a pending browser tab, which
+    // may echo after the local tile has already rebound, or a text diff.
+    if (raw === null && local !== undefined && mayHaveNullSlot(local)) {
       out[instanceId] = local;
       continue;
     }
@@ -211,6 +212,15 @@ function parsePersistedTiles(
       ref.type === "chat" ? { ...ref, id: cloudChatIdOf(ref.id) } : ref;
   }
   return out;
+}
+
+function mayHaveNullSlot(ref: EpicCanvasTileRef): boolean {
+  return ref.type === "browser-session" || isTextDiffTile(ref);
+}
+
+/** A tab that carries its content, so nothing may write it to disk. */
+export function isTextDiffTile(ref: EpicCanvasTileRef): boolean {
+  return ref.type === "snapshot-diff" && ref.diff.kind === "snapshot-text";
 }
 
 function parsePersistedSizes(
@@ -243,7 +253,7 @@ export function parseEpicCanvasState(value: unknown): EpicCanvasState | null {
   return parseCanvasState(value, undefined);
 }
 
-/** Fill pending slots from live refs, including completed rebinds, never disk. */
+/** Fill null slots from live refs, including completed rebinds, never disk. */
 export function parseDesktopEpicCanvasState(
   value: unknown,
   current: EpicCanvasState | undefined,

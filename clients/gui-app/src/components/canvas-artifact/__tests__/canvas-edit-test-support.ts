@@ -1,5 +1,6 @@
 import { act } from "@testing-library/react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -25,6 +26,17 @@ export interface PendingSave {
  * observed while the host is still answering. Reset it in `beforeEach`.
  */
 export const pendingSaves: PendingSave[] = [];
+
+/** For a `SandboxFrame` stand-in: its source is the page on screen. */
+export function useReportedSource({
+  source,
+  onSource,
+}: SandboxFrameProps): void {
+  useLayoutEffect(() => {
+    onSource?.(source);
+    return () => onSource?.(null);
+  }, [source, onSource]);
+}
 
 /** The module a test installs with `vi.mock("../use-artboard-edit", ...)`. */
 export function artboardEditModule() {

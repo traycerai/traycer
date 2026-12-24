@@ -17,13 +17,11 @@ import {
 import { useQueuedMessageRowSortable } from "@/components/chat/queued-message-reorder-dnd";
 import { useArtifactDragSource } from "@/components/epic-canvas/dnd/use-artifact-drag-source";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
-import {
-  EpicCanvasTouchSensor,
-  TOUCH_HOLD_DRAG_TOLERANCE,
-} from "@/components/epic-canvas/dnd/epic-canvas-touch-sensor";
+import { EpicCanvasTouchSensor } from "@/components/epic-canvas/dnd/epic-canvas-touch-sensor";
 import { LONG_PRESS_MS } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import {
   SIDEBAR_NODE_DND_TYPE,
+  TOUCH_HOLD_DRAG_TOLERANCE,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useManagedCommandOutputDragSource } from "@/components/epic-canvas/dnd/use-managed-command-output-drag-source";

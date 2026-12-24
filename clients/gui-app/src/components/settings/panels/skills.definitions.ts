@@ -8,7 +8,7 @@ export const SKILLS = defineSettingsSection("skills", {
   page: {
     availableWhen: alwaysAvailable,
     label: "Skills",
-    description: "The skills each coding agent can use.",
+    description: "Instructions agents follow for a kind of task.",
     keywords: ["skill", "skills", "playbook", "install"],
   },
   use: {

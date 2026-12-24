@@ -51,11 +51,13 @@ import {
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
+import { focusOpenTab } from "./focus-open-tab";
 import { headerCheckboxState } from "./header-checkbox-state";
 import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 type BulkConfirmKind = "accept" | "decline";
 
@@ -498,6 +500,9 @@ function AdminNeedsApprovalHeader(props: {
     props.selectableCount,
     props.selectedCount,
   );
+  const boxWords = hasSelection
+    ? "Clear selection"
+    : "Select all waiting changes";
   const noComputerReason =
     !props.bulkBusy && !props.agentAvailable
       ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
@@ -510,11 +515,10 @@ function AdminNeedsApprovalHeader(props: {
   const header = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = header.current;
-    // With nothing left to decide the header goes. The tab keeps the focus,
-    // which the Settings dialog would take.
+    // With nothing left to decide the header goes, and the button that has the
+    // focus with it.
     return () => {
-      if (node?.contains(document.activeElement))
-        node.closest<HTMLElement>('[role="tabpanel"]')?.focus();
+      if (node?.contains(document.activeElement)) focusOpenTab(node);
     };
   }, []);
 
@@ -525,19 +529,23 @@ function AdminNeedsApprovalHeader(props: {
     >
       <div className="flex items-center gap-2">
         <TooltipWrapper
-          label={hasSelection ? "Clear selection" : null}
+          // Never null: a label that comes and goes makes the box anew, and the
+          // keyboard loses its place on it.
+          label={boxWords}
           side="top"
           sideOffset={undefined}
           align="start"
         >
-          <Checkbox
-            checked={headerChecked}
-            disabled={props.bulkBusy}
-            aria-label={
-              hasSelection ? "Clear selection" : "Select all waiting changes"
-            }
-            onCheckedChange={props.onHeaderCheckbox}
-          />
+          {/* The tooltip sets a `data-state` of its own, which on the box itself
+              would replace the one its fill is drawn by. */}
+          <span className="flex">
+            <Checkbox
+              checked={headerChecked}
+              disabled={props.bulkBusy}
+              aria-label={boxWords}
+              onCheckedChange={props.onHeaderCheckbox}
+            />
+          </span>
         </TooltipWrapper>
         {hasSelection ? (
           <span className="text-ui-sm font-semibold tabular-nums">
@@ -737,15 +745,9 @@ function acceptConfirmPrimary(
   };
 }
 
-function declineConfirmPrimary(
-  rows: readonly WaitingRow[],
-  competing: readonly WaitingRow[],
-): string {
-  if (rows.length === 1 && competing.length === 1) {
-    const count = competing[0].changes.length;
-    return count === 2 ? "Decline both" : `Decline all ${String(count)}`;
-  }
-  return `Decline all ${String(rows.length)}`;
+function declineConfirmPrimary(rows: readonly WaitingRow[]): string {
+  const count = rows.flatMap(({ changes }) => changes).length;
+  return count === 2 ? "Decline both" : `Decline all ${String(count)}`;
 }
 
 function bulkConfirmSummary(
@@ -778,7 +780,7 @@ function bulkConfirmSpec(
   if (kind === "decline") {
     return {
       title: "Decline selected changes?",
-      primaryLabel: declineConfirmPrimary(rows, parts.competing),
+      primaryLabel: declineConfirmPrimary(rows),
       primaryTargets: rows,
       competing: parts.competing,
       customizedCallouts: [],
@@ -821,6 +823,7 @@ function BulkSettleConfirmDialog(props: {
     !props.pending && !props.agentAvailable
       ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
       : null;
+  const focusAfterClose = useFocusAfterClose();
 
   return (
     <Dialog
@@ -830,6 +833,7 @@ function BulkSettleConfirmDialog(props: {
       }}
     >
       <DialogContent
+        onCloseAutoFocus={focusAfterClose}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}

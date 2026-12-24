@@ -2005,12 +2005,12 @@ function readString(value: unknown): string | null {
  *
  * The push data carries no route `kind`, so the mapping is by presence. A row
  * that names its exact target - a browser tab that needs the person, an
- * approval, an interview or a drafted feedback block, with the host it came
- * from - opens that target, as the same row does from the notification
- * center. Otherwise it is chat when both ids exist, epic when only the epic
- * does. Anything less returns `{}`, which the bridge parses as `unknown` and
- * answers by opening the notification center - the honest fallback, never a
- * dropped tap.
+ * approval, an interview, a drafted feedback block or an agent's request, with
+ * the host it came from - opens that target, as the same row does from the
+ * notification center. Otherwise it is chat when both ids exist, epic when
+ * only the epic does. Anything less returns `{}`, which the bridge parses as
+ * `unknown` and answers by opening the notification center - the honest
+ * fallback, never a dropped tap.
  */
 export function activationPayloadFromPushData(data: unknown): unknown {
   const record = isRecord(data) ? data : {};
@@ -2061,5 +2061,16 @@ function exactPushTarget(
   const blockId = readString(record.feedbackBlockId);
   if (blockId !== null)
     return { kind: "feedbackDraft", epicId, chatId, blockId };
+  const requestId = readString(record.requestId);
+  if (requestId !== null) {
+    const requestBlockId = readString(record.requestBlockId);
+    return {
+      kind: "chat",
+      epicId,
+      chatId,
+      requestId,
+      ...(requestBlockId === null ? {} : { requestBlockId }),
+    };
+  }
   return null;
 }

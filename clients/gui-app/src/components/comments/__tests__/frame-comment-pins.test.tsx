@@ -100,6 +100,7 @@ function pins(onActivate: (threadId: string) => void, box: CanvasBox | null) {
       source={SOURCE}
       bridge={createBridge(box)}
       frame={document.createElement("iframe")}
+      locateWithoutId={() => null}
       onActivate={onActivate}
     />
   );
@@ -234,6 +235,7 @@ describe("<FrameCommentPins />", () => {
         source={SOURCE}
         bridge={bridge}
         frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
         onActivate={() => undefined}
       />,
     );

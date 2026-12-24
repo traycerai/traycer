@@ -5,6 +5,7 @@ import type {
   SandboxPod,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { HOST_SANDBOX_STATES } from "@traycer/protocol/host/host-status";
 import {
   agentSessionFixture,
   liveSessionReport,
@@ -25,7 +26,11 @@ import {
   sandboxFilterCount,
   sandboxFrozenClock,
   sandboxPeriodRefusal,
-  sandboxListHeader,
+  sandboxDestroyAllIdleTarget,
+  sandboxesAwakePrice,
+  sortSandboxRows,
+  unstartedAutomationsMatches,
+  type SandboxRowFilter,
   sandboxAgentSessionName,
   sandboxRegionLabel,
   sandboxSessionPills,
@@ -285,8 +290,10 @@ describe("sandbox row filters", () => {
     expect(
       sandboxFilterCount({
         ...SANDBOX_ROW_FILTER_NONE,
+        segment: "asleep",
+        nothingRunning: true,
         kind: "agent",
-        state: "suspended",
+        startedBy: "agent",
         search: "x",
       }),
     ).toBe(2);
@@ -298,6 +305,7 @@ describe("sandbox row filters", () => {
         .filter((row) =>
           sandboxRowMatches(
             row,
+            false,
             { ...SANDBOX_ROW_FILTER_NONE, ...patch },
             null,
           ),
@@ -305,7 +313,7 @@ describe("sandbox row filters", () => {
         .map((row) => row.id);
     expect(only({})).toEqual(["a", "m"]);
     expect(only({ kind: "agent" })).toEqual(["a"]);
-    expect(only({ state: "awake" })).toEqual(["m"]);
+    expect(only({ segment: "awake" })).toEqual(["m"]);
     expect(only({ startedBy: "agent" })).toEqual(["a"]);
     expect(only({ search: " agent box " })).toEqual(["a"]);
     expect(only({ search: "TASK-77" })).toEqual(["a"]);
@@ -313,22 +321,142 @@ describe("sandbox row filters", () => {
     expect(only({ search: "no-such-match" })).toEqual([]);
   });
 
-  it("offers Destroy all idle for both idle states regardless of Kind", () => {
-    const filter = { ...SANDBOX_ROW_FILTER_NONE };
-    expect(sandboxDestroyAllIdleOffered(filter)).toBe(false);
-    expect(sandboxDestroyAllIdleOffered({ ...filter, kind: "agent" })).toBe(
-      false,
+  it("offers Destroy all idle on the Asleep segment alone", () => {
+    const offered = (segment: SandboxRowFilter["segment"]) =>
+      sandboxDestroyAllIdleOffered({ ...SANDBOX_ROW_FILTER_NONE, segment });
+    expect(offered("all")).toBe(false);
+    expect(offered("awake")).toBe(false);
+    expect(offered("asleep")).toBe(true);
+  });
+
+  it("destroys as idle the suspended and stopped rows that are not Automations", () => {
+    const taken = HOST_SANDBOX_STATES.filter((state) =>
+      sandboxDestroyAllIdleTarget(sandboxSummaryFixture({ state })),
     );
-    expect(
-      sandboxDestroyAllIdleOffered({ ...filter, state: "suspended" }),
-    ).toBe(true);
-    expect(
-      sandboxDestroyAllIdleOffered({
-        ...filter,
-        kind: "sandbox",
-        state: "stopped",
-      }),
-    ).toBe(true);
+    expect(taken).toEqual(["suspended", "stopped"]);
+    for (const state of taken) {
+      expect(
+        sandboxDestroyAllIdleTarget(
+          sandboxSummaryFixture({ kind: "automation", state }),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("keeps only rows with nothing running once asked to", () => {
+    const summary = sandboxSummaryFixture({ state: "awake" });
+    const filter = { ...SANDBOX_ROW_FILTER_NONE, nothingRunning: true };
+    expect(sandboxRowMatches(summary, true, filter, null)).toBe(true);
+    expect(sandboxRowMatches(summary, false, filter, null)).toBe(false);
+  });
+
+  it("keeps the unstarted Automations host among the asleep, never as awake or idle with nothing running", () => {
+    const matches = (patch: Partial<SandboxRowFilter>) =>
+      unstartedAutomationsMatches({ ...SANDBOX_ROW_FILTER_NONE, ...patch });
+    expect(matches({ segment: "asleep" })).toBe(true);
+    expect(matches({ segment: "awake" })).toBe(false);
+    expect(matches({ nothingRunning: true })).toBe(false);
+  });
+});
+
+describe("what the Sandboxes page means by awake", () => {
+  const waiting = sandboxSummaryFixture({
+    id: "waiting-for-machine",
+    state: "resuming",
+    wakeOperationId: "operation-1",
+    capacityWait: { operationId: "operation-1", since: 1_791_000_020_000 },
+    lastActivityAt: 100,
+  });
+
+  it("splits every row into exactly one of Awake and Asleep", () => {
+    const rows = [
+      ...HOST_SANDBOX_STATES.map((state) =>
+        sandboxSummaryFixture({ id: state, state }),
+      ),
+      sandboxSummaryFixture({ id: "frozen", state: "awake", frozen: true }),
+      waiting,
+    ];
+    const inSegment = (segment: SandboxRowFilter["segment"]) =>
+      rows
+        .filter((row) =>
+          sandboxRowMatches(
+            row,
+            false,
+            { ...SANDBOX_ROW_FILTER_NONE, segment },
+            null,
+          ),
+        )
+        .map((row) => row.id);
+    expect(inSegment("awake")).toEqual(["awake", "resuming", "starting"]);
+    expect(inSegment("asleep")).toEqual([
+      "creating",
+      "suspending",
+      "suspended",
+      "stopping",
+      "stopped",
+      "destroying",
+      "destroyed",
+      "failed",
+      "released",
+      "frozen",
+      "waiting-for-machine",
+    ]);
+  });
+
+  it("sorts resuming and starting rows with the awake, and a row waiting for a machine with the asleep", () => {
+    const row = (state: SandboxSummary["state"], lastActivityAt: number) =>
+      sandboxSummaryFixture({ id: state, state, lastActivityAt });
+    const sorted = sortSandboxRows([
+      row("suspended", 90),
+      row("awake", 1),
+      waiting,
+      row("starting", 3),
+      row("resuming", 2),
+    ]);
+    expect(sorted.map((item) => item.id)).toEqual([
+      "starting",
+      "resuming",
+      "awake",
+      "waiting-for-machine",
+      "suspended",
+    ]);
+  });
+
+  it("adds up what the awake rows cost an hour, from starting sizes to the most they grow to", () => {
+    const fixed = sandboxSummaryFixture({ id: "fixed" });
+    const growing = sandboxSummaryFixture({
+      id: "growing",
+      priceMcPerHour: {
+        awakeMc: 500,
+        suspendedMc: 4,
+        stoppedMc: 2,
+        offer: { startAwakeMc: 140, ceilingAwakeMc: 1440 },
+      },
+    });
+    const unpriced = sandboxSummaryFixture({
+      id: "unpriced",
+      priceMcPerHour: null,
+    });
+    const asleep = sandboxSummaryFixture({ id: "asleep", state: "suspended" });
+    expect(sandboxesAwakePrice([fixed, growing, asleep])).toBe("$0.26–$1.56");
+    expect(sandboxesAwakePrice([fixed, growing, unpriced, asleep])).toBe(
+      "from $0.26–$1.56",
+    );
+    expect(sandboxesAwakePrice([fixed, unpriced, asleep])).toBe("from $0.12");
+  });
+
+  it("has no hourly sum where nothing awake is priced, and $0.00 where nothing is awake", () => {
+    const unpriced = sandboxSummaryFixture({
+      id: "unpriced",
+      priceMcPerHour: null,
+    });
+    const asleep = sandboxSummaryFixture({
+      id: "asleep",
+      state: "suspended",
+      priceMcPerHour: null,
+    });
+    expect(sandboxesAwakePrice([unpriced, asleep])).toBeNull();
+    expect(sandboxesAwakePrice([asleep])).toBe("$0.00");
   });
 });
 
@@ -955,43 +1083,6 @@ describe("sandboxFrozenClock", () => {
     expect(clock).toBe(
       `Will be removed on ${formatSandboxDate(destroyAt, false)}`,
     );
-  });
-});
-
-describe("sandboxListHeader", () => {
-  const rows = [sandboxSummaryFixture({ id: "sbx-1" })];
-
-  it("reads a day's cost below a cent as under $0.01, never $0.00", () => {
-    expect(
-      sandboxListHeader({
-        rows,
-        unstartedAutomations: false,
-        todayMc: 3,
-        todayYoursMc: null,
-      }),
-    ).toBe("1 sandbox · under $0.01 today (UTC day)");
-  });
-
-  it("reads a cent or more in dollars", () => {
-    expect(
-      sandboxListHeader({
-        rows,
-        unstartedAutomations: false,
-        todayMc: 20,
-        todayYoursMc: null,
-      }),
-    ).toBe("1 sandbox · $0.02 today (UTC day)");
-  });
-
-  it("keeps the sandbox count beside Automations when there is one", () => {
-    expect(
-      sandboxListHeader({
-        rows,
-        unstartedAutomations: true,
-        todayMc: null,
-        todayYoursMc: null,
-      }),
-    ).toBe("1 sandbox and Automations");
   });
 });
 
@@ -1942,12 +2033,13 @@ describe("team pod names", () => {
 
   it("searches a pod by its name as it renders, and an ordinary row by what was typed", () => {
     const search = { ...SANDBOX_ROW_FILTER_NONE, search: " night   shift " };
-    expect(sandboxRowMatches(pod("pod-a", "Night shift"), search, null)).toBe(
-      true,
-    );
+    expect(
+      sandboxRowMatches(pod("pod-a", "Night shift"), false, search, null),
+    ).toBe(true);
     expect(
       sandboxRowMatches(
         sandboxSummaryFixture({ displayName: "Night shift" }),
+        false,
         search,
         null,
       ),

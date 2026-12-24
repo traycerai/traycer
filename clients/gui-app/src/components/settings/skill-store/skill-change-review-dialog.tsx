@@ -51,6 +51,7 @@ import {
   NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW,
   WAITING_FOR_AN_ADMIN,
   authorName,
+  authorNameInLine,
   ownerEnvironmentName,
   possessive,
   reviewSelectedWaitingPrompt,
@@ -85,6 +86,7 @@ import {
 import { SkillVersionComparison } from "./skill-version-comparison";
 import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 import { unavailableAria } from "./unavailable-aria";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 /**
  * Closes the review for the chat its request was written into. Closing it any
@@ -115,6 +117,7 @@ export function SkillChangeReviewDialog(props: {
   readonly onLeave: () => void;
 }): ReactNode {
   const content = useRef<HTMLDivElement>(null);
+  const focusAfterClose = useFocusAfterClose();
   const skillKey = props.skill.skillId;
   const focusedSkill = useRef(skillKey);
   useLayoutEffect(() => {
@@ -190,6 +193,7 @@ export function SkillChangeReviewDialog(props: {
           event.preventDefault();
           content.current?.focus();
         }}
+        onCloseAutoFocus={focusAfterClose}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
@@ -231,10 +235,7 @@ function ReviewDialogHeader(props: {
   } else if (singleSource !== null) {
     headerLead = `Update from ${singleSource}`;
   } else {
-    headerLead = changeFrom(
-      authorName(props.change.by),
-      isNewSkill(props.skill),
-    );
+    headerLead = changeFrom(props.skill, props.change);
   }
   return (
     /* One fixed-height line across every step: long bot names in the byline
@@ -245,11 +246,16 @@ function ReviewDialogHeader(props: {
         <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
           {skillName(props.skill)}
         </DialogTitle>
-        {source === null ? null : <HeaderMark mark={sourceMark(source)} />}
+        {source === null ? null : (
+          <HeaderMark mark={sourceMark(source)} className="min-w-0 shrink" />
+        )}
         {source !== null &&
         source.customized &&
         (competing || singleSource !== null) ? (
-          <HeaderMark mark={customizedMark(source, props.skill.mode)} />
+          <HeaderMark
+            mark={customizedMark(source, props.skill.mode)}
+            className="shrink-0"
+          />
         ) : null}
         <span className="flex min-w-0 items-center overflow-hidden text-muted-foreground">
           <span className="min-w-0 truncate">{headerLead}</span>
@@ -288,7 +294,10 @@ function ReviewDialogHeader(props: {
   );
 }
 
-function HeaderMark(props: { readonly mark: SkillMark }): ReactNode {
+function HeaderMark(props: {
+  readonly mark: SkillMark;
+  readonly className: string;
+}): ReactNode {
   return (
     <TooltipWrapper
       label={props.mark.tooltip}
@@ -296,8 +305,8 @@ function HeaderMark(props: { readonly mark: SkillMark }): ReactNode {
       sideOffset={undefined}
       align="center"
     >
-      <Badge variant="muted" className="shrink-0">
-        {props.mark.label}
+      <Badge variant="muted" className={props.className}>
+        <span className="truncate">{props.mark.label}</span>
       </Badge>
     </TooltipWrapper>
   );
@@ -724,7 +733,7 @@ function CompetingFooter(props: {
   ]);
   const declineLabel =
     props.changes.length === 2 ? "Decline both" : "Decline all";
-  const acceptLabel = `Accept ${possessive(authorName(props.change.by))}`;
+  const acceptLabel = `Accept ${possessive(authorNameInLine(props.change.by))}`;
   return (
     <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
       <Button
