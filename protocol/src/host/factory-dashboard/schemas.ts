@@ -99,10 +99,12 @@ export type FactoryMetric = z.infer<typeof factoryMetricSchema>;
 /** `usage.cost` counts per dollar. */
 export const FACTORY_COST_UNITS_PER_USD = 1_000_000;
 
+type FactoryMetricDomain = "messages" | "work" | "usage";
+
 /** Which of the three sources a metric counts. */
 export function factoryMetricDomain(
   metric: FactoryMetric,
-): "messages" | "work" | "usage" {
+): FactoryMetricDomain {
   switch (metric) {
     case "messages.received":
       return "messages";
@@ -210,25 +212,28 @@ export function factoryMetricQueryIssue(
   const { filters } = query;
   if (query.per !== null) {
     if (query.per === query.metric) return "a ratio needs two metrics";
-    if (factoryMetricSides(query).includes("work.defectRate")) {
+    if (query.metric === "work.defectRate" || query.per === "work.defectRate") {
       return "the defect rate is already a ratio";
     }
   }
   const grouping = groupByIssue(query);
   if (grouping !== null) return grouping;
-  const domains = factoryMetricSides(query).map(factoryMetricDomain);
+  const metricDomain = factoryMetricDomain(query.metric);
+  const perDomain = query.per === null ? null : factoryMetricDomain(query.per);
+  const counts = (domain: FactoryMetricDomain): boolean =>
+    metricDomain === domain || perDomain === domain;
   if (filters.kinds !== null || filters.labels !== null) {
-    if (domains.includes("usage")) {
+    if (counts("usage")) {
       return "usage metrics take no kind or label filter";
     }
-    if (!domains.includes("work")) {
+    if (!counts("work")) {
       return "messages take no kind or label filter";
     }
   }
-  if (!domains.includes("messages")) {
+  if (!counts("messages")) {
     return filters.traffic === "all" && filters.origins === null
       ? null
-      : `${domains.includes("work") ? "work" : "usage"} metrics take no traffic or origin filter`;
+      : `${counts("work") ? "work" : "usage"} metrics take no traffic or origin filter`;
   }
   const admitted = FACTORY_TRAFFIC_ORIGINS[filters.traffic];
   if (filters.origins?.some((origin) => !admitted.includes(origin))) {
