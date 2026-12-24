@@ -1,4 +1,8 @@
-import type { ActivityChange, ActivitySkill } from "./skill-store-answers";
+import type {
+  ActivityChange,
+  ActivitySkill,
+  PullRequestEvent,
+} from "./skill-store-answers";
 import { authorName } from "./skill-store-words";
 
 /** Activity's periods as its list offers them. */
@@ -79,9 +83,12 @@ export function viewOf({
   return leftNothing && before !== null ? { before, after: null } : null;
 }
 
-/** The person has not seen this change: someone else made it after `newAfter`. */
-export function isNewChange(change: ActivityChange, newAfter: number): boolean {
-  return !change.mine && change.at > newAfter;
+/** The person has not seen this: it is not their own, and came after `newAfter`. */
+export function isNewSince(
+  happened: Pick<ActivityChange | PullRequestEvent, "mine" | "at">,
+  newAfter: number,
+): boolean {
+  return !happened.mine && happened.at > newAfter;
 }
 
 /** The bell's line for one environment, and its newest change's time. */

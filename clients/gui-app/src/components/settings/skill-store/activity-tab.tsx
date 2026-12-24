@@ -1,8 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
-import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
-import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,7 +24,7 @@ import {
   SINCE_SEEN,
   changeWords,
   endsRemoved,
-  isNewChange,
+  isNewSince,
   noChangesIn,
   viewOf,
   type ActivityPeriod,
@@ -47,7 +45,9 @@ import {
 } from "./activity-change-dialog";
 import { AuthorPicture } from "./author-picture";
 import { InfoTip } from "./info-tip";
+import { RowsNearScreen } from "./rows-near-screen";
 import type { ListRow } from "./skill-list-model";
+import { SkillListRead } from "./skill-list-read";
 import type { OpenOverList } from "./skill-open-selection";
 import { TableBox, TableHeads, type TableColumns } from "./skill-table-parts";
 
@@ -86,13 +86,14 @@ export function ActivityTab(props: {
   const newAfter = look.shown?.newAfter ?? NEVER_SEEN;
   const changeRows = skills.flatMap((skill) =>
     skill.changes.map((change) => {
-      const isNew = isNewChange(change, newAfter);
+      const isNew = isNewSince(change, newAfter);
       return {
         at: change.at,
         isNew,
-        row: (
+        row: (rowIndex: number) => (
           <ChangeRow
             key={`${skill.skillId}:${String(change.at)}`}
+            rowIndex={rowIndex}
             changed={{ skill, change }}
             isNew={isNew}
             opens={opensFor(skill.skillId)}
@@ -105,13 +106,14 @@ export function ActivityTab(props: {
   );
   const pullRequestRows = (look.shown?.answer.pullRequests ?? []).map(
     (event) => {
-      const isNew = event.at > newAfter;
+      const isNew = isNewSince(event, newAfter);
       return {
         at: event.at,
         isNew,
-        row: (
+        row: (rowIndex: number) => (
           <PullRequestRow
             key={`${event.url}:${event.kind}`}
+            rowIndex={rowIndex}
             event={event}
             isNew={isNew}
             opens={event.skillId === null ? null : opensFor(event.skillId)}
@@ -131,15 +133,18 @@ export function ActivityTab(props: {
         markingAllRead={look.markingAllRead}
         onMarkAllRead={look.markAllRead}
       />
-      <ActivityBody
+      <SkillListRead
         environmentName={name}
-        period={period}
-        failed={read.data === null || (look.shown === null && read.isError)}
-        reading={look.shown === null}
+        failed={read.data === null || read.isError}
         onRetry={() => void read.refetch()}
       >
-        {rows.map(({ row }) => row)}
-      </ActivityBody>
+        {look.shown === null ? null : (
+          <ActivityTable
+            period={period}
+            rows={rows.map(({ row }, index) => row(FIRST_ROW_INDEX + index))}
+          />
+        )}
+      </SkillListRead>
       {viewing === null ? null : (
         <ActivityChangeDialog
           environmentId={environmentId}
@@ -274,41 +279,29 @@ function ActivityToolbar(props: {
   );
 }
 
+// What happened, when and View have room for the longest words they hold, so a
+// row is one line; the names share the rest and are cut.
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(3.5rem,0.3fr)_minmax(4.5rem,0.4fr)]",
+  grid: "@xl/skills:grid-cols-[minmax(0,1fr)_minmax(11rem,0.8fr)_minmax(0,1.1fr)_minmax(2.5rem,0.2fr)_minmax(4rem,0.3fr)]",
   count: 5,
 };
 
-/** The table, or why there is none: a failed read, one still on its way, or nothing changed in the period. */
-function ActivityBody(props: {
-  readonly environmentName: string;
+/** The heads are the table's first row. */
+const FIRST_ROW_INDEX = 2;
+
+/** The table, or a line that nothing changed in the period. */
+function ActivityTable(props: {
   readonly period: ActivityPeriod;
-  readonly failed: boolean;
-  readonly reading: boolean;
-  readonly onRetry: () => void;
-  readonly children: readonly ReactNode[];
+  readonly rows: readonly ReactNode[];
 }): ReactNode {
-  if (props.failed)
-    return (
-      <TeamReadFailed
-        message={skillsReadFailed(props.environmentName)}
-        onRetry={props.onRetry}
-      />
-    );
-  if (props.reading)
-    return (
-      <p role="status" className="flex items-center">
-        <MutedAgentSpinner />
-      </p>
-    );
-  if (props.children.length === 0)
+  if (props.rows.length === 0)
     return (
       <p className="text-ui-sm text-muted-foreground">
         {noChangesIn(props.period)}
       </p>
     );
   return (
-    <TableBox label="Activity">
+    <TableBox label="Activity" rowCount={props.rows.length + 1}>
       <div className="@max-xl/skills:hidden">
         <TableHeads columns={COLUMNS}>
           <span role="columnheader" className="ps-3">
@@ -322,13 +315,14 @@ function ActivityBody(props: {
           </span>
         </TableHeads>
       </div>
-      {props.children}
+      <RowsNearScreen rows={props.rows} always={-1} />
     </TableBox>
   );
 }
 
 /** One change to one skill; View shows what it changed. */
 function ChangeRow(props: {
+  readonly rowIndex: number;
   readonly changed: SkillChange;
   readonly isNew: boolean;
   readonly opens: OpenOverList | null;
@@ -339,13 +333,14 @@ function ChangeRow(props: {
   const view = viewOf(change);
   return (
     <ActivityRow
+      rowIndex={props.rowIndex}
       isNew={props.isNew}
       name={skill.name}
       opens={props.opens}
       onOpen={props.onOpen}
       happened={changeWords(change)}
       author={change.by}
-      who={authorName(change.by)}
+      whoLead={null}
       at={change.at}
     >
       {view === null ? null : (
@@ -364,6 +359,7 @@ function ChangeRow(props: {
 
 /** One pull request raised, merged or closed; View opens it on GitHub. */
 function PullRequestRow(props: {
+  readonly rowIndex: number;
   readonly event: PullRequestEvent;
   readonly isNew: boolean;
   readonly opens: OpenOverList | null;
@@ -373,13 +369,14 @@ function PullRequestRow(props: {
   const openLink = useOpenLink();
   return (
     <ActivityRow
+      rowIndex={props.rowIndex}
       isNew={props.isNew}
       name={event.name}
       opens={props.opens}
       onOpen={props.onOpen}
       happened={`Pull request #${String(event.number)} ${event.kind}`}
       author={event.by}
-      who={`Proposed by ${authorName(event.by)}`}
+      whoLead="Proposed by"
       at={event.at}
     >
       <Button
@@ -403,25 +400,27 @@ function PullRequestRow(props: {
  * who and when.
  */
 function ActivityRow(props: {
+  readonly rowIndex: number;
   readonly isNew: boolean;
   readonly name: string;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly happened: string;
   readonly author: Author;
-  readonly who: string;
+  /** Words before who did it, which give way to the name; null for none. */
+  readonly whoLead: string | null;
   readonly at: number;
   readonly children: ReactNode;
 }): ReactNode {
   const { opens } = props;
-  const age = useCompactRelativeTime(props.at);
-  const where = authorWhere(props.author);
   return (
     <div
       role="row"
+      aria-rowindex={props.rowIndex}
       className={cn(
+        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm",
         // Narrow, the heads are hidden, so the first row draws no line under the box's own.
-        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm @max-xl/skills:nth-2:border-t-0",
+        props.rowIndex === FIRST_ROW_INDEX && "@max-xl/skills:border-t-0",
         COLUMNS.grid,
       )}
     >
@@ -430,23 +429,30 @@ function ActivityRow(props: {
         <span className="flex w-1.5 shrink-0">
           {props.isNew ? <NewDot words="New since you last looked" /> : null}
         </span>
-        {opens === null ? (
-          <span className="min-w-0 truncate font-medium">{props.name}</span>
-        ) : (
-          <Button
-            type="button"
-            variant="plain-link"
-            size="inline"
-            className="max-w-full min-w-0 shrink"
-            onClick={() => props.onOpen(opens)}
-          >
-            <span className="truncate">{props.name}</span>
-          </Button>
-        )}
+        <TooltipWrapper
+          label={props.name}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          {opens === null ? (
+            <span className="min-w-0 truncate font-medium">{props.name}</span>
+          ) : (
+            <Button
+              type="button"
+              variant="plain-link"
+              size="inline"
+              className="max-w-full min-w-0 shrink"
+              onClick={() => props.onOpen(opens)}
+            >
+              <span className="truncate">{props.name}</span>
+            </Button>
+          )}
+        </TooltipWrapper>
       </div>
       <div
         role="cell"
-        className="min-w-0 wrap-anywhere @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3"
+        className="min-w-0 wrap-anywhere @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3 @xl/skills:truncate"
       >
         {props.happened}
       </div>
@@ -454,23 +460,13 @@ function ActivityRow(props: {
         role="cell"
         className="flex min-w-0 text-muted-foreground @max-xl/skills:row-start-3 @max-xl/skills:ps-3"
       >
-        <TooltipWrapper
-          label={where === null ? props.who : `${props.who}. ${where}`}
-          side="top"
-          sideOffset={undefined}
-          align="start"
-        >
-          <span className="flex min-w-0 items-center gap-1.5">
-            <AuthorPicture author={props.author} />
-            <span className="truncate">{props.who}</span>
-          </span>
-        </TooltipWrapper>
+        <Who author={props.author} lead={props.whoLead} />
       </div>
       <div
         role="cell"
         className="whitespace-nowrap text-muted-foreground tabular-nums @max-xl/skills:row-start-3 @max-xl/skills:justify-self-end"
       >
-        {age}
+        <Age at={props.at} />
       </div>
       <div
         role="cell"
@@ -493,8 +489,9 @@ function NewDot(props: { readonly words: string }): ReactNode {
 
 /**
  * The Activity label's dot, while another tab is open: something the tab would
- * mark as new. A change someone else made to a skill of the environment, or a
- * pull request something happened to, after the person last looked.
+ * mark as new. A change someone else made to a skill of the environment, or
+ * what happened to a pull request, unless they raised it, after they last
+ * looked.
  */
 export function ActivityTabDot(props: {
   readonly environmentId: string;
@@ -504,11 +501,47 @@ export function ActivityTabDot(props: {
   if (props.activityOpen || !sinceSeen.data) return null;
   const { skills, pullRequests } = sinceSeen.data;
   const anyNew =
-    pullRequests.length > 0 ||
+    pullRequests.some((event) => !event.mine) ||
     skills.some(
       (skill) =>
         appliesHere(skill) && skill.changes.some((change) => !change.mine),
     );
   if (!anyNew) return null;
   return <NewDot words="New changes since you last looked" />;
+}
+
+/**
+ * Who did it on one line, whole on hover with where they did it. When `lead`
+ * and the name do not fit beside each other, the name wraps under it and only
+ * the name's line shows; a name too long for that line is cut.
+ */
+function Who(props: {
+  readonly author: Author;
+  readonly lead: string | null;
+}): ReactNode {
+  const { author, lead } = props;
+  const name = authorName(author);
+  const where = authorWhere(author);
+  const whole = lead === null ? name : `${lead} ${name}`;
+  return (
+    <TooltipWrapper
+      label={where === null ? whole : `${whole}. ${where}`}
+      side="top"
+      sideOffset={undefined}
+      align="start"
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <AuthorPicture author={author} />
+        <span className="flex h-lh min-w-0 flex-wrap content-end gap-x-1 overflow-hidden">
+          {lead === null ? null : <span>{lead} </span>}
+          <span className="max-w-full truncate">{name}</span>
+        </span>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
+/** Apart from its row, so that each minute draws only the ages again. */
+function Age(props: { readonly at: number }): ReactNode {
+  return useCompactRelativeTime(props.at);
 }

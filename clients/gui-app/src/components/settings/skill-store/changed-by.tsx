@@ -1,13 +1,9 @@
 import type { ReactNode } from "react";
-import { Bot } from "lucide-react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { Author } from "@/lib/skill-store/skill-store-answers";
-import {
-  authorIsAgent,
-  authorName,
-  authorWhere,
-} from "@/lib/skill-store/skill-store-words";
+import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
+import { AuthorChatMark } from "./author-chat-mark";
 import { AuthorPicture } from "./author-picture";
 
 /**
@@ -48,9 +44,7 @@ export function RemovedBy(props: {
       <span className="flex min-w-0 items-center text-ui-xs whitespace-nowrap text-muted-foreground">
         <span aria-hidden className="flex min-w-0 items-center">
           <span className="flex min-w-0 items-center gap-0.5">
-            {authorIsAgent(props.by) ? (
-              <Bot className="size-3 shrink-0" aria-hidden />
-            ) : null}
+            <AuthorChatMark author={props.by} />
             <span className="min-w-0 truncate">{authorName(props.by)}</span>
           </span>
           <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>

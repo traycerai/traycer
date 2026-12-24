@@ -1,4 +1,10 @@
-import { Fragment, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Sparkles, XIcon } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -506,9 +512,25 @@ function AdminNeedsApprovalHeader(props: {
       : null;
   const agentTooltip =
     noComputerReason ?? (props.bulkBusy ? null : "Review with an agent");
+  // `aria-disabled`, not `disabled`, which would drop the keyboard's focus once
+  // a press leaves nothing ticked.
+  const settleOff = !hasSelection || props.bulkBusy || undefined;
+  const header = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = header.current;
+    // With nothing left to decide the header goes. The tab keeps the focus,
+    // which the Settings dialog would take.
+    return () => {
+      if (node?.contains(document.activeElement))
+        node.closest<HTMLElement>('[role="tabpanel"]')?.focus();
+    };
+  }, []);
 
   return (
-    <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5">
+    <div
+      ref={header}
+      className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5"
+    >
       <div className="flex items-center gap-2">
         <TooltipWrapper
           label={hasSelection ? "Clear selection" : null}
@@ -536,7 +558,8 @@ function AdminNeedsApprovalHeader(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={!hasSelection || props.bulkBusy}
+          aria-disabled={settleOff}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           onClick={props.onDecline}
         >
           {props.pendingChoice === "decline" ? <MutedAgentSpinner /> : null}
@@ -546,7 +569,8 @@ function AdminNeedsApprovalHeader(props: {
           type="button"
           variant={hasSelection ? "default" : "outline"}
           size="sm"
-          disabled={!hasSelection || props.bulkBusy}
+          aria-disabled={settleOff}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           onClick={props.onAccept}
         >
           {props.pendingChoice === "accept" ? <MutedAgentSpinner /> : null}
