@@ -213,6 +213,23 @@ describe("a followed skill's setting", () => {
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
   });
 
+  it("turns proposing off in an open list once Traycer may no longer write to the repository", async () => {
+    const shell = shellFollowing(followedSkill({}), MAY_PROPOSE);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const dialog = await openDeploy(userEvent.setup());
+    await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
+    const proposing = within(openModeSelect(dialog)).getByRole("option", {
+      name: /^Auto-update, agents propose/,
+    });
+
+    shell.repositories = READ_ONLY;
+    await act(() => harness.queryClient.invalidateQueries());
+
+    await waitFor(() =>
+      expect(proposing.getAttribute("aria-disabled")).toBe("true"),
+    );
+  });
+
   it("offers two values where the repositories could not be read", async () => {
     const shell = shellFollowing(followedSkill({}), MAY_PROPOSE);
     shell.failing.set("repository/list", { kind: "no_response" });
