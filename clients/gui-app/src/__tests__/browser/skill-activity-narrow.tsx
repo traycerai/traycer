@@ -24,8 +24,10 @@ import { createPageQueryClient } from "./page-query-client";
  *
  * The real `ActivityTab` over two changes and two pull requests, some by a bot
  * with a very long name, a repository's own update, whose words are long, and a
- * declined removal, which has no View. Whether the columns sit under their heads, or a
- * row stacks and nothing runs over, is grid layout, which jsdom does not do.
+ * declined removal, which has no View, and an accepted change from someone other
+ * than the admin, whose name follows the decision. Whether the columns sit under
+ * their heads, or a row stacks and nothing runs over, is grid layout, which jsdom
+ * does not do.
  * `?width=<px>` is the tab's width.
  *
  * SIGN-IN IS FAKED, because this page is about layout: the window's real
@@ -137,6 +139,32 @@ const ACTIVITY = {
         agent: null,
       },
       askedBy: BOT,
+      mine: false,
+    },
+    {
+      request: "on-call-guide-v2",
+      at: NOW - 130 * MINUTE,
+      outcome: "accepted",
+      kind: "change",
+      skillId: "on-call-guide",
+      name: "on-call-guide",
+      owner: { kind: "team", name: "Acme" },
+      before: "on-call-guide-v1",
+      version: "on-call-guide-v2",
+      by: {
+        person: "Dana",
+        avatarUrl: null,
+        bot: null,
+        source: null,
+        agent: null,
+      },
+      askedBy: {
+        person: "Mo Member",
+        avatarUrl: null,
+        bot: null,
+        source: null,
+        agent: null,
+      },
       mine: false,
     },
   ],

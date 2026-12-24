@@ -6,8 +6,8 @@ import { boxOf, fixture } from "./support/fixtures.ts";
 // breakpoint the heads hide and each row stacks, as the app's other tables in
 // Settings do. The real `ActivityTab` is mounted by the `skill-activity-narrow`
 // fixture over two changes and two pull requests, one of each by a bot with a
-// very long name, a repository's update and a declined removal; `?width=` is
-// the tab's width in px.
+// very long name, a repository's update, a declined removal and an accepted
+// change; `?width=` is the tab's width in px.
 
 const HEADS = ["Skill", "What happened", "Who", "When"] as const;
 const LONG_BOT_NAME =
@@ -17,7 +17,7 @@ const NARROW_WIDTHS = [276, 360] as const;
 async function openActivity(page: Page, width: number): Promise<Locator> {
   await page.goto(`${fixture("skill-activity-narrow")}?width=${String(width)}`);
   const table = page.getByRole("table", { name: "Activity" });
-  // The head row and the six things that happened.
+  // The head row and the seven things that happened.
   await expect(table.getByRole("row")).not.toHaveCount(0);
   await expect(table.getByText("Pull request #1234 merged")).toBeVisible();
   return table;
@@ -35,6 +35,7 @@ const ROWS = [
   "Pull request #7 raised",
   "Updated from tinyforge/agent-skills",
   "Removal declined",
+  "Change accepted",
 ] as const;
 
 test("puts every row's cells under their heads in a wide table", async ({
@@ -146,10 +147,7 @@ test('keeps every row on one line and one height in a 553px table, where "Propos
   await expect(alone).toBeVisible();
   expect(await isShownIn(alone, line)).toBe(true);
   expect(
-    await isShownIn(
-      raiser.getByText("Proposed by", { exact: true }),
-      line,
-    ),
+    await isShownIn(raiser.getByText("Proposed by", { exact: true }), line),
   ).toBe(false);
   // Merged, the words stay, since the name alone would say who merged it: the
   // name is cut instead, and whole on hover.
@@ -207,6 +205,34 @@ test('shows "Proposed by" beside a name it fits with', async ({ page }) => {
       number.locator(".."),
     ),
   ).toBe(true);
+});
+
+test("says whose change was accepted where there is room, and keeps the decision whole where there is not", async ({
+  page,
+}) => {
+  const wide = await openActivity(page, 900);
+  const asker = cellsOf(wide, "Change accepted")
+    .nth(1)
+    .getByText("from Mo Member", { exact: true });
+  await expect(asker).toBeVisible();
+  expect(await isShownIn(asker, asker.locator(".."))).toBe(true);
+  expect(
+    await asker.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+
+  const narrow = await openActivity(page, 553);
+  const decided = cellsOf(narrow, "Change accepted")
+    .nth(1)
+    .getByText("Change accepted", { exact: true });
+  await expect(decided).toBeVisible();
+  const line = decided.locator("..");
+  expect(await isShownIn(decided, line)).toBe(true);
+  const [wordsBox, lineBox] = await Promise.all([boxOf(decided), boxOf(line)]);
+  expect(wordsBox.x + wordsBox.width).toBeLessThanOrEqual(
+    lineBox.x + lineBox.width + 1,
+  );
 });
 
 test("shows what happened whole on hover where it is cut", async ({ page }) => {
