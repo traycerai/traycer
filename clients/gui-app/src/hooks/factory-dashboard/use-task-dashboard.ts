@@ -21,8 +21,15 @@ import type { HostRpcRegistry } from "@/lib/host";
 export interface TaskDashboard {
   /** `null` until the first answer. */
   readonly dashboard: FactoryDashboardV2 | null;
+  /** The tabs its computer says the task has; `null` while it has not said. */
+  readonly savedTabIds: readonly string[] | null;
   /** The person may change the tabs, and this computer can save it. */
   readonly canEdit: boolean;
+  /**
+   * The person may put a built-in tab back to its default. A computer from
+   * before tabs can still do that for Work, once its charts were changed.
+   */
+  readonly canReset: (tab: FactoryDashboardTab) => boolean;
 }
 
 /**
@@ -43,6 +50,7 @@ export function useTaskDashboard(input: {
     "host.factory.dashboard.get",
   );
   const edits = useHostSupportsMethod(hostId, "host.factory.dashboard.edit");
+  const resets = useHostSupportsMethod(hostId, "host.factory.dashboard.reset");
   const editor = isEditableRole(useEpicPermissionRole());
   const canAnswer = useAnswerableWidget(hostId);
   const query = useFactoryDashboardQuery({
@@ -52,15 +60,27 @@ export function useTaskDashboard(input: {
   });
   const saved = query.data ?? null;
   const unreadable = version === null || (saved === null && query.isError);
+  const keepsTabs = version !== null && version.major >= 2;
   const dashboard = useMemo(() => {
     const read = unreadable ? defaultFactoryDashboard(epicId) : saved;
     if (read === null) return null;
     const tabs = read.tabs.flatMap((tab) => answerableTab(tab, canAnswer));
     return tabs.length === 0 ? read : { ...read, tabs };
   }, [canAnswer, epicId, saved, unreadable]);
+  const savedTabIds = useMemo(
+    () =>
+      keepsTabs && saved !== null ? saved.tabs.map((tab) => tab.tabId) : null,
+    [keepsTabs, saved],
+  );
+  const canEdit = editor && edits && !unreadable && keepsTabs;
+  const canResetWork = editor && resets && saved !== null;
   return {
     dashboard,
-    canEdit: editor && edits && !unreadable && version.major >= 2,
+    savedTabIds,
+    canEdit,
+    canReset: (tab) =>
+      tab.builtIn &&
+      (canEdit || (canResetWork && tab.overriddenWidgetIds.length > 0)),
   };
 }
 

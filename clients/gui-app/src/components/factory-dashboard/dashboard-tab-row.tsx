@@ -275,6 +275,7 @@ function OneTabMenu(
           size="sm"
           className="-ml-2.5 min-w-0 shrink self-center"
           aria-label={`${open.title}, choose a tab`}
+          data-dashboard-tab-menu=""
           data-testid="dashboard-tab-menu"
         >
           <span className="truncate">{open.title}</span>

@@ -25,5 +25,15 @@ export function useDashboardSandboxes(sortBy: "charge" | "awake") {
     enabled: open && version !== null,
     reporting: taskSandboxReporting(taskData),
   });
-  return { list, roster: taskSandboxOverviewRows(taskData) };
+  const roster = taskSandboxOverviewRows(taskData);
+  const { hosts } = taskData;
+  return {
+    list,
+    roster,
+    /** The task runs on no sandbox, and never did. */
+    hasNone:
+      roster.taskRows?.length === 0 &&
+      hosts.kind === "hosts" &&
+      hosts.hosts.every((host) => host.sandboxEnd === null),
+  };
 }

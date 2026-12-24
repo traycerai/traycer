@@ -1,7 +1,9 @@
 import {
   use,
   useCallback,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent,
@@ -268,29 +270,62 @@ function BarChartLegend(
           : null}
       </ul>
       {picked === null ? null : (
-        <ul className={LEGEND_ROW} data-testid="dashboard-chart-picked-values">
-          <li className="font-medium text-foreground">
-            {barTotalText(picked, weekly, formatValue)}
-          </li>
-          {named
-            ? heldSegments(picked, scale).map((segment) => (
-                <LegendEntry
-                  key={segment.seriesKey}
-                  color={scale.colorVar(segment.seriesKey)}
-                  label={scale.labelFor(segment.seriesKey)}
-                  value={formatValue(segment.value)}
-                />
-              ))
-            : null}
-        </ul>
+        <PickedValues
+          key={picked.day}
+          scale={scale}
+          weekly={weekly}
+          formatValue={formatValue}
+          picked={picked}
+        />
       )}
     </div>
   );
 }
 
+/**
+ * The picked day in the period's place. Where the names would need another
+ * line, the colours stand alone: the names were read there a moment before.
+ */
+function PickedValues(
+  props: Pick<BarSeriesProps, "scale" | "weekly" | "formatValue"> & {
+    readonly picked: UsageChartColumn;
+  },
+): ReactNode {
+  const { scale, weekly, formatValue, picked } = props;
+  const row = useRef<HTMLUListElement>(null);
+  const [named, setNamed] = useState(true);
+  useLayoutEffect(() => {
+    const own = row.current;
+    const period = own?.previousElementSibling;
+    if (own !== null && period instanceof HTMLElement)
+      setNamed(own.offsetHeight <= period.offsetHeight);
+  }, []);
+  return (
+    <ul
+      ref={row}
+      className={LEGEND_ROW}
+      data-testid="dashboard-chart-picked-values"
+    >
+      <li className="font-medium text-foreground">
+        {barTotalText(picked, weekly, formatValue)}
+      </li>
+      {scale.order.length < 2
+        ? null
+        : heldSegments(picked, scale).map((segment) => (
+            <LegendEntry
+              key={segment.seriesKey}
+              color={scale.colorVar(segment.seriesKey)}
+              label={named ? scale.labelFor(segment.seriesKey) : null}
+              value={formatValue(segment.value)}
+            />
+          ))}
+    </ul>
+  );
+}
+
 function LegendEntry(props: {
   readonly color: string;
-  readonly label: string;
+  readonly label: string | null;
   readonly value: string | null;
 }): ReactNode {
   return (
@@ -300,7 +335,7 @@ function LegendEntry(props: {
         className="size-2 shrink-0 rounded-full bg-(--swatch)"
         style={{ "--swatch": props.color } as CSSProperties}
       />
-      {props.value === null ? props.label : `${props.label} ${props.value}`}
+      {[props.label, props.value].filter((text) => text !== null).join(" ")}
     </li>
   );
 }
