@@ -997,6 +997,66 @@ describe("cloud notification indicator derivation", () => {
     });
   });
 
+  it("answers for the rows it is given, not those a held id list was last asked with", () => {
+    // The caller's lists, held across feed changes, one naming a chat twice.
+    const epicIds: ReadonlyArray<string> = [];
+    const chatIds: ReadonlyArray<string> = ["chat-1", "chat-1"];
+    const failure = stoppedAt({
+      entryId: "failure-unread",
+      severity: "failure",
+      readAt: null,
+      updatedAt: 100,
+      chatId: "chat-1",
+    });
+    const done = stoppedAt({
+      entryId: "done-unread",
+      severity: "done",
+      readAt: null,
+      updatedAt: 200,
+      chatId: "chat-1",
+    });
+    const answered = (rows: ReadonlyArray<HostNotificationsCloudFeedRow>) => {
+      const held = selectCloudNotificationIndicatorProjection(
+        rowsById(rows),
+        epicIds,
+        chatIds,
+      );
+      expect(held).toEqual(
+        selectCloudNotificationIndicatorProjection(
+          rowsById(rows),
+          [...epicIds],
+          [...chatIds],
+        ),
+      );
+      return held;
+    };
+
+    const oneComputer = answered([{ ...failure, originHostId: "host-a" }]);
+    expect(oneComputer.aggregate.chats["chat-1"]).toMatchObject({
+      unreadFailure: true,
+      unreadDone: false,
+      unreadCount: 1,
+    });
+
+    const twoComputers = answered([
+      { ...failure, originHostId: "host-a" },
+      { ...done, originHostId: "host-b" },
+    ]);
+    expect(Object.keys(twoComputers.byOriginHostId).sort()).toEqual([
+      "host-a",
+      "host-b",
+    ]);
+    expect(twoComputers.aggregate.chats["chat-1"]).toMatchObject({
+      unreadFailure: true,
+      unreadDone: true,
+      unreadCount: 2,
+    });
+
+    const none = answered([]);
+    expect(none.aggregate.chats).toEqual({});
+    expect(none.byOriginHostId).toEqual({});
+  });
+
   it("does not let one chat's completion hide a sibling failure", () => {
     const result = selectCloudNotificationIndicators(
       rowsById([

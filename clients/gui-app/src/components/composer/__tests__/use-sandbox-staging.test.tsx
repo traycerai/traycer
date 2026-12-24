@@ -140,8 +140,6 @@ const mocks = vi.hoisted(() => ({
   defaults: {} as Record<string, SandboxConfigurationDefaults>,
   costs: null as UserSandboxCost | null,
   openSettings: vi.fn<(opts: { readonly section: string | null }) => void>(),
-  /** Whether the directory has a row for the composer's host. */
-  directoryNamesHost: true,
   teamBalancesMc: new Map<string, number>(),
 }));
 
@@ -220,23 +218,6 @@ vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
-vi.mock("@/components/settings/host-scope/use-host-options", async () => {
-  const { hostOptionsFixture, hostScopeOptionFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const named = hostOptionsFixture({
-    hosts: [
-      hostScopeOptionFixture({
-        hostId: "laptop",
-        name: "Laptop",
-        isLocalMachine: false,
-      }),
-    ],
-  });
-  const unlisted = hostOptionsFixture({ hosts: [] });
-  return {
-    useHostOptions: () => (mocks.directoryNamesHost ? named : unlisted),
-  };
-});
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mocks.openSettings }),
 }));
@@ -528,7 +509,6 @@ beforeEach(() => {
   mocks.defaults = {};
   mocks.costs = null;
   mocks.openSettings.mockClear();
-  mocks.directoryNamesHost = true;
   mocks.teamBalancesMc = new Map();
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
@@ -3045,7 +3025,7 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
 });
 
 describe("the allowance block under a stage", () => {
-  function shortAllowanceBlock(): void {
+  function shortAllowanceBlock(hosts: readonly HostScopeOption[]): void {
     mocks.user = userWith(
       userSubscription({
         totalPlanCredits: 0,
@@ -3056,7 +3036,7 @@ describe("the allowance block under a stage", () => {
       }),
       [],
     );
-    mount([LAPTOP]);
+    mount(hosts);
     act(() => {
       staging().composer.onPickNew("personal");
     });
@@ -3075,16 +3055,15 @@ describe("the allowance block under a stage", () => {
   }
 
   it("offers the host the surface falls back to by name, and pressing it takes the stage off", () => {
-    shortAllowanceBlock();
+    shortAllowanceBlock([LAPTOP]);
 
     fireEvent.click(screen.getByRole("button", { name: "Use Laptop" }));
 
     expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
   });
 
-  it("says Use another host when the directory has no row for it", () => {
-    mocks.directoryNamesHost = false;
-    shortAllowanceBlock();
+  it("says Use another host when the list has no row for it", () => {
+    shortAllowanceBlock([]);
 
     expect(
       screen.getByRole("button", { name: "Use another host" }),
