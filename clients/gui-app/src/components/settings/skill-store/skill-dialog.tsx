@@ -226,7 +226,7 @@ function useSkillSettingOptions(
   if (followed === null) {
     const options = skillModeOptions(source, skill.owner.kind === "user");
     return skill.mode === "self_evolving"
-      ? whileInUse(options, skill.waiting)
+      ? whileInUse(options, skill.waiting, skill.owner)
       : whileWaiting(options, skill.waiting);
   }
   const mayPropose =

@@ -21,6 +21,7 @@ import {
 import {
   groupedRows,
   isFolded,
+  markedForBot,
   matchingRows,
   nextSort,
   offersSearch,
@@ -57,6 +58,7 @@ import {
 } from "./skill-list-world";
 import {
   minutesAgo,
+  traycerSkill,
   type ListedSkill,
   type Place,
 } from "./skill-store-test-support";
@@ -267,7 +269,7 @@ describe("ticking", () => {
     ).toHaveLength(4);
   });
 
-  it("drops a tick whose value has left the list, so that it hides nothing", () => {
+  it("lets a tick whose value has left the list hide nothing, and keeps it for when a skill brings the value back", () => {
     const before = tableOf(teamWorld());
     const ticks = {
       who: ticking(before, "who", "Hotfix bot"),
@@ -279,8 +281,10 @@ describe("ticking", () => {
     );
     const kept = ticksInTable(after, ticks);
 
-    expect(kept.who.size).toBe(0);
     expect(namesLeft(after, "", kept)).toHaveLength(after.rows.length);
+    expect(namesLeft(before, "", ticksInTable(before, ticks))).toEqual([
+      "triage",
+    ]);
   });
 });
 
@@ -514,6 +518,39 @@ describe("headings", () => {
     ]);
   });
 
+  const spread = (): TableContents =>
+    tableOf([
+      skillOn(TEAM_OWNER, "whole-env", [WHOLE_ENVIRONMENT]),
+      skillOn(TEAM_OWNER, "release-own", [RELEASE_TASK]),
+      skillOn(TEAM_OWNER, "two-tasks", [releaseBot, hotfixBot]),
+    ]);
+
+  it("heads only the ticked places while who gets it has ticks, a task also when only a bot of it is ticked, and every place under no tick there", () => {
+    const table = spread();
+    const headed = (ticks: Partial<SkillTicks>) => {
+      const all = { ...NO_TICKS, ...ticks };
+      return groupedRows(
+        table,
+        matchingRows(table, "", all, null),
+        "who",
+        all,
+      ).map((group) => group.value.label);
+    };
+
+    expect(headed({ who: ticking(table, "who", "Release bot") })).toEqual([
+      "Release 2.1",
+    ]);
+    // A skill on a ticked and an unticked place is headed by the ticked one.
+    expect(headed({ who: ticking(table, "who", "Hotfix") })).toEqual([
+      "Hotfix",
+    ]);
+    expect(headed({ source: ticking(table, "source", "Made here") })).toEqual([
+      "All of traycerai",
+      "Hotfix",
+      "Release 2.1",
+    ]);
+  });
+
   it("lists a skill only under the bots that are ticked, not under a task for another bot of it", () => {
     const table = tableOf([
       skillOn(TEAM_OWNER, "release-bots-own", [releaseBot]),
@@ -680,6 +717,77 @@ describe("the list opened from a bot's Browse", () => {
       "bots-own",
       "release-own",
     ]);
+  });
+});
+
+describe("a skill the bot does not use", () => {
+  const bot = viewForBot(RELEASE_BOT_PICK).openedFor?.bot;
+
+  /** Each row's skill as "id" or "id, not in use for <the id used>". */
+  function marked(
+    skills: readonly ListedSkill[],
+    traycerSkills: readonly TraycerSkill[],
+  ): readonly string[] {
+    if (bot === undefined) throw new Error("the view names no bot");
+    const { rows } = tableIn(TEAM_ENVIRONMENT, skills, traycerSkills);
+    return markedForBot(bot, rows)
+      .map((row) =>
+        row.notInUse === null
+          ? row.key
+          : `${row.key}, not in use for ${row.notInUse.usedInstead?.skillId ?? "Traycer's"}`,
+      )
+      .toSorted();
+  }
+
+  /** Skills that share one name, so that the bot gets only one. */
+  const named = (id: string, places: readonly Place[]) =>
+    skillWithCopy(TEAM_OWNER, id, { name: "review", places });
+
+  it("is every one of a name but the nearest: its own, then its task's, the environment's, Everywhere's and last Traycer's, as the store decides it", () => {
+    const own = named("own", [releaseBot]);
+    const tasks = named("tasks", [RELEASE_TASK]);
+    const environments = named("environments", [WHOLE_ENVIRONMENT]);
+    const everywhere = named("everywhere", [EVERYWHERE]);
+
+    expect(marked([everywhere, environments, tasks, own], [])).toEqual([
+      "environments, not in use for own",
+      "everywhere, not in use for own",
+      "own",
+      "tasks, not in use for own",
+    ]);
+    expect(marked([everywhere, environments, tasks], [])).toEqual([
+      "environments, not in use for tasks",
+      "everywhere, not in use for tasks",
+      "tasks",
+    ]);
+    const traycers = [traycerSkill({ name: "review" })];
+    expect(marked([everywhere, environments], traycers)).toEqual([
+      "environments",
+      "everywhere, not in use for environments",
+      "traycer:review, not in use for environments",
+    ]);
+    expect(marked([everywhere], traycers)).toEqual([
+      "everywhere",
+      "traycer:review, not in use for everywhere",
+    ]);
+    // A bot's own copy of one of Traycer's replaces it.
+    expect(marked([own], traycers)).toEqual([
+      "own",
+      "traycer:review, not in use for own",
+    ]);
+  });
+
+  it("is the higher id of two equally near, and never one that does not reach the bot", () => {
+    expect(
+      marked(
+        [
+          named("b-second", [WHOLE_ENVIRONMENT]),
+          named("a-first", [WHOLE_ENVIRONMENT]),
+          named("docs-bots", [docsBot]),
+        ],
+        [],
+      ),
+    ).toEqual(["a-first", "b-second, not in use for a-first", "docs-bots"]);
   });
 });
 
