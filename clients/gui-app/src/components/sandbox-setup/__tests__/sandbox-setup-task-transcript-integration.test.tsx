@@ -14,6 +14,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { useContext, useEffect, type ReactNode } from "react";
@@ -960,6 +961,54 @@ describe("sandbox setup build failure in Settings", () => {
     expect(drafts).toHaveLength(1);
     expect(drafts[0].sandboxSetupFixFile).toMatchObject({
       versionId: approvedFailure.versionId,
+      buildId: approvedFailure.buildId,
+    });
+  });
+
+  it("disables Fix on every build while one fix is being opened", async () => {
+    state.logPages.set(null, {
+      text: "system step failed\n",
+      before: null,
+      detail: null,
+    });
+    const readStarted = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    state.logReadGate = () => {
+      readStarted.resolve();
+      return answer.promise;
+    };
+    const { approvedFailure } = renderSettingsWithFailedApproval(
+      "script",
+      "script",
+      null,
+    );
+    const [windowsMenu] = await findBuildMenus("Windows");
+    const [linuxMenu] = await findBuildMenus("Linux");
+    fireEvent.click(
+      within(openMenu(linuxMenu)).getByRole("menuitem", {
+        name: "Fix with an agent",
+      }),
+    );
+    await readStarted.promise;
+    await waitFor(() => {
+      expect(linuxMenu.getAttribute("aria-busy")).toBe("true");
+    });
+
+    const menu = openMenu(windowsMenu);
+    const otherFix = within(menu).getByRole("menuitem", {
+      name: "Fix with an agent",
+    });
+    expect(otherFix.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(otherFix);
+    fireEvent.keyDown(menu, { key: "Escape" });
+
+    const draftOpened = nextActiveDraft();
+    answer.resolve();
+    await draftOpened;
+    expect(state.logReads).toEqual([null]);
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].sandboxSetupFixFile).toMatchObject({
       buildId: approvedFailure.buildId,
     });
   });

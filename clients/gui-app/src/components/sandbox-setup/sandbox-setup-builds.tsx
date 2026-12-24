@@ -60,8 +60,10 @@ export function SandboxSetupBuilds(props: {
   const { useBuild } = props;
   const [shownCount, setShownCount] = useState(shownAtOnce);
   const { userId } = useSandboxSetupIdentity();
-  // Held here, not in a row: the build being fixed can leave the shown rows
-  // before its log is ready, and its task still opens.
+  // The open log and the fix are held here, not in a row: a newer build can
+  // push theirs out of the shown rows. The log stays open, and the fix's task
+  // still opens once its log is ready.
+  const [openLogBuildId, setOpenLogBuildId] = useState<string | null>(null);
   const { fixFor, pendingBuildId, failedBuildId } = useFixSandboxSetup(props);
   const builds = props.platforms
     .flatMap((platform) =>
@@ -83,7 +85,6 @@ export function SandboxSetupBuilds(props: {
           return (
             <BuildRow
               key={build.buildId}
-              environmentId={props.environmentId}
               build={build}
               now={props.now}
               approver={approverName(settings.history, build, userId)}
@@ -101,6 +102,7 @@ export function SandboxSetupBuilds(props: {
                   : null
               }
               pendingUseId={useBuild.pendingBuildId}
+              onOpenLog={() => setOpenLogBuildId(build.buildId)}
             />
           );
         })}
@@ -122,6 +124,13 @@ export function SandboxSetupBuilds(props: {
         <SandboxSetupError operation="load" />
       )}
       {useBuild.failed ? <SandboxSetupError operation="save" /> : null}
+      {openLogBuildId === null ? null : (
+        <SandboxSetupLogDialog
+          environmentId={props.environmentId}
+          buildId={openLogBuildId}
+          onClose={() => setOpenLogBuildId(null)}
+        />
+      )}
     </>
   );
 }
@@ -164,7 +173,6 @@ const outcomes: Readonly<
 };
 
 interface BuildRowProps {
-  readonly environmentId: string;
   readonly build: SandboxSetupBuild;
   readonly now: number;
   readonly approver: string | null;
@@ -174,11 +182,11 @@ interface BuildRowProps {
   readonly fixFailed: boolean;
   readonly onUse: (() => void) | null;
   readonly pendingUseId: string | null;
+  readonly onOpenLog: () => void;
 }
 
 function BuildRow(props: BuildRowProps) {
   const { build, now } = props;
-  const [logOpen, setLogOpen] = useState(false);
   const outcome = setupBuildOutcome(build);
   const { tone, name, tagged } = outcomes[outcome];
   const os = platformName(build.os);
@@ -210,19 +218,12 @@ function BuildRow(props: BuildRowProps) {
         pendingFixId={props.pendingFixId}
         onUse={props.onUse}
         pendingUseId={props.pendingUseId}
-        onOpenLog={() => setLogOpen(true)}
+        onOpenLog={props.onOpenLog}
       />
       {props.fixFailed ? (
         <div className="col-span-full ps-7">
           <SandboxSetupError operation="load" />
         </div>
-      ) : null}
-      {logOpen ? (
-        <SandboxSetupLogDialog
-          environmentId={props.environmentId}
-          buildId={build.buildId}
-          onClose={() => setLogOpen(false)}
-        />
       ) : null}
     </li>
   );

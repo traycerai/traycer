@@ -471,13 +471,18 @@ function stampedDrawing(): "card" | "tool row" | "neither" | "both" {
 }
 
 /** Stands for the page: it holds the drafts, with or without the section. */
-function SettingsPage(props: { readonly shown: boolean }) {
+function SettingsPage(props: {
+  readonly shown: boolean;
+  readonly onNewTask: Readonly<
+    Record<SandboxSetupBuild["os"], (() => void) | null>
+  >;
+}) {
   const setup = useSandboxSetupTab(environmentId);
   return props.shown ? (
     <SandboxSetupSettingsSection
       environmentId={environmentId}
       setup={setup}
-      onNewTask={{ linux: null, windows: null }}
+      onNewTask={props.onNewTask}
       beforeFixOpen={null}
     />
   ) : null;
@@ -486,7 +491,11 @@ function SettingsPage(props: { readonly shown: boolean }) {
 function settingsTree(client: QueryClient, shown: boolean, holder: string) {
   return (
     <QueryClientProvider client={client}>
-      <SettingsPage key={holder} shown={shown} />
+      <SettingsPage
+        key={holder}
+        shown={shown}
+        onNewTask={{ linux: null, windows: null }}
+      />
     </QueryClientProvider>
   );
 }
@@ -1240,6 +1249,70 @@ describe("sandbox setup Settings boundary", () => {
     expect(within(failed).queryByRole("img")).toBeNull();
   });
 
+  it("says Queued in a queued build's row only while the build has no time to show", async () => {
+    const queued = proposalBuild({
+      versionId,
+      os: "linux",
+      turnOnCount: 4,
+      state: "queued",
+      failureKind: null,
+    });
+    state.builds = [
+      { ...queued, buildId: "timed" },
+      { ...queued, buildId: "untimed", startedAt: null, endedAt: null },
+    ];
+    renderSettings(queryClient());
+    await screen.findByRole("region", { name: "Builds" });
+    const [untimed, timed] = buildRows();
+
+    expect(within(untimed).getByText("Queued")).toBeTruthy();
+    expect(within(untimed).queryByRole("img")).toBeNull();
+    expect(within(timed).queryByText("Queued")).toBeNull();
+    expect(within(timed).getByRole("img", { name: "Queued" })).toBeTruthy();
+  });
+
+  it("keeps an open log open when a newer build pushes its row out of the shown rows", async () => {
+    const build = proposalBuild({
+      versionId,
+      os: "linux",
+      turnOnCount: 4,
+      state: "built",
+      failureKind: null,
+    });
+    const buildEndedAt = (at: number) => ({
+      ...build,
+      buildId: `build-${at}`,
+      endedAt: at,
+    });
+    state.builds = [5, 4, 3, 2, 1].map(buildEndedAt);
+    state.logPages.set(null, {
+      text: "the oldest build's log\n",
+      before: null,
+      detail: null,
+    });
+    const client = queryClient();
+    renderSettings(client);
+    await screen.findByRole("region", { name: "Builds" });
+    const oldest = buildRows()[4];
+    fireEvent.click(
+      within(openBuildMenu(oldest)).getByRole("menuitem", { name: "Open log" }),
+    );
+    expect(await screen.findByText("the oldest build's log")).toBeTruthy();
+
+    state.builds = [buildEndedAt(6), ...state.builds];
+    await refetchAndRender(client, {
+      queryKey: sandboxSetupQueryKeys.environment(state.userId, environmentId),
+    });
+
+    expect(oldest.isConnected).toBe(false);
+    expect(
+      within(screen.getByRole("dialog")).getByText("the oldest build's log"),
+    ).toBeTruthy();
+    expect(state.logReads).toEqual([
+      { environmentId, buildId: "build-1", before: null },
+    ]);
+  });
+
   it("uses the newest build across the Builds list and the stamped card", async () => {
     state.fixOpenerAvailable = true;
     const olderFailure = {
@@ -1715,6 +1788,36 @@ describe("sandbox setup Settings boundary", () => {
     expect(linuxTab.querySelector("[aria-hidden]")).not.toBeNull();
     expect(windowsTab.querySelector("[aria-hidden]")).toBeNull();
   });
+
+  it.each([
+    { who: "an editor", canEdit: true },
+    { who: "a viewer", canEdit: false },
+  ])(
+    "offers Set up with an agent on a system with no script to $who only if they can edit",
+    async ({ canEdit }) => {
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: { ...approvedSettings, canEdit, approved: null },
+      });
+      render(
+        <QueryClientProvider client={queryClient()}>
+          <SettingsPage
+            shown
+            onNewTask={{ linux: () => undefined, windows: null }}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(
+        await screen.findByText(
+          "Linux sandboxes start blank until an agent sets them up.",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Set up with an agent" }) !== null,
+      ).toBe(canEdit);
+    },
+  );
 
   describe("setup offer across turn-on generations", () => {
     beforeEach(() => {
