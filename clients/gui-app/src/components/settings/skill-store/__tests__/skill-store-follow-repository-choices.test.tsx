@@ -3,13 +3,45 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast, Toaster } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mountTeamPage, poolSource } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  mountTeamPage,
+  poolSource,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { AddSkillDialog } from "@/components/settings/skill-store/add-skill-dialog";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { BRANCH_SCAN_SOURCE, openAddSkillDialog } from "./skill-repository-import-test-support";
-import { ACME_PLACE, ENVIRONMENT_ID, SkillStoreShell, answered, botRow, chooseMode, dropFiles, environmentRow, findNotice, mountSkillsPage, noticeIsShown, signInAsPerson, unmountSkillsPage } from "./skill-store-test-support";
-import { COULD_NOT_SET_NEW_SKILLS, TICK, scanned, shellFinding, findAcmeSkills, choice, checked, addButton, addButtonReady, optionsOfSetting, settingOf } from "./follow-repository-test-support";
+import {
+  BRANCH_SCAN_SOURCE,
+  openAddSkillDialog,
+} from "./skill-repository-import-test-support";
+import {
+  ACME_PLACE,
+  ENVIRONMENT_ID,
+  SkillStoreShell,
+  answered,
+  botRow,
+  chooseMode,
+  dropFiles,
+  environmentRow,
+  findNotice,
+  mountSkillsPage,
+  noticeIsShown,
+  signInAsPerson,
+  unmountSkillsPage,
+} from "./skill-store-test-support";
+import {
+  COULD_NOT_SET_NEW_SKILLS,
+  TICK,
+  scanned,
+  shellFinding,
+  findAcmeSkills,
+  choice,
+  checked,
+  addButton,
+  addButtonReady,
+  optionsOfSetting,
+  settingOf,
+} from "./follow-repository-test-support";
 
 afterEach(() => {
   vi.useRealTimers();

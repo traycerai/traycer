@@ -1,12 +1,44 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { RELEASE_BOT, TEAM_OWNER, skillOn } from "./skill-list-world";
-import { ACME_PLACE, botRow, environmentRow, ENVIRONMENT_ID, PERSONAL_ENVIRONMENT_ID, PERSONAL_PLACE, SIGNED_IN_USER, SkillStoreShell, answered, chooseMode, dropFiles, findListRow, searchBoxText, findNotice, labeledModeSelectOf, listedSkill, minutesAgo, modeTooltipTriggerOf, modeValue, mountSkillsPage, mountSkillsPageInApp, mountSkillsPageWithHandlers, tooltipOf, unmountSkillsPage } from "./skill-store-test-support";
+import {
+  ACME_PLACE,
+  botRow,
+  environmentRow,
+  ENVIRONMENT_ID,
+  PERSONAL_ENVIRONMENT_ID,
+  PERSONAL_PLACE,
+  SIGNED_IN_USER,
+  SkillStoreShell,
+  WHOLE_ENVIRONMENT,
+  answered,
+  chooseMode,
+  dropFiles,
+  findListRow,
+  searchBoxText,
+  findNotice,
+  labeledModeSelectOf,
+  listedSkill,
+  minutesAgo,
+  modeTooltipTriggerOf,
+  modeValue,
+  mountSkillsPage,
+  mountSkillsPageInApp,
+  mountSkillsPageWithHandlers,
+  tooltipOf,
+  unmountSkillsPage,
+} from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
 

@@ -3,8 +3,17 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
 import { expect } from "vitest";
 import type { ScannedRepositorySkill } from "@/lib/skill-store/skill-store-answers";
-import { BRANCH_SCAN_SOURCE, openAddSkillDialog, submitRepoInput } from "./skill-repository-import-test-support";
-import { SkillStoreShell, answered, labeledModeSelectOf, modeValue } from "./skill-store-test-support";
+import {
+  BRANCH_SCAN_SOURCE,
+  openAddSkillDialog,
+  submitRepoInput,
+} from "./skill-repository-import-test-support";
+import {
+  SkillStoreShell,
+  answered,
+  labeledModeSelectOf,
+  modeValue,
+} from "./skill-store-test-support";
 
 export const FOLLOWED_ALREADY =
   "acme/skills is followed already. Its new skills come by themselves.";
@@ -51,7 +60,10 @@ export async function findAcmeSkills(user: UserEvent): Promise<HTMLElement> {
   return dialog;
 }
 
-export function choice(dialog: HTMLElement, name: "Follow" | "Import"): HTMLElement {
+export function choice(
+  dialog: HTMLElement,
+  name: "Follow" | "Import",
+): HTMLElement {
   return within(dialog).getByRole("radio", { name });
 }
 

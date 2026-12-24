@@ -1,14 +1,43 @@
 import "../../../../../__tests__/test-browser-apis";
 import { notifyManager } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { ScannedRepositorySkill } from "@/lib/skill-store/skill-store-answers";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { BRANCH_SCAN_SOURCE } from "./skill-repository-import-test-support";
-import { ENVIRONMENT_ID, SIGNED_IN_USER, SkillStoreShell, answered, findListRow, findNotice, listedSkill, mountSkillsPage, noticeIsShown, searchBoxText, unmountSkillsPage, whenQueryState, type RepositoryRow } from "./skill-store-test-support";
-import { FOLLOWED_ALREADY, scanned, shellFinding, findAcmeSkills, choice, checked, addButton, addButtonReady } from "./follow-repository-test-support";
+import {
+  ENVIRONMENT_ID,
+  SIGNED_IN_USER,
+  SkillStoreShell,
+  answered,
+  findListRow,
+  findNotice,
+  listedSkill,
+  mountSkillsPage,
+  noticeIsShown,
+  searchBoxText,
+  unmountSkillsPage,
+  whenQueryState,
+  type RepositoryRow,
+} from "./skill-store-test-support";
+import {
+  FOLLOWED_ALREADY,
+  scanned,
+  shellFinding,
+  findAcmeSkills,
+  choice,
+  checked,
+  addButton,
+  addButtonReady,
+} from "./follow-repository-test-support";
 
 afterEach(() => {
   vi.useRealTimers();

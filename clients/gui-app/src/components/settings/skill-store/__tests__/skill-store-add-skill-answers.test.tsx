@@ -4,7 +4,17 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { ENVIRONMENT_ID, SkillStoreShell, answered, dropFiles, findNotice, mountSkillsPage, mountSkillsPageInApp, noticeIsShown, unmountSkillsPage } from "./skill-store-test-support";
+import {
+  ENVIRONMENT_ID,
+  SkillStoreShell,
+  answered,
+  dropFiles,
+  findNotice,
+  mountSkillsPage,
+  mountSkillsPageInApp,
+  noticeIsShown,
+  unmountSkillsPage,
+} from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
 
