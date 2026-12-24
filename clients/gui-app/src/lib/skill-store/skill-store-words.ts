@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import {
   isNewSkill,
+  isRestore,
   skillName,
   type Author,
   type ListedSkill,
@@ -54,6 +55,9 @@ export function skillModeLabel(setting: SkillSetting): string {
 
 /** Why a skill cannot be set to Self-evolving while a removal, or several changes, wait on it. */
 export const DECIDE_FIRST = "Decide on what waits first.";
+
+/** The dot beside a skill in the list. */
+export const A_CHANGE_IS_WAITING = "A change is waiting.";
 
 /** A skill's name that another skill in the environment has, in Add skill. */
 export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
@@ -145,7 +149,7 @@ export function authorWhere(author: Author): string | null {
  * with the one task or bot it applies to when it applies to only one.
  */
 interface RequestWords {
-  /** New skill, Change, Where it applies, Removal, or a repository's Update. */
+  /** New skill, Change, Where it applies, Removal, Restore, or a repository's Update. */
   readonly action: string;
   /**
    * Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot".
@@ -176,6 +180,7 @@ function requestAction(skill: ListedSkill, change: WaitingChange): string {
   if (sourceUpdateName(change) !== null) return "Update";
   if (isNewSkill(skill)) return "New skill";
   if (change.gone) return "Removal";
+  if (isRestore(skill, change)) return "Restore";
   // Where it applies only when that is all it changes: a change of both, or
   // of neither, reads as a Change.
   return change.changes.places && !change.changes.text
@@ -236,6 +241,7 @@ function waitingRowPromptKind(
   if (source !== null) return `update from ${source}`;
   if (isNewSkill(skill)) return "new skill";
   if (change.gone) return "removal";
+  if (isRestore(skill, change)) return "restore";
   return change.changes.places && !change.changes.text
     ? "where it applies"
     : "change";
@@ -259,6 +265,7 @@ export function competingChangePhrase(
   const who = possessive(authorNameInLine(change.by));
   if (isNewSkill(skill)) return `${who} new skill`;
   if (change.gone) return `${who} removal`;
+  if (isRestore(skill, change)) return `${who} restore`;
   return `${who} change`;
 }
 

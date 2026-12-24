@@ -1,14 +1,18 @@
-import type {
-  ListedSkillSource,
-  SkillDerivation,
-  SkillMode,
-  SkillOwner,
-  SkillSetting,
-  SkillSource,
-  SkillWithCopy,
-  WaitingChange,
+import {
+  isNewSkill,
+  isRestore,
+  type ListedSkill,
+  type ListedSkillSource,
+  type SkillDerivation,
+  type SkillMode,
+  type SkillOwner,
+  type SkillSetting,
+  type SkillSource,
+  type SkillWithCopy,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  authorNameInLine,
   DECIDE_FIRST,
   frozenDescription,
   sourceUpdateName,
@@ -401,8 +405,13 @@ export function pullRequestLine(who: string, number: number): string {
   return `${who} proposed a change in pull request #${String(number)}.`;
 }
 
-export function changeFrom(who: string, newSkill: boolean): string {
-  return newSkill ? `New skill from ${who}` : `Change from ${who}`;
+/** A review's title line: what is asked, and by whom. */
+export function changeFrom(skill: ListedSkill, change: WaitingChange): string {
+  const who = authorNameInLine(change.by);
+  if (isNewSkill(skill)) return `New skill from ${who}`;
+  if (change.gone) return `Removal from ${who}`;
+  if (isRestore(skill, change)) return `Restore from ${who}`;
+  return `Change from ${who}`;
 }
 
 /** The review of a new skill: where it would apply, and the mode it has once accepted. */
