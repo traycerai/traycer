@@ -17,7 +17,6 @@ import {
 const h = vi.hoisted(() => ({
   mutate: vi.fn<(verb: string) => void>(),
   verbSandboxId: [] as string[],
-  openDetails: vi.fn<(sandboxId: string) => void>(),
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
@@ -25,9 +24,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
     h.verbSandboxId.push(sandbox.id);
     return { mutate: h.mutate, isPending: false };
   },
-}));
-vi.mock("@/stores/sandboxes/sandbox-details-store", () => ({
-  openSandboxDetails: h.openDetails,
 }));
 
 vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
@@ -43,6 +39,10 @@ import {
   sandboxFrozenClock,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   HOST_FROZEN_WORD,
   hostSandboxStateWord,
@@ -110,12 +110,12 @@ function unreachable(lastContactMinutes: number | null): ChatSandboxState {
 
 beforeEach(() => {
   h.mutate.mockReset();
-  h.openDetails.mockReset();
   h.verbSandboxId.length = 0;
 });
 
 afterEach(() => {
   cleanup();
+  clearSandboxPageRequest();
 });
 
 describe("<ChatSandboxFooter /> a resting sandbox", () => {
@@ -335,7 +335,11 @@ describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => 
     expect(h.verbSandboxId).toContain("sbx-u");
 
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(h.openDetails).toHaveBeenCalledWith("sbx-u");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-u",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it("leaves the last contact out when none is known", () => {

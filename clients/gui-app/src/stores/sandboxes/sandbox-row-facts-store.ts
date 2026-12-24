@@ -5,10 +5,15 @@ import { createStore, type StoreApi } from "zustand";
 export interface SandboxRowFacts {
   /** `sandboxRowAwake`. */
   readonly awake: boolean;
-  /** Its host's live report counts no session. */
-  readonly nothingRunning: boolean;
+  /**
+   * Its host's live report counts no session; `null` until an awake one's
+   * host has answered.
+   */
+  readonly nothingRunning: boolean | null;
   /** One of its dialogs is open. */
   readonly dialogOpen: boolean;
+  /** Its menu is open. */
+  readonly menuOpen: boolean;
   /** Something the person sent from it has not settled. */
   readonly inFlight: boolean;
 }
@@ -20,8 +25,9 @@ export type SandboxRowFactsStore = StoreApi<
 
 const NOTHING_KNOWN: SandboxRowFacts = {
   awake: false,
-  nothingRunning: false,
+  nothingRunning: null,
   dialogOpen: false,
+  menuOpen: false,
   inFlight: false,
 };
 
@@ -68,9 +74,14 @@ export function usePublishSandboxRowReads(
 export function usePublishSandboxRowUse(
   store: SandboxRowFactsStore,
   sandboxId: string,
-  { dialogOpen, inFlight }: Pick<SandboxRowFacts, "dialogOpen" | "inFlight">,
+  {
+    menuOpen,
+    dialogOpen,
+    inFlight,
+  }: Pick<SandboxRowFacts, "menuOpen" | "dialogOpen" | "inFlight">,
 ): void {
+  // Together: a menu that closes as its choice begins never lets go between.
   useLayoutEffect(() => {
-    publish(store, sandboxId, { dialogOpen, inFlight });
-  }, [store, sandboxId, dialogOpen, inFlight]);
+    publish(store, sandboxId, { menuOpen, dialogOpen, inFlight });
+  }, [store, sandboxId, menuOpen, dialogOpen, inFlight]);
 }

@@ -199,6 +199,8 @@ describe("useHostEnvironmentBindings retry", () => {
     });
     expect(result.current.ownSettingsHostIds).toEqual([]);
     expect(result.current.failedHostIds).toEqual([]);
+    // The host answered, not the account.
+    expect(result.current.accountByHostId.size).toBe(0);
     expect(bindingCalls).toBe(1);
   });
 
