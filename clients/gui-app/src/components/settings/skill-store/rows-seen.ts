@@ -60,9 +60,10 @@ function stillInOrder(
   now: readonly string[],
 ): ReadonlySet<string> {
   const placesBefore = new Map(before.map((key, place) => [key, place]));
+  // Of two as long, the later one: rows mostly jump up, so the first is theirs.
   const longest = (chains: readonly Chain[]) =>
     chains.reduce<Chain | null>(
-      (best, chain) => (chain.length > (best?.length ?? 0) ? chain : best),
+      (best, chain) => (chain.length >= (best?.length ?? 0) ? chain : best),
       null,
     );
   const chains: Chain[] = [];
@@ -101,11 +102,13 @@ export function seenIn(
   const wasDrawn = drawnIn(keys, before);
   const drawnBefore = new Set(keys.filter((_, index) => wasDrawn[index]));
   // A little more than what calls for a look, so that every call is answered.
-  const lacksOne = near(1.1).some((key) => !drawnBefore.has(key));
+  const needed = near(1.1);
+  const lacksOneOf = (rows: readonly string[]) =>
+    rows.some((key) => !drawnBefore.has(key));
   const wanted = new Set(drawnBefore);
   if (!placeIsHeld) {
-    if (!lacksOne) return measured;
-    near(1.1).forEach((key) => wanted.add(key));
+    if (!lacksOneOf(needed)) return measured;
+    needed.forEach((key) => wanted.add(key));
   } else {
     // The keyboard's row stays, or it would no longer scroll; and those beside
     // it, where Tab goes next.
@@ -115,7 +118,10 @@ export function seenIn(
         ? []
         : keys.slice(Math.max(0, keyboardAt - 1), keyboardAt + 2);
     const mayStay = new Set([...near(3), ...besideKeyboard]);
-    if (!lacksOne && [...drawnBefore].every((key) => mayStay.has(key)))
+    if (
+      !lacksOneOf([...needed, ...besideKeyboard]) &&
+      [...drawnBefore].every((key) => mayStay.has(key))
+    )
       return measured;
     wanted.clear();
     [...near(2), ...besideKeyboard].forEach((key) => wanted.add(key));

@@ -118,6 +118,26 @@ describe("the rows of a list that has changed", () => {
     expect(drawnIn(jumped, { ...seen, keyboardRow: "row-110" })[0]).toBe(true);
   });
 
+  it("draw the rows beside the keyboard's where it has landed, for Tab", () => {
+    const focused = { ...seen, keyboardRow: "row-110" };
+    const jumped = ["row-110", ...KEYS.filter((key) => key !== "row-110")];
+
+    const after = seenIn(layoutAt(100), jumped, focused, true);
+
+    expect(drawnIn(jumped, after).slice(0, 3)).toEqual([true, true, false]);
+  });
+
+  it("keep the rows that were jumped over, not as many that jumped", () => {
+    const three = { ...NOTHING_SEEN, drawn: ["a", "b", "c", "d"] };
+
+    expect(drawnIn(["c", "d", "a", "b"], three)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
   it("have one that jumped drawn anew at once where it lands near the screen", () => {
     const near = lookAt(6, NOTHING_SEEN);
     const jumped = ["row-10", ...KEYS.filter((key) => key !== "row-10")];
