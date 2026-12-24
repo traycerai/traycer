@@ -120,17 +120,32 @@ test("End, Shift+End, and line-boundary selection work when peer carets sit at c
     .poll(async () => (await readSelection(page)).headOffset)
     .toBe(LINE_ONE.length);
 
-  // 5. Wrapped paragraph with peer at column 0: End lands at end of first visual line.
+  // 5. Wrapped paragraph with peer at column 0: capture the first visual line's
+  // exact End offset without a peer, then verify adding the peer preserves it.
   await setPeer(page, 1, 1, null);
-  await setPeer(page, 0, 2, 0);
+  await setPeer(page, 0, 1, null);
   const wrapped = paragraphs.nth(2);
+  await expect(wrapped.locator(".collaboration-carets__caret")).toHaveCount(0);
+  await wrapped.click({ position: { x: 5, y: 8 } });
+  await expect.poll(async () => (await readSelection(page)).headOffset).toBe(0);
+  await page.keyboard.press("End");
+  await expect
+    .poll(async () => (await readSelection(page)).headOffset)
+    .toBeGreaterThan(0);
+  const wrappedLineEnd = (await readSelection(page)).headOffset;
+  const wrappedFullLength = await page.evaluate(
+    () => window.__collabCaretLineEndFixture?.paragraphText(2).length ?? 0,
+  );
+  expect(wrappedLineEnd).toBeLessThan(wrappedFullLength);
+
+  await setPeer(page, 0, 2, 0);
   await expect(wrapped.locator(".collaboration-carets__caret")).toHaveCount(1);
   await wrapped.click({ position: { x: 5, y: 8 } });
   await expect.poll(async () => (await readSelection(page)).headOffset).toBe(0);
   await page.keyboard.press("End");
   await expect
     .poll(async () => (await readSelection(page)).headOffset)
-    .toBeGreaterThan(10);
+    .toBe(wrappedLineEnd);
 
   // 6. Crossing a mid-line peer caret with ArrowRight / ArrowLeft takes one step per key.
   await setPeer(page, 0, 1, 5);
