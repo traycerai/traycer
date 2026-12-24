@@ -1,5 +1,8 @@
 import { UpdateHostHomeUnusableError } from "@traycer-clients/shared/host-update/host-home-unusable";
-import { HOST_STORE_FORMAT_FLOOR_CODE } from "@traycer/protocol/config/host-update-attempt";
+import {
+  HOST_DISK_FULL_CODE,
+  HOST_STORE_FORMAT_FLOOR_CODE,
+} from "@traycer/protocol/config/host-update-attempt";
 
 // Machine-readable error codes the runner emits in NDJSON `error` events
 // and on the human stderr line. The codebase should always raise CliError
@@ -228,6 +231,9 @@ export const CLI_ERROR_CODES = {
   HOST_INSTALL_RECORD_INVALID: "E_HOST_INSTALL_RECORD_INVALID",
   HOST_INSTALL_FAILED: "E_HOST_INSTALL_FAILED",
   HOST_VERIFY_FAILED: "E_HOST_VERIFY_FAILED",
+  // Too little room to download, unpack or switch to a host. Nothing was
+  // installed and the running host was not stopped.
+  HOST_DISK_FULL: HOST_DISK_FULL_CODE,
   HOST_SOURCE_MISSING: "E_HOST_SOURCE_MISSING",
   HOST_ALREADY_RUNNING: "E_HOST_ALREADY_RUNNING",
   // `host update`'s post-swap local health probe (service/health-probe.ts)
@@ -388,6 +394,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_INCOMPATIBLE,
     CLI_ERROR_CODES.HOST_UNSUPPORTED,
     CLI_ERROR_CODES.HOST_UPDATE_NOT_NEWER,
+    CLI_ERROR_CODES.HOST_DISK_FULL,
     // A host that no service runs: the update installed, and the restart it
     // needs is the person's to make. The message names it.
     CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
