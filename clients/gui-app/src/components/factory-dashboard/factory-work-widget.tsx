@@ -16,6 +16,7 @@ import type { WorkWidgetMetrics } from "@/hooks/factory-dashboard/use-dashboard-
 import {
   chartDays,
   dashboardChartHeight,
+  STAT_HEIGHT,
 } from "@/lib/factory-dashboard/dashboard-bar-chart";
 import {
   buildFactoryChart,
@@ -170,15 +171,14 @@ function WorkWidgetState(props: {
     );
   }
   if (result === null) {
-    if (metrics.failed) return <FactoryWidgetFailed onRetry={metrics.retry} />;
-    return (
-      <Skeleton
-        className={
-          widget.visualization === "stat"
-            ? "h-13 w-full"
-            : dashboardChartHeight("wide")
-        }
-      />
+    const height =
+      widget.visualization === "stat"
+        ? STAT_HEIGHT
+        : dashboardChartHeight("wide");
+    return metrics.failed ? (
+      <FactoryWidgetFailed height={height} onRetry={metrics.retry} />
+    ) : (
+      <Skeleton className={height} />
     );
   }
   if (result.status === "unavailable") {

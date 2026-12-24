@@ -152,25 +152,48 @@ export interface AgentCell {
   readonly text: string;
   /** Nothing to report: a zero, or a figure there is none of. */
   readonly quiet: boolean;
+  /** `text` in words, where it reads as nothing. */
+  readonly spoken: string | null;
 }
 
 function isCost(column: FactoryAgentsWidgetColumn): boolean {
   return column === "cost" || column === "costPerDelivery";
 }
 
+/**
+ * An agent's cost can be missing because it did not run in the period or
+ * because the viewer may not read it, and the answer does not say which.
+ */
+const MISSING_FIGURES: Readonly<
+  Record<Exclude<FactoryAgentsWidgetColumn, "costByDay">, string>
+> = {
+  delivered: "Not known",
+  revised: "Not known",
+  openDefects: "Not known",
+  turns: "Not known",
+  tokens: "Not known",
+  cost: "No cost to show for this period",
+  costPerDelivery: "No cost per delivery to show for this period",
+};
+
 export function agentCell(
   figures: AgentFigures,
   column: Exclude<FactoryAgentsWidgetColumn, "costByDay">,
 ): AgentCell {
   const value = columnValue(figures, column);
-  if (value === null) return { text: NO_FIGURE, quiet: true };
-  if (isCost(column)) return { text: `${formatUsd(value)}*`, quiet: false };
+  if (value === null) {
+    return { text: NO_FIGURE, quiet: true, spoken: MISSING_FIGURES[column] };
+  }
+  if (isCost(column)) {
+    return { text: `${formatUsd(value)}*`, quiet: false, spoken: null };
+  }
   return {
     text:
       column === "tokens"
         ? formatMetricValue(value, "tokens")
         : formatCount(value),
     quiet: value === 0,
+    spoken: null,
   };
 }
 
@@ -200,4 +223,15 @@ function countPhrase(column: FactoryAgentsWidgetColumn, value: number): string {
     default:
       return `${formatCount(value)} ${AGENT_COLUMN_LABELS[column].toLowerCase()}`;
   }
+}
+
+/** "12 min", "3 h", "2 days"; `null` in the first minute. */
+export function workingTime(ms: number): string | null {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return null;
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48
+    ? `${String(hours)} h`
+    : `${String(Math.floor(hours / 24))} days`;
 }

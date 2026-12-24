@@ -159,7 +159,7 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
         >
           <Button
             type="button"
-            variant="ghost"
+            variant="muted"
             size="icon-sm"
             className="-ml-2 self-center"
             aria-label="New tab"
@@ -394,9 +394,10 @@ function useTabFit(input: {
     const copy = ruler.current;
     if (row === null || copy === null) return;
     const read = (): void => {
-      const cells = [...copy.children].map(
-        (cell) => cell.getBoundingClientRect().width,
-      );
+      // Laid-out widths: the dialog is still scaled down as it opens.
+      const cells = [
+        ...copy.querySelectorAll<HTMLElement>(":scope > span"),
+      ].map((cell) => cell.offsetWidth);
       const next: RowMeasure = {
         widths: cells.slice(0, count),
         foldWidth: cells[count] ?? 0,

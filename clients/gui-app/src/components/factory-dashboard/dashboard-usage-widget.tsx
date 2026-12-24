@@ -14,6 +14,7 @@ import {
   barLabel,
   chartDays,
   dashboardChartHeight,
+  STAT_HEIGHT,
 } from "@/lib/factory-dashboard/dashboard-bar-chart";
 import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
 import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
@@ -81,14 +82,11 @@ function UsageWidgetState(props: {
   if (labelFilter.length > 0) {
     return <p className={MUTED_TEXT}>Not available by label</p>;
   }
-  if (props.failed) return <FactoryWidgetFailed onRetry={props.onRetry} />;
-  if (data === undefined) {
-    return (
-      <Skeleton
-        className={stat ? "h-13 w-full" : dashboardChartHeight("wide")}
-      />
-    );
+  const height = stat ? STAT_HEIGHT : dashboardChartHeight("wide");
+  if (props.failed) {
+    return <FactoryWidgetFailed height={height} onRetry={props.onRetry} />;
   }
+  if (data === undefined) return <Skeleton className={height} />;
   if (stat)
     return <FactoryStatBody {...usageStat(data, widget.query.metric)} />;
   if (data.summary.totals.factCount === 0) {

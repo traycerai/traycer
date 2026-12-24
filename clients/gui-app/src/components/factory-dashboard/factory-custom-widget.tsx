@@ -17,6 +17,10 @@ import {
   FactoryWidgetCard,
   FactoryWidgetFailed,
 } from "@/components/factory-dashboard/factory-widget-card";
+import {
+  dashboardChartHeight,
+  STAT_HEIGHT,
+} from "@/lib/factory-dashboard/dashboard-bar-chart";
 import { useFactoryCustomMetricQuery } from "@/hooks/factory-dashboard/use-factory-custom-metric-query";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import {
@@ -149,6 +153,12 @@ function CustomDefinitionDetails(props: {
 
 const MUTED_TEXT = "text-ui-sm text-muted-foreground";
 
+function customFigureHeight(widget: FactoryCustomMetricWidget): string {
+  return widget.visualization === "stat"
+    ? STAT_HEIGHT
+    : dashboardChartHeight("wide");
+}
+
 /** What the widget can show right now: a refusal, a wait, or its figure. */
 function CustomWidgetState(props: {
   readonly widget: FactoryCustomMetricWidget;
@@ -169,7 +179,9 @@ function CustomWidgetState(props: {
       />
     );
   }
-  if (query.data === undefined) return <Skeleton className="h-10 w-full" />;
+  if (query.data === undefined) {
+    return <Skeleton className={customFigureHeight(props.widget)} />;
+  }
   if (customIsEmpty(query.data)) {
     return <NothingReported widget={props.widget} response={query.data} />;
   }
@@ -220,7 +232,12 @@ function CustomWidgetError(props: {
 }): ReactNode {
   const refusal = customRefusalCopy(props.error, props.widget);
   if (refusal !== null) return <p className={MUTED_TEXT}>{refusal}</p>;
-  return <FactoryWidgetFailed onRetry={() => void props.query.refetch()} />;
+  return (
+    <FactoryWidgetFailed
+      height={customFigureHeight(props.widget)}
+      onRetry={() => void props.query.refetch()}
+    />
+  );
 }
 
 function CustomStat(props: {

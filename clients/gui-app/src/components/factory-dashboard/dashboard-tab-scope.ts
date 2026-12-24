@@ -39,6 +39,8 @@ export interface DashboardTabScope {
   readonly open: boolean;
   readonly range: DashboardPeriodRange;
   readonly labelFilter: readonly FactoryWorkLabel[];
+  /** Shows the filter from the work list; `null` where the list has no link. */
+  readonly onFilterByLabel: (() => void) | null;
   /** `null` once the filter holds as many labels as the host takes. */
   readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
   /** The answers for the tab's `work` widgets, asked for together. */
@@ -49,8 +51,6 @@ export interface DashboardTabScope {
   readonly openWorkList: DashboardWorkListOpener | null;
   /** {@link openWorkList} for a widget that shows a share of the work. */
   readonly openWorkRequest: DashboardWorkRequestOpener | null;
-  /** Shows the filter with room for one more label. */
-  readonly onFilterByLabel: () => void;
   /** Asks an agent for what `note` says; `null` for one who may not. */
   readonly onAskAgent: ((note: string) => void) | null;
   /** Leaves the dashboard for a chat; `null` in a tile, which stays. */

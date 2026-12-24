@@ -9,6 +9,7 @@ import {
 } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LIST_HEIGHT } from "@/components/factory-dashboard/dashboard-list";
 import { DashboardListLoading } from "@/components/factory-dashboard/dashboard-list-loading";
 import {
   useDashboardTabScope,
@@ -29,6 +30,7 @@ import {
 } from "@/hooks/factory-dashboard/use-work-items-list-query";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { STAT_HEIGHT } from "@/lib/factory-dashboard/dashboard-bar-chart";
 import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
 import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import {
@@ -134,30 +136,28 @@ function ItemsControls(props: {
   readonly onRaiseLimit: (() => void) | null;
 }): ReactNode {
   const { widget, data } = props;
-  const { onFilterByLabel, openWorkRequest, tabId } = useDashboardTabScope();
+  const { onFilterByLabel, openWorkRequest } = useDashboardTabScope();
   const total = workStateCount(data?.counts ?? null, widget.query.state);
   const showAll =
     openWorkRequest === null
       ? props.onRaiseLimit
       : () => openWorkRequest(workRequestOf(widget));
   return (
-    <span
+    <div
       className="flex shrink-0 items-center gap-2 pt-1"
       data-usage-export-exclude=""
     >
-      {tabId === "work" ? (
-        <span className="hidden @min-[36rem]:flex">
-          <Button
-            type="button"
-            variant="underlined"
-            size="inline-xs"
-            data-testid="factory-recent-work-filter"
-            onClick={onFilterByLabel}
-          >
-            Filter by label
-          </Button>
-        </span>
-      ) : null}
+      {onFilterByLabel === null ? null : (
+        <Button
+          type="button"
+          variant="underlined"
+          size="inline-xs"
+          data-testid="factory-recent-work-filter"
+          onClick={onFilterByLabel}
+        >
+          Filter by label
+        </Button>
+      )}
       {typeof data?.nextCursor === "string" && showAll !== null ? (
         <Button
           type="button"
@@ -169,7 +169,7 @@ function ItemsControls(props: {
           {total === null ? "Show all" : `Show all ${formatCount(total)}`}
         </Button>
       ) : null}
-    </span>
+    </div>
   );
 }
 
@@ -214,13 +214,18 @@ function ItemsState(props: {
   const { data } = query;
   const stat = widget.visualization === "stat";
   if (query.error !== null) {
-    return <FactoryWidgetFailed onRetry={props.onRetry} />;
+    return (
+      <FactoryWidgetFailed
+        height={stat ? STAT_HEIGHT : LIST_HEIGHT}
+        onRetry={props.onRetry}
+      />
+    );
   }
   if (data === undefined) {
     return stat ? (
-      <Skeleton className="h-13 w-full" />
+      <Skeleton className={STAT_HEIGHT} />
     ) : (
-      <DashboardListLoading rows={3} />
+      <DashboardListLoading lines="two" />
     );
   }
   if (stat) return <ItemsStat widget={widget} data={data} />;

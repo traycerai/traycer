@@ -200,7 +200,9 @@ function HistoryStep(props: { readonly step: TimelineStep }): ReactNode {
 function StepActor(props: { readonly actor: TimelineActor }): ReactNode {
   const { agentId, fallback } = props.actor;
   if (agentId === null) return fallback;
-  return <DashboardAgentName agentId={agentId} fallback={fallback} />;
+  return (
+    <DashboardAgentName agentId={agentId} fallback={fallback} size="inline" />
+  );
 }
 
 /** Where the item stands, and whether its agent is at work on it. */

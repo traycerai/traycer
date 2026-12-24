@@ -1093,6 +1093,8 @@ let canvasWriteRule: CanvasWriteRule | null = null;
 const retiredChatTileInstances = new Set<string>();
 /** The ruling a hydration merged in, run once the hydration is published. */
 let hydrationRulingOwed: (() => void) | null = null;
+/** The last load of the saved layout was taken, not refused. */
+let savedLayoutShown = false;
 /** Told of every chat tile a by-reference placement created under its token. */
 let createdChatPlacementListener:
   | ((receipt: Omit<ChatPlacementReceipt, "filing" | "isCurrent">) => void)
@@ -4371,6 +4373,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         pipGeometryByEpicId: state.pipGeometryByEpicId,
       }),
       merge: (persistedState, currentState) => {
+        savedLayoutShown = false;
         const sanitized = sanitizePersistedCanvasState(persistedState);
         // Never throw here, even in dev/test: zustand's `hydrate()` swallows
         // a `merge()` throw internally and never rethrows, which also skips
@@ -4386,6 +4389,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         if (!accepted) return currentState;
         const ruled = ruledCanvasWrite(currentState, sanitized, undefined);
         if (ruled === "refused") return currentState;
+        savedLayoutShown = true;
         if (ruled === null) {
           return {
             ...currentState,
@@ -4737,15 +4741,22 @@ function openChatDraftTileIds(): Set<string> {
 }
 
 /**
- * Removes the signed-in account's drafts whose tab this window has closed.
- * `showsSavedTabs` says whether the canvas holds that account's saved tabs.
- * It is asked as each draft is judged, because until the tabs are on the
- * canvas, and again once another account's replace them, a draft whose tab
- * is saved reads as closed.
+ * Removes `userId`'s drafts whose tab this window has closed.
+ * `showsSavedTabs` says whether the canvas still holds `userId`'s saved tabs.
+ * It is asked as each draft is judged, so once the account changes or its tabs
+ * leave the canvas every draft not judged yet is kept. Returns false when
+ * nothing was started.
  */
-export function reconcileLocalChatDrafts(showsSavedTabs: () => boolean): void {
-  const userId = useAuthStore.getState().profile?.userId;
-  if (!userId || typeof indexedDB === "undefined") return;
+export function reconcileLocalChatDrafts(
+  userId: string,
+  showsSavedTabs: () => boolean,
+): boolean {
+  if (
+    useAuthStore.getState().profile?.userId !== userId ||
+    !showsSavedTabs() ||
+    typeof indexedDB === "undefined"
+  )
+    return false;
   void sweepClosedChatDrafts(userId, () =>
     useAuthStore.getState().profile?.userId === userId && showsSavedTabs()
       ? openChatDraftTileIds()
@@ -4757,15 +4768,25 @@ export function reconcileLocalChatDrafts(showsSavedTabs: () => boolean): void {
         operation: "hydrate",
       }),
     );
+  return true;
 }
 
 useEpicCanvasStore.persist.onFinishHydration(() => {
   const owed = hydrationRulingOwed;
   hydrationRulingOwed = null;
   owed?.();
+  const userId = useAuthStore.getState().profile?.userId;
+  if (userId === undefined) return;
   // Where the desktop's per-window snapshot holds the saved tabs, a finished
-  // read of this store's own storage has not loaded them.
-  reconcileLocalChatDrafts(() => desktopProjectionBridge === null);
+  // read of this store's own storage has not loaded them. On the web, the
+  // layout loaded can also be refused, or be that of the account signed out of.
+  reconcileLocalChatDrafts(
+    userId,
+    () =>
+      desktopProjectionBridge === null &&
+      savedLayoutShown &&
+      useEpicCanvasStore.persist.getOptions().name === epicCanvasKey(userId),
+  );
 });
 function placementReceipt(
   state: CanvasTiles,
@@ -4992,21 +5013,25 @@ export function resolveTabEpicIdentity(
 
 export function applyEpicCanvasDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
-): void {
+): boolean {
   const wasApplyingDesktopProjection = applyingDesktopProjection;
   applyingDesktopProjection = true;
   try {
     if (snapshot.landingAccountChanged === true) resetFind();
-    // The guarded public `setState` wrapper validates this patch itself -
-    // no separate guard call needed here, it would just re-check the
-    // identical patch a second time.
-    useEpicCanvasStore.setState((state) => {
-      // Hidden tabs, pending titles and closed tile payloads are personal too.
-      if (snapshot.landingAccountChanged !== true)
-        return buildDesktopProjectionPatch(state, snapshot);
-      const initial = useEpicCanvasStore.getInitialState();
-      return { ...initial, ...buildDesktopProjectionPatch(initial, snapshot) };
-    });
+    return setGuardedCanvasState(
+      (state) => {
+        // Hidden tabs, pending titles and closed tile payloads are personal too.
+        if (snapshot.landingAccountChanged !== true)
+          return buildDesktopProjectionPatch(state, snapshot);
+        const initial = useEpicCanvasStore.getInitialState();
+        return {
+          ...initial,
+          ...buildDesktopProjectionPatch(initial, snapshot),
+        };
+      },
+      undefined,
+      undefined,
+    );
   } finally {
     // Always release the suppression flag, even when the dev/test guard
     // throws mid-`setState` - otherwise every later outbound projection is

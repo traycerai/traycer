@@ -5,7 +5,8 @@ import {
 } from "@traycer/protocol/host/factory-dashboard";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 
-const LIST = new Intl.ListFormat("en-US", { type: "conjunction" });
+// British for "Overview, Work and Usage", with no comma before "and".
+const LIST = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
 /** Says which tabs a reset of the whole row brings back, and which it removes. */
 export function DashboardResetDialog(props: {

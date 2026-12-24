@@ -10,7 +10,11 @@ import {
   deliveriesQuery,
 } from "@/lib/factory-dashboard/dashboard-summary";
 import { factoryWindowDays } from "@/lib/factory-dashboard/factory-dashboard-chart";
-import type { FactoryMetricsOkResult } from "@/lib/factory-dashboard/factory-dashboard-model";
+import {
+  factoryFreshness,
+  type FactoryFreshness,
+  type FactoryMetricsOkResult,
+} from "@/lib/factory-dashboard/factory-dashboard-model";
 import {
   factoryOkResult,
   type MetricsWindow,
@@ -24,6 +28,7 @@ export interface WorkSummary {
     readonly result: FactoryMetricsOkResult;
     readonly window: MetricsWindow;
   } | null;
+  readonly freshness: FactoryFreshness;
   readonly failed: boolean;
   readonly retry: () => void;
   /** Delivered in the period before; `null` while unread or not compared. */
@@ -39,6 +44,15 @@ function answeredDeliveries(
   if (response === undefined) return null;
   const result = factoryOkResult(response.results.at(0) ?? null);
   return result === null ? null : { result, window: response.window };
+}
+
+/** Its days before the period are the period before. */
+function deliveredBefore(
+  withPrior: WorkSummary["deliveries"],
+  deliveries: WorkSummary["deliveries"],
+): number | null {
+  if (withPrior === null || deliveries === null) return null;
+  return countBefore(withPrior.result, factoryWindowDays(deliveries.window)[0]);
 }
 
 /** What Overview's work card shows: deliveries, what changed, and defects. */
@@ -81,17 +95,12 @@ export function useWorkSummary(scope: DashboardTabScope): WorkSummary {
   const withPrior = compared ? answeredDeliveries(both.data) : null;
   return {
     deliveries,
+    freshness: factoryFreshness(current.data?.results ?? []),
     failed:
       current.error !== null ||
       (current.data !== undefined && deliveries === null),
     retry: () => retryDashboardRead(hostId, current.refetch),
-    before:
-      withPrior === null || deliveries === null
-        ? null
-        : countBefore(
-            withPrior.result,
-            factoryWindowDays(deliveries.window)[0],
-          ),
+    before: deliveredBefore(withPrior, deliveries),
     revised: counts?.revised ?? null,
     openDefects: counts?.openDefects ?? null,
   };

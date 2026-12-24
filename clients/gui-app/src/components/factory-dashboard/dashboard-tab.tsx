@@ -68,6 +68,8 @@ export function DashboardTab(props: {
     labelFilter,
     enabled: open,
   });
+  // Work is where the list itself is what a person came to narrow.
+  const offersFilter = tab.tabId === "work" && props.labelFilter === null;
   const scope = useMemo(
     (): DashboardTabScope => ({
       tabId: tab.tabId,
@@ -78,6 +80,7 @@ export function DashboardTab(props: {
       open,
       range,
       labelFilter,
+      onFilterByLabel: offersFilter ? () => onLabelFilterChange([]) : null,
       onAddLabel:
         labelFilter.length >= FACTORY_WORK_LABEL_FILTER_MAX
           ? null
@@ -90,7 +93,6 @@ export function DashboardTab(props: {
       openerFor,
       openWorkList,
       openWorkRequest,
-      onFilterByLabel: () => onLabelFilterChange(labelFilter),
       onAskAgent,
       onLeave,
     }),
@@ -100,6 +102,7 @@ export function DashboardTab(props: {
       hostId,
       labelFilter,
       metrics,
+      offersFilter,
       onAskAgent,
       onLabelFilterChange,
       onLeave,

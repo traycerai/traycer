@@ -6,10 +6,7 @@ import type {
 } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  DashboardAgentCaption,
-  DashboardAgentName,
-} from "@/components/factory-dashboard/dashboard-agent-name";
+import { DashboardAgentName } from "@/components/factory-dashboard/dashboard-agent-name";
 import {
   LIST_CELL,
   LIST_HEAD,
@@ -250,7 +247,7 @@ function NarrowItemCaption(props: {
       {columns.includes("agent") ? (
         <>
           {" by "}
-          <ItemAgent item={item} small />
+          <ItemAgent item={item} size="inline-xs" />
         </>
       ) : null}
       {columns.includes("revisions") && revisions > 0
@@ -262,15 +259,16 @@ function NarrowItemCaption(props: {
 
 function ItemAgent(props: {
   readonly item: WorkItemSummary;
-  readonly small: boolean;
+  readonly size: "inline" | "inline-xs";
 }): ReactNode {
-  const { item, small } = props;
+  const { item, size } = props;
   const { epicId } = useDashboardTabScope();
   const { agentId, epicId: producerEpicId } = item.producer;
   const fallback = producerFallback(item, epicId);
   if (agentId === null || producerEpicId !== epicId) return fallback;
-  const Name = small ? DashboardAgentCaption : DashboardAgentName;
-  return <Name agentId={agentId} fallback={fallback} />;
+  return (
+    <DashboardAgentName agentId={agentId} fallback={fallback} size={size} />
+  );
 }
 
 function DeliveredDay(props: { readonly item: WorkItemSummary }): ReactNode {
@@ -292,7 +290,7 @@ function ItemCell(props: {
   const { column, item } = props;
   switch (column) {
     case "agent":
-      return <ItemAgent item={item} small={false} />;
+      return <ItemAgent item={item} size="inline" />;
     case "revisions":
       return <Count value={item.iterationCount} />;
     case "openDefects":

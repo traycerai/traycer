@@ -193,7 +193,7 @@ function AllWorkState(props: {
   const { data } = query;
   if (data === undefined) {
     return query.error === null ? (
-      <DashboardListLoading rows={3} />
+      <DashboardListLoading lines="two" />
     ) : (
       <ListFailed
         text="The list did not load"
@@ -217,7 +217,7 @@ function AllWorkState(props: {
         scroller={props.scroller}
         onNearEnd={canReadOn ? () => void query.fetchNextPage() : null}
       />
-      {query.isFetchingNextPage ? <DashboardListLoading rows={1} /> : null}
+      {query.isFetchingNextPage ? <DashboardListLoading lines="two" /> : null}
       {query.isFetchNextPageError ? (
         <ListFailed
           text="The rest of the list did not load"

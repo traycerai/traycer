@@ -14,28 +14,20 @@ interface DashboardAgentNameProps {
   readonly fallback: string;
 }
 
+interface AgentLinkProps extends DashboardAgentNameProps {
+  /** `inline-xs` inside a caption, whose text is smaller. */
+  readonly size: "inline" | "inline-xs";
+}
+
 /**
  * An agent of this task by the name its viewer may read, opening its chat.
  * Without one it keeps `fallback`: a bot or thread by kind, never an id.
  */
-export function DashboardAgentName(props: DashboardAgentNameProps): ReactNode {
+export function DashboardAgentName(props: AgentLinkProps): ReactNode {
   return (
     <AgentName {...props}>
       {(name) => (
-        <OpenChatButton agentId={props.agentId} name={name} size="inline" />
-      )}
-    </AgentName>
-  );
-}
-
-/** {@link DashboardAgentName} in a line of small print. */
-export function DashboardAgentCaption(
-  props: DashboardAgentNameProps,
-): ReactNode {
-  return (
-    <AgentName {...props}>
-      {(name) => (
-        <OpenChatButton agentId={props.agentId} name={name} size="inline-xs" />
+        <OpenChatButton agentId={props.agentId} name={name} size={props.size} />
       )}
     </AgentName>
   );
@@ -76,7 +68,7 @@ function ReadAgentName(
 function OpenChatButton(props: {
   readonly agentId: string;
   readonly name: string;
-  readonly size: "inline" | "inline-xs";
+  readonly size: AgentLinkProps["size"];
 }): ReactNode {
   const openChat = useOpenDashboardChat();
   const held = useHoldsDashboardChat(props.agentId);
