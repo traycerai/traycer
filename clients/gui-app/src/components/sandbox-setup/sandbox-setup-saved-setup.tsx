@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   sandboxSetupVersionBuild,
   type SandboxSetupBuild,
@@ -17,21 +17,18 @@ import type {
   SandboxSetupVersion,
   SandboxSetupVersionStatus,
 } from "./sandbox-setup-account";
-import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
 import {
   sandboxSetupLineRepositories,
   sandboxSetupRepositoryWords,
   sandboxSetupSavedVerdict,
 } from "./sandbox-setup-card-model";
 import { SandboxSetupError } from "./sandbox-setup-cards";
-import { SandboxSetupImageRow } from "./sandbox-setup-image-row";
 import {
   sandboxSetupImageStatus,
   sandboxSetupUsualBuild,
   type SandboxSetupBuildRun,
   type SandboxSetupImageStatus,
 } from "./sandbox-setup-image-status";
-import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import { SandboxSetupSavedLine } from "./sandbox-setup-saved-line";
 import { sandboxSetupSwitchWords } from "./sandbox-setup-tool-changes";
 import {
@@ -39,6 +36,7 @@ import {
   SandboxSetupVersionCard,
   type SandboxSetupVersionPill,
 } from "./sandbox-setup-version-card";
+import { SandboxSetupVersionImage } from "./sandbox-setup-version-image";
 import {
   useSandboxSetupToolsHere,
   type SandboxSetupToolsHere,
@@ -147,53 +145,34 @@ function SavedSetupCard(
   const { current, image } = standing;
   const canFix = current && standing.build?.failureKind === "script";
   const narrow = useIsNarrowWindow();
-  // Held here so a log being read stays open when a rebuild takes its button.
-  const [logBuildId, setLogBuildId] = useState<string | null>(null);
   return (
-    <>
-      <SandboxSetupVersionCard
-        environmentId={environmentId}
-        repositories={props.repositories}
-        version={evidence}
-        versionNumber={props.version.versionNumber}
-        badge={<SandboxSetupVersionBadge pill={savedPill(image)} />}
-        note=""
-        message={
-          current && image?.kind === "failed"
-            ? failureEffect(standing, narrow || props.settings.running === null)
-            : null
-        }
-        past={false}
-        lastRow={
-          image === null ? null : (
-            <SandboxSetupImageRow
-              image={image}
-              usual={standing.usual}
-              effect={current ? imageEffect(image, standing, evidence) : null}
-              controls={
-                image.kind === "failed" && standing.build !== undefined ? (
-                  <SandboxSetupBuildControls
-                    environmentId={environmentId}
-                    build={standing.build}
-                    canFix={canFix}
-                    beforeFixOpen={null}
-                    onOpenLog={setLogBuildId}
-                  />
-                ) : null
-              }
-            />
-          )
-        }
-        footer={null}
-      />
-      {logBuildId === null ? null : (
-        <SandboxSetupLogDialog
-          environmentId={environmentId}
-          buildId={logBuildId}
-          onClose={() => setLogBuildId(null)}
-        />
-      )}
-    </>
+    <SandboxSetupVersionCard
+      environmentId={environmentId}
+      repositories={props.repositories}
+      version={evidence}
+      versionNumber={props.version.versionNumber}
+      badge={<SandboxSetupVersionBadge pill={savedPill(image)} />}
+      note=""
+      message={
+        current && image?.kind === "failed"
+          ? failureEffect(standing, narrow || props.settings.running === null)
+          : null
+      }
+      past={false}
+      lastRow={
+        image === null ? null : (
+          <SandboxSetupVersionImage
+            environmentId={environmentId}
+            build={standing.build}
+            image={image}
+            usual={standing.usual}
+            effect={current ? imageEffect(image, standing, evidence) : null}
+            canFix={canFix}
+          />
+        )
+      }
+      footer={null}
+    />
   );
 }
 

@@ -1,4 +1,6 @@
+import type { ReactNode } from "react";
 import { useStore } from "zustand";
+import { sandboxSetupVersionBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { REQUEST_END_TARGET } from "@/components/chat/segments/request-look";
 import {
   useScopedChatSession,
@@ -8,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import {
+  useSandboxSetupBuilds,
   useSandboxSetupIdentity,
   useSandboxSetupVersion,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
@@ -25,11 +28,16 @@ import {
   sandboxSetupVersionName,
 } from "./sandbox-setup-card-model";
 import {
+  sandboxSetupImageStatus,
+  sandboxSetupUsualBuild,
+} from "./sandbox-setup-image-status";
+import {
   SandboxSetupLineAction,
   SandboxSetupSettledLine,
 } from "./sandbox-setup-settled-line";
 import { sandboxSetupCardBlockId } from "./sandbox-setup-transcript-model";
 import { SandboxSetupVersionCard } from "./sandbox-setup-version-card";
+import { SandboxSetupVersionImage } from "./sandbox-setup-version-image";
 
 /**
  * A version nobody can decide any more, discarded or replaced: one line at its
@@ -52,6 +60,7 @@ export function SandboxSetupPastVersion(props: {
     versionId,
     turnOnCount,
   );
+  const image = usePastImage(environmentId, version);
   const saved = version.state === "approved";
   const when = useSetupTime(saved ? version.approvedAt : version.discardedAt);
   const who = saved ? version.approver : version.discarder;
@@ -74,7 +83,8 @@ export function SandboxSetupPastVersion(props: {
       verdict={words.verdict}
       subject={words.subject}
       details={
-        words.look === "closed" || evidence === null ? null : (
+        words.look === "closed" ||
+        (evidence === null && image === null) ? null : (
           <SandboxSetupVersionCard
             environmentId={environmentId}
             repositories={repositories}
@@ -84,7 +94,7 @@ export function SandboxSetupPastVersion(props: {
             note={words.note}
             message={null}
             past
-            lastRow={null}
+            lastRow={image}
             footer={
               replacedBy === undefined ? null : (
                 <GoToNewest
@@ -118,9 +128,32 @@ export function SandboxSetupPastVersion(props: {
   );
 }
 
+/** What a saved version was built to, or `null` where it has no build. */
+function usePastImage(
+  environmentId: string,
+  version: SandboxSetupVersionStatus,
+): ReactNode {
+  const saved = version.state === "approved";
+  const builds = useSandboxSetupBuilds(environmentId, saved).data ?? [];
+  const build = saved ? sandboxSetupVersionBuild(builds, version) : undefined;
+  const image = build === undefined ? null : sandboxSetupImageStatus(build);
+  if (image === null) return null;
+  return (
+    <SandboxSetupVersionImage
+      environmentId={environmentId}
+      build={build}
+      image={image}
+      usual={sandboxSetupUsualBuild(builds, version.os)}
+      effect={null}
+      canFix={false}
+    />
+  );
+}
+
 /**
  * Down to the version that stands now: the replacement, or what replaced that
- * one in turn. Absent where this chat holds no card of it.
+ * one in turn, once their reads have said which that is. One that cannot be
+ * read is the last version known. Absent where this chat holds no card of it.
  */
 function GoToNewest(props: {
   readonly environmentId: string;
@@ -128,15 +161,16 @@ function GoToNewest(props: {
 }) {
   const { environmentId, version } = props;
   const { versionId, versionNumber } = version;
-  const newer = useSandboxSetupVersion(environmentId, versionId).data?.version
-    .replacedBy;
+  const read = useSandboxSetupVersion(environmentId, versionId);
+  const newer = read.data?.version.replacedBy;
   const blockId = useStore(useScopedChatSession(), (session) =>
     sandboxSetupCardBlockId(session, versionId),
   );
   const jump = useTranscriptJump();
   if (newer !== undefined)
     return <GoToNewest environmentId={environmentId} version={newer} />;
-  if (blockId === null) return null;
+  // `isFetched` stays true while a failed read is tried again.
+  if (blockId === null || !read.isFetched) return null;
   return (
     <div className="flex pt-1">
       <Button
