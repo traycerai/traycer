@@ -191,7 +191,7 @@ export function SandboxInstallationGroup(props: {
               props.sandbox.cachedListOnly === true
             }
             state={state}
-            teamOwned={teamOwned}
+            ownerKind={props.sandbox.ownerKind}
           />
           {summary.os === "windows" ? (
             <p className="text-ui-xs text-muted-foreground">
@@ -535,7 +535,7 @@ function SandboxFacts(props: {
   readonly idleKnown: boolean;
   readonly summaryStale: boolean;
   readonly state: HostSandboxState | null;
-  readonly teamOwned: boolean;
+  readonly ownerKind: HostScopeSandbox["ownerKind"];
 }): ReactNode {
   const { summary, state } = props;
   const now = useSampledNow();
@@ -558,7 +558,7 @@ function SandboxFacts(props: {
           state={state}
           frozen={props.frozen}
           summaryStale={props.summaryStale}
-          teamOwned={props.teamOwned}
+          ownerKind={props.ownerKind}
         />
       ) : null}
       <SandboxFact
@@ -582,10 +582,10 @@ function SandboxIdleFacts(props: {
   readonly state: HostSandboxState | null;
   readonly frozen: boolean;
   readonly summaryStale: boolean;
-  readonly teamOwned: boolean;
+  readonly ownerKind: HostScopeSandbox["ownerKind"];
 }): ReactNode {
   const { summary, state } = props;
-  const canEdit = useMayChangeSandbox(props.teamOwned);
+  const canEdit = useMayChangeSandbox(props.ownerKind);
   const offered = sandboxCardIdleSettingsOffered(summary, state, props.frozen);
   const [changing, setChanging] = useState(false);
   // Closed once Change is gone, as the header's dialogs are with their actions.
@@ -1757,7 +1757,7 @@ function SandboxHeaderActionSet(props: {
     props.summary,
     useSandboxList(false).isError,
   );
-  const mayKeep = useMayChangeSandbox(sandbox.teamOwned);
+  const mayKeep = useMayChangeSandbox(sandbox.ownerKind);
   const mounted = useLiveFlag(true);
   const actions = sandboxCardActions(
     sandbox.state,

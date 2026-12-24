@@ -216,6 +216,17 @@ function sandboxOf(overrides: Partial<SandboxSummary>): HostScopeSandbox {
   };
 }
 
+function sandboxOwnedBy(
+  ownerKind: HostScopeSandbox["ownerKind"],
+  overrides: Partial<SandboxSummary>,
+): HostScopeSandbox {
+  return {
+    ...sandboxOf(overrides),
+    ownerKind,
+    teamOwned: ownerKind === "team",
+  };
+}
+
 /** Renders `ui`, and returns what draws another in its place on the same page. */
 function renderWithProviders(ui: ReactNode): (next: ReactNode) => void {
   const client = new QueryClient({
@@ -354,15 +365,17 @@ describe("sandbox facts on the Overview", () => {
   });
 
   it.each([
-    { role: "viewer", teamOwned: true, locked: true },
-    { role: "viewer", teamOwned: false, locked: false },
-    { role: "admin", teamOwned: true, locked: false },
+    { role: "viewer", ownerKind: "team", locked: true },
+    { role: "viewer", ownerKind: "unknown", locked: true },
+    { role: "viewer", ownerKind: "user", locked: false },
+    { role: "admin", ownerKind: "team", locked: false },
+    { role: "owner", ownerKind: "unknown", locked: false },
   ] as const)(
-    "a $role's Change buttons on a sandbox with teamOwned $teamOwned: locked $locked",
-    ({ role, teamOwned, locked }) => {
+    "a $role's Change buttons on a sandbox of owner $ownerKind: locked $locked",
+    ({ role, ownerKind, locked }) => {
       renderWithProviders(
         <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
-          {overview({ ...sandboxOf({}), teamOwned }, null)}
+          {overview(sandboxOwnedBy(ownerKind, {}), null)}
         </ConfigurationSourceContext.Provider>,
       );
       for (const when of ["when idle", "when asleep"]) {
@@ -904,25 +917,25 @@ describe("who may change a sandbox", () => {
     {
       who: "the person's own sandbox on Personal while the window is on a team's computer",
       source: personalOnTeamComputer,
-      teamOwned: false,
+      ownerKind: "user",
       configurationLocked: false,
     },
     {
       who: "a team's sandbox for a member with the viewer role",
       source: teamConfigSource("viewer"),
-      teamOwned: true,
+      ownerKind: "team",
       configurationLocked: true,
     },
     {
       who: "a team's sandbox for an admin",
       source: teamConfigSource("admin"),
-      teamOwned: true,
+      ownerKind: "team",
       configurationLocked: false,
     },
-  ])(
+  ] as const)(
     "locks Change and Keep and nothing else on $who",
-    ({ source, teamOwned, configurationLocked }) => {
-      const sandbox = { ...sandboxOf({ burst: true }), teamOwned };
+    ({ source, ownerKind, configurationLocked }) => {
+      const sandbox = sandboxOwnedBy(ownerKind, { burst: true });
       renderWithProviders(
         <ConfigurationSourceContext.Provider value={source}>
           {overview(sandbox, null)}

@@ -292,9 +292,8 @@ export function HostOverviewPanel(props: {
   const host = scope.host;
   const sandbox = host?.sandbox ?? null;
   const mayChangeConfiguration = useCanEditConfiguration();
-  const mayChangeSandbox = useMayChangeSandbox(sandbox?.teamOwned === true);
-  // A sandbox's owner decides over it; the configuration on the page does not.
-  const canEdit = sandbox === null ? mayChangeConfiguration : mayChangeSandbox;
+  // A computer, which is no sandbox, follows the page's configuration alone.
+  const canEdit = useMayChangeSandbox(sandbox?.ownerKind ?? "unknown");
   const canEditNow = useLiveFlag(canEdit);
   // Another host the account lists as offline is not asked for its held plan: the
   // read needs only an address, which an offline host keeps, so it would dial it.
