@@ -325,9 +325,14 @@ describe("the usage figures", () => {
       unpriced: 238,
       costUsd: 0,
       value: "—",
-      note: "238 turns not counted",
+      note: "Leaves out 238 turns with no recorded cost.",
     },
-    { unpriced: 1, costUsd: 3, value: "$3.00*", note: "1 turn not counted" },
+    {
+      unpriced: 1,
+      costUsd: 3,
+      value: "$3.00*",
+      note: "Leaves out 1 turn with no recorded cost.",
+    },
   ])(
     "reads $value with $unpriced of 238 turns unpriced",
     async ({ unpriced, costUsd, value, note }) => {

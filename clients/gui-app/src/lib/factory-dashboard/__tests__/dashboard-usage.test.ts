@@ -65,7 +65,7 @@ function answer(
 
 const LOCAL =
   "This computer's usage only — not synced across your other devices.";
-const ABSENT = "Excludes 1 turn with no usage reported.";
+const ABSENT = "Leaves out 1 turn with no usage reported.";
 
 describe("the usage bars", () => {
   const days = Array.from(

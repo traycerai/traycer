@@ -15,7 +15,7 @@ import {
 import {
   formatUsd,
   servedByScopeNote,
-  uncountedTurnsNote,
+  leftOutTurnsNote,
   usageCostTooltip,
 } from "@/lib/usage-analytics/cost-format";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
@@ -204,7 +204,9 @@ export function usageCostGaps(
   response: UsageSummaryResponse,
 ): readonly string[] {
   return [
-    uncountedTurnsNote(response.coverage),
+    response.coverage.unpricedFactCount === 0
+      ? null
+      : leftOutTurnsNote(response.coverage.unpricedFactCount, "cost"),
     servedByScopeNote(response.servedBy, null),
   ].filter((note) => note !== null);
 }

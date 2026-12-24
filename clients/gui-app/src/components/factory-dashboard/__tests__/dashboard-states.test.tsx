@@ -135,6 +135,27 @@ describe("a tab's states", () => {
     expect(screen.queryByRole("button", { name: "Open Work" })).toBeNull();
   });
 
+  it("says an agent's own work list has no work yet", async () => {
+    const recent = builtInTab("overview").effective.find(
+      (widget) => widget.widgetId === "recentWork",
+    );
+    if (recent === undefined) throw new Error("Overview has no work list");
+    await openDashboard({
+      tabs: [ownTab("own", "Customers", [recent])],
+      taskCreatedAt: DASHBOARD_NOW - 3_600_000,
+      overrides: {
+        "host.work.items.list": (request) => ({
+          ...workItemsAnswer(request),
+          items: [],
+        }),
+      },
+    });
+
+    const list = await screen.findByTestId("factory-widget-recentWork");
+    expect(await within(list).findByText("No work yet.")).toBeDefined();
+    expect(within(list).getByText("Recent work")).toBeDefined();
+  });
+
   it("asks an agent for charts from an empty tab", async () => {
     const { user } = await openDashboard({
       tabs: [ownTab("empty", "Customers", [])],
