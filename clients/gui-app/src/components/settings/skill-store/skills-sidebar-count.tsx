@@ -12,17 +12,13 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
  */
 export function SkillsSidebarCount(): ReactNode {
   const sidebarPick = useEnvironmentPick();
-  const needsPersonal = sidebarPick.kind !== "team";
-  const personal = usePersonalEnvironment(needsPersonal);
+  const personal = usePersonalEnvironment(sidebarPick.kind !== "team");
   const waitingCounts = useSkillsWaitingCounts();
 
-  let activeEnvironmentId: string | null = null;
-  if (sidebarPick.kind === "team") {
-    activeEnvironmentId = sidebarPick.environmentId;
-  } else if (needsPersonal) {
-    activeEnvironmentId = personal.environmentId;
-  }
-
+  const activeEnvironmentId =
+    sidebarPick.kind === "team"
+      ? sidebarPick.environmentId
+      : personal.environmentId;
   const count =
     activeEnvironmentId === null
       ? 0

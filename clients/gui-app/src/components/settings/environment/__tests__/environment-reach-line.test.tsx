@@ -29,22 +29,26 @@ afterEach(() => {
 
 it("waits for an answered membership before claiming an empty team", () => {
   membershipState.mockReturnValue("loading");
-  const { result, rerender } = renderHook(() => useEnvironmentReachLine(null), {
-    wrapper: ({ children }) => (
-      <ConfigurationSourceContext.Provider
-        value={{
-          kind: "pool",
-          configuration: "team",
-          environmentId: "env-acme",
-          roomId: "room-acme",
-          providerHandle: null,
-          effectiveRole: "viewer",
-        }}
-      >
-        {children}
-      </ConfigurationSourceContext.Provider>
-    ),
-  });
+  const { result, rerender } = renderHook(
+    () =>
+      useEnvironmentReachLine({ localHostName: null, usedOnHostName: null }),
+    {
+      wrapper: ({ children }) => (
+        <ConfigurationSourceContext.Provider
+          value={{
+            kind: "pool",
+            configuration: "team",
+            environmentId: "env-acme",
+            roomId: "room-acme",
+            providerHandle: null,
+            effectiveRole: "viewer",
+          }}
+        >
+          {children}
+        </ConfigurationSourceContext.Provider>
+      ),
+    },
+  );
   expect(result.current).toBe("in Acme Eng · View only");
   membershipState.mockReturnValue("failed");
   rerender();

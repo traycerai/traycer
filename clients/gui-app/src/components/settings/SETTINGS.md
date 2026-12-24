@@ -1054,8 +1054,9 @@ Account; the rest is the app itself.
   shells and Secrets. `Skills` is scoped to the active environment (its cloud
   Skill Store), and `SkillsSidebarCount` counts waiting approvals for that one
   only. A Local computer is in no environment and shows Personal's, whatever
-  Traycer version it runs; its own folder skills are in Providers, under each
-  provider's Skills tab. Browser agent access
+  Traycer version it runs, and the line under the title names it as using them;
+  its own folder skills are in Providers, under each provider's Skills tab.
+  Browser agent access
   is the Browser tab of Permissions (a region below the policy on a team, whose
   page has no tabs). `agent-definitions`, `browser-agent-access` and
   `machine-setup` are retired (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to

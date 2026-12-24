@@ -273,7 +273,10 @@ function GithubVisit({
 }
 
 function McpPage(props: { readonly children: ReactNode }): ReactNode {
-  const reachLine = useEnvironmentReachLine(null);
+  const reachLine = useEnvironmentReachLine({
+    localHostName: null,
+    usedOnHostName: null,
+  });
   return (
     <SettingsPanelShell
       title="Connectors"

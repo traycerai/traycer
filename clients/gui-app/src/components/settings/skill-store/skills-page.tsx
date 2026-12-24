@@ -23,6 +23,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import {
   acknowledgeSettingsOpenIntent,
   skillReviewStillAsked,
@@ -107,7 +108,13 @@ export function SkillsPage(props: {
 }): ReactNode {
   const { environment } = props;
   const { environmentId } = environment;
-  const reachLine = useEnvironmentReachLine(null);
+  const sidebarPick = useEnvironmentPick();
+  const reachLine = useEnvironmentReachLine({
+    localHostName: null,
+    // A person's skills reach every computer of theirs, also one that is in no
+    // environment.
+    usedOnHostName: sidebarPick.kind === "local" ? sidebarPick.hostName : null,
+  });
   const lists = useSkillLists(environment);
   const { read } = lists;
   const failed = lists.status === "failed";
