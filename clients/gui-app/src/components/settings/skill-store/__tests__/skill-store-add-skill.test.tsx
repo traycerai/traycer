@@ -784,6 +784,62 @@ describe("Add skill while new skills become pull requests", () => {
     },
   );
 
+  it.each<{
+    readonly said: string;
+    readonly repository: { readonly isPublic?: boolean | null };
+    readonly line: string;
+  }>([
+    {
+      said: "is public",
+      repository: { isPublic: true },
+      line: "Becomes a pull request in acme/skills, which is public.",
+    },
+    {
+      said: "is not known to be either",
+      repository: { isPublic: null },
+      line: "Becomes a pull request in acme/skills.",
+    },
+    {
+      said: "comes from a server that does not say",
+      repository: {},
+      line: "Becomes a pull request in acme/skills.",
+    },
+  ])(
+    "names the repository a pull request goes to, which $said",
+    async ({ repository, line }) => {
+      const shell = shellRaisingNewSkills();
+      shell.repositories = [{ ...repository, mayPropose: true, skills: [] }];
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const dialog = await giveDeployNotes(user);
+
+      expect(await within(dialog).findByText(line)).toBeTruthy();
+    },
+  );
+
+  it("says on opening it that the pull request is in a public repository", async () => {
+    const shell = shellRaisingNewSkills();
+    shell.onWrite = () =>
+      answered({
+        outcome: "raised",
+        repository: "acme/skills",
+        number: 7,
+        isPublic: true,
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+
+    await user.click(await openPullRequestButton(dialog));
+
+    expect(
+      await findNotice(
+        "Pull request #7 opened in acme/skills, which is public.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("says the pull request could not be opened when the store fails", async () => {
     const shell = shellRaisingNewSkills();
     shell.onWrite = () => ({
@@ -802,6 +858,27 @@ describe("Add skill while new skills become pull requests", () => {
 });
 
 describe("Add skill, whatever the store answers to Add", () => {
+  it("says a skill the store will not take for its size is too large, and stays open", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () => ({
+      status: 413,
+      body: {
+        statusCode: 413,
+        error: "Request body is too large",
+        code: "REQUEST_FAILED",
+      },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    const notice = await findNotice("Couldn't add deploy-notes.");
+    expect(within(notice).getByText("The skill is too large.")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Add skill" })).toBeTruthy();
+  });
+
   it("says Sent for approval, closes and marks a skill that is live here only", async () => {
     const shell = new SkillStoreShell();
     shell.onWrite = () =>
