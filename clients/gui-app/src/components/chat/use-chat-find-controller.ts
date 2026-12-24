@@ -34,6 +34,7 @@ import {
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useRegionShown } from "@/lib/layout-overrides";
+import { DrawnMarkdownTexts } from "@/markdown/drawn-markdown-text";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import {
   useChatFindActiveTargetClearEpoch,
@@ -729,14 +730,16 @@ export function useChatFindController(
   useLayoutEffect(() => {
     if (tileFindContext === null) return undefined;
 
+    const markdownTexts = new DrawnMarkdownTexts();
     const adapter = createChatFindAdapter({
       tileInstanceId: instanceId,
-      getRows: () => {
+      getRows: (query) => {
+        const markdownText = markdownTexts.forSearch(query);
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
           return buildSubagentChatFindRows(
             subagentCardPath(transcriptRef.current, openId)?.at(-1) ?? null,
-            instanceId,
+            { tileInstanceId: instanceId, markdownText },
           );
         }
         return buildChatFindRows(
@@ -750,6 +753,7 @@ export function useChatFindController(
             splitLongTurns,
             drawnReplyQuote: drawnReplyQuoteRef.current,
             isBotConversationRow: isBotConversationRowRef.current,
+            markdownText,
           },
         );
       },

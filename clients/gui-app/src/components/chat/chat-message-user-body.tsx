@@ -1327,7 +1327,10 @@ function userMessageColumnClass(
   );
 }
 
-/** A reply's quote in the person's bubble in a bot's conversation. */
+/**
+ * A quote in the person's bubble in a bot's conversation, cut after its second
+ * block (`COURIER_QUOTE_BLOCKS_SHOWN`, which find reads).
+ */
 const USER_BUBBLE_QUOTE =
   "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 

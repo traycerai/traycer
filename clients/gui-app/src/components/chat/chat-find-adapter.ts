@@ -63,8 +63,9 @@ interface ChatFindAdapterOptions {
   readonly tileInstanceId: string;
   // Lazy supplier of the current transcript projection. Invoked when a search
   // opens, the query changes, or a notified message change must be rescanned -
-  // never while the bar is closed.
-  readonly getRows: () => ReadonlyArray<ChatFindRow>;
+  // never while the bar is closed. The rows are for `query` alone: they may
+  // leave out text it cannot match in.
+  readonly getRows: (query: string) => ReadonlyArray<ChatFindRow>;
   /**
    * Lazy supplier of the caveat describing what `getRows()` could NOT see, read
    * at exactly the moments the rows are.
@@ -287,7 +288,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   readonly tileKind = "chat" as const;
   readonly replace = null;
 
-  private readonly getRows: () => ReadonlyArray<ChatFindRow>;
+  private readonly getRows: (query: string) => ReadonlyArray<ChatFindRow>;
   private readonly getCoverageMessage: () => string | null;
   private readonly getPlacement: () => ChatFindTranscriptPlacement;
   private readonly getQueuePauseReasonSupport: () => boolean | null;
@@ -431,7 +432,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       const search = { query: input.query, matchCase: input.matchCase };
       this.indexDemand.setSearch(search);
       // Opening or changing the query is the point at which rows must be built.
-      this.rows = this.getRows();
+      this.rows = this.getRows(input.query);
       this.coverage = this.getCoverageMessage();
       this.placement = this.getPlacement();
       this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
@@ -751,7 +752,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     // is the closed-find fast path that keeps streaming token cost off the
     // transcript projection and markdown tokenizer.
     if (this.snapshot.query.length === 0) return;
-    this.rows = this.getRows();
+    this.rows = this.getRows(this.snapshot.query);
     this.coverage = this.getCoverageMessage();
     this.placement = this.getPlacement();
     this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
