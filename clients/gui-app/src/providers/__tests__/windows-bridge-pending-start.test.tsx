@@ -120,6 +120,7 @@ import {
   changeChatDraft,
   createChatDraft,
   readChatDraft,
+  sweepClosedChatDrafts,
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
@@ -391,43 +392,16 @@ async function saveWindowDraft(): Promise<ChatDraft> {
 }
 
 /**
- * Resolves when the first write transaction on the drafts from here on commits:
- * the startup sweep's, whose promise the provider does not hand out.
- */
-function watchFirstDraftSweep(): Promise<void> {
-  const completed = Promise.withResolvers<void>();
-  const watchNext = (): void => {
-    const spy = vi
-      .spyOn(IDBDatabase.prototype, "transaction")
-      .mockImplementationOnce(
-        function (this: IDBDatabase, stores, mode, options) {
-          spy.mockRestore();
-          const opened = this.transaction(stores, mode, options);
-          if (this.name === CHAT_DRAFTS_DB_NAME && mode === "readwrite")
-            opened.addEventListener("complete", () => completed.resolve());
-          else watchNext();
-          return opened;
-        },
-      );
-  };
-  watchNext();
-  return completed.promise;
-}
-
-/**
  * Starts a window whose account is not admitted yet, with one draft whose tab
- * is in the account's saved layout and one whose tab is closed, and waits for
- * the startup sweep.
+ * is in the account's saved layout and one whose tab is closed.
  */
 async function startUnadmittedWindowWithDrafts() {
   const open = await saveWindowDraft();
   const closed = await saveWindowDraft();
-  const swept = watchFirstDraftSweep();
   const pending = await mountVerifiedPendingStart({
     holdAccountPreferenceInstall: true,
     savedChatDraft: open,
   });
-  await act(() => swept);
   return { pending, open, closed };
 }
 
@@ -1122,7 +1096,19 @@ describe("<WindowsBridgeProvider />", () => {
   it("keeps every draft while the window still shows the neutral layout", async () => {
     const { pending, open, closed } = await startUnadmittedWindowWithDrafts();
     try {
+      const swept = await saveWindowDraft();
       expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+
+      // Takes the steps of a sweep the start began behind it, so that one is
+      // done before.
+      await sweepClosedChatDrafts(
+        PENDING_START_ACCOUNT_ID,
+        new Set([open.id, closed.id]),
+      );
+
+      expect(
+        await readChatDraft(PENDING_START_ACCOUNT_ID, swept.id),
+      ).toBeUndefined();
       for (const draft of [open, closed])
         expect(
           await readChatDraft(PENDING_START_ACCOUNT_ID, draft.id),

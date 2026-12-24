@@ -6,7 +6,14 @@ import {
   type ClosedHeaderPlacement,
 } from "./header-layout";
 import { create } from "zustand";
-import { createStore, get, set, del, type UseStore } from "idb-keyval";
+import {
+  createStore,
+  get,
+  promisifyRequest,
+  set,
+  del,
+  type UseStore,
+} from "idb-keyval";
 import { z } from "zod";
 import { v4 as uuidv4 } from "uuid";
 import { closeTabsWhere } from "@/stores/epics/canvas/actions";
@@ -740,21 +747,44 @@ export function discardRecoveryTab(tabId: string): void {
   );
 }
 
-export function recoveryTiles(): ReadonlyArray<{
+interface RecoveryTile {
   readonly epicId: string;
   readonly tile: EpicCanvasTileRef;
-}> {
-  return useTabRecoveryHistory
-    .getState()
-    .entries.flatMap((entry) =>
-      entry.items.flatMap((item) =>
-        item.kind === "epic"
-          ? Object.values(item.canvas.tilesByInstanceId).flatMap((tile) =>
-              tile === undefined ? [] : [{ epicId: item.tab.epicId, tile }],
-            )
-          : [],
-      ),
-    );
+}
+
+function recoveryEntryTiles(entry: TabRecoveryEntry): readonly RecoveryTile[] {
+  return entry.items.flatMap((item) =>
+    item.kind === "epic"
+      ? Object.values(item.canvas.tilesByInstanceId).flatMap((tile) =>
+          tile === undefined ? [] : [{ epicId: item.tab.epicId, tile }],
+        )
+      : [],
+  );
+}
+
+export function recoveryTiles(): readonly RecoveryTile[] {
+  return useTabRecoveryHistory.getState().entries.flatMap(recoveryEntryTiles);
+}
+
+/**
+ * The unsent new chats that "Reopen closed tab" can still bring back to a
+ * window of `identity`. Rejects when a journal cannot be read.
+ */
+export async function closedTabChatDraftIds(
+  identity: string,
+): Promise<ReadonlySet<string>> {
+  const everyWindow = tabRecoveryKey(identity, "");
+  const journals = await database()("readonly", (store) =>
+    promisifyRequest<unknown[]>(
+      store.getAll(IDBKeyRange.bound(everyWindow, `${everyWindow}\uffff`)),
+    ),
+  );
+  return new Set(
+    journals
+      .flatMap(parseRecoveryJournal)
+      .flatMap(recoveryEntryTiles)
+      .flatMap(({ tile }) => (tile.type === "chat-draft" ? [tile.id] : [])),
+  );
 }
 
 function invalidateRecoveryHistory(): void {

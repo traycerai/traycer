@@ -1026,7 +1026,7 @@ describe("preload new-capability wiring", () => {
     await expect(
       bridge.windows.requestOpenEpicInNewWindow("epic-a", "Alpha", "tab-a"),
     ).resolves.toEqual({ result: "moved", windowId: "new-window" });
-    await expect(bridge.windows.ownership.snapshot()).resolves.toEqual([
+    await expect(bridge.windows.ownership.snapshot(7)).resolves.toEqual([
       { tabId: "tab-a", epicId: "epic-a", windowId: "preload-window" },
     ]);
     await expect(
@@ -1123,7 +1123,10 @@ describe("preload new-capability wiring", () => {
       "Alpha",
       "tab-a",
     );
-    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.ownershipSnapshot);
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.ownershipSnapshot,
+      7,
+    );
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.ownershipClaim,
       "tab-a",
