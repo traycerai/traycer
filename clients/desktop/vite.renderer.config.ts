@@ -145,9 +145,9 @@ export default defineConfig((): UserConfig => {
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),
-      // CI's `build` check sets TRAYCER_REACT_COMPILER_CACHE_DIR so a build
-      // compiles only the modules that changed; a release build leaves it
-      // unset and compiles every module.
+      // CI's `build` check and the dev server (`scripts/dev/dev-stack.cjs`)
+      // set TRAYCER_REACT_COMPILER_CACHE_DIR and compile only the modules that
+      // changed; a release build leaves it unset and compiles every module.
       reactCompilerPlugin({
         compilerOptions: {},
         cacheDir: process.env.TRAYCER_REACT_COMPILER_CACHE_DIR,
