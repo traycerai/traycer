@@ -127,6 +127,7 @@ function commentView(source: SandboxSource): CanvasCommentView {
     commenting: false,
     setCommenting: () => undefined,
     order: [BOARD],
+    drawn: { pages: [""], boards: [BOARD] },
     sourceForBoard: (path) => (path === BOARD ? source : null),
     revealBoard: () => true,
     notePages: new Map(),

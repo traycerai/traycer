@@ -24,6 +24,8 @@ import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
+import { EpicMobileSwitcherTrigger } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
+import { useMobileTileListForm } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import { useTileMinimapStore } from "@/stores/tile-minimap";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -128,8 +130,10 @@ function RailFixture() {
   const [split, setSplit] = useState(false);
   const [second, setSecond] = useState(false);
   const [selected, setSelected] = useState("");
+  const form = useMobileTileListForm("fixture-tab");
   return (
     <>
+      <EpicMobileSwitcherTrigger tabId="fixture-tab" />
       <MobileHeaderControls tabId="fixture-tab">
         <RateLimitIconButton form="glyph" />
         <ResourceMonitorPopover
@@ -152,7 +156,7 @@ function RailFixture() {
         tile={TILE}
         inHeader={false}
         railEngaged={!second}
-        onSwitch={() => setSelected("first")}
+        onSwitch={form === "pane" ? () => setSelected("first") : null}
         trailing={
           split ? null : (
             <MobileTileSplitButton onSplit={() => setSplit(true)} />

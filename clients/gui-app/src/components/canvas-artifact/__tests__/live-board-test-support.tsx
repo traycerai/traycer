@@ -37,6 +37,9 @@ import {
   type ServedPage,
 } from "@/components/sandbox/__tests__/served-page-test-support";
 import { CommentSidebar } from "@/components/comments/comment-sidebar";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   composerEditorAt,
   createDeferred,
@@ -73,6 +76,7 @@ import {
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { canvasElement } from "./canvas-edit-test-support";
 import { answerTextEdit } from "./canvas-host-edit-test-support";
+import type { CanvasDrawnItems } from "../canvas-model";
 import {
   EditProbe,
   LiveBoardStage,
@@ -364,7 +368,11 @@ export class LivePage {
     });
   }
 
+  /** The page's tile is not laid out, so everything in it measures nothing. */
+  concealed = false;
+
   private box(element: PageElement) {
+    if (this.concealed) return { x: 0, y: 0, width: 0, height: 0 };
     const x = this.elements.indexOf(element) * 100;
     return { x, y: 0, width: 50, height: 20 };
   }
@@ -436,6 +444,15 @@ export class LivePage {
   }
 }
 
+/** What the canvas is showing: its mode, and the boards it has. */
+export interface LiveCanvasView {
+  readonly play: boolean;
+  readonly playedBoard: string | null;
+  readonly commenting: boolean;
+  readonly order: readonly string[];
+  readonly drawn: CanvasDrawnItems;
+}
+
 export interface LiveBoards {
   readonly files: BoardFiles;
   /** The page on screen for a board. */
@@ -460,6 +477,33 @@ export interface LiveBoards {
    * call on, the boards can be edited.
    */
   readonly setCommenting: (commenting: boolean) => void;
+  readonly setCanvasView: (view: LiveCanvasView) => void;
+  /**
+   * The view tab whose comments panel the sidebar is, `null` while it is no
+   * tab's panel, as when opened.
+   */
+  readonly listInPanel: (viewTabId: string | null) => void;
+  /** Whether this tile's pane is the one on screen, as it is when opened. */
+  readonly setPaneVisible: (visible: boolean) => void;
+  /**
+   * Whether this tile is its pane's front tab, as it is when opened. A covered
+   * tab is hidden either without a layout, so its pages measure nothing, or
+   * only from view, so they measure as before.
+   */
+  readonly setTabFront: (
+    front: boolean,
+    hidden: "display-none" | "visibility-hidden",
+  ) => void;
+  /** Whether the computer refuses to serve a page mounted from now on. */
+  readonly refuseMounts: (refused: boolean) => void;
+  /** A comment on a spot of a canvas page: picked, written and sent. */
+  readonly commentOnSpot: (page: string, text: string) => Promise<void>;
+  /** Closes this tile. */
+  readonly close: () => void;
+  /** Opens the closed tile again; its pages load until `serve`. */
+  readonly reopen: () => Promise<void>;
+  /** The page of a board reopened in this tile arrives. */
+  readonly serve: (path: string) => Promise<void>;
   /** Where the board's play has taken its page; null once play stops. */
   readonly play: (path: string, hash: string | null) => Promise<void>;
   /** A press the box closes on: the comment is pending. */
@@ -534,6 +578,15 @@ async function openSurfaces(
   const pages = new Map<string, LivePage>();
   const pageKey = (tile: string, path: string): string => `${tile} ${path}`;
   const host = runnerHost();
+  const bridge = host.sandboxArtifacts;
+  if (bridge === null) throw new Error("no artifact server");
+  const serveMount = bridge.register.bind(bridge);
+  let mountsRefused = false;
+  vi.spyOn(bridge, "register").mockImplementation((...args) =>
+    mountsRefused
+      ? Promise.reject(new Error("The mount was refused."))
+      : serveMount(...args),
+  );
   // The sender reads lists again in the app's own client.
   onTestFinished(() => queryClient.clear());
   const events = new Map<string, CanvasFrameEvents>();
@@ -560,6 +613,10 @@ async function openSurfaces(
     sendEdit = next;
   };
   const paths = Object.keys(boards);
+  let panelTab: string | null = null;
+  const hiddenTiles = new Set<string>();
+  const closedTiles = new Set<string>();
+  const coveredTiles = new Set<string>();
   const tree = (shown: ReadonlyMap<string, readonly string[]>) => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={host}>
@@ -567,44 +624,57 @@ async function openSurfaces(
           value={getOpenEpicRegistry().peek(EPIC_ID)}
         >
           <EpicSessionHostClientContext.Provider value={session.client}>
-            {tiles.map((tile) => (
-              <div key={tile} data-surface={tile}>
-                <CanvasSelectionProvider
-                  epicId={EPIC_ID}
-                  artifactId={ARTIFACT_ID}
-                  artifactTitle="Canvas"
-                  artifactType="canvas"
-                  hostId={HOST_ID}
-                  viewTabId="tab-1"
-                  draftOwner={tile}
+            {tiles.map((tile) =>
+              closedTiles.has(tile) ? null : (
+                <PaneVisibilityContext.Provider
+                  key={tile}
+                  value={!hiddenTiles.has(tile)}
                 >
-                  <LiveBoardStage
-                    paths={shown.get(tile) ?? []}
-                    sourceOf={(path) =>
-                      files.source(path, heads.get(path) ?? "")
-                    }
-                    navigationOf={(path) => navigations.get(path) ?? null}
-                    onEvents={onEvents.get(tile) ?? (() => undefined)}
-                    editing={editing}
-                    store={store}
-                  />
-                </CanvasSelectionProvider>
-              </div>
-            ))}
+                  <TabBodySelectedContext.Provider
+                    value={!coveredTiles.has(tile)}
+                  >
+                    <div data-surface={tile}>
+                      <CanvasSelectionProvider
+                        epicId={EPIC_ID}
+                        artifactId={ARTIFACT_ID}
+                        artifactTitle="Canvas"
+                        artifactType="canvas"
+                        hostId={HOST_ID}
+                        viewTabId="tab-1"
+                        draftOwner={tile}
+                      >
+                        <LiveBoardStage
+                          paths={shown.get(tile) ?? []}
+                          sourceOf={(path) =>
+                            files.source(path, heads.get(path) ?? "")
+                          }
+                          navigationOf={(path) => navigations.get(path) ?? null}
+                          onEvents={onEvents.get(tile) ?? (() => undefined)}
+                          editing={editing}
+                          store={store}
+                        />
+                      </CanvasSelectionProvider>
+                    </div>
+                  </TabBodySelectedContext.Provider>
+                </PaneVisibilityContext.Provider>
+              ),
+            )}
             <EditProbe onSend={onSend} />
-            <CommentSidebar
-              epicId={EPIC_ID}
-              hostClient={session.client}
-              artifactType="canvas"
-              artifactId={ARTIFACT_ID}
-              laneThreads={null}
-              laneDroppedAt={null}
-              commentRoomAvailability={{ kind: "available" }}
-              anchorPositions={{ positions: new Map() }}
-              currentUserId="viewer"
-              canModerate
-              onActivateThread={() => undefined}
-            />
+            <EpicViewTabContext.Provider value={panelTab}>
+              <CommentSidebar
+                epicId={EPIC_ID}
+                hostClient={session.client}
+                artifactType="canvas"
+                artifactId={ARTIFACT_ID}
+                laneThreads={null}
+                laneDroppedAt={null}
+                commentRoomAvailability={{ kind: "available" }}
+                anchorPositions={{ positions: new Map() }}
+                currentUserId="viewer"
+                canModerate
+                onActivateThread={() => undefined}
+              />
+            </EpicViewTabContext.Provider>
           </EpicSessionHostClientContext.Provider>
         </EpicSessionContext.Provider>
       </RunnerHostContext.Provider>
@@ -640,18 +710,21 @@ async function openSurfaces(
   };
   const shown = new Map<string, readonly string[]>();
   const view = render(tree(shown));
+  const serve = async (tile: string, path: string): Promise<void> => {
+    const frame = boardOf(tile, path).querySelector("iframe[title]");
+    if (!(frame instanceof HTMLIFrameElement))
+      throw new Error(`no page of ${path}`);
+    const served = pageIn(frame);
+    await served.serve();
+    pages.set(pageKey(tile, path), new LivePage(served, files.text(path)));
+  };
   // One board at a time: a page is proven by the newest mount's nonce.
   for (const tile of tiles) {
     for (const [index, path] of paths.entries()) {
       shown.set(tile, paths.slice(0, index + 1));
       view.rerender(tree(shown));
       await settle();
-      const frame = boardOf(tile, path).querySelector("iframe[title]");
-      if (!(frame instanceof HTMLIFrameElement))
-        throw new Error(`no page of ${path}`);
-      const served = pageIn(frame);
-      await served.serve();
-      pages.set(pageKey(tile, path), new LivePage(served, files.text(path)));
+      await serve(tile, path);
     }
   }
   const eventsOf = (tile: string): CanvasFrameEvents => {
@@ -659,15 +732,12 @@ async function openSurfaces(
     if (found === undefined) throw new Error("no frame events");
     return found;
   };
-  const setCommenting = (tile: string, commenting: boolean): void => {
+  const setCanvasView = (tile: string, canvas: LiveCanvasView): void => {
     act(() => {
       eventsOf(tile).onCanvasView?.({
-        tool: commenting ? "comment" : "select",
-        play: false,
-        playedBoard: null,
-        commenting,
+        ...canvas,
+        tool: canvas.commenting ? "comment" : "select",
         setCommenting: () => undefined,
-        order: paths,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
         revealBoard: () => true,
         notePages: new Map(),
@@ -675,6 +745,15 @@ async function openSurfaces(
         revealCanvasPin: () => true,
         clearNodeSelection: () => undefined,
       });
+    });
+  };
+  const setCommenting = (tile: string, commenting: boolean): void => {
+    setCanvasView(tile, {
+      play: false,
+      playedBoard: null,
+      commenting,
+      order: paths,
+      drawn: { pages: [""], boards: paths },
     });
   };
   for (const tile of tiles) setCommenting(tile, true);
@@ -689,6 +768,14 @@ async function openSurfaces(
         eventsOf(tile).onEditPointer(path, { x: index * 100, y: 0 });
       });
     };
+    const send = (text: string): void => {
+      typeIntoEditor(composerEditorAt(0), text);
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: /^Comment/,
+        }),
+      );
+    };
     const press = async (
       path: string,
       index: number,
@@ -696,12 +783,7 @@ async function openSurfaces(
     ): Promise<void> => {
       pointAt(path, index);
       await until(() => expect(screen.getByRole("dialog")).toBeDefined());
-      typeIntoEditor(composerEditorAt(0), text);
-      fireEvent.click(
-        within(screen.getByRole("dialog")).getByRole("button", {
-          name: /^Comment/,
-        }),
-      );
+      send(text);
     };
     const serveReplacement = async (path: string): Promise<void> => {
       const waiting = Array.from(boardOf(tile, path).querySelectorAll("iframe"))
@@ -734,6 +816,50 @@ async function openSurfaces(
         view.rerender(tree(shown));
         setCommenting(tile, commenting);
       },
+      setCanvasView: (canvas) => setCanvasView(tile, canvas),
+      listInPanel: (viewTabId) => {
+        panelTab = viewTabId;
+        view.rerender(tree(shown));
+      },
+      setPaneVisible: (visible) => {
+        if (visible) hiddenTiles.delete(tile);
+        else hiddenTiles.add(tile);
+        view.rerender(tree(shown));
+      },
+      setTabFront: (front, hidden) => {
+        if (front) coveredTiles.delete(tile);
+        else coveredTiles.add(tile);
+        for (const path of paths)
+          page(path).concealed = !front && hidden === "display-none";
+        view.rerender(tree(shown));
+      },
+      refuseMounts: (refused) => {
+        mountsRefused = refused;
+      },
+      commentOnSpot: async (spotPage, text) => {
+        act(() => {
+          eventsOf(tile).onPaneComment?.({
+            screen: { x: 300, y: 200 },
+            canvas: { x: 40, y: 12 },
+            page: spotPage,
+            on: null,
+          });
+        });
+        await until(() => expect(screen.getByRole("dialog")).toBeDefined());
+        send(text);
+      },
+      close: () => {
+        closedTiles.add(tile);
+        for (const path of paths) pages.delete(pageKey(tile, path));
+        view.rerender(tree(shown));
+      },
+      reopen: async () => {
+        closedTiles.delete(tile);
+        view.rerender(tree(shown));
+        await settle();
+        setCommenting(tile, true);
+      },
+      serve: (path) => serve(tile, path),
       play: async (path, hash) => {
         if (hash === null) navigations.delete(path);
         else navigations.set(path, { search: "", hash, visit: 1 });

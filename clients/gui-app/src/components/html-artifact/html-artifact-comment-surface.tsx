@@ -365,6 +365,7 @@ function HtmlArtifactCommentFrame(
       commenting,
       setCommenting,
       order,
+      drawn: { pages: [], boards: order },
       sourceForBoard: (path) => pageSources.get(path) ?? null,
       // A thread on another page opens that page as a link would, so Back
       // returns from it. Its pins and its selection follow once that page has

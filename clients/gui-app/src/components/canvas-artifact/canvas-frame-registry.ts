@@ -1,5 +1,5 @@
 import { HtmlSource } from "@traycer/html-source";
-import type { CanvasTool, PlacedNote } from "./canvas-model";
+import type { CanvasDrawnItems, CanvasTool, PlacedNote } from "./canvas-model";
 import type { StackedPin } from "@/lib/comments/stack-comment-pins";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -30,6 +30,13 @@ export interface CanvasSelectionFrame {
     readonly authority: number | null;
   } | null;
   readonly page: string | null;
+  /** Its page failed to load, or stopped working. */
+  readonly crashed: boolean;
+  /**
+   * The comments whose element the loaded page does not have, as last
+   * measured, so no pin can mark their place.
+   */
+  readonly unplacedComments: readonly string[];
 }
 const EMPTY_FRAME: CanvasSelectionFrame = {
   source: null,
@@ -39,6 +46,8 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   sha256: null,
   adoptedText: null,
   page: null,
+  crashed: false,
+  unplacedComments: [],
 };
 
 /**
@@ -78,6 +87,8 @@ export interface CanvasCommentView {
   readonly commenting: boolean;
   readonly setCommenting: (enabled: boolean) => void;
   readonly order: readonly string[];
+  /** `order` also names a board whose file is gone, which is not drawn. */
+  readonly drawn: CanvasDrawnItems;
   readonly sourceForBoard: (path: string) => SandboxSource | null;
   readonly revealBoard: (path: string) => boolean;
   /** The page of each item drawn on the canvas, by the item's id. */
@@ -88,6 +99,21 @@ export interface CanvasCommentView {
   readonly revealCanvasPin: (page: string, pin: StackedPin) => boolean;
   /** Deselects boards and notes; the editor owns those node flags. */
   readonly clearNodeSelection: () => void;
+}
+
+/**
+ * A board being tried out keeps its pins for comment mode; every other board
+ * shows them whatever the mode, since a pin is the only sign feedback is there.
+ * A played document covers the whole surface, so there no other board shows
+ * any.
+ */
+export function boardPinsShown(
+  view: CanvasCommentView | null,
+  path: string,
+): boolean {
+  if (view === null) return true;
+  if (view.play) return view.commenting && view.playedBoard === path;
+  return view.commenting || view.playedBoard !== path;
 }
 
 /** The mounted frame's immutable source identity and current DOM geometry. */
@@ -159,6 +185,17 @@ export class CanvasFrameRegistry {
       this.adoptedTexts = updated;
     }
     this.changed();
+  }
+  setCrashed(path: string, crashed: boolean): void {
+    if (this.get(path).crashed !== crashed) this.update(path, { crashed });
+  }
+  setUnplacedComments(path: string, threadIds: readonly string[]): void {
+    const { unplacedComments: previous } = this.get(path);
+    if (
+      previous.length !== threadIds.length ||
+      previous.some((threadId, index) => threadId !== threadIds[index])
+    )
+      this.update(path, { unplacedComments: threadIds });
   }
   private changed(): void {
     this.version += 1;

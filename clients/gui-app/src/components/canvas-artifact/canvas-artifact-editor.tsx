@@ -46,6 +46,7 @@ import type {
 import { useCanvasLayoutState } from "./use-canvas-layout";
 import {
   boardFrame,
+  canvasDrawnItems,
   canvasNoteQuote,
   canvasPageItems,
   canvasToolForKey,
@@ -973,6 +974,10 @@ function CanvasEditorSurface({
     () => canvasPageItems(snapshot, page, boardFiles),
     [snapshot, page, boardFiles],
   );
+  const drawn = useMemo(
+    () => canvasDrawnItems(snapshot, boardFiles),
+    [snapshot, boardFiles],
+  );
   const {
     presentation,
     activeFullscreen,
@@ -1406,6 +1411,7 @@ function CanvasEditorSurface({
       commenting,
       setCommenting,
       order: snapshot.order,
+      drawn,
       sourceForBoard,
       revealBoard: revealCommentBoard,
       notePages,
@@ -1422,6 +1428,7 @@ function CanvasEditorSurface({
     commenting,
     readOnly,
     snapshot.order,
+    drawn,
     sourceForBoard,
     revealCommentBoard,
     notePages,

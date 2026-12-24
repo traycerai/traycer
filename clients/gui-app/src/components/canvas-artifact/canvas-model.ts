@@ -127,6 +127,26 @@ export function canvasPageItems(
     notes: Object.entries(snapshot.notes).filter(([, note]) => onPage(note)),
   };
 }
+/** The pages a canvas has, and the boards drawn on any of them. */
+export interface CanvasDrawnItems {
+  readonly pages: readonly string[];
+  readonly boards: readonly string[];
+}
+/** `files` is as in {@link canvasPageItems}. */
+export function canvasDrawnItems(
+  snapshot: CanvasLayoutSnapshot,
+  files: ReadonlySet<string> | null,
+): CanvasDrawnItems {
+  // A layout that lists no pages is drawn as one, without an id.
+  const pages =
+    snapshot.pages.length === 0 ? [""] : snapshot.pages.map(({ id }) => id);
+  return {
+    pages,
+    boards: pages.flatMap((page) =>
+      canvasPageItems(snapshot, page, files).boards.map(([path]) => path),
+    ),
+  };
+}
 /** The boards fullscreen steps through: the reading order, pages included. */
 export function fullscreenBoardSequence(
   snapshot: CanvasLayoutSnapshot,

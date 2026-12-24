@@ -131,6 +131,7 @@ function viewOf(
     commenting,
     setCommenting: () => undefined,
     order: [BOARD],
+    drawn: { pages: [""], boards: [BOARD] },
     sourceForBoard: () => null,
     revealBoard,
     notePages: new Map(),
