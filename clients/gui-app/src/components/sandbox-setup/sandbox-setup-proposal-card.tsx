@@ -419,7 +419,7 @@ function useAskSetupBot(
     ask:
       ask === undefined
         ? undefined
-        : (prompt) => setAsked(ask.send(prompt, null)),
+        : (prompt) => setAsked(ask.send(prompt, null) === "taken"),
     asked,
   };
 }

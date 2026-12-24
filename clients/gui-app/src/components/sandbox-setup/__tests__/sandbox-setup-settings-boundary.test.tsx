@@ -202,6 +202,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: () => ({ mutateAsync: () => Promise.resolve(null) }),
+  useHostMutationWithResponseTimeout: () => ({
+    mutateAsync: () => Promise.resolve(null),
+  }),
 }));
 
 vi.mock("@/components/diff/diff-content-primitive", () => ({

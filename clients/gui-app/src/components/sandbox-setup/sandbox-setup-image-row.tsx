@@ -21,6 +21,7 @@ export function SandboxSetupImageRow(props: {
   readonly usual: SandboxSetupBuildRun | null;
   /** What the image means for sandboxes now, or `null` for nothing to say. */
   readonly effect: ReactNode;
+  /** `null` with no button to show, so that a row with nothing else stays shut. */
   readonly controls: ReactNode;
 }) {
   const [open, setOpen] = useState(true);
@@ -49,7 +50,7 @@ export function SandboxSetupImageRow(props: {
             )}
             {effect === null ? null : <p>{effect}</p>}
             {controls === null ? null : (
-              <div className="flex flex-wrap items-center gap-2 empty:hidden">
+              <div className="flex flex-wrap items-center gap-2">
                 {controls}
               </div>
             )}

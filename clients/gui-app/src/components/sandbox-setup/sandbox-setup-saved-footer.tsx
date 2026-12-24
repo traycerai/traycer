@@ -36,20 +36,21 @@ interface SavedFooterProps {
 /** A saved setup's ways on: the bot's fix, and the setup before it. */
 export function SandboxSetupSavedFooter(
   props: SavedFooterProps & {
-    /** The build to fix, and the bot to ask; `null` with nothing to ask. */
-    readonly fix: {
-      readonly build: SandboxSetupBuild;
-      readonly ask: AskSandboxSetupBot;
-    } | null;
+    /** The saved setup's own build. */
+    readonly build: SandboxSetupBuild | undefined;
+    /** `null` with no bot to ask. */
+    readonly ask: AskSandboxSetupBot | null;
   },
 ) {
-  const { environmentId, fix } = props;
   const { goBack } = props.actions;
+  // Held here, so that an ask outlives its button and its answer is shown.
+  const { askToFix, isPending, outcome } = useAskBotToFixSetup(props);
   const footer = useRef<HTMLDivElement>(null);
   const [confirming, setConfirming] = useState(false);
-  const [askedBuildId, setAskedBuildId] = useState<string | null>(null);
-  if (fix === null && goBack === null) return null;
+  if (askToFix === null && goBack === null && outcome !== "refused")
+    return null;
   const confirm = (next: boolean) => {
+    goBack?.forget();
     // The pressed button goes, and focus would go with it.
     footer.current?.focus({ preventScroll: true });
     setConfirming(next);
@@ -68,13 +69,22 @@ export function SandboxSetupSavedFooter(
         />
       ) : (
         <>
-          {fix === null ? null : (
-            <AskBotToFix
-              environmentId={environmentId}
-              build={fix.build}
-              ask={fix.ask}
-              asked={askedBuildId === fix.build.buildId}
-              onAsked={() => setAskedBuildId(fix.build.buildId)}
+          {outcome === "refused" ? (
+            <div className="basis-full">
+              <SandboxSetupError operation="ask" />
+            </div>
+          ) : null}
+          {askToFix === null ? null : (
+            <SandboxSetupFooterButton
+              action={{
+                label: "Ask the bot to fix",
+                onPress: askToFix,
+                working: isPending,
+                // Once for a build: a second message would repeat the first.
+                disabled: isPending || outcome === "taken",
+              }}
+              variant="default"
+              className={REQUEST_PRIMARY_TARGET}
             />
           )}
           {goBack === null ? null : (
@@ -83,7 +93,7 @@ export function SandboxSetupSavedFooter(
                 label: "Go back to the previous setup",
                 onPress: () => confirm(true),
                 working: false,
-                disabled: props.actions.sending !== null,
+                disabled: props.actions.sending !== null || isPending,
               }}
               variant="ghost"
               className={cn(REQUEST_END_TARGET, "@max-md:basis-full")}
@@ -92,39 +102,6 @@ export function SandboxSetupSavedFooter(
         </>
       )}
     </div>
-  );
-}
-
-/** Asked once for a build: a second message would only repeat the first. */
-function AskBotToFix(props: {
-  readonly environmentId: string;
-  readonly build: SandboxSetupBuild;
-  readonly ask: AskSandboxSetupBot;
-  readonly asked: boolean;
-  readonly onAsked: () => void;
-}) {
-  const { askToFix, isPending, isError } = useAskBotToFixSetup(
-    props.environmentId,
-    props.ask,
-  );
-  return (
-    <>
-      {isError ? (
-        <div className="basis-full">
-          <SandboxSetupError operation="ask" />
-        </div>
-      ) : null}
-      <SandboxSetupFooterButton
-        action={{
-          label: "Ask the bot to fix",
-          onPress: () => askToFix(props.build, props.onAsked),
-          working: isPending,
-          disabled: isPending || props.asked,
-        }}
-        variant="default"
-        className={REQUEST_PRIMARY_TARGET}
-      />
-    </>
   );
 }
 
@@ -200,6 +177,8 @@ function useRunningEffect(
   });
   if (inUseId === to.versionId || sandboxSetupRunningWords(changes) === null)
     return "Running sandboxes keep the tools they have.";
+  if (changes.kind === "unknown")
+    return "Running sandboxes then use that setup's tools.";
   const here =
     onSandbox && changes.kind === "replaces"
       ? `, this one to ${listWords(changes.tools.map(({ tool, to: next }) => `${tool} ${next}`))}`

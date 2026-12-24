@@ -1,13 +1,11 @@
-import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { SandboxSetupFooterButton } from "./sandbox-setup-card-footer";
 import { SandboxSetupError } from "./sandbox-setup-cards";
 import {
   sandboxSetupUsualWords,
   type SandboxSetupBuildRun,
   type SandboxSetupImageStatus,
 } from "./sandbox-setup-image-status";
-import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 import type { SavedSetupActions } from "./use-saved-setup-actions";
 
 interface ImageActionProps {
@@ -23,27 +21,27 @@ interface ImageActionProps {
 /** The Image row's buttons: the build's log, and what an editor can do next. */
 export function SandboxSetupBuildControls(
   props: ImageActionProps & {
-    readonly build: SandboxSetupBuild;
-    readonly onOpenLog: (buildId: string) => void;
+    /** `null` for a build that has no log. */
+    readonly onOpenLog: (() => void) | null;
     /** `null` for a viewer who can only read the log. */
     readonly actions: SavedSetupActions | null;
   },
 ) {
-  const { build, actions } = props;
-  // A build that never started has written nothing.
-  const hasLog = build.startedAt !== null || props.image === "failed";
+  const { onOpenLog, actions } = props;
   return (
     <>
-      {hasLog ? (
-        <Button
-          type="button"
-          size="sm"
+      {onOpenLog === null ? null : (
+        <SandboxSetupFooterButton
+          action={{
+            label: "Open log",
+            onPress: onOpenLog,
+            working: false,
+            disabled: false,
+          }}
           variant="outline"
-          onClick={() => props.onOpenLog(build.buildId)}
-        >
-          Open log
-        </Button>
-      ) : null}
+          className={undefined}
+        />
+      )}
       {actions === null ? null : <ImageAction {...props} actions={actions} />}
     </>
   );
@@ -58,12 +56,15 @@ function ImageAction(
     case "building":
       return (
         <>
-          <ActionButton
-            label="Cancel build"
+          <SandboxSetupFooterButton
+            action={{
+              label: "Cancel build",
+              onPress: actions.cancel,
+              working: actions.sending === "cancel",
+              disabled: actions.sending !== null,
+            }}
             variant="ghost"
-            onPress={actions.cancel}
-            working={actions.sending === "cancel"}
-            disabled={actions.sending !== null}
+            className={undefined}
           />
           <p className="basis-full">
             {cancelEffect(props.name, props.inUse, actions.goBack !== null)}
@@ -78,12 +79,15 @@ function ImageAction(
       const label = image === "failed" ? "Rebuild" : "Build image";
       return (
         <>
-          <ActionButton
-            label={label}
+          <SandboxSetupFooterButton
+            action={{
+              label,
+              onPress: actions.build,
+              working: actions.sending === "build",
+              disabled: actions.sending !== null,
+            }}
             variant="outline"
-            onPress={actions.build}
-            working={actions.sending === "build"}
-            disabled={actions.sending !== null}
+            className={undefined}
           />
           {usual === null ? null : (
             <span className={cn(narrow && "basis-full")}>
@@ -114,26 +118,4 @@ function cancelEffect(
   return canGoBack
     ? `${cancel} Going back to the previous setup also cancels it.`
     : cancel;
-}
-
-function ActionButton(props: {
-  readonly label: string;
-  readonly variant: "outline" | "ghost";
-  readonly onPress: () => void;
-  readonly working: boolean;
-  readonly disabled: boolean;
-}) {
-  return (
-    <Button
-      type="button"
-      size="sm"
-      variant={props.variant}
-      disabled={props.disabled}
-      aria-busy={props.working}
-      onClick={props.onPress}
-    >
-      {props.label}
-      {props.working ? <SandboxSetupWorking /> : null}
-    </Button>
-  );
 }

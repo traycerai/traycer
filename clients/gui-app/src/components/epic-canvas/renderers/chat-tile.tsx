@@ -6779,16 +6779,15 @@ function useChatTileSessionViewModel(
     return null;
   }, [handle.store, personWriteRefusal]);
   const sendNextStep = useCallback(
-    (step: NextStepSend): boolean => {
+    (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
       if (userMessageSenderForProfile(profile) === null) return false;
       const content = buildSubmittedChatJSONContent(
         promptWithFileContent(step.prompt, step.file ?? null),
         slashCatalog,
       );
-      // An armed send is not yet a send: the click reports as not sent and
-      // the dialog's confirm dispatches it.
-      const outcome = submitThroughRebindGate({
+      // An armed send is not yet a send: the dialog's confirm dispatches it.
+      return submitThroughRebindGate({
         submit: {
           content,
           contentText: step.prompt,
@@ -6802,8 +6801,7 @@ function useChatTileSessionViewModel(
         refusal: nextStepSendRefusal,
         fromEviction: false,
         folders: STAGED_SEND_FOLDERS,
-      });
-      return outcome.kind === "dispatched" && outcome.accepted;
+      }).accepted;
     },
     [
       canSendNextStep,

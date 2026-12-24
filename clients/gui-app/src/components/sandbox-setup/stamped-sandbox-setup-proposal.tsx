@@ -64,19 +64,22 @@ function TaskProposalTranscriptRow(
         chatHostId: null,
         send: (prompt, log) => {
           start(prompt, null, log);
-          return false;
+          return "elsewhere";
         },
       };
     };
   else if (nextStepActions?.canSend === true)
     askFor = () => ({
       chatHostId: props.hostId,
-      send: (prompt, log) =>
-        nextStepActions.onSend({
+      send: (prompt, log) => {
+        const sent = nextStepActions.onSend({
           id: stamp.versionId,
           prompt,
           file: log?.attrs,
-        }),
+        });
+        if (typeof sent !== "boolean") return "elsewhere";
+        return sent ? "taken" : "refused";
+      },
     });
   return <ProposalTranscriptRow {...props} askFor={askFor} />;
 }

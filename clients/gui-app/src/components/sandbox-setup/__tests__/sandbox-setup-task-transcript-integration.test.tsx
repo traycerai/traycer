@@ -1936,9 +1936,13 @@ describe("a saved setup's line in the chat", () => {
     displayName: "Editor",
   };
   const otherVersionId = "55555555-5555-4555-8555-555555555555";
-  const onSend = vi.fn((_step: NextStepSend) => true);
+  const onSend = vi.fn(
+    (_step: NextStepSend): boolean | Promise<boolean> => true,
+  );
   /** Whether the chat takes a message, read when it renders. */
   let canSend = true;
+  /** Renders the chat again, for a changed `canSend`. */
+  let renderAgain: () => void = () => undefined;
 
   beforeEach(() => {
     onSend.mockClear();
@@ -2026,7 +2030,7 @@ describe("a saved setup's line in the chat", () => {
       client.clear();
       vi.useRealTimers();
     });
-    render(
+    const tree = () =>
       transcriptTreeOf(
         true,
         "creator-chat",
@@ -2044,8 +2048,9 @@ describe("a saved setup's line in the chat", () => {
             findUnitId="saved-proposal"
           />
         </ChatTranscriptProvider>,
-      ),
-    );
+      );
+    const { rerender } = render(tree());
+    renderAgain = () => rerender(tree());
     for (let step = 0; step < 20; step += 1) await advance(10);
     return screen.getByRole("button", { name: /^Setup (v4 · )?saved/ });
   }
@@ -2626,7 +2631,7 @@ describe("a saved setup's line in the chat", () => {
       {
         when: "the earlier image can be reused",
         reusable: true,
-        inUse: null,
+        inUse: sandboxSetupProposalStamp.versionId,
         here: false,
         node: "26.14.0",
         words: `${FREE} Running sandboxes switch back straight away.`,
@@ -2634,7 +2639,7 @@ describe("a saved setup's line in the chat", () => {
       {
         when: "it cannot",
         reusable: false,
-        inUse: null,
+        inUse: sandboxSetupProposalStamp.versionId,
         here: false,
         node: "26.14.0",
         words: `${REBUILT} ${LATER}`,
@@ -2642,17 +2647,17 @@ describe("a saved setup's line in the chat", () => {
       {
         when: "the server does not say",
         reusable: undefined,
-        inUse: null,
+        inUse: sandboxSetupProposalStamp.versionId,
         here: false,
         node: "26.14.0",
         words: `${REBUILT} ${LATER}`,
       },
       {
-        when: "the earlier setup is still in use",
+        when: "the earlier setup, edited in Settings, is still in use",
         reusable: true,
         inUse: otherVersionId,
         here: false,
-        node: "26.14.0",
+        node: null,
         words: `${FREE} Running sandboxes keep the tools they have.`,
       },
       {
@@ -2671,11 +2676,19 @@ describe("a saved setup's line in the chat", () => {
         node: "22",
         words: `${FREE} Running sandboxes keep the tools they have.`,
       },
+      {
+        when: "what it installs is not known",
+        reusable: true,
+        inUse: sandboxSetupProposalStamp.versionId,
+        here: true,
+        node: null,
+        words: `${FREE} Running sandboxes then use that setup's tools.`,
+      },
     ])(
       "says what going back does and costs when $when",
       async ({ reusable, inUse, here, node, words }) => {
         save(editor, [failed, { ...previous, imageReusable: reusable }]);
-        if (inUse !== null) state.running = running(inUse);
+        state.running = running(inUse);
         const { version } = outOfDateProposalRead();
         if (!("content" in version)) throw new Error("Expected content");
         state.versionReads.set(otherVersionId, {
@@ -2687,7 +2700,10 @@ describe("a saved setup's line in the chat", () => {
               ...version.content,
               card: {
                 ...version.content.card,
-                installed: [{ tool: "node", version: node, unpinned: false }],
+                installed:
+                  node === null
+                    ? []
+                    : [{ tool: "node", version: node, unpinned: false }],
               },
             },
           },
@@ -2729,7 +2745,66 @@ describe("a saved setup's line in the chat", () => {
       expect(screen.getByRole("alert").textContent).toBe(
         "Could not go back to the previous setup.",
       );
-      expect(button("Keep this setup")).not.toBeNull();
+      await press(screen.getByRole("button", { name: "Keep this setup" }));
+      await press(
+        screen.getByRole("button", { name: "Go back to the previous setup" }),
+      );
+      expect(button("Go back")).not.toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    const refused = { kind: "refused" as const, status: 500 };
+
+    it.each([
+      {
+        what: "cancel",
+        builds: [building],
+        refuse: () => cancelSandboxSetupBuild.mockResolvedValueOnce(refused),
+        presses: ["Cancel build"],
+        says: "Could not cancel the build.",
+        next: [{ ...building, buildId: "next" }],
+      },
+      {
+        what: "rebuild",
+        builds: [failed],
+        refuse: () => rebuildSandboxSetup.mockResolvedValueOnce(refused),
+        presses: ["Rebuild"],
+        says: "Could not build the image.",
+        next: [{ ...failed, buildId: "next" }],
+      },
+      {
+        what: "go-back",
+        builds: [failed, previous],
+        refuse: () => selectSandboxSetupBuild.mockResolvedValueOnce(refused),
+        presses: ["Go back to the previous setup", "Go back"],
+        says: "Could not go back to the previous setup.",
+        next: [failed, { ...previous, buildId: "next" }],
+      },
+    ])(
+      "does not say of another build that a $what failed",
+      async ({ builds, refuse, presses, says, next }) => {
+        save(editor, builds);
+        refuse();
+        await openCard();
+        for (const name of presses)
+          await press(screen.getByRole("button", { name }));
+        expect(screen.getByRole("alert").textContent).toBe(says);
+
+        await poll(next);
+
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(button(presses[presses.length - 1])).not.toBeNull();
+      },
+    );
+
+    it("does not open an Image row with nothing under it", async () => {
+      save(editor, [failedBuild({ failureKind: "replaced", startedAt: null })]);
+      const { shown } = await openCard();
+
+      expect(
+        shown.getByText("Not built: a newer build took its place"),
+      ).toBeTruthy();
+      expect(shown.queryByRole("button", { name: /^Image/ })).toBeNull();
     });
 
     it.each([
@@ -2787,7 +2862,7 @@ describe("a saved setup's line in the chat", () => {
         before: null,
         detail: null,
       });
-      save(editor, [failed]);
+      save(editor, [failed, previous]);
       await openCard();
       const ask = screen.getByRole("button", { name: "Ask the bot to fix" });
       fireEvent.click(ask);
@@ -2813,6 +2888,10 @@ describe("a saved setup's line in the chat", () => {
       ]);
       await advance(10);
       expect(onSend).not.toHaveBeenCalled();
+      const goBack = screen.getByRole("button", {
+        name: "Go back to the previous setup",
+      });
+      expect(goBack.hasAttribute("disabled")).toBe(true);
 
       store({ ok: true });
       await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
@@ -2830,6 +2909,53 @@ describe("a saved setup's line in the chat", () => {
         size: bytes.length,
       });
       expect(ask.hasAttribute("disabled")).toBe(true);
+      expect(goBack.hasAttribute("disabled")).toBe(false);
+    });
+
+    it.each([
+      {
+        when: "its chat refuses the message",
+        answer: false,
+        alerts: ["Could not ask the bot."],
+      },
+      {
+        when: "its chat asks the person first",
+        answer: new Promise<boolean>(() => undefined),
+        alerts: [],
+      },
+    ])("can ask the bot again when $when", async ({ answer, alerts }) => {
+      onSend.mockReturnValueOnce(answer);
+      const ask = await askToFix(Promise.resolve({ ok: true }));
+      await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
+      await advance(10);
+
+      expect(
+        screen.queryAllByRole("alert").map((shown) => shown.textContent),
+      ).toEqual(alerts);
+      expect(ask.hasAttribute("disabled")).toBe(false);
+    });
+
+    it("says it could not ask when the chat stops taking messages meanwhile", async () => {
+      let store: (reply: { ok: boolean }) => void = () => undefined;
+      await askToFix(
+        new Promise((resolve) => {
+          store = resolve;
+        }),
+      );
+      canSend = false;
+      renderAgain();
+      expect(button("Ask the bot to fix")).toBeNull();
+
+      store({ ok: true });
+      await act(() =>
+        vi.waitFor(() =>
+          expect(screen.getByRole("alert").textContent).toBe(
+            "Could not ask the bot.",
+          ),
+        ),
+      );
+
+      expect(onSend).not.toHaveBeenCalled();
     });
 
     it("says it could not ask, and sends nothing, when the log is not stored", async () => {

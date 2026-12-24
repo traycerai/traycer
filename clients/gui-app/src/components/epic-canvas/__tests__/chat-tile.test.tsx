@@ -741,6 +741,10 @@ vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
     _enabled: boolean,
   ) => ({ lastEvent: null }),
 }));
+/** What the chat answered the setup card's ask. */
+const setupAsk = vi.hoisted(() => ({
+  answer: undefined as boolean | Promise<boolean> | undefined,
+}));
 // The setup card's own cases cover the card; here it only asks its chat to send.
 vi.mock("@/components/sandbox-setup/stamped-sandbox-setup-proposal", () => ({
   StampedSandboxSetupProposal: (props: {
@@ -748,13 +752,13 @@ vi.mock("@/components/sandbox-setup/stamped-sandbox-setup-proposal", () => ({
   }) => (
     <button
       type="button"
-      onClick={() =>
-        props.nextStepActions?.onSend({
+      onClick={() => {
+        setupAsk.answer = props.nextStepActions?.onSend({
           id: "fix",
           prompt: "Fix the setup.",
           file: SETUP_BUILD_LOG,
-        })
-      }
+        });
+      }}
     >
       Ask with a file
     </button>
@@ -15117,6 +15121,7 @@ describe("<ChatTile />", () => {
 
     fireEvent.click(getButtonContainingText("Ask with a file"));
 
+    expect(setupAsk.answer).toBe(true);
     expect(chatHarness.sent).toHaveLength(1);
     const frame = chatHarness.sent[0];
     if (frame.kind !== "send") throw new Error("expected send frame");
@@ -20102,6 +20107,34 @@ describe("<ChatTile />", () => {
     fireEvent.click(implementButton);
     expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
     expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("answers a setup card's ask once the person has confirmed the send", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    stageChatWorktreeDraft("/wt/a");
+    renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), setupProposalAssistantMessage()],
+        activeTurn: null,
+        managedCommands: [runningShellOnProject()],
+      });
+    });
+
+    fireEvent.click(getButtonContainingText("Ask with a file"));
+
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(setupAsk.answer).toBeInstanceOf(Promise);
+
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+    await expect(setupAsk.answer).resolves.toBe(true);
+    expect(chatHarness.sent).toHaveLength(1);
   });
 
   it("re-discloses the next send while the draft stays staged after a deferral", async () => {

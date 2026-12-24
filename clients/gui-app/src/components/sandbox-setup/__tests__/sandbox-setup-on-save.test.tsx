@@ -56,6 +56,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({ auth: state.auth }),
+  useHostClient: () => null,
 }));
 
 vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-environment", () => ({
@@ -1069,6 +1070,12 @@ describe("which tools a save changes on running sandboxes", () => {
       when: "one of a tool's two versions goes",
       proposed: [node],
       inUse: card([{ tool: "node", version: "22" }, node]),
+      changes: { kind: "unknown" },
+    },
+    {
+      when: "the setup in use was edited in Settings, which lists no tools",
+      proposed: [{ ...node, onSandbox: "24" }],
+      inUse: card([]),
       changes: { kind: "unknown" },
     },
     {

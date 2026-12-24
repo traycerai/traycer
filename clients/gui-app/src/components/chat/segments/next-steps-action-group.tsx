@@ -16,7 +16,11 @@ export interface NextStepSend extends TraycerNextStepOption {
 
 export interface NextStepActionHandler {
   readonly canSend: boolean;
-  readonly onSend: (step: NextStepSend) => boolean;
+  /**
+   * Whether it was sent. A promise where the chat first asks the person, which
+   * settles with their answer.
+   */
+  readonly onSend: (step: NextStepSend) => boolean | Promise<boolean>;
 }
 
 interface NextStepsActionGroupProps {
@@ -113,7 +117,7 @@ function NextStepAction(props: NextStepActionProps) {
         {...{ [SPOKEN_CONTROL_ATTR]: "" }}
         onClick={() => {
           if (props.actionHandler === null || props.disabled) return;
-          if (props.actionHandler.onSend(option)) {
+          if (props.actionHandler.onSend(option) === true) {
             props.onLockOption(props.blockId, option.id);
           }
         }}

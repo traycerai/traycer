@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import {
   sandboxSetupVersionBuild,
   type SandboxSetupBuild,
@@ -132,6 +132,7 @@ function SavedSetup(
     os: version.os,
     settings,
     builds: props.builds ?? [],
+    build: standing.build,
   });
   const waiting = onSandbox && !standing.inUse ? "waiting" : null;
   return (
@@ -172,10 +173,6 @@ function SavedSetupCard(
 ) {
   const { environmentId, evidence, standing, actions, ask } = props;
   const { current, image, build, inUse, usual } = standing;
-  const fix =
-    build?.failureKind === "script" && ask !== undefined
-      ? { build, ask }
-      : null;
   const { versionNumber } = props.version;
   const name = sandboxSetupVersionName(versionNumber) ?? "this setup";
   const narrow = useIsNarrowWindow();
@@ -202,20 +199,16 @@ function SavedSetupCard(
               image={image}
               usual={usual}
               effect={current ? imageEffect(image, standing, props) : null}
-              controls={
-                build === undefined ? null : (
-                  <SandboxSetupBuildControls
-                    build={build}
-                    name={name}
-                    image={image.kind}
-                    actions={actions}
-                    inUse={inUse}
-                    usual={usual}
-                    narrow={narrow}
-                    onOpenLog={setLogBuildId}
-                  />
-                )
-              }
+              controls={imageControls({
+                build,
+                name,
+                image: image.kind,
+                actions,
+                inUse,
+                usual,
+                narrow,
+                openLog: setLogBuildId,
+              })}
             />
           )
         }
@@ -227,7 +220,8 @@ function SavedSetupCard(
               name={name}
               inUseId={props.settings.running?.versionId ?? null}
               usual={usual}
-              fix={fix}
+              build={build}
+              ask={ask ?? null}
             />
           )
         }
@@ -260,6 +254,29 @@ function savedPill(
   return image?.kind === "failed" || image?.kind === "replaced"
     ? image.kind
     : "saved";
+}
+
+/** `null` with neither a log to open nor anything to do about the image. */
+function imageControls({
+  build,
+  openLog,
+  ...props
+}: Omit<ComponentProps<typeof SandboxSetupBuildControls>, "onOpenLog"> & {
+  readonly build: SandboxSetupBuild | undefined;
+  readonly openLog: (buildId: string) => void;
+}): ReactNode {
+  if (build === undefined) return null;
+  const { image, actions } = props;
+  // A build that never started has written nothing.
+  const hasLog = build.startedAt !== null || image === "failed";
+  const settled = image === "ready" || image === "replaced";
+  if (!hasLog && (actions === null || settled)) return null;
+  return (
+    <SandboxSetupBuildControls
+      {...props}
+      onOpenLog={hasLog ? () => openLog(build.buildId) : null}
+    />
+  );
 }
 
 /** What an image that did not build leaves sandboxes with. */
