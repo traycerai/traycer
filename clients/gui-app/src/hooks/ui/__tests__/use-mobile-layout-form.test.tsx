@@ -6,6 +6,7 @@ import {
 } from "@/hooks/ui/use-mobile-layout-form";
 import type { MobileTileCount } from "@/lib/layout/mobile-layout-form";
 import { setMobileAppPlatform } from "@/lib/mobile-app";
+import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
 /**
@@ -116,13 +117,15 @@ const PHONE_PORTRAIT = {
   level1: "drawer",
   level2: "bar",
   tiles: 1,
-  expandedFits: false,
+  sidebarFits: false,
+  sidebarStartsOpen: false,
 };
-const RAIL_AND_MENU = {
-  level1: "rail",
+const HIDDEN_AND_MENU = {
+  level1: "hidden",
   level2: "menu",
   tiles: 1,
-  expandedFits: false,
+  sidebarFits: false,
+  sidebarStartsOpen: false,
 };
 
 function fireResizeObservers(): void {
@@ -163,6 +166,7 @@ beforeEach(() => {
   root.id = "root";
   document.body.append(root);
   useSideTabStripStore.setState({ collapsed: false, dragCollapsed: null });
+  useDockedSidebarStore.setState({ docked: false });
 });
 
 afterEach(() => {
@@ -181,25 +185,26 @@ afterEach(() => {
 
 describe("useMobileLayoutForm", () => {
   it("answers from the shell's box after both side insets", () => {
-    // 760 of window would earn column 256, and 698 after one inset column 220.
-    setViewport(760, 402, { left: 62, right: 62 });
+    // 700 of window would earn column 256, and 638 after one inset column 220.
+    setViewport(700, 402, { left: 62, right: 62 });
     render(<Probe openTiles={1} />);
-    expect(renderedForm()).toEqual(RAIL_AND_MENU);
+    expect(renderedForm()).toEqual(HIDDEN_AND_MENU);
   });
 
   it("re-measures when only the shell's box moves", () => {
     setViewport(760, 402, { left: 0, right: 0 });
     render(<Probe openTiles={1} />);
     expect(renderedForm()).toEqual({
-      level1: "rail",
+      level1: "hidden",
       level2: { column: 256 },
       tiles: 1,
-      expandedFits: false,
+      sidebarFits: true,
+      sidebarStartsOpen: false,
     });
 
     root.getBoundingClientRect = () => new DOMRect(0, 0, 594, 402);
     act(fireResizeObservers);
-    expect(renderedForm()).toEqual(RAIL_AND_MENU);
+    expect(renderedForm()).toEqual(HIDDEN_AND_MENU);
   });
 
   // Every width here is in the band where only phone portrait answers the bar:
@@ -211,7 +216,7 @@ describe("useMobileLayoutForm", () => {
     expect(renderedForm()).toEqual(PHONE_PORTRAIT);
 
     setViewport(467, 800, { left: 0, right: 0 });
-    expect(renderedForm()).toEqual(RAIL_AND_MENU);
+    expect(renderedForm()).toEqual(HIDDEN_AND_MENU);
   });
 
   // Android resizes the viewport for the keyboard, and so does a browser tab
@@ -239,7 +244,7 @@ describe("useMobileLayoutForm", () => {
     expect(renderedForm()).toEqual(PHONE_PORTRAIT);
 
     rotateScreen("landscape-primary");
-    expect(renderedForm()).toEqual(RAIL_AND_MENU);
+    expect(renderedForm()).toEqual(HIDDEN_AND_MENU);
   });
 
   it("applies the limit to the viewport, not the content box", () => {
@@ -247,7 +252,7 @@ describe("useMobileLayoutForm", () => {
     setScreenOrientation("portrait-primary");
     setViewport(530, 800, { left: 0, right: 84 });
     render(<Probe openTiles={1} />);
-    expect(renderedForm()).toEqual(RAIL_AND_MENU);
+    expect(renderedForm()).toEqual(HIDDEN_AND_MENU);
   });
 
   // iOS overlays its keyboard, so the viewport's shape is the device's, and
@@ -261,7 +266,7 @@ describe("useMobileLayoutForm", () => {
     expect(renderedForm()).toEqual(PHONE_PORTRAIT);
 
     setViewport(450, 400, { left: 0, right: 0 });
-    expect(renderedForm()).toEqual(RAIL_AND_MENU);
+    expect(renderedForm()).toEqual(HIDDEN_AND_MENU);
   });
 
   it("folds an iPad's second tile the moment the viewport turns upright, before the screen does", () => {
@@ -271,7 +276,7 @@ describe("useMobileLayoutForm", () => {
     render(<Probe openTiles={2} />);
     expect(renderedForm()).toMatchObject({ tiles: 2 });
 
-    // 834 would fit two tiles beside the rail; only the shape folds them.
+    // 834 would fit two tiles beside a hidden sidebar; only the shape folds them.
     setViewport(834, 1210, { left: 0, right: 0 });
     expect(renderedForm()).toMatchObject({ tiles: 1 });
 
@@ -289,17 +294,19 @@ describe("useMobileLayoutForm", () => {
       level1: "expanded",
       level2: { column: 256 },
       tiles: 1,
-      expandedFits: true,
+      sidebarFits: true,
+      sidebarStartsOpen: true,
     });
 
     act(() => {
       useSideTabStripStore.getState().setCollapsed(true);
     });
     expect(renderedForm()).toEqual({
-      level1: "rail",
+      level1: "hidden",
       level2: { column: 256 },
       tiles: 1,
-      expandedFits: true,
+      sidebarFits: true,
+      sidebarStartsOpen: true,
     });
   });
 
@@ -316,7 +323,8 @@ describe("useMobileLayoutForm", () => {
       level1: "expanded",
       level2: { column: 256 },
       tiles: 1,
-      expandedFits: true,
+      sidebarFits: true,
+      sidebarStartsOpen: true,
     });
     expect(renderedConditionalForm("disabled")).toEqual(PHONE_PORTRAIT);
 
@@ -325,22 +333,36 @@ describe("useMobileLayoutForm", () => {
     });
 
     expect(renderedConditionalForm("enabled")).toEqual({
-      level1: "rail",
+      level1: "hidden",
       level2: { column: 256 },
       tiles: 1,
-      expandedFits: true,
+      sidebarFits: true,
+      sidebarStartsOpen: true,
     });
     expect(renderedConditionalForm("disabled")).toEqual(PHONE_PORTRAIT);
+  });
+
+  it("opens where it starts hidden until the app closes, leaving the kept choice alone", () => {
+    setViewport(834, 1210, { left: 0, right: 0 });
+    render(<Probe openTiles={1} />);
+    expect(renderedForm()).toMatchObject({ level1: "hidden" });
+
+    act(() => {
+      useDockedSidebarStore.getState().setDocked(true);
+    });
+    expect(renderedForm()).toMatchObject({ level1: "expanded" });
+    expect(useSideTabStripStore.getState().collapsed).toBe(false);
   });
 
   it("answers for the tiles the caller has open", () => {
     setViewport(832, 402, { left: 0, right: 0 });
     render(<Probe openTiles={2} />);
     expect(renderedForm()).toEqual({
-      level1: "rail",
+      level1: "hidden",
       level2: "menu",
       tiles: 2,
-      expandedFits: false,
+      sidebarFits: false,
+      sidebarStartsOpen: false,
     });
   });
 });

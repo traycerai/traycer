@@ -17,11 +17,12 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   isArtifactUnread,
   useArtifactReadStateStore,
 } from "@/stores/epics/artifact-read-state-store";
+import type { TreeNode } from "@/stores/epics/open-epic/types";
 import {
   artifactStatusesMatching,
   isArtifactFilterActive,
@@ -100,9 +101,12 @@ export interface ArtifactReadTarget {
   readonly updatedAt: number;
 }
 
+const NO_NODES: ReadonlyArray<TreeNode> = [];
+
 /**
  * The unread artifacts a panel's "Mark all as read" would clear. Read state is
  * renderer-side, so this walks the projection rather than asking the host.
+ * None while the task's session is not open.
  */
 export function useUnreadArtifactReadTargets(
   epicId: string,
@@ -114,7 +118,7 @@ export function useUnreadArtifactReadTargets(
     })),
   );
   // The nodes themselves, so the answer stays the same while a chat changes.
-  const unread = useEpicStore(
+  const unread = useMaybeEpicStore<ReadonlyArray<TreeNode>>(
     useShallow((s) =>
       s.artifacts.allIds.flatMap((id) => {
         if (!isEpicArtifactKind(s.artifacts.byId[id].kind)) return [];
@@ -131,6 +135,7 @@ export function useUnreadArtifactReadTargets(
           : [];
       }),
     ),
+    NO_NODES,
   );
   return useMemo(
     () => unread.map(({ id, updatedAt }) => ({ id, updatedAt })),
