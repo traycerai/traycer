@@ -1093,13 +1093,19 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. Every tab stays mounted, so a row's result, the filter and an unsaved
-edit survive a look at another tab; picking another configuration or leaving the
-page drops them. A dot on **Setup** says a script there is unsaved. On
-**Defaults**, editors see the **Size**, **Suspend when idle for** and **Destroy
-when asleep for** rows with **Save defaults**; viewers see the same rows
-read-only. Viewers see the named editors and admins, with loading, failure and
-retry states, plus **Members**.
+**Setup**. Every tab stays mounted, so a row's result and an unsaved edit
+survive a look at another tab; picking another configuration or leaving the page
+drops them. The tab, the segment, the filter and the search are kept for the
+session, each configuration's its own
+(`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
+longer reaches it: the last page then takes its place for good. **Nothing
+running** can therefore reopen on page 1, since its rows match only once their
+hosts have answered. A host picker's **Manage sandboxes in Settings** opens the
+list whichever tab was last used, with the rest kept. A dot on **Setup** says a
+script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
+when idle for** and **Destroy when asleep for** rows with **Save defaults**;
+viewers see the same rows read-only. Viewers see the named editors and admins,
+with loading, failure and retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
@@ -1114,7 +1120,23 @@ other row. The counts cover the whole list whatever the filter hides, so a
 hidden row still reads its host and publishes what it found
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
 the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
-suspended and stopped sandboxes shown.
+suspended and stopped sandboxes shown, on every page.
+
+The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
+drawn once there is a second page. Every row of the configuration stays mounted
+whatever the page and the filter: one that is not shown draws nothing, and keeps
+its host read, its unfinished action, its failure and its open dialog. A row
+the person is acting on (a dialog open, or an action not settled) keeps its
+place, and stays even when that action ends its match with the filter; the
+others sort and filter around it (`lib/sandboxes/sandbox-row-placement.ts`). It
+takes its sorted place once the action settles, and the person's own change of
+filter lets go of it at once. A new segment, filter or search opens page 1;
+picking the current one again changes nothing. A page that empties gives way to
+the last one for good, under every filter, so a row that joins later does not
+move the person on. Changing page with the pager brings the top of the list
+into view. A link to a row clears the segment, the filter and the search, then
+opens the row's page. An Automations row that has not started yet is first on
+page 1.
 
 Each row gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour

@@ -11,6 +11,12 @@ import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threa
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import { notePendingPinDrawn } from "@/lib/comments/pending-comment-sender";
+import {
+  markDocumentPin,
+  mostSeriousStatus,
+  pendingCommentText,
+} from "@/lib/comments/pending-comment-text";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import {
   ownsAnchoredDraft,
@@ -18,6 +24,7 @@ import {
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { useActiveThreadId } from "@/stores/comments/comment-threads-store";
+import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
 import {
   ShadowDocumentViewer,
   type ShadowDocumentViewerProps,
@@ -134,6 +141,7 @@ export function CommentablePresentation({
   const client = useTabHostClient();
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
+  const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
   const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
   const active = useActiveThreadId(epicId);
   const focused = usePaneFocused();
@@ -183,6 +191,7 @@ export function CommentablePresentation({
       epicId,
       artifactId,
       tileId,
+      draftOwner: { tileId },
       isActive: focused,
       reveal(threadId) {
         const node = targets.get(threadId);
@@ -204,26 +213,33 @@ export function CommentablePresentation({
       selected === null ? targets.get(active ?? "") : elements.get(selected);
     highlighted?.setAttribute("data-selected", "");
     const pins = new Map<HTMLElement, HTMLButtonElement>();
-    for (const thread of threads) {
-      if (thread.resolved && thread.threadId !== active) continue;
-      const node = targets.get(thread.threadId);
+    const threadsByElement = Map.groupBy(
+      threads.filter(
+        ({ resolved, threadId }) => !resolved || threadId === active,
+      ),
+      ({ threadId }) => targets.get(threadId),
+    );
+    for (const [node, onElement] of threadsByElement) {
       if (node === undefined) continue;
-      let pin = pins.get(node);
-      if (pin === undefined) {
-        pin = document.createElement("button");
-        pin.type = "button";
-        pin.className = "pptx-pin";
-        pin.onclick = () => activate(thread.threadId);
-        node.setAttribute("data-thread", "");
-        node.append(pin);
-        pins.set(node, pin);
-      }
-      const count = Number(pin.dataset.count ?? 0) + 1;
-      pin.dataset.count = String(count);
-      pin.setAttribute(
-        "aria-label",
-        "Show comments on " + (thread.data.label ?? slideOf(node)),
+      const [first] = onElement;
+      const pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = "pptx-pin";
+      pin.dataset.count = String(onElement.length);
+      pin.onclick = () => activate(first.threadId);
+      const status = mostSeriousStatus(
+        onElement.map(({ threadId }) => pendingStatuses.get(threadId)),
       );
+      markDocumentPin(
+        pin,
+        "Show comments on " + (first.data.label ?? slideOf(node)),
+        pendingCommentText(status),
+        status?.state === "failed",
+      );
+      node.setAttribute("data-thread", "");
+      node.append(pin);
+      pins.set(node, pin);
+      onElement.forEach(({ threadId }) => notePendingPinDrawn(threadId));
     }
     return () => {
       highlighted?.removeAttribute("data-selected");
@@ -232,7 +248,16 @@ export function CommentablePresentation({
         pin.remove();
       }
     };
-  }, [commenting, targets, elements, selected, active, threads, activate]);
+  }, [
+    commenting,
+    targets,
+    elements,
+    selected,
+    active,
+    threads,
+    pendingStatuses,
+    activate,
+  ]);
 
   function toggle() {
     if (ownDraft !== null && !yieldOpenDraft(epicId, false)) return;

@@ -630,7 +630,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           ];
           publishThreads();
         }
-        return { threadId };
+        return { threadId, commentId: `${threadId}-c1` };
       },
     },
   });
