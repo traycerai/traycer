@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/collapsible";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { TaskDeleteWorktreeCandidate } from "@/hooks/epic/use-task-delete-worktree-candidates-query";
+import { cn } from "@/lib/utils";
 
 export interface DeleteWorktreeChoices {
   /**
@@ -170,6 +171,7 @@ function WorktreeCleanup(props: {
           <WorktreeRows
             candidates={worktrees.candidates}
             worktrees={worktrees}
+            className={undefined}
           />
         ) : (
           groups.map((group) => (
@@ -210,7 +212,11 @@ function WorktreeGroup(props: {
         </CollapsibleTrigger>
       </div>
       <CollapsibleContent className="pl-7">
-        <WorktreeRows candidates={group.candidates} worktrees={worktrees} />
+        <WorktreeRows
+          candidates={group.candidates}
+          worktrees={worktrees}
+          className="max-h-64 overflow-y-auto overscroll-contain"
+        />
       </CollapsibleContent>
     </Collapsible>
   );
@@ -219,9 +225,10 @@ function WorktreeGroup(props: {
 function WorktreeRows(props: {
   readonly candidates: readonly TaskDeleteWorktreeCandidate[];
   readonly worktrees: DeleteWorktreeChoices;
+  readonly className: string | undefined;
 }): ReactNode {
   return (
-    <ul className="flex max-h-64 min-w-0 flex-col gap-1 overflow-y-auto overscroll-contain">
+    <ul className={cn("flex min-w-0 flex-col gap-1", props.className)}>
       {props.candidates.map((candidate) => (
         <WorktreeCleanupRow
           key={candidate.worktreePath}

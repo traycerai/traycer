@@ -495,6 +495,25 @@ function settledPoolHistoryPage(
   return settledPoolPageAt16(tasks, position, USER_ID);
 }
 
+/** Starts selecting from the toolbar's More menu. */
+function startSelectingHistoryTasks(): void {
+  fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Select tasks" }));
+}
+
+/** The outcome toast's options when tasks were left behind to try again. */
+function leftBehindToastOptions(description: string) {
+  const anyHandler: unknown = expect.any(Function);
+  return {
+    description,
+    duration: Infinity,
+    action: { label: "Try again", onClick: anyHandler },
+  };
+}
+
 function renderHistoryPanel(
   queryClient: QueryClient,
   binding: HostRuntimeBinding<typeof hostRpcRegistry>,
@@ -560,7 +579,7 @@ const mixedDeleteCases = [
     summary: "Deleted 2 of 3 tasks",
     unsupportedComputer: false,
     unknownCount: 0,
-    description: OWNER_DELETE_REFUSAL("team-shared-cloud-row"),
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -578,7 +597,7 @@ const mixedDeleteCases = [
     summary: "Deleted 1 of 2 tasks",
     unsupportedComputer: false,
     unknownCount: 1,
-    description: OWNER_DELETE_REFUSAL("team-shared-cloud-row"),
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -595,7 +614,7 @@ const mixedDeleteCases = [
     summary: "Deleted 1 of 3 tasks",
     unsupportedComputer: true,
     unknownCount: 0,
-    description: `${OWNER_DELETE_REFUSAL("team-shared-cloud-row")} · ${HOST_UNSUPPORTED_MESSAGE}`,
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")} · computer-local-row is still here. ${HOST_UNSUPPORTED_MESSAGE}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -1012,6 +1031,8 @@ export {
   receivedUnsupportedMethodError,
   mixedHistoryMessenger,
   findBatchDeleteMutation,
+  startSelectingHistoryTasks,
+  leftBehindToastOptions,
   runWorktreeCleanupMock,
   OWNER_DELETE_REFUSAL,
   teamEditorPermission,

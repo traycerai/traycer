@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Paintbrush, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
@@ -44,19 +44,18 @@ export function HistorySelectionBar(
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <Button
           type="button"
-          variant="ghost"
+          variant="outline"
           size="sm"
           aria-haspopup="dialog"
           data-testid="epics-list-sweep-selected"
           disabled={!props.canSweepSelected || isSelectAllPending}
           onClick={props.onSweepSelected}
         >
-          <Paintbrush />
           Sweep worktrees
         </Button>
         <Button
           type="button"
-          variant="destructive-ghost"
+          variant="destructive"
           size="sm"
           aria-haspopup="dialog"
           data-testid="epics-list-delete-selected"

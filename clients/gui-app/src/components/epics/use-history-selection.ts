@@ -620,10 +620,12 @@ export function useHistorySelection(
       }
       setSelectAllWalk("idle");
       const currentPendingDeleteEpicIds = readPendingDeleteEpicIds(queryClient);
+      const { frozenTasks } = useTaskMoveDialogStore.getState();
       const eligible = [...loadedItems, ...visibleItemsRef.current].filter(
         (item) =>
           canDeleteHistoryItem(item, cloudAuthorized) &&
-          !currentPendingDeleteEpicIds.has(item.epicId),
+          !currentPendingDeleteEpicIds.has(item.epicId) &&
+          !frozenTasks.has(item.epicId),
       );
       if (poolConfigured) {
         for (const item of eligible)
@@ -810,6 +812,11 @@ export function useHistorySelection(
   const visibleSelectedIds = useMemo(() => {
     return Array.from(selectedIds).filter((id) => selectableIdSet.has(id));
   }, [selectableIdSet, selectedIds]);
+  // What the rows draw as ticked is what the bar counts and a delete sends.
+  const tickedIds = useMemo(
+    () => new Set(visibleSelectedIds),
+    [visibleSelectedIds],
+  );
   const selectedCount = visibleSelectedIds.length;
   // Delete-eligible and sweepable are different questions: a selection can be
   // entirely tasks that own no worktrees, and opening Sweep on those shows a
@@ -998,16 +1005,8 @@ export function useHistorySelection(
     // wherever they are by then. No per-call callbacks either - TanStack
     // drops `mutate(vars, { onSuccess })` callbacks on unmount, and this
     // panel can be left before the host answers.
-    setSelectedIds((prev) => {
-      let next: Set<string> | null = null;
-      for (const id of ids) {
-        if (!prev.has(id)) continue;
-        if (next === null) next = new Set(prev);
-        next.delete(id);
-      }
-      return next ?? prev;
-    });
-    setSelectionMode(false);
+    // Try again can be confirmed over a selection of other tasks, which stays.
+    if (scope.ids.some((id) => selectedIds.has(id))) cancelSelection();
     closeDeleteDialog();
   };
 
@@ -1089,7 +1088,7 @@ export function useHistorySelection(
       };
   return {
     selectionMode,
-    selectedIds,
+    selectedIds: tickedIds,
     selectAllPending,
     controls: selection,
     toggleSelection,

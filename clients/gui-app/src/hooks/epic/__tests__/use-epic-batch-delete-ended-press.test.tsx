@@ -142,7 +142,6 @@ vi.mock("@/lib/epics/deleted-epic-events", async (importOriginal) => ({
 }));
 
 import {
-  EPIC_DELETE_SIGN_IN_ENDED_MESSAGE,
   useEpicBatchDelete,
   type BatchDeleteEpicVariables,
 } from "@/hooks/epic/use-epic-batch-delete-mutation";
@@ -366,7 +365,8 @@ describe("a History delete over a computer and the pool whose sign-in ended betw
     expect(hosts.state.held).toEqual([]);
     expect(mocks.reportableErrorToast).toHaveBeenCalledTimes(1);
     expect(mocks.reportableErrorToast.mock.calls[0]?.[1]).toEqual({
-      description: EPIC_DELETE_SIGN_IN_ENDED_MESSAGE,
+      description:
+        "They were not deleted because the sign-in ended before they were sent. Choose them again to delete them.",
     });
   });
 });

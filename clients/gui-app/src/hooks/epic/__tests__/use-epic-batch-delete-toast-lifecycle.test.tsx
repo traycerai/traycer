@@ -1,7 +1,15 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ExternalToast } from "sonner";
 import {
   HostRpcError,
@@ -547,6 +555,129 @@ describe("the delete's progress toast", () => {
     });
   });
 
+  describe("the tasks a delete leaves behind", () => {
+    const NAMES: Readonly<Record<string, string | undefined>> = {
+      "epic-a": "Alpha",
+      "epic-b": "Bravo",
+      "epic-c": "Charlie",
+      "epic-d": "Delta",
+      "epic-e": "Echo",
+    };
+
+    function leavingBehind(
+      ids: ReadonlyArray<string>,
+      onTryAgain: (epicIds: ReadonlyArray<string>) => boolean,
+    ): BatchDeleteEpicVariables {
+      return {
+        ...deleteOf(ids, null),
+        leftBehind: {
+          titleOf: (epicId) => NAMES[epicId] ?? null,
+          onTryAgain,
+        },
+      };
+    }
+
+    function refused(...taskIds: ReadonlyArray<string>) {
+      return taskIds.map((taskId) => ({
+        taskId,
+        success: false,
+        errorMessage: "No access.",
+      }));
+    }
+
+    /**
+     * Presses the toast's action as sonner does: the toast closes unless the
+     * click was default-prevented. Answers whether it was left up.
+     */
+    function pressTryAgain(options: ExternalToast | undefined): boolean {
+      const action = options?.action;
+      if (
+        action === null ||
+        typeof action !== "object" ||
+        !("onClick" in action)
+      ) {
+        throw new Error("expected the toast to offer an action");
+      }
+      expect(action.label).toBe("Try again");
+      const rendered = render(
+        createElement("button", { type: "button", onClick: action.onClick }),
+      );
+      const leftUp = !fireEvent.click(
+        within(rendered.container).getByRole("button"),
+      );
+      rendered.unmount();
+      return leftUp;
+    }
+
+    it("names the tasks still there with their reason, and offers exactly those again until answered", async () => {
+      const onTryAgain = vi.fn<(ids: ReadonlyArray<string>) => boolean>(
+        () => true,
+      );
+      const view = renderBatchDelete();
+      view.dispatch(
+        leavingBehind(["epic-a", "epic-b", "epic-c", "epic-d"], onTryAgain),
+      );
+      await waitFor(() => {
+        expect(host.state.requests).toHaveLength(1);
+      });
+
+      await answer(0, {
+        results: [
+          ...deleted("epic-a", "epic-b").results,
+          ...refused("epic-c", "epic-d"),
+        ],
+      });
+
+      await waitFor(() => {
+        expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
+      });
+      const [message, options] = mocks.toastWarning.mock.calls.at(0) ?? [];
+      expect(message).toBe("Deleted 2 of 4 tasks");
+      expect(options?.description).toBe(
+        "Charlie and Delta are still here. No access.",
+      );
+      expect(options?.duration).toBe(Infinity);
+
+      expect(pressTryAgain(options)).toBe(false);
+      expect(onTryAgain).toHaveBeenCalledWith(["epic-c", "epic-d"]);
+    });
+
+    it("names three of five and counts the rest, and stays up when they can't be asked about now", async () => {
+      const view = renderBatchDelete();
+      const ids = ["epic-a", "epic-b", "epic-c", "epic-d", "epic-e"];
+      view.dispatch(leavingBehind(ids, () => false));
+      await waitFor(() => {
+        expect(host.state.requests).toHaveLength(1);
+      });
+
+      await answer(0, { results: refused(...ids) });
+
+      await waitFor(() => {
+        expect(mocks.toastError).toHaveBeenCalledTimes(1);
+      });
+      const options = mocks.toastError.mock.calls.at(0)?.[1];
+      expect(options?.description).toBe(
+        "Alpha, Bravo, Charlie, and 2 more are still here. No access.",
+      );
+      expect(pressTryAgain(options)).toBe(true);
+    });
+
+    it("offers no Try again once another account is signed in", async () => {
+      host.state.userId = "user-b";
+      const view = renderBatchDelete();
+
+      view.dispatch(leavingBehind(["epic-a"], () => true));
+
+      await waitFor(() => {
+        expect(mocks.toastError).toHaveBeenCalledTimes(1);
+      });
+      const options = mocks.toastError.mock.calls.at(0)?.[1];
+      expect(options?.description).toContain("Alpha is still here.");
+      expect(options?.action).toBeUndefined();
+      expect(options?.duration).toBeUndefined();
+    });
+  });
+
   describe("when the delete fails", () => {
     function hostFailure(): HostRpcError {
       return new HostRpcError({
@@ -611,14 +742,17 @@ describe("the delete's progress toast", () => {
       });
 
       await waitFor(() => {
-        expect(mocks.toastMessage).toHaveBeenCalledTimes(2);
+        expect(mocks.toastError).toHaveBeenCalledTimes(1);
       });
-      expect(mocks.toastMessage.mock.calls[1][0]).toBe(
-        "Traycer can't reach that host right now, so nothing on it was changed. Try again once it is reachable.",
-      );
+      expect(mocks.toastError).toHaveBeenCalledWith("Couldn't delete task.", {
+        description: UNREACHABLE_SENTENCE,
+      });
       expect(mocks.toastFromHostError).not.toHaveBeenCalled();
       expect(mocks.toastDismiss).toHaveBeenCalledWith(id);
     });
+
+    const UNREACHABLE_SENTENCE =
+      "Traycer can't reach that host right now, so nothing on it was changed. Try again once it is reachable.";
 
     function neverSent(): RetryableTransportError {
       return new RetryableTransportError({
@@ -646,14 +780,16 @@ describe("the delete's progress toast", () => {
       });
 
       await waitFor(() => {
-        expect(mocks.toastMessage).toHaveBeenCalledTimes(2);
+        expect(mocks.toastError).toHaveBeenCalledTimes(1);
       });
       expect(host.state.requests).toHaveLength(1);
-      expect(mocks.toastMessage.mock.calls[1][0]).toBe(
-        "Traycer can't reach that host right now, so nothing on it was changed. Try again once it is reachable.",
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "Couldn't delete 3 tasks.",
+        {
+          description: UNREACHABLE_SENTENCE,
+        },
       );
       expect(mocks.toastFromHostError).not.toHaveBeenCalled();
-      expect(mocks.toastError).not.toHaveBeenCalled();
       expect(mocks.toastWarning).not.toHaveBeenCalled();
     });
 
@@ -1093,7 +1229,7 @@ describe("the delete's progress toast", () => {
         "Couldn't delete 2 tasks.",
       );
       expect(mocks.toastError.mock.calls[0]?.[1]?.description).toBe(
-        "This task was not deleted because Traycer couldn't confirm your sign-in. Try again once you're signed in.",
+        "They were not deleted because Traycer couldn't confirm your sign-in. Try again once you're signed in.",
       );
       expect(mocks.toastError.mock.calls[0]?.[1]?.id).not.toBe(unknownId);
       // Nothing says the whole selection failed.
@@ -1142,7 +1278,7 @@ describe("the delete's progress toast", () => {
         "Couldn't delete 2 tasks.",
       );
       expect(JSON.stringify(refusalToastOptions())).toContain(
-        EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE,
+        "They were not deleted because the signed-in account changed after you chose them. Choose them again to delete them.",
       );
       expect(mocks.toastFromHostError).not.toHaveBeenCalled();
       expect(mocks.toastSuccess).not.toHaveBeenCalled();
