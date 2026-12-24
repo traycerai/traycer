@@ -118,6 +118,7 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { modLabel } from "@/lib/keybindings/platform";
+import { appLogger } from "@/lib/logger";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
@@ -20811,6 +20812,7 @@ describe("<ChatTile />", () => {
       if (!handle) throw new Error("missing streaming session");
       const visibility = vi.spyOn(handle, "setSurfaceVisibility");
       const body = vi.spyOn(courierChatModule, "useDrawnOldHistory");
+      const debug = vi.spyOn(appLogger, "debug");
       tile.setPaneVisible(false);
       expect(
         body.mock.invocationCallOrder.filter(
@@ -20849,6 +20851,11 @@ describe("<ChatTile />", () => {
         heldMs += 16;
       }
       expect(heldMs).toBeLessThan(REVEAL_PAINT_HOLD_CAP_MS / 2);
+      // The wait above can outlast the cap before `heldMs` starts counting.
+      expect(debug).not.toHaveBeenCalledWith(
+        "[chat-tile] revealed transcript painted before laid out",
+        expect.anything(),
+      );
       expect(holds).toEqual([true, false]);
       // Unchanged hide + reveal takes no paint hold.
       tile.setPaneVisible(false);
