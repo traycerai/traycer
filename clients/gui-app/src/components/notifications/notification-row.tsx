@@ -857,6 +857,7 @@ const HOST_KIND_GLYPHS: Record<
   // invitation does; a move's end is news. The title says how it ended.
   "task.move.requested": { icon: Move, colorClassName: INVITE_COLOR },
   "task.move.ended": { icon: Move, colorClassName: NEUTRAL_COLOR },
+  "setup.image.failed": FAILED_CHAT,
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,

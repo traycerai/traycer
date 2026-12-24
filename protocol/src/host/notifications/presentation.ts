@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV213,
+  type HostNotificationCloudEntryV214,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -43,7 +43,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV213,
+  entry: HostNotificationCloudEntryV214,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -65,7 +65,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV213,
+  entry: HostNotificationCloudEntryV214,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -339,6 +339,17 @@ export function formatKnownHostNotificationPresentation(
       };
     case "task.move.ended":
       return taskMoveEndedPresentation(known);
+    // A row that carries its task's title is shown under that instead.
+    case "setup.image.failed": {
+      const saved =
+        known?.kind === "setup_image_failed" && known.versionNumber !== null
+          ? `Setup v${String(known.versionNumber)}`
+          : "Your setup";
+      return {
+        title: "Sandbox setup",
+        body: `${saved} is saved, but its image did not build. Nothing has changed on any sandbox.`,
+      };
+    }
   }
 }
 
@@ -976,6 +987,7 @@ export function hostOperationKnownCopy(
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1129,6 +1141,7 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
       return null;
   }
 }
@@ -1180,6 +1193,7 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
       return null;
   }
 }
@@ -1231,6 +1245,7 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
       return null;
   }
 }
@@ -1287,6 +1302,7 @@ function knownStoppedReason(
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
       return null;
   }
 }
@@ -1342,6 +1358,7 @@ function knownProviderId(
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
       return null;
   }
 }
@@ -1416,6 +1433,7 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
       return false;
   }
 }
@@ -1473,6 +1491,7 @@ function knownAgentStoppedPending(
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
       return "none";
   }
 }

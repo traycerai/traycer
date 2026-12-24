@@ -518,6 +518,24 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       readerLostAccess: false,
     },
   },
+  "setup.image.failed": {
+    ...ENTRY_BASE,
+    kind: "setup.image.failed",
+    severity: "failure",
+    outcome: "errored",
+    payload: {
+      kind: "setup_image_failed",
+      environmentId: "environment-1",
+      os: "linux",
+      versionNumber: 4,
+      origin: {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-1",
+        surface: "chat",
+      },
+    },
+  },
 };
 
 // ---- per-method wire embedding ------------------------------------------ //
