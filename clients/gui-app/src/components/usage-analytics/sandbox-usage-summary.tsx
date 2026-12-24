@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
 import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
@@ -28,11 +29,15 @@ import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-
 import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration";
 
 type SandboxUsageSummaryProps = (
-  | { readonly scope: "account" }
-  | { readonly scope: "task"; readonly allowEmptyList: boolean }
+  | { readonly scope: "account"; readonly model: UsageSummaryResponse | null }
+  | {
+      readonly scope: "task";
+      /** Whether the list shows every charged sandbox or its first ten. */
+      readonly expanded: boolean;
+      readonly onExpand: () => void;
+    }
 ) & {
   readonly summary: HostSandboxUsageSummaryResponse | null;
-  readonly model: UsageSummaryResponse | null;
   readonly loading?: boolean;
   readonly onSelect: ((sandboxId: string, name: string) => void) | null;
   readonly taskRows?: readonly SandboxSummary[] | null;
@@ -40,16 +45,19 @@ type SandboxUsageSummaryProps = (
   readonly sandboxRows?: readonly SandboxSummary[];
 };
 
+/**
+ * The account report leads with its total. A task's report draws only the
+ * sandbox list, and nothing for a task no sandbox was charged to in the
+ * period. A sandbox can serve several tasks, so a task never adds its
+ * sandboxes' charges to its model cost.
+ */
 export function SandboxUsageSummary(
   props: SandboxUsageSummaryProps,
 ): ReactNode {
   return props.taskRows === undefined ? (
     <ReportSandboxUsageSummary {...props} />
   ) : (
-    <SandboxUsageSummaryContent
-      {...props}
-      confirmedEmptyList={props.sandboxRows?.length === 0}
-    />
+    <SandboxUsageSummaryContent {...props} />
   );
 }
 
@@ -64,40 +72,48 @@ function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
       data === undefined || data === null ? undefined : listedSandboxRows(data),
     [data],
   );
-  const confirmedEmptyList =
-    list.isSuccess && !list.isFetching && !list.isStale && rows?.length === 0;
   return (
-    <SandboxUsageSummaryContent
-      {...props}
-      sandboxRows={rows ?? NO_ROWS}
-      confirmedEmptyList={confirmedEmptyList}
-    />
-  );
-}
-
-type SandboxUsageSummaryContentProps = SandboxUsageSummaryProps & {
-  readonly confirmedEmptyList: boolean;
-};
-
-function hasNoSandboxUsage(props: SandboxUsageSummaryContentProps): boolean {
-  // A destroyed sandbox can leave the account list while its charges remain.
-  return (
-    !props.loading &&
-    (props.summary?.sandboxes.length ?? 0) === 0 &&
-    (props.summary?.coverage === "complete" ||
-      (props.scope === "task" &&
-        props.allowEmptyList &&
-        props.confirmedEmptyList))
+    <SandboxUsageSummaryContent {...props} sandboxRows={rows ?? NO_ROWS} />
   );
 }
 
 function SandboxUsageSummaryContent(
-  props: SandboxUsageSummaryContentProps,
+  props: SandboxUsageSummaryProps,
 ): ReactNode {
   const sandboxes = props.sandboxRows ?? [];
   const summary =
     props.summary?.coverage === "unavailable" ? null : props.summary;
-  const empty = hasNoSandboxUsage(props);
+  if (props.scope === "task") {
+    return (
+      <TaskSandboxUsage
+        listed={summaryRows(props, summary, sandboxes)}
+        summary={summary}
+        loading={props.loading === true}
+        membershipKnown={props.taskRows !== null}
+        reportOnly={props.taskRows === undefined}
+        expanded={props.expanded}
+        onExpand={props.onExpand}
+        onSelect={props.onSelect}
+      />
+    );
+  }
+  return (
+    <AccountSandboxUsage {...props} sandboxes={sandboxes} summary={summary} />
+  );
+}
+
+function AccountSandboxUsage(
+  props: Extract<SandboxUsageSummaryProps, { scope: "account" }> & {
+    readonly sandboxes: readonly SandboxSummary[];
+  },
+): ReactNode {
+  const { sandboxes, summary } = props;
+  // A destroyed sandbox can leave the account list while its charges remain,
+  // so only the report itself says there was no usage.
+  const empty =
+    !props.loading &&
+    summary?.coverage === "complete" &&
+    summary.sandboxes.length === 0;
   const emptyStatus = (
     <p className="text-ui-sm text-muted-foreground">
       No sandbox usage in this period.
@@ -144,9 +160,7 @@ function SandboxUsageSummaryContent(
         />
       )}
       {!empty && summary?.coverage === "partial" ? (
-        <p className="text-ui-sm text-muted-foreground">
-          Sandbox charges are still catching up.
-        </p>
+        <SandboxChargesCatchingUp />
       ) : null}
       {empty ? null : (
         <SandboxSummaryTable
@@ -156,6 +170,134 @@ function SandboxUsageSummaryContent(
         />
       )}
     </section>
+  );
+}
+
+const TASK_SANDBOX_ROWS = 10;
+
+/** What a retained row draws while its report reloads: its id and name. */
+function rowsKey(rows: readonly SummaryRow[]): string {
+  return JSON.stringify(
+    rows.map((row) => [row.sandboxId, row.name ?? null, row.selectable]),
+  );
+}
+
+function chargedMc(row: SummaryRow): number {
+  return row.report?.settledAmountMc ?? 0;
+}
+
+/**
+ * A task's sandboxes that were charged in the period, largest first. A task
+ * can outlive hundreds of sandboxes, so idle ones are left out and the list
+ * opens on its first ten.
+ */
+function TaskSandboxUsage(props: {
+  readonly listed: readonly SummaryRow[];
+  readonly summary: HostSandboxUsageSummaryResponse | null;
+  readonly loading: boolean;
+  readonly membershipKnown: boolean;
+  readonly reportOnly: boolean;
+  readonly expanded: boolean;
+  readonly onExpand: () => void;
+  readonly onSelect: SandboxUsageSummaryProps["onSelect"];
+}): ReactNode {
+  // The rows last drawn stay while the report reloads, so a focused row and
+  // the list's order survive a change of period. A sandbox that left the task
+  // meanwhile is dropped at once.
+  const [drawn, setDrawn] = useState<readonly SummaryRow[]>([]);
+  const { listed, summary, loading } = props;
+  const charged =
+    loading || summary === null
+      ? null
+      : listed
+          .filter((row) => chargedMc(row) > 0)
+          .sort((a, b) => chargedMc(b) - chargedMc(a));
+  if (charged !== null && rowsKey(charged) !== rowsKey(drawn))
+    setDrawn(charged);
+  const reloading = loading ? stillListed(drawn, listed, props.reportOnly) : [];
+  const rows = charged ?? reloading;
+  // Charges still arriving are said even before the first one settles.
+  const catchingUp = summary?.coverage === "partial" && listed.length > 0;
+  const awaited = charged === null && listed.length > 0;
+  if (rows.length === 0 && !catchingUp && !awaited) return null;
+  return (
+    <TaskSandboxSection
+      rows={rows}
+      heading={sandboxHeading(
+        !loading && rows.length === 0,
+        loading,
+        sandboxTotals(listed, summary, props.membershipKnown).sandboxTotal,
+      )}
+      loading={loading}
+      unavailable={summary === null || !props.membershipKnown}
+      catchingUp={catchingUp}
+      expanded={props.expanded}
+      onExpand={props.onExpand}
+      onSelect={props.onSelect}
+    />
+  );
+}
+
+function stillListed(
+  drawn: readonly SummaryRow[],
+  listed: readonly SummaryRow[],
+  reportOnly: boolean,
+): readonly SummaryRow[] {
+  if (reportOnly) return drawn;
+  const ids = new Set(listed.map((row) => row.sandboxId));
+  return drawn.filter((row) => ids.has(row.sandboxId));
+}
+
+function TaskSandboxSection(props: {
+  readonly rows: readonly SummaryRow[];
+  readonly heading: string;
+  readonly loading: boolean;
+  readonly unavailable: boolean;
+  readonly catchingUp: boolean;
+  readonly expanded: boolean;
+  readonly onExpand: () => void;
+  readonly onSelect: SandboxUsageSummaryProps["onSelect"];
+}): ReactNode {
+  const { rows } = props;
+  const shown = props.expanded ? rows : rows.slice(0, TASK_SANDBOX_ROWS);
+  return (
+    <section className="space-y-2" data-testid="task-sandbox-usage">
+      <h3 className="text-ui-sm font-semibold">{props.heading}</h3>
+      <p className="text-ui-xs text-muted-foreground">
+        A sandbox shared with other tasks shows its full charge.
+      </p>
+      <SandboxUsageStatus
+        loading={props.loading}
+        unavailable={props.unavailable}
+      />
+      {props.catchingUp ? <SandboxChargesCatchingUp /> : null}
+      {shown.length === 0 ? null : (
+        <SandboxSummaryTable
+          rows={shown}
+          loading={props.loading}
+          onSelect={props.onSelect}
+        />
+      )}
+      {shown.length < rows.length ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="task-sandbox-usage-show-more"
+          onClick={props.onExpand}
+        >
+          Show more
+        </Button>
+      ) : null}
+    </section>
+  );
+}
+
+function SandboxChargesCatchingUp(): ReactNode {
+  return (
+    <p className="text-ui-sm text-muted-foreground">
+      Sandbox charges are still catching up.
+    </p>
   );
 }
 
@@ -239,6 +381,7 @@ function SandboxSummaryTableRow(props: {
       <button
         type="button"
         className="text-left underline"
+        data-sandbox-id={row.sandboxId}
         onClick={() => onSelect(row.sandboxId, name)}
       >
         {name}
