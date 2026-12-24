@@ -5,7 +5,7 @@ import type {
   FactoryDashboardTab,
   FactoryDashboardV2,
 } from "@traycer/protocol/host/factory-dashboard";
-import { useFactoryDashboardEditMutation } from "@/hooks/factory-dashboard/use-factory-dashboard-edit-mutation";
+import { useFactoryDashboardEditMutation } from "@/hooks/factory-dashboard/use-factory-dashboard-write-mutations";
 import { useFactoryDashboardResetMutation } from "@/hooks/factory-dashboard/use-factory-dashboard-reset-mutation";
 import { withDashboardEdits } from "@/lib/factory-dashboard/dashboard-tabs";
 import type { HostRpcRegistry } from "@/lib/host";

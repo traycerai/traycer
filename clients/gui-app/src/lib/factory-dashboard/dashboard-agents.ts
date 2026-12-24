@@ -201,3 +201,14 @@ function countPhrase(column: FactoryAgentsWidgetColumn, value: number): string {
       return `${formatCount(value)} ${AGENT_COLUMN_LABELS[column].toLowerCase()}`;
   }
 }
+
+/** "12 min", "3 h", "2 days"; `null` in the first minute. */
+export function workingTime(ms: number): string | null {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return null;
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48
+    ? `${String(hours)} h`
+    : `${String(Math.floor(hours / 24))} days`;
+}

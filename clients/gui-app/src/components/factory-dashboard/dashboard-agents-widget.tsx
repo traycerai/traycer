@@ -13,6 +13,7 @@ import {
   LIST_ROW,
   LIST_TABLE,
 } from "@/components/factory-dashboard/dashboard-list";
+import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
 import { DashboardListLoading } from "@/components/factory-dashboard/dashboard-list-loading";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import {
@@ -31,6 +32,7 @@ import {
   agentCell,
   agentCountsLine,
   agentListFromUsage,
+  workingTime,
   sortAgentRows,
   USAGE_AGENT_COLUMNS,
   type AgentFigures,
@@ -158,6 +160,7 @@ export function DashboardAgentsWidget(props: {
   );
 }
 
+const MINUTE_MS = 60_000;
 const MUTED_TEXT = "text-ui-sm text-muted-foreground";
 
 function AgentsState(props: {
@@ -440,13 +443,20 @@ function AgentStatusMark(props: {
       </Button>
     );
   }
-  return status.working ? (
+  return status.working ? <WorkingMark since={status.workingSince} /> : null;
+}
+
+function WorkingMark(props: { readonly since: number | null }): ReactNode {
+  const { since } = props;
+  const nowMs = useNowMs(MINUTE_MS, since !== null);
+  const time = since === null ? null : workingTime(nowMs - since);
+  return (
     <span
       className="flex items-center gap-1.5 text-ui-xs text-muted-foreground"
       data-usage-export-exclude=""
     >
       <span aria-hidden className="size-1.5 rounded-full bg-foreground" />
-      Working
+      {time === null ? "Working" : `Working ${time}`}
     </span>
-  ) : null;
+  );
 }
