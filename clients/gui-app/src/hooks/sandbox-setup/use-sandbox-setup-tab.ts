@@ -11,7 +11,9 @@ import {
   type PlatformSetupSettings,
 } from "@/components/sandbox-setup/sandbox-setup-platforms";
 import {
+  isSandboxSetupOn,
   shownSandboxSetupAnswer,
+  useSandboxSetupBuilds,
   useSandboxSetupData,
   useSandboxSetupIdentity,
   useSandboxSetupSettings,
@@ -48,18 +50,15 @@ export interface SandboxSetupScriptEdit {
   readonly reload: () => void;
 }
 
-/** Settings that no read has answered yet, on at least one platform. */
-interface UnreadSettings {
-  /** Reads the failed ones again; null while none has failed. */
-  readonly retry: (() => void) | null;
+/** The reads "Could not load setup." stands for. */
+interface FailedSetupReads {
+  readonly retry: () => void;
   readonly retrying: boolean;
 }
 
 export interface SandboxSetupTab {
   readonly platforms: readonly PlatformSetupSettings[];
-  readonly failed: boolean;
-  /** Null once every platform's settings have answered. */
-  readonly unread: UnreadSettings | null;
+  readonly failedReads: FailedSetupReads | null;
   readonly selectedOs: SandboxSetupOs;
   readonly selectOs: (os: SandboxSetupOs) => void;
   readonly edits: Readonly<Record<SandboxSetupOs, SandboxSetupScriptEdit>>;
@@ -88,7 +87,7 @@ export function useSandboxSetupTab(
   const platforms = [linuxPlatform, windowsPlatform].filter(
     (platform) => platform !== null,
   );
-  const unread = useUnreadSettings(environmentId);
+  const { unread, failedReads } = useSetupReads(environmentId);
   const unsaved = linuxEdit.draft !== null || windowsEdit.draft !== null;
   const repositories = useSandboxSetupRepositoriesEdit({
     environmentId,
@@ -97,12 +96,11 @@ export function useSandboxSetupTab(
       linux: isUnanswered(linux),
       windows: isUnanswered(windows),
     },
-    blocked: repositoriesBlock(platforms, unread !== null, unsaved),
+    blocked: repositoriesBlock(platforms, unread, unsaved),
   });
   return {
     platforms,
-    failed: linux.kind === "error" || windows.kind === "error",
-    unread,
+    failedReads,
     selectedOs,
     selectOs,
     edits: { linux: linuxEdit, windows: windowsEdit },
@@ -118,25 +116,40 @@ function setupTarget(
   return environmentId === null ? null : { environmentId, os };
 }
 
-function useUnreadSettings(
-  environmentId: string | null,
-): UnreadSettings | null {
+function useSetupReads(environmentId: string | null): {
+  /** Some platform's settings have not answered yet. */
+  readonly unread: boolean;
+  readonly failedReads: FailedSetupReads | null;
+} {
   const linux = useSandboxSetupSettings(setupTarget(environmentId, "linux"));
   const windows = useSandboxSetupSettings(
     setupTarget(environmentId, "windows"),
   );
-  const unread = [linux, windows].filter(({ data }) => data === undefined);
-  if (unread.length === 0) return null;
-  // Fetched, with nothing to show for it. A further read clears its error.
-  const failed = unread.filter(({ isFetched }) => isFetched);
+  const settings = [linux, windows];
+  const on = settings.some(({ data }) => isSandboxSetupOn(data));
+  const builds = useSandboxSetupBuilds(environmentId, on);
+  const failed = [
+    ...settings.filter(
+      ({ data }) => data === undefined || isSandboxSetupOn(data),
+    ),
+    builds,
+  ].filter(
+    // With no answer to keep, a further read clears the error of the last one.
+    ({ data, isError, isFetched }) =>
+      isError || (data === undefined && isFetched),
+  );
   return {
-    retry:
-      failed.length === 0
+    unread: settings.some(({ data }) => data === undefined),
+    // Until an answer says setup is on, a failure may be a person's without it.
+    failedReads:
+      !on || failed.length === 0
         ? null
-        : () => {
-            for (const read of failed) void read.refetch();
+        : {
+            retry: () => {
+              for (const read of failed) void read.refetch();
+            },
+            retrying: failed.some(({ isFetching }) => isFetching),
           },
-    retrying: failed.some(({ isFetching }) => isFetching),
   };
 }
 

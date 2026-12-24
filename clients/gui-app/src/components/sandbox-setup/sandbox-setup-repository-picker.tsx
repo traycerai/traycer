@@ -77,6 +77,7 @@ export function SandboxSetupRepositoryPicker(props: {
             // dialog, dismissed meanwhile, leaves focus here.
             aria-disabled={saving || undefined}
             aria-busy={saving}
+            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
             aria-describedby={blockedReason === null ? undefined : reasonId}
           >
             {saving ? <SandboxSetupWorking /> : <Plus aria-hidden />}

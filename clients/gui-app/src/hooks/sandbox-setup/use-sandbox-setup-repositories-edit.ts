@@ -156,9 +156,9 @@ function failureOf(error: unknown, request: SandboxSetupRepositoriesChange) {
 }
 
 /**
- * Whether the settings on screen were read after `approval`. A platform's
- * approvals are numbered upwards, so a read begun before it has a lower one.
- * With no answer to show, the change waits for one.
+ * Whether the settings on screen were read after `approval`. Turn-ons, and a
+ * platform's approvals within one, are numbered upwards, so a read begun
+ * before it has a lower one. With no answer to show, the change waits for one.
  */
 function showsApproval(
   platforms: readonly PlatformSetupSettings[],
@@ -173,7 +173,9 @@ function showsApproval(
   if (shown === undefined) return !unanswered[approval.os];
   const { approved, setup } = shown.settings;
   return (
-    setup.turnOnCount !== approval.turnOnCount ||
-    (approved !== null && approved.approvalNumber >= approval.approvalNumber)
+    setup.turnOnCount > approval.turnOnCount ||
+    (setup.turnOnCount === approval.turnOnCount &&
+      approved !== null &&
+      approved.approvalNumber >= approval.approvalNumber)
   );
 }

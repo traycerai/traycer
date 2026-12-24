@@ -41,6 +41,8 @@ interface RepositoryRow {
   readonly state: keyof typeof repositoryTones;
   /** The build that failed, on the first platform whose setup did not build. */
   readonly failedBuild: SandboxSetupBuild | undefined;
+  /** Some platform's approved setup still has it. */
+  readonly removable: boolean;
 }
 
 /**
@@ -50,18 +52,30 @@ interface RepositoryRow {
 function repositoryRows(
   platforms: readonly PlatformSetupSettings[],
 ): readonly (readonly [string, RepositoryRow])[] {
+  const versions = platforms.map((platform) => {
+    const running = platform.settings.running?.repositories ?? [];
+    const approved = platform.settings.approved?.repositories ?? running;
+    return {
+      platform,
+      approved,
+      added: repositoriesWithout(approved, running),
+      removed: repositoriesWithout(running, approved),
+    };
+  });
+  const approvedKeys = new Set(
+    versions.flatMap(({ approved }) => approved.map(sandboxSetupRepositoryKey)),
+  );
   const rows = new Map<string, RepositoryRow>();
   const place = (
     repositories: readonly SandboxSetupRepository[],
     state: RepositoryRow["state"],
     failedBuild: SandboxSetupBuild | undefined,
   ) => {
-    for (const repository of repositories)
-      rows.set(sandboxSetupRepositoryKey(repository), {
-        repository,
-        state,
-        failedBuild,
-      });
+    for (const repository of repositories) {
+      const key = sandboxSetupRepositoryKey(repository);
+      const removable = approvedKeys.has(key);
+      rows.set(key, { repository, state, failedBuild, removable });
+    }
   };
   // A later state replaces an earlier one, on any platform.
   for (const { settings } of platforms)
@@ -71,31 +85,28 @@ function repositoryRows(
       "Waiting",
       undefined,
     );
-  const versions = platforms.map(({ settings }) => {
-    const running = settings.running?.repositories ?? [];
-    return { running, approved: settings.approved?.repositories ?? running };
-  });
-  for (const { running } of versions) place(running, "Removing", undefined);
   for (const { approved } of versions) place(approved, "Included", undefined);
-  for (const { approved, running } of versions) {
-    const runningKeys = new Set(running.map(sandboxSetupRepositoryKey));
-    place(
-      approved.filter(
-        (repository) => !runningKeys.has(sandboxSetupRepositoryKey(repository)),
-      ),
-      "Adding",
-      undefined,
-    );
-  }
+  for (const { added } of versions) place(added, "Adding", undefined);
+  for (const { removed } of versions) place(removed, "Removing", undefined);
   // Reversed, so the first platform that failed is the one a row opens.
-  for (const platform of platforms.toReversed())
+  for (const { platform, approved, removed } of versions.toReversed())
     if (approvedSetupFailed(platform))
       place(
-        platform.settings.approved?.repositories ?? [],
+        [...approved, ...removed],
         "Build failed",
         approvedSetupBuild(platform),
       );
   return [...rows.entries()].sort(([a], [b]) => a.localeCompare(b));
+}
+
+function repositoriesWithout(
+  repositories: readonly SandboxSetupRepository[],
+  others: readonly SandboxSetupRepository[],
+): readonly SandboxSetupRepository[] {
+  const keys = new Set(others.map(sandboxSetupRepositoryKey));
+  return repositories.filter(
+    (repository) => !keys.has(sandboxSetupRepositoryKey(repository)),
+  );
 }
 
 export function SandboxSetupRepositories(props: {
@@ -238,7 +249,7 @@ function RepositoryActions(props: RepositoryActionsProps) {
 function RepositoryMenu(props: RepositoryActionsProps) {
   const { edit } = props;
   const { fixFor, pendingBuildId } = props.fix;
-  const { repository, failedBuild } = props.row;
+  const { repository, failedBuild, removable } = props.row;
   const trigger = useRef<HTMLButtonElement>(null);
   const onFix =
     failedBuild?.failureKind === "script" ? fixFor(failedBuild) : null;
@@ -277,19 +288,21 @@ function RepositoryMenu(props: RepositoryActionsProps) {
               <FileText aria-hidden />
               Open log
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
+            {removable ? <DropdownMenuSeparator /> : null}
           </>
         )}
-        <DropdownMenuItem
-          variant="destructive"
-          disabled={props.removeDisabled}
-          onSelect={() =>
-            edit.show({ kind: "remove", repository, opener: trigger.current })
-          }
-        >
-          <Trash2 aria-hidden />
-          Remove
-        </DropdownMenuItem>
+        {removable ? (
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={props.removeDisabled}
+            onSelect={() =>
+              edit.show({ kind: "remove", repository, opener: trigger.current })
+            }
+          >
+            <Trash2 aria-hidden />
+            Remove
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

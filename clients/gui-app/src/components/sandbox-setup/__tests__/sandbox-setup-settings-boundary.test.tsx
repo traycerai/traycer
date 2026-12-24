@@ -5528,18 +5528,34 @@ describe("the setup's repositories", () => {
     state.accountResponses.set("windows-settings", missingRoute);
   }
 
-  function serveApproval(approvalNumber: number): void {
+  function serveBoth(
+    linuxFixture: PlatformFixture,
+    windowsFixture: PlatformFixture,
+  ): void {
+    serve("settings", platformBody(linuxFixture));
+    serve(
+      "windows-settings",
+      platformBody({ ...windowsFixture, versionId: windowsVersion }),
+    );
+  }
+
+  function serveApprovals(
+    systems: readonly SandboxSetupBuild["os"][],
+    approvalNumber: number,
+  ): void {
     serve("repositories", {
-      approvals: [
-        {
-          environmentId,
-          os: "linux",
-          versionId: movedVersion,
-          turnOnCount: 4,
-          approvalNumber,
-        },
-      ],
+      approvals: systems.map((os) => ({
+        environmentId,
+        os,
+        versionId: movedVersion,
+        turnOnCount: 4,
+        approvalNumber,
+      })),
     });
+  }
+
+  function serveApproval(approvalNumber: number): void {
+    serveApprovals(["linux"], approvalNumber);
   }
 
   function installation(
@@ -5642,7 +5658,7 @@ describe("the setup's repositories", () => {
       approved: [widget],
       running: [widget],
       waiting: [],
-      failure: null,
+      build: null,
       shown: "Included",
       menu: ["Remove"],
     },
@@ -5651,7 +5667,7 @@ describe("the setup's repositories", () => {
       approved: [widget],
       running: [],
       waiting: [],
-      failure: null,
+      build: null,
       shown: "Adding",
       menu: ["Remove"],
     },
@@ -5660,16 +5676,34 @@ describe("the setup's repositories", () => {
       approved: [],
       running: [widget],
       waiting: [],
-      failure: null,
+      build: null,
       shown: "Removing",
       menu: null,
+    },
+    {
+      when: "no longer approved and the next image still building",
+      approved: [],
+      running: [widget],
+      waiting: [],
+      build: "running",
+      shown: "Removing",
+      menu: null,
+    },
+    {
+      when: "no longer approved and the next image failed",
+      approved: [],
+      running: [widget],
+      waiting: [],
+      build: "script",
+      shown: "Build failed",
+      menu: ["Fix with an agent", "Open log"],
     },
     {
       when: "only proposed",
       approved: [],
       running: [],
       waiting: [widget],
-      failure: null,
+      build: null,
       shown: "Waiting",
       menu: null,
     },
@@ -5678,7 +5712,7 @@ describe("the setup's repositories", () => {
       approved: [widget],
       running: [],
       waiting: [],
-      failure: "script",
+      build: "script",
       shown: "Build failed",
       menu: ["Fix with an agent", "Open log", "Remove"],
     },
@@ -5687,7 +5721,7 @@ describe("the setup's repositories", () => {
       approved: [widget],
       running: [],
       waiting: [],
-      failure: "platform",
+      build: "platform",
       shown: "Build failed",
       menu: ["Open log", "Remove"],
     },
@@ -5705,14 +5739,15 @@ describe("the setup's repositories", () => {
           ? []
           : [{ ...settings.waiting[0], repositories: row.waiting.map(named) }],
     });
-    if (row.failure !== null)
+    if (row.build !== null)
       state.builds = [
         proposalBuild({
           versionId: linuxVersion,
           os: "linux",
           turnOnCount: 4,
-          state: "failed",
-          failureKind: row.failure,
+          ...(row.build === "running"
+            ? { state: "running", failureKind: null }
+            : { state: "failed", failureKind: row.build }),
         }),
       ];
     renderSettings(queryClient());
@@ -5781,6 +5816,24 @@ describe("the setup's repositories", () => {
     expect(state.logReads).toEqual([
       { environmentId, buildId: failed.buildId, before: null },
     ]);
+  });
+
+  it("shows a repository dropped on one platform as Removing until that platform stops running it", async () => {
+    const dropped = { ...linux, approved: [], running: [widget] };
+    const kept = { ...linux, approved: [widget], running: [widget] };
+    serveBoth(dropped, kept);
+    const client = queryClient();
+    renderSettings(client);
+
+    await screen.findByRole("tab", { name: "Windows" });
+    const listed = await repositoryRow(widget);
+    expect(within(listed).getByText("Removing")).toBeTruthy();
+    expect(actionsButton(widget)).toBeNull();
+
+    serveBoth({ ...dropped, running: [] }, kept);
+    await rereadSettings(client);
+    expect(within(listed).getByText("Included")).toBeTruthy();
+    expect(actionsButton(widget)).toBeTruthy();
   });
 
   function EditablePage() {
@@ -6518,6 +6571,115 @@ describe("the setup's repositories", () => {
         .getAttribute("aria-disabled"),
     ).toBe("true");
   });
+
+  /** Adds `widget` and leaves its picker, with the change written. */
+  async function addWidget(client: QueryClient): Promise<void> {
+    await openPicker();
+    fireEvent.click(await option(widget));
+    await writeSettles(client);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+  }
+
+  const widgetAdded = {
+    ...linux,
+    approvalNumber: 4,
+    approved: [both, widget],
+  };
+
+  it("keeps a change waiting while a platform's settings cannot be read, until Retry reads them", async () => {
+    serveBoth(linux, linux);
+    serveGithub([widget]);
+    serveApprovals(["linux", "windows"], 4);
+    const client = queryClient();
+    renderSettings(client);
+    await addWidget(client);
+
+    serve("settings", platformBody(widgetAdded));
+    state.accountResponses.set("windows-settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await rereadSettings(client);
+    const add = await addButton();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(add.getAttribute("aria-busy")).toBe("true");
+
+    serveBoth(widgetAdded, widgetAdded);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(add.getAttribute("aria-busy")).toBe("false"));
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  function answered(body: unknown) {
+    return { status: 200, body };
+  }
+
+  it.each([
+    {
+      read: "a later approval",
+      systems: ["linux"] as const,
+      next: answered(platformBody({ ...widgetAdded, approvalNumber: 5 })),
+      outcome: "stops showing",
+      busy: "false",
+    },
+    {
+      read: "a new turn-on",
+      systems: ["linux"] as const,
+      next: answered({
+        ...platformBody({ ...widgetAdded, approvalNumber: 1 }),
+        setup: { enabled: true, turnOnCount: 5 },
+      }),
+      outcome: "stops showing",
+      busy: "false",
+    },
+    {
+      read: "one platform's setup off",
+      systems: ["linux", "windows"] as const,
+      next: answered({
+        ...platformBody(linux),
+        setup: { enabled: false, turnOnCount: 4 },
+      }),
+      outcome: "stops showing",
+      busy: "false",
+    },
+    {
+      read: "one platform's setup gone",
+      systems: ["linux", "windows"] as const,
+      next: missingRoute,
+      outcome: "stops showing",
+      busy: "false",
+    },
+    {
+      read: "an earlier turn-on",
+      systems: ["linux"] as const,
+      next: answered({
+        ...platformBody({ ...widgetAdded, approvalNumber: 9 }),
+        setup: { enabled: true, turnOnCount: 3 },
+      }),
+      outcome: "still shows",
+      busy: "true",
+    },
+  ])(
+    '$outcome "Add repository" busy after an add once a read has $read',
+    async ({ systems, next, busy }) => {
+      const windows = systems.some((os) => os === "windows");
+      if (windows) serveBoth(linux, linux);
+      else serveLinux(linux);
+      serveGithub([widget]);
+      serveApprovals(systems, 4);
+      const client = queryClient();
+      renderSettings(client);
+      await addWidget(client);
+      expect((await addButton()).getAttribute("aria-busy")).toBe("true");
+
+      if (windows) serveBoth(linux, widgetAdded);
+      state.accountResponses.set("settings", next);
+      await rereadSettings(client);
+
+      expect((await addButton()).getAttribute("aria-busy")).toBe(busy);
+    },
+  );
 
   it.each(repositoryChanges)(
     'shows "Add repository" busy from $change until the settings shown have it',

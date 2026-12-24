@@ -1013,7 +1013,10 @@ describe("sandbox setup build failure in Settings", () => {
     });
   });
 
-  it("runs one fix for the failed repository's row menu and the Builds list", async () => {
+  it.each([
+    { from: "the repository's row menu", fromRow: true },
+    { from: "the Builds list", fromRow: false },
+  ])("runs one fix when it is opened from $from", async ({ fromRow }) => {
     state.logPages.set(null, {
       text: "system step failed\n",
       before: null,
@@ -1034,19 +1037,22 @@ describe("sandbox setup build failure in Settings", () => {
     const repositoryMenu = await screen.findByRole("button", {
       name: "Actions for acme/widget",
     });
+    const [opened, other] = fromRow
+      ? [repositoryMenu, buildMenu]
+      : [buildMenu, repositoryMenu];
     fireEvent.click(
-      within(openMenu(repositoryMenu)).getByRole("menuitem", {
+      within(openMenu(opened)).getByRole("menuitem", {
         name: "Fix with an agent",
       }),
     );
     await readStarted.promise;
 
-    const menu = openMenu(buildMenu);
-    const buildFix = within(menu).getByRole("menuitem", {
+    const menu = openMenu(other);
+    const otherFix = within(menu).getByRole("menuitem", {
       name: "Fix with an agent",
     });
     await waitFor(() =>
-      expect(buildFix.getAttribute("aria-disabled")).toBe("true"),
+      expect(otherFix.getAttribute("aria-disabled")).toBe("true"),
     );
     fireEvent.keyDown(menu, { key: "Escape" });
 

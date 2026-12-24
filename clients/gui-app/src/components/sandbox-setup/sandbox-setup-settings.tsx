@@ -50,9 +50,8 @@ interface SetupSettingsProps {
 type SettingsReviewEntry = SandboxSetupSettings["waiting"][number];
 
 export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
-  const { platforms, failed } = props.setup;
-  if (platforms.length === 0)
-    return failed ? <SandboxSetupError operation="load" /> : null;
+  if (props.setup.platforms.length === 0)
+    return <SetupReadError setup={props.setup} />;
   return <SetupSettingsBody {...props} />;
 }
 
@@ -139,17 +138,14 @@ function SetupSettingsBody(props: SetupSettingsProps) {
   );
 }
 
-/** The failed read, with Retry while a platform has no settings to show. */
 function SetupReadError(props: { readonly setup: SandboxSetupTab }) {
-  const { failed, unread } = props.setup;
-  if (unread !== null && unread.retry !== null)
-    return (
-      <SandboxSetupReadFailed
-        retrying={unread.retrying}
-        onRetry={unread.retry}
-      />
-    );
-  return failed ? <SandboxSetupError operation="load" /> : null;
+  const { failedReads } = props.setup;
+  return failedReads === null ? null : (
+    <SandboxSetupReadFailed
+      retrying={failedReads.retrying}
+      onRetry={failedReads.retry}
+    />
+  );
 }
 
 function SetupIntro(props: { readonly canEdit: boolean }) {
