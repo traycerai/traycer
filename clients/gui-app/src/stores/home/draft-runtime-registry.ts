@@ -11,6 +11,7 @@ import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { onWindowGoing } from "@/lib/windows/window-going";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
   sameDraftHostContent,
@@ -1252,16 +1253,16 @@ export class DraftRuntimeRegistry {
 
 export const draftRuntimeRegistry = new DraftRuntimeRegistry();
 
-// A reload or a closing window inside the write debounce keeps the last typed
-// text: every draft's pending edit is written before the page goes, as closing
-// its tab writes it. Installed with the registry, so it runs before the
+// A quit, a reload or a closing window inside the write debounce keeps the last
+// typed text: every draft's pending edit is written before the page goes, as
+// closing its tab writes it. Installed with the registry, so it runs before the
 // persistence flushes the window installs later (the desktop projection, the
 // draft mirror), which then carry what it wrote.
 if (typeof window !== "undefined") {
   const drain = (): void => {
     draftRuntimeRegistry.flushAll();
   };
-  window.addEventListener("pagehide", drain);
+  onWindowGoing(drain);
   window.addEventListener("beforeunload", drain);
 }
 
