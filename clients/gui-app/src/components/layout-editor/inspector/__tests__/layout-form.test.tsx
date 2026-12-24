@@ -93,6 +93,9 @@ describe("LayoutAllSettings (L-06)", () => {
     expect(rows.map((row) => row.getAttribute("data-layout-area"))).toEqual(
       SURFACE_AREAS.map((area) => area.id),
     );
+    expect(
+      screen.getByRole("heading", { name: "Layout presets" }),
+    ).toBeTruthy();
   });
 });
 
@@ -199,9 +202,9 @@ describe("Find (item 2, item 6)", () => {
       render(<Harness />);
 
       fireEvent.change(filterInput(), { target: { value: query } });
-      expect(screen.queryAllByRole("button", { name: /^Agent$/ })).toHaveLength(
-        0,
-      );
+      expect(
+        screen.queryAllByRole("button", { name: /^Conversation$/ }),
+      ).toHaveLength(0);
       expect(findResult(region)).not.toBeNull();
       expect(
         document.querySelectorAll("[data-layout-find-result]"),
@@ -225,7 +228,7 @@ describe("Find (item 2, item 6)", () => {
     const result = findResult("minimap");
     const mark = result.querySelector("mark");
     expect(mark?.textContent).toBe("Minimap");
-    expect(result.textContent).toContain("Agent");
+    expect(result.textContent).toContain("Conversation");
     // No detail matched the query itself, so the second line falls back to
     // Minimap's own current state (its side, under the default arrangement).
     expect(result.textContent).toContain("Right");

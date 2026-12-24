@@ -312,6 +312,27 @@ describe("sandbox confirm dialogs", () => {
     },
   );
 
+  it("asks Suspend anyway for one's own unnamed terminal outside a task", () => {
+    mocks.wake = WAKE_STRING_MEMORY;
+    mocks.report = liveSessionReport(
+      {
+        agents: [],
+        terminals: [terminalSessionFixture({ taskId: null, name: null })],
+      },
+      true,
+    );
+
+    renderSuspendQuestion(SANDBOX);
+
+    expect(
+      screen.getByRole("heading", { name: `Suspend ${NAME} anyway?` }),
+    ).toBeTruthy();
+    expect(screen.getByText(SESSIONS_CARRY_ON)).toBeTruthy();
+    expect(screen.getByTestId("sandbox-confirm-session-pill").textContent).toBe(
+      "Terminal",
+    );
+  });
+
   it.each<readonly [string, SandboxSessionReport, SandboxSummary]>([
     [
       "no session is open",
@@ -319,11 +340,17 @@ describe("sandbox confirm dialogs", () => {
       SANDBOX,
     ],
     [
-      "a session is another member's",
+      "a chat is another member's",
       liveSessionReport(
         {
-          agents: [],
-          terminals: [terminalSessionFixture({ taskId: null, name: null })],
+          agents: [
+            agentSessionFixture({
+              taskId: null,
+              sessionId: "opaque-1",
+              name: null,
+            }),
+          ],
+          terminals: [],
         },
         true,
       ),
@@ -348,14 +375,6 @@ describe("sandbox confirm dialogs", () => {
       "a chat of one's own has no name yet",
       liveSessionReport(
         { agents: [agentSessionFixture({ name: null })], terminals: [] },
-        true,
-      ),
-      SANDBOX,
-    ],
-    [
-      "a terminal of one's own has no name",
-      liveSessionReport(
-        { agents: [], terminals: [terminalSessionFixture({ name: null })] },
         true,
       ),
       SANDBOX,

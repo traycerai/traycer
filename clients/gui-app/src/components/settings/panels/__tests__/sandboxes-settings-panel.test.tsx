@@ -898,7 +898,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.realSetupReads = false;
     mocks.report = { kind: "unknown" };
     mocks.reports.clear();
-    useSettingsSearchStore.getState().clearReveal();
+    useSettingsSearchStore.setState({ pendingReveal: null });
     mocks.sessionFailed = false;
     mocks.resumePending = false;
     mocks.realSessions = false;

@@ -1,3 +1,5 @@
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useShallow } from "zustand/react/shallow";
 import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-artifact-delete-dialog";
 import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
@@ -61,6 +63,11 @@ function TreeArtifactDeleteDialog(props: ArtifactRowDeleteDialogProps) {
  */
 export function ArtifactRowDeleteDialog(props: ArtifactRowDeleteDialogProps) {
   const session = useArtifactIndexSession();
+  const projected = useMaybeEpicStore(
+    projectionHasArtifactRecords,
+    projectionHasArtifactRecords(null),
+  );
+  if (session === null && !projected) return null;
   return session === null ? (
     <TreeArtifactDeleteDialog {...props} />
   ) : (

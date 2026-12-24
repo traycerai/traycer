@@ -148,6 +148,7 @@ function MobileTasksGuide(props: { readonly fallback: ReactNode }) {
   const history = useHistoryQuery({
     search: DEFAULT_HISTORY_SEARCH,
     nowMs: null,
+    filterOptions: false,
   });
   const drawerOpen = useMobileNavStore((state) => state.open);
   // The hamburger lives in the app header and the drawer portals to the body,

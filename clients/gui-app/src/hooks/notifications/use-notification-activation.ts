@@ -1,9 +1,13 @@
-import { useCallback, useMemo } from "react";
+import { use, useCallback, useMemo } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useHostBinding } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
+import { isChatGone } from "@/lib/notifications/is-chat-gone";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
+import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
 import {
   routeNotificationForHost,
   type NotificationNavigate,
@@ -21,7 +25,8 @@ export interface NotificationActivationInput {
   /** Cloud rows retain their owning host. Approval/interview navigation must
    * target that host rather than the relay host that delivered the feed. */
   readonly originHostId?: string | null;
-  /** Fires exactly once, synchronously, right after routing. `"success"`
+  /** Fires once, synchronously, right after routing, and never for a press
+   * that opens nothing (see `useNotificationActivation`). `"success"`
    * unless the origin-host guard below trips, in which case `"failure"` -
    * the row settles as unread/no-acknowledgment, same as a genuine failure
    * but without an error toast (nothing actually failed). */
@@ -68,12 +73,20 @@ function hostFeedStayedOnOrigin(input: {
  * Routes synchronously exactly once per `activate()` call, then completes
  * immediately - the destination enforces its own access (an unauthorized
  * user's epic/chat subscribe fails closed at `ensureEpicAccess`/cloud), so
- * this hook no longer runs a host preflight to gate completion. `onResult`
- * fires synchronously right after routing, so a caller closing on success
- * (the notification center) closes on dispatch; any resulting `markRead` is
- * a real background host write - success marks the row read, failure
- * leaves it unread via server truth (no optimistic read-state here for a
- * failed write to reconcile).
+ * this hook no longer runs a host preflight to gate completion.
+ *
+ * One kind of row waits: a chat row with somewhere else to go once its chat is
+ * gone (`ChatNotificationPayload.ifGone`) first asks whether it is, for at most
+ * `CHAT_GONE_WAIT_MS`, and opens the chat unless told so. Meanwhile
+ * `useNotificationOpeningStore` names it and a second press on it is ignored.
+ * It opens nothing if another notice was pressed since, or another account
+ * signed in.
+ *
+ * `onResult` fires synchronously right after routing, so a caller closing on
+ * success (the notification center) closes on dispatch; any resulting
+ * `markRead` is a real background host write - success marks the row read,
+ * failure leaves it unread via server truth (no optimistic read-state here
+ * for a failed write to reconcile).
  *
  * The routed surface uses the serving computer or its own tab binding.
  * The notification center and focus bridge check whether the origin can
@@ -108,6 +121,7 @@ export function useNotificationActivationWithNavigate(
   navigate: NotificationNavigate,
 ): NotificationActivationController {
   const binding = useHostBinding();
+  const queryClient = use(QueryClientContext);
   const effectiveHostId = useEffectiveHostId();
   // APP-WIDE BY INTENT, and it must stay that way if this ever mounts under a
   // host-scoped subtree. `beforeRouteHostId`/`afterRouteHostId` below record
@@ -121,7 +135,7 @@ export function useNotificationActivationWithNavigate(
     [binding, effectiveHostId],
   );
 
-  const activate = useCallback(
+  const open = useCallback(
     (input: NotificationActivationInput) => {
       // BOTH sides of the comparison are the POINTER, not a resolved row.
       // Mixing the two terms would fire this guard whenever the effective
@@ -216,6 +230,39 @@ export function useNotificationActivationWithNavigate(
       input.onResult?.("success");
     },
     [client, navigate],
+  );
+
+  const activate = useCallback(
+    (input: NotificationActivationInput) => {
+      const { payload, feedId } = input;
+      if (
+        feedId !== null &&
+        useNotificationOpeningStore.getState().feedId === feedId
+      )
+        return;
+      if (
+        payload.kind !== "chat" ||
+        payload.ifGone === undefined ||
+        payload.chatId === undefined ||
+        feedId === null ||
+        client === null ||
+        queryClient === undefined
+      ) {
+        useNotificationOpeningStore.setState({ feedId: null });
+        open(input);
+        return;
+      }
+      const { epicId, chatId, ifGone } = payload;
+      const viewerUserId = cloudChatViewerIdSnapshot();
+      useNotificationOpeningStore.setState({ feedId });
+      void isChatGone({ queryClient, client, epicId, chatId }).then((gone) => {
+        if (useNotificationOpeningStore.getState().feedId !== feedId) return;
+        useNotificationOpeningStore.setState({ feedId: null });
+        if (cloudChatViewerIdSnapshot() !== viewerUserId) return;
+        open(gone ? { ...input, payload: ifGone } : input);
+      });
+    },
+    [client, open, queryClient],
   );
 
   return { activate };

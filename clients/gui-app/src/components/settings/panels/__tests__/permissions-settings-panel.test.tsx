@@ -911,13 +911,9 @@ describe("PermissionsSettingsPanel", () => {
 
   describe("a settings-search reveal", () => {
     it("switches to Rules for the Rules tab anchor", () => {
-      useSettingsSearchStore.setState({
-        pendingReveal: {
-          section: "permissions",
-          anchor: "permissions-tab-rules",
-          requestedAt: 1,
-        },
-      });
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("permissions", "permissions-tab-rules");
       render(<PermissionsSettingsPanel />);
 
       expect(activeTabTestId()).toBe("permissions-tab-rules");
@@ -929,26 +925,18 @@ describe("PermissionsSettingsPanel", () => {
       expect(activeTabTestId()).toBe("permissions-tab-judge");
 
       act(() => {
-        useSettingsSearchStore.setState({
-          pendingReveal: {
-            section: "permissions",
-            anchor: "permissions-default-permission-mode",
-            requestedAt: 2,
-          },
-        });
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("permissions", "permissions-default-permission-mode");
       });
 
       expect(activeTabTestId()).toBe("permissions-tab-modes");
     });
 
     it("ignores a reveal for another section", () => {
-      useSettingsSearchStore.setState({
-        pendingReveal: {
-          section: "general",
-          anchor: "permissions-tab-rules",
-          requestedAt: 1,
-        },
-      });
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("general", "permissions-tab-rules");
       render(<PermissionsSettingsPanel />);
 
       expect(activeTabTestId()).toBe("permissions-tab-modes");
