@@ -1,5 +1,4 @@
 import {
-  SERVICES_READ,
   connectedOAuthAuthnServer,
   headingOver,
   itemsNamed,
@@ -19,592 +18,243 @@ import {
   githubRow,
 } from "./environment-connectors-support";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
-import type { TeamPageHarness } from "./team-configuration-test-support";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  ACCEPTED,
+  CATALOGUE,
+  ENTRIES,
+  SERVER_STATES,
+  TOOLS_STATUSES,
+  describeState,
+  expectNoBrokenRows,
+  failServicesRead,
+  judge,
+  judgeWithReadFailed,
+  mountSweep,
+  offeredTo,
+  readRows,
+  renderSweepPage,
+  serverIdFor,
+  serviceRead,
+  summariesFor,
+  summaryFor,
+  type Excepted,
+  type ServerState,
+  type SummaryVariant,
+} from "./environment-connectors-row-rules-sweep";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
-  CONNECTOR_CATALOGUE,
   CONNECTOR_CATALOGUE_PROVIDERS,
-  CONNECTOR_SERVICE_ONLY_CATALOGUE,
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
-import {
-  connectorInstallStatusSchema,
-  connectorServiceConnection,
-  environmentConnectorSummarySchema,
-  type EnvironmentConnectorSummary,
-} from "@traycer/protocol/environment/connector-installs";
+import { connectorInstallStatusSchema } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 
-const CATALOGUE = CONNECTOR_CATALOGUE.filter((entry) => entry.id !== "github");
-const SERVICE_ONLY = CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
-  (entry) => entry.connectScope === "environment",
+// A row is decided by its own service's summary and server entry, so a page here
+// holds different states for different services. No service draws a state that
+// is the same for it as another, and the services without a provider share their
+// states out between the classes. The full sweep, one state for every service at a
+// time, runs nightly in `environment-connectors-row-rules.measure.ts`.
+
+// The two forms of a stored sign-in that can't be used reach the page with the
+// same `authType`, `oauthConnected`, `oauthPresent` and `ownCredential`. They
+// differ in the stored credential's kind, which decides the server's switch and
+// Remove's question, not a row's buttons or heading. One form is drawn.
+const CLASSES = SERVER_STATES.filter(
+  (server) => server.signIn?.name !== "stored sign-in without its relay token",
 );
-const ENTRIES = [...CATALOGUE, ...SERVICE_ONLY];
-// An entry with no connector provider has no bots, so it is never offered an
-// events part.
-const WITH_BOTS = CATALOGUE.filter(
-  (entry) => connectorCatalogueProvider(entry.id) !== null,
-);
-const UPDATED_AT = "2026-12-12T08:30:00.000Z";
-const TEAMS_ADD_URL = "https://teams.microsoft.com/l/app/traycer";
+// A service with no address has no server in the list, so only the class without
+// a server applies to it.
+const NO_SERVER = CLASSES.filter((server) => server.signIn === null);
+const SERVICES = ENTRIES.map((entry, index) => ({
+  id: entry.id,
+  name: entry.name,
+  index,
+  hasAddress: CATALOGUE.some((candidate) => candidate.id === entry.id),
+}));
+type Service = (typeof SERVICES)[number];
 
-function uuid(prefix: string, index: number): string {
-  return `${prefix}-0000-4000-8000-${String(index).padStart(12, "0")}`;
+/** Neither part offered: the service has no row in the read. */
+const ABSENT: SummaryVariant = { tools: null, events: null, teamsLink: false };
+
+function isAbsent(variant: SummaryVariant): boolean {
+  return variant.tools === null && variant.events === null;
 }
 
-function serverIdFor(index: number): string {
-  return uuid("5e000000", index);
+function keyOf(variant: SummaryVariant): string {
+  return JSON.stringify(variant);
 }
 
-interface ToolsVariant {
-  readonly status: "connected" | "disconnected";
-  readonly named: boolean;
+// A service without a provider has no bots part, so accepted states that differ
+// only in events are one state for it.
+function distinctFor(
+  service: Service,
+  variants: readonly SummaryVariant[],
+): SummaryVariant[] {
+  const byKey = new Map(
+    variants.map((variant) => {
+      const offered = offeredTo(service.id, variant);
+      return [keyOf(offered), offered];
+    }),
+  );
+  return [...byKey.values()];
 }
 
-interface EventsVariant {
-  readonly status: "connected" | "awaiting_approval" | "disconnected";
-  readonly installed: boolean;
-}
+const UNLINKED = ACCEPTED.filter((variant) => !variant.teamsLink);
+const LINKED = ACCEPTED.filter((variant) => variant.teamsLink);
 
-interface SummaryVariant {
-  readonly tools: ToolsVariant | null;
-  readonly events: EventsVariant | null;
-  readonly teamsLink: boolean;
-}
-
-// Read from the schemas, so a status added later joins the sweep.
-const TOOLS_STATUSES = environmentConnectorSummarySchema.options[0].shape.tools
-  .unwrap()
-  .options.map((option) => option.shape.status.value);
-
-const TOOLS_VARIANTS: readonly (ToolsVariant | null)[] = [
-  null,
-  ...TOOLS_STATUSES.flatMap((status) => [
-    { status, named: true },
-    { status, named: false },
-  ]),
-];
-
-const EVENTS_VARIANTS: readonly (EventsVariant | null)[] = [
-  null,
-  ...connectorInstallStatusSchema.options.flatMap((status) => [
-    { status, installed: true },
-    { status, installed: false },
-  ]),
-];
-
-const SUMMARY_VARIANTS: readonly SummaryVariant[] = TOOLS_VARIANTS.flatMap(
-  (tools) =>
-    EVENTS_VARIANTS.flatMap((events) => [
-      { tools, events, teamsLink: false },
-      { tools, events, teamsLink: true },
-    ]),
+// The services without a provider share their unlinked states out: the service
+// at position `i` among them draws, in the class at position `c`, only its state
+// `(i + c) mod K`, of `K`. The page treats these services alike, since none has
+// a bots part, so a state and class drawn by several of them is held for all.
+// The nightly file draws every state in every class for each.
+const ROTATING = SERVICES.filter(
+  (service) =>
+    service.hasAddress && connectorCatalogueProvider(service.id) === null,
 );
 
-/** The wire shape of one service in one state, before the schema has judged it. */
-function summaryCandidate(
-  catalogueId: string,
-  index: number,
-  variant: SummaryVariant,
-): unknown {
-  const serverId = variant.tools?.named === true ? serverIdFor(index) : null;
-  const sample = slackServiceRow(null, true).events?.installs[0];
-  const install =
-    variant.events?.installed === true
-      ? {
-          ...sample,
-          id: uuid("1a000000", index),
-          provider: connectorCatalogueProvider(catalogueId) ?? "slack",
-          status: variant.events.status,
-          // The row prints it, and a service's name in it would misname the row.
-          vendorAccountLabel: "Acme",
-        }
-      : null;
-  return {
-    catalogueId,
-    tools:
-      variant.tools === null
-        ? null
-        : { status: variant.tools.status, serverId },
-    events:
-      variant.events === null
-        ? null
-        : {
-            status: variant.events.status,
-            installs: install === null ? [] : [install],
-          },
-    actionSnapshot: {
-      tools: serverId === null ? null : { serverId, updatedAt: UPDATED_AT },
-      install:
-        install === null
-          ? null
-          : {
-              installKey: install.id,
-              ownershipGeneration: uuid("2b000000", index),
-              credentialRevision: 1,
-            },
-    },
-    ...(variant.teamsLink ? { teamsAddUrl: TEAMS_ADD_URL } : {}),
-  };
+function classesOf(service: Service): readonly ServerState[] {
+  return service.hasAddress ? CLASSES : NO_SERVER;
 }
 
-const ACCEPTED = SUMMARY_VARIANTS.filter(
-  (variant) =>
-    environmentConnectorSummarySchema.safeParse(
-      summaryCandidate("slack", 0, variant),
-    ).success,
-);
+/** The states a service draws in a class, one a step. */
+function cellsOf(service: Service, server: ServerState): SummaryVariant[] {
+  const classes = classesOf(service);
+  const position = classes.indexOf(server);
+  if (position === -1) return [];
+  // `teamsAddUrl` adds "Add to a team" and changes no other button. No rule but
+  // the fourth reads it, and one more action can only satisfy that one. So each
+  // linked state is drawn once, in one class.
+  const linked = distinctFor(service, LINKED).filter(
+    (variant) => !isAbsent(variant),
+  );
+  const unlinked = distinctFor(service, UNLINKED);
+  const rotation = ROTATING.indexOf(service);
+  return [
+    ...(rotation === -1
+      ? unlinked
+      : [unlinked[(rotation + position) % unlinked.length]]),
+    ...linked.filter((_variant, at) => at % classes.length === position),
+  ];
+}
 
-function summariesFor(variant: SummaryVariant): EnvironmentConnectorSummary[] {
-  return ENTRIES.flatMap((entry, index) => {
-    const offered =
-      connectorCatalogueProvider(entry.id) === null
-        ? { ...variant, events: null }
-        : variant;
-    // With neither part offered a service has no row in the read.
-    if (offered.tools === null && offered.events === null) return [];
-    return [
-      environmentConnectorSummarySchema.parse(
-        summaryCandidate(entry.id, index, offered),
+interface Step {
+  /** The state each service holds; a service past its last one is absent. */
+  readonly cells: ReadonlyMap<string, SummaryVariant>;
+  /** The services whose server is in the list. */
+  readonly listed: ReadonlySet<string>;
+}
+
+function stepsOf(server: ServerState): Step[] {
+  const schedule = SERVICES.map((service) => ({
+    service,
+    cells: cellsOf(service, server),
+  }));
+  const length = Math.max(...schedule.map(({ cells }) => cells.length));
+  return Array.from({ length }, (_unused, step) => {
+    const drawn = schedule.filter(({ cells }) => step < cells.length);
+    return {
+      cells: new Map(
+        drawn.map(({ service, cells }) => [service.id, cells[step]]),
       ),
-    ];
+      // A service that has drawn all its states leaves the server list, so its
+      // row isn't drawn again.
+      listed: new Set(
+        server.signIn === null
+          ? []
+          : drawn
+              .filter(({ service }) => service.hasAddress)
+              .map(({ service }) => service.id),
+      ),
+    };
   });
 }
 
-/** How many services the page has a row for. */
-function servicesDrawn(server: ServerState, variant: SummaryVariant): number {
-  const serviceOnly = variant.events === null ? 0 : SERVICE_ONLY.length;
-  if (server.signIn !== null || variant.tools !== null)
-    return CATALOGUE.length + serviceOnly;
-  return variant.events === null ? 0 : WITH_BOTS.length + serviceOnly;
-}
-
-type ListedServer = (declaration: EnvironmentMcpServerDeclaration) => object;
-
-interface SignIn {
-  readonly name: string;
-  /** OAuth is stored for the server, and it is not signed in with it. */
-  readonly unusable: boolean;
-  readonly signedIn: boolean;
-  readonly listed: ListedServer;
-}
-
-const SIGN_INS: readonly SignIn[] = [
-  {
-    name: "OAuth connected",
-    unusable: false,
-    signedIn: true,
-    listed: connectedOAuthAuthnServer,
-  },
-  {
-    name: "OAuth started",
-    unusable: false,
-    signedIn: false,
-    listed: startedOAuthAuthnServer,
-  },
-  {
-    name: "stored sign-in no longer valid",
-    unusable: true,
-    signedIn: false,
-    listed: (declaration) => ({
-      ...connectedOAuthAuthnServer(declaration),
-      status: "DISCONNECTED",
-    }),
-  },
-  {
-    name: "stored sign-in without its relay token",
-    unusable: true,
-    signedIn: false,
-    listed: (declaration) => ({
-      ...connectedOAuthAuthnServer(declaration),
-      credentials: {
-        pat: { present: false, secretId: null },
-        customHeaders: { present: false, secretId: null },
-        oauth: { present: true },
-      },
-    }),
-  },
-  {
-    name: "pasted token",
-    unusable: false,
-    signedIn: true,
-    listed: (declaration) => ({
-      ...connectedOAuthAuthnServer(declaration),
-      authType: "PAT",
-      credentials: {
-        pat: { present: true, secretId: "relay-key" },
-        customHeaders: { present: false, secretId: null },
-        oauth: { present: false },
-      },
-    }),
-  },
-];
-
-interface ServerState {
-  readonly name: string;
-  readonly signIn: SignIn | null;
-  /** Named by the person, as "work-linear", not by the catalogue. */
-  readonly handNamed: boolean;
-  /** A server without an item is switched off, or was never switched on. */
-  readonly item: boolean;
-}
-
-const SERVER_STATES: readonly ServerState[] = [
-  { name: "no server", signIn: null, handNamed: false, item: false },
-  ...SIGN_INS.flatMap((signIn) =>
-    [false, true].flatMap((handNamed) =>
-      [true, false].map((item) => ({
-        name: `${signIn.name}, ${handNamed ? "hand-named" : "catalogue name"}, ${item ? "with an item" : "no item"}`,
-        signIn,
-        handNamed,
-        item,
-      })),
-    ),
-  ),
-];
-
-function serverName(catalogueId: string, handNamed: boolean): string {
-  return handNamed ? `work-${catalogueId}` : catalogueId;
-}
-
-function declarationsFor(
-  state: ServerState,
-): EnvironmentMcpServerDeclaration[] {
-  if (state.signIn === null) return [];
-  return CATALOGUE.map((entry, index) => {
-    const name = serverName(entry.id, state.handNamed);
-    return serverDeclaration(
-      serverIdFor(index),
-      name,
-      entry.url,
-      state.item
-        ? { key: name, revision: 1, toolToggles: {}, offFor: [] }
-        : null,
-    );
-  });
-}
-
-function describeState(variant: SummaryVariant, server: ServerState): string {
-  const tools =
-    variant.tools === null
-      ? "not offered"
-      : `${variant.tools.status}, ${variant.tools.named ? "a server id" : "no server id"}`;
-  const events =
-    variant.events === null
-      ? "not offered"
-      : `${variant.events.status}, ${variant.events.installed ? "an install" : "no install"}`;
-  return `tools ${tools}; events ${events}; ${variant.teamsLink ? "with" : "no"} teamsAddUrl; ${server.name}`;
-}
-
-/** `rowActions` without the role query, which is too slow for this many rows. */
-function buttonsIn(row: Element): string[] {
-  return Array.from(row.querySelectorAll("button:not([aria-expanded])")).map(
-    (button) => button.getAttribute("aria-label") ?? button.textContent,
+/** The names of the services a step has a row for. */
+function namesDrawn(step: Step): Set<string> {
+  return new Set(
+    SERVICES.filter((service) => {
+      if (step.listed.has(service.id)) return true;
+      const cell = step.cells.get(service.id) ?? ABSENT;
+      // A service with no address has a row only for its bots part.
+      return service.hasAddress
+        ? cell.tools !== null || cell.events !== null
+        : cell.events !== null;
+    }).map((service) => service.name),
   );
-}
-
-/** What a row prints, its service's name or a hand-named server's. */
-const LONGEST_NAME_FIRST = [
-  ...ENTRIES.map((entry) => ({ printed: entry.name, service: entry.name })),
-  ...CATALOGUE.map((entry) => ({
-    printed: serverName(entry.id, true),
-    service: entry.name,
-  })),
-].sort((first, second) => second.printed.length - first.printed.length);
-
-function serviceOf(row: Element): string {
-  const text = row.textContent;
-  const found = LONGEST_NAME_FIRST.find((name) => text.includes(name.printed));
-  if (found === undefined) throw new Error(`A row names no service: ${text}`);
-  return found.service;
-}
-
-const CONNECT_LABELS = ["Connect", "Add", "Add token"];
-/** The buttons that connect or end something. */
-const ACTION_LABELS = [
-  ...CONNECT_LABELS,
-  "Reconnect",
-  "Disconnect",
-  "Turn on",
-  "Add to a team",
-];
-
-type Rule =
-  | "Disconnect under Available"
-  | "Connect beside Disconnect"
-  | "Reconnect outside Connected, or without Disconnect"
-  | "Connected with Connect as its only action";
-
-function rulesBrokenBy(heading: string, buttons: readonly string[]): Rule[] {
-  const connected = heading.startsWith("Connected");
-  const disconnect = buttons.includes("Disconnect");
-  const actions = buttons.filter((label) => ACTION_LABELS.includes(label));
-  const broken: Rule[] = [];
-  if (disconnect && heading.startsWith("Available"))
-    broken.push("Disconnect under Available");
-  if (disconnect && buttons.some((label) => CONNECT_LABELS.includes(label)))
-    broken.push("Connect beside Disconnect");
-  if (buttons.includes("Reconnect") && !(connected && disconnect))
-    broken.push("Reconnect outside Connected, or without Disconnect");
-  if (connected && actions.length === 1 && CONNECT_LABELS.includes(actions[0]))
-    broken.push("Connected with Connect as its only action");
-  return broken;
-}
-
-interface BrokenRow {
-  readonly line: string;
-  readonly rules: readonly Rule[];
-  /** A listed server's own row, not the catalogue's. */
-  readonly listedServer: boolean;
-  readonly underConnected: boolean;
-  readonly buttons: readonly string[];
-}
-
-interface Reading {
-  readonly services: ReadonlySet<string>;
-  readonly broken: readonly BrokenRow[];
-}
-
-function readRows(state: string): Reading {
-  const services = new Set<string>();
-  const broken: BrokenRow[] = [];
-  // Plain DOM reads: a role query over this many rows is many times slower.
-  const rows = document.querySelectorAll<HTMLElement>(
-    "section[aria-label='Connectors'] ul > li:not([role='presentation'])",
-  );
-  for (const row of rows) {
-    const service = serviceOf(row);
-    services.add(service);
-    // Only a listed server's row expands: no service here has a bot to show.
-    const listedServer = row.querySelector("button[aria-expanded]") !== null;
-    const buttons = buttonsIn(row);
-    const heading = headingOver(row);
-    const rules = rulesBrokenBy(heading, buttons);
-    if (rules.length === 0) continue;
-    broken.push({
-      line: `${rules.join(" + ")}: ${service} under ${heading}: [${buttons.join(", ")}] when ${state}`,
-      rules,
-      listedServer,
-      underConnected: heading.startsWith("Connected"),
-      buttons,
-    });
-  }
-  return { services, broken };
-}
-
-/** What the services read says about the service behind a row. */
-interface ServiceRead {
-  /** It names the listed server as the service's tools server. */
-  readonly named: boolean;
-  /** The service holds something to disconnect and misses a part. */
-  readonly partly: boolean;
-}
-
-const NO_READ: ServiceRead = { named: false, partly: false };
-
-/** The rows that break a rule and are left as they are, each with its count. */
-interface Excepted {
-  readonly unnamed: number;
-  readonly handNamed: number;
-}
-
-const EXCEPTIONS: readonly {
-  readonly counted: keyof Excepted;
-  readonly rules: readonly Rule[];
-  readonly covers: (
-    row: BrokenRow,
-    server: ServerState,
-    read: ServiceRead,
-  ) => boolean;
-}[] = [
-  // A listed server with no service behind it, holding a sign-in it can't use:
-  // Connect beside a Disconnect that clears the sign-in. A read that fails
-  // names no server at all.
-  {
-    counted: "unnamed",
-    rules: ["Disconnect under Available", "Connect beside Disconnect"],
-    covers: (_row, server, read) =>
-      (server.signIn?.unusable ?? false) && !read.named,
-  },
-  // The ordinary case: a server added under the person's own name, signed in,
-  // with the service's bot not connected. While the read names such a server and
-  // its service is partly connected, the row offers Reconnect and Remove,
-  // without Disconnect. A later change gives the row Disconnect.
-  {
-    counted: "handNamed",
-    rules: ["Reconnect outside Connected, or without Disconnect"],
-    covers: (row, server, read) =>
-      server.handNamed &&
-      read.named &&
-      read.partly &&
-      isReconnectAndRemove(row),
-  },
-];
-
-/**
- * Under Connected with exactly Reconnect and Remove. The server's on/off switch,
- * named for the server, is read with a row's buttons and is no action.
- */
-function isReconnectAndRemove(row: BrokenRow): boolean {
-  const [first, serverSwitch, last] = row.buttons;
-  return (
-    row.underConnected &&
-    row.buttons.length === 3 &&
-    first === "Reconnect" &&
-    serverSwitch.startsWith("work-") &&
-    last === `Remove ${serverSwitch}`
-  );
-}
-
-/** Whether the page holds the service as partly connected. */
-function isPartly(variant: SummaryVariant, server: ServerState): boolean {
-  const connection = connectorServiceConnection(
-    environmentConnectorSummarySchema.parse(
-      summaryCandidate("slack", 0, variant),
-    ),
-  );
-  if (connection !== "not_connected") return connection === "partly_connected";
-  // A sign-in the server list holds and the read doesn't show yet.
-  return server.item && (server.signIn?.signedIn ?? false);
-}
-
-/** Sorts a page's broken rows into the excepted ones and the rest. */
-function judge(
-  reading: Reading,
-  server: ServerState,
-  read: ServiceRead,
-  excepted: { unnamed: number; handNamed: number },
-): string[] {
-  const broken: string[] = [];
-  for (const row of reading.broken) {
-    const exception = EXCEPTIONS.find(
-      (candidate) =>
-        row.listedServer &&
-        row.rules.every((rule) => candidate.rules.includes(rule)) &&
-        candidate.covers(row, server, read),
-    );
-    if (exception === undefined) broken.push(row.line);
-    else excepted[exception.counted] += 1;
-  }
-  return broken;
 }
 
 /**
- * The excepted rows of each server state that has any: in each half of the
- * answered read, with and without `teamsAddUrl`, and in the failed read.
+ * The excepted rows of each class that has any, over its steps and in its failed
+ * read. In all: 67 unnamed and 246 hand-named over the steps, and 184 unnamed
+ * while the read fails.
  */
 const EXCEPTED: Partial<
-  Record<
-    string,
-    {
-      readonly unnamed: { readonly read: number; readonly failed: number };
-      readonly handNamed: number;
-    }
-  >
+  Record<string, { readonly read: Excepted; readonly failed: Excepted }>
 > = {
   "OAuth connected, hand-named, with an item": {
-    unnamed: { read: 0, failed: 0 },
-    handNamed: 48,
+    read: { unnamed: 0, handNamed: 48 },
+    failed: { unnamed: 0, handNamed: 0 },
   },
   "OAuth connected, hand-named, no item": {
-    unnamed: { read: 0, failed: 0 },
-    handNamed: 30,
+    read: { unnamed: 0, handNamed: 30 },
+    failed: { unnamed: 0, handNamed: 0 },
   },
   "OAuth started, hand-named, with an item": {
-    unnamed: { read: 0, failed: 0 },
-    handNamed: 24,
+    read: { unnamed: 0, handNamed: 30 },
+    failed: { unnamed: 0, handNamed: 0 },
   },
   "OAuth started, hand-named, no item": {
-    unnamed: { read: 0, failed: 0 },
-    handNamed: 18,
+    read: { unnamed: 0, handNamed: 24 },
+    failed: { unnamed: 0, handNamed: 0 },
   },
   "stored sign-in no longer valid, catalogue name, with an item": {
-    unnamed: { read: 187, failed: 46 },
-    handNamed: 0,
+    read: { unnamed: 23, handNamed: 0 },
+    failed: { unnamed: 46, handNamed: 0 },
   },
   "stored sign-in no longer valid, catalogue name, no item": {
-    unnamed: { read: 175, failed: 46 },
-    handNamed: 0,
+    read: { unnamed: 10, handNamed: 0 },
+    failed: { unnamed: 46, handNamed: 0 },
   },
   "stored sign-in no longer valid, hand-named, with an item": {
-    unnamed: { read: 187, failed: 46 },
-    handNamed: 24,
+    read: { unnamed: 23, handNamed: 24 },
+    failed: { unnamed: 46, handNamed: 0 },
   },
   "stored sign-in no longer valid, hand-named, no item": {
-    unnamed: { read: 175, failed: 46 },
-    handNamed: 18,
-  },
-  "stored sign-in without its relay token, catalogue name, with an item": {
-    unnamed: { read: 187, failed: 46 },
-    handNamed: 0,
-  },
-  "stored sign-in without its relay token, catalogue name, no item": {
-    unnamed: { read: 175, failed: 46 },
-    handNamed: 0,
-  },
-  "stored sign-in without its relay token, hand-named, with an item": {
-    unnamed: { read: 187, failed: 46 },
-    handNamed: 24,
-  },
-  "stored sign-in without its relay token, hand-named, no item": {
-    unnamed: { read: 175, failed: 46 },
-    handNamed: 18,
+    read: { unnamed: 11, handNamed: 18 },
+    failed: { unnamed: 46, handNamed: 0 },
   },
   "pasted token, hand-named, with an item": {
-    unnamed: { read: 0, failed: 0 },
-    handNamed: 42,
+    read: { unnamed: 0, handNamed: 42 },
+    failed: { unnamed: 0, handNamed: 0 },
   },
   "pasted token, hand-named, no item": {
-    unnamed: { read: 0, failed: 0 },
-    handNamed: 30,
+    read: { unnamed: 0, handNamed: 30 },
+    failed: { unnamed: 0, handNamed: 0 },
   },
 };
 
 const NO_ROWS = {
-  unnamed: { read: 0, failed: 0 },
-  handNamed: 0,
+  read: { unnamed: 0, handNamed: 0 },
+  failed: { unnamed: 0, handNamed: 0 },
 };
 
-/** The page over `server`'s list, whose services read `services` answers. */
-// A page of every catalogue service can take longer to draw on a busy machine
-// than the second a query waits by default.
-const PAGE_WAIT = { timeout: 10_000 };
-const SWEEP_CASE_LIMIT = 90_000;
+function kindOf(server: ServerState): string {
+  return server.signIn?.name ?? "no server";
+}
 
-function mountSweep(server: () => ServerState, services: () => unknown) {
-  const harness = mountEnvPage({
-    servers: () => declarationsFor(server()),
-    hostServers: [],
-    revision: () => "1",
-    mcpServers: () => {
-      const { signIn } = server();
-      return {
-        servers:
-          signIn === null ? [] : declarationsFor(server()).map(signIn.listed),
-      };
-    },
-    services,
-  });
-  harness.queryClient.setQueryDefaults(
-    connectorServicesEnvironmentKey("env-a"),
-    { retryDelay: 0 },
+function exceptedByClass(
+  servers: readonly ServerState[],
+  half: "read" | "failed",
+): Record<string, Excepted> {
+  return Object.fromEntries(
+    servers.map((server) => [
+      server.name,
+      (EXCEPTED[server.name] ?? NO_ROWS)[half],
+    ]),
   );
-  return harness;
-}
-
-/** The first rows only: a diff of hundreds takes longer than the case does. */
-function expectNoBrokenRows(broken: readonly string[]): void {
-  expect(broken.slice(0, 10), `${broken.length} rows break a rule`).toEqual([]);
-}
-
-function failServicesRead(harness: TeamPageHarness): void {
-  harness.cloudResponses.set(SERVICES_READ, () => ({
-    status: 500,
-    text: "{}",
-  }));
 }
 
 describe("connector rows over every service and state", () => {
@@ -628,84 +278,166 @@ describe("connector rows over every service and state", () => {
     expect(new Set(built)).toEqual(new Set(withProvider));
   });
 
-  // In halves and with its own limit, so that a busy machine doesn't end a case
-  // that is still working.
-  it.each(
-    SERVER_STATES.flatMap((server) =>
-      [false, true].map((teamsLink) => ({
-        server,
-        teamsLink,
-        title: `${server.name}, ${teamsLink ? "with" : "no"} teamsAddUrl`,
-      })),
-    ),
-  )(
-    "holds the four rules: $title",
-    async ({ server, teamsLink }) => {
-      const variants = ACCEPTED.filter(
-        (accepted) => accepted.teamsLink === teamsLink,
-      );
-      let variant = variants[0];
-      const harness = mountSweep(
-        () => server,
-        () => ({ connectors: summariesFor(variant) }),
-      );
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
-
-      const broken: string[] = [];
-      const excepted = { unnamed: 0, handNamed: 0 };
-      for (const nextVariant of variants) {
-        variant = nextVariant;
-        await rereadServices(harness);
-        await settled(harness);
-        const state = describeState(variant, server);
-        const reading = readRows(state);
-        expect(reading.services.size, state).toBe(
-          servicesDrawn(server, variant),
-        );
-        const read = {
-          named: variant.tools?.named === true,
-          partly: isPartly(variant, server),
-        };
-        broken.push(...judge(reading, server, read, excepted));
+  it("draws every state each service needs", () => {
+    const drawn = new Set<string>();
+    for (const server of CLASSES)
+      for (const step of stepsOf(server))
+        for (const [id, cell] of step.cells) {
+          // A linked state counts wherever it is drawn, the rest class by class.
+          drawn.add(
+            cell.teamsLink
+              ? `${id} ${keyOf(cell)}`
+              : `${id} ${server.name} ${keyOf(cell)}`,
+          );
+        }
+    const needed = new Set<string>();
+    for (const service of SERVICES) {
+      const own = [
+        ...new Set(
+          UNLINKED.map((variant) => keyOf(offeredTo(service.id, variant))),
+        ),
+      ];
+      const rotation = ROTATING.indexOf(service);
+      for (const [position, server] of classesOf(service).entries())
+        for (const key of rotation === -1
+          ? own
+          : [own[(rotation + position) % own.length]])
+          needed.add(`${service.id} ${server.name} ${key}`);
+      for (const variant of LINKED) {
+        const offered = offeredTo(service.id, variant);
+        if (!isAbsent(offered)) needed.add(`${service.id} ${keyOf(offered)}`);
       }
-      expectNoBrokenRows(broken);
-      const expected = EXCEPTED[server.name] ?? NO_ROWS;
-      expect(excepted).toEqual({
-        unnamed: expected.unnamed.read,
-        handNamed: expected.handNamed,
-      });
-    },
-    SWEEP_CASE_LIMIT,
-  );
+    }
+    expect([...needed].filter((cell) => !drawn.has(cell))).toEqual([]);
+    expect([...drawn].filter((cell) => !needed.has(cell))).toEqual([]);
+  });
 
-  it.each(SERVER_STATES)(
-    "holds the four rules while the services read fails: $name",
-    async (server) => {
-      const harness = mountSweep(
-        () => server,
-        () => ({ connectors: [] }),
-      );
-      failServicesRead(harness);
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
-      await settled(harness);
+  it("spreads the states of the services without a provider over the classes", () => {
+    const drawn = CLASSES.flatMap((server) =>
+      stepsOf(server).flatMap((step) =>
+        ROTATING.flatMap((service) => {
+          const cell = step.cells.get(service.id);
+          return cell === undefined || cell.teamsLink
+            ? []
+            : [{ id: service.id, cls: server.name, state: keyOf(cell) }];
+        }),
+      ),
+    );
+    const statesOf = (service: Service) =>
+      new Set(UNLINKED.map((variant) => keyOf(offeredTo(service.id, variant))));
+    const states = new Set(
+      ROTATING.flatMap((service) => [...statesOf(service)]),
+    );
 
-      const state = `services read failed; ${server.name}`;
-      const reading = readRows(state);
-      // Without the read only the listed servers have rows.
-      expect(reading.services.size, state).toBe(
-        server.signIn === null ? 0 : CATALOGUE.length,
+    const drawnByUnderThree = CLASSES.flatMap((server) =>
+      [...states]
+        .filter((state) => {
+          const by = drawn.filter(
+            (cell) => cell.cls === server.name && cell.state === state,
+          );
+          return new Set(by.map((cell) => cell.id)).size < 3;
+        })
+        .map((state) => `${server.name}: ${state}`),
+    );
+    expect(drawnByUnderThree).toEqual([]);
+
+    for (const service of ROTATING) {
+      const own = drawn.filter((cell) => cell.id === service.id);
+      expect(new Set(own.map((cell) => cell.cls)), service.id).toEqual(
+        new Set(CLASSES.map((server) => server.name)),
       );
+      expect(new Set(own.map((cell) => cell.state)), service.id).toEqual(
+        statesOf(service),
+      );
+    }
+  });
+
+  // The classes of one kind of sign-in share a page: the test support unmounts
+  // it after every case, and mounting costs far more than changing its class.
+  it.each(
+    [...Map.groupBy(CLASSES, kindOf)].map(
+      ([kind, servers]) => [kind, servers] as const,
+    ),
+  )("holds the four rules: %s", async (_kind, servers) => {
+    let server = servers[0];
+    let step = stepsOf(server)[0];
+    const summaryOf = (service: Service) =>
+      summaryFor(
+        service.id,
+        service.index,
+        step.cells.get(service.id) ?? ABSENT,
+      );
+    const harness = mountSweep(
+      () => server,
+      () => ({
+        connectors: SERVICES.flatMap((service) => summaryOf(service) ?? []),
+      }),
+      (id) => step.listed.has(id),
+    );
+    renderSweepPage(harness);
+    await screen.findByRole("region", { name: "Connectors" });
+
+    const byName = new Map(SERVICES.map((service) => [service.name, service]));
+    const serviceNamed = (name: string): Service => {
+      const found = byName.get(name);
+      if (found === undefined) throw new Error(`No service is named ${name}.`);
+      return found;
+    };
+    const broken: string[] = [];
+    const counted: Record<string, Excepted> = {};
+    for (const nextServer of servers) {
+      server = nextServer;
       const excepted = { unnamed: 0, handNamed: 0 };
-      expectNoBrokenRows(judge(reading, server, NO_READ, excepted));
-      const expected = EXCEPTED[server.name] ?? NO_ROWS;
-      expect(excepted).toEqual({
-        unnamed: expected.unnamed.failed,
-        handNamed: 0,
-      });
-    },
-  );
+      for (const [at, nextStep] of stepsOf(server).entries()) {
+        // A class's first step has a server list of its own.
+        const listChanged =
+          at === 0 || nextStep.listed.size !== step.listed.size;
+        step = nextStep;
+        if (listChanged)
+          await act(() => harness.queryClient.invalidateQueries());
+        else await rereadServices(harness);
+        await settled(harness);
+        const stateOf = (name: string) =>
+          describeState(
+            step.cells.get(serviceNamed(name).id) ?? ABSENT,
+            server,
+          );
+        const reading = readRows(stateOf);
+        expect(reading.services, server.name).toEqual(namesDrawn(step));
+        broken.push(
+          ...judge(
+            reading,
+            server,
+            (name) => serviceRead(summaryOf(serviceNamed(name)), server),
+            excepted,
+          ),
+        );
+      }
+      counted[server.name] = excepted;
+    }
+    expectNoBrokenRows(broken);
+    expect(counted).toEqual(exceptedByClass(servers, "read"));
+  });
+
+  it("holds the four rules in every class while the services read fails", async () => {
+    let server = CLASSES[0];
+    const harness = mountSweep(
+      () => server,
+      () => ({ connectors: [] }),
+      () => true,
+    );
+    failServicesRead(harness);
+    renderSweepPage(harness);
+    await screen.findByRole("region", { name: "Connectors" });
+
+    const counted: Record<string, Excepted> = {};
+    for (const nextServer of CLASSES) {
+      server = nextServer;
+      await act(() => harness.queryClient.invalidateQueries());
+      counted[server.name] = await judgeWithReadFailed(harness, server);
+    }
+    expect(counted).toEqual(exceptedByClass(CLASSES, "failed"));
+  });
 });
 
 describe("a listed server the services read doesn't name", () => {
@@ -737,7 +469,7 @@ describe("a listed server the services read doesn't name", () => {
       text: JSON.stringify({ server: startedOAuthAuthnServer(declaration) }),
     }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
+    await screen.findByRole("region", { name: "Connectors" });
     await settled(harness);
 
     const rows = itemsNamed("Slack").filter((row) =>
@@ -829,7 +561,7 @@ describe("a row the services read can't confirm", () => {
       );
       failServicesRead(harness);
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
+      await screen.findByRole("region", { name: "Connectors" });
       await settled(harness);
 
       expectStanding(requireSingleItem("Slack"), heading, buttons);
@@ -846,7 +578,7 @@ describe("a row the services read can't confirm", () => {
       services: () => ({ connectors: [slackServiceRow(null, false)] }),
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
+    await screen.findByRole("region", { name: "Connectors" });
     await settled(harness);
 
     const listed = itemsNamed("Slack").filter((row) =>
