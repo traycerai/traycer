@@ -10,6 +10,7 @@ export function StatusBarRateLimitRefresh(props: {
   readonly refresh: StatusBarRateLimitRefreshModel;
   readonly label: string;
   readonly disabled: boolean;
+  readonly desktopCircularSpinner?: boolean;
 }): ReactNode {
   const fetchScope = useProviderRateLimitFetchScope();
   const hasTarget =
@@ -38,6 +39,7 @@ export function StatusBarRateLimitRefresh(props: {
   };
   return (
     <RefreshIconButton
+      desktopCircularSpinner={props.desktopCircularSpinner}
       onRefresh={refreshAll}
       label={props.label}
       refreshing={props.refresh.ephemeralFetching || props.refresh.httpFetching}

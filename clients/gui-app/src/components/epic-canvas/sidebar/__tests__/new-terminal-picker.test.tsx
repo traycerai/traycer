@@ -1195,6 +1195,30 @@ describe("<NewTerminalPicker />", () => {
     ).toBeUndefined();
   });
 
+  it("blocks Launch and its shortcut while the folder search has no matches", async () => {
+    const tabId = openPicker();
+    const search = screen.getByRole("combobox");
+    fireEvent.change(search, { target: { value: "zz-no-matching-folder" } });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Launch" })).toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    expect(screen.getByText("Choose a matching folder.")).toBeDefined();
+    fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+    expect(
+      tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+    ).toHaveLength(0);
+    fireEvent.change(search, { target: { value: "" } });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Launch" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+  });
+
   it("gates Launch and offers a manual Retry after directory availability fails", () => {
     const loadedBindings = bindingsQuery.current;
     if (loadedBindings === null) throw new Error("expected loaded bindings");

@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -259,6 +260,7 @@ function ObservationProvenanceDetail(props: {
   readonly provenance: Provenance;
   readonly chatAccessibleName: string | undefined;
   readonly onOpenChat: (chatId: string) => void;
+  readonly phone: boolean;
 }): ReactNode {
   if (props.provenance.kind === "agent") {
     return (
@@ -270,7 +272,9 @@ function ObservationProvenanceDetail(props: {
     );
   }
   if (props.provenance.kind === "user_session") {
-    return <UserSessionDetail provenance={props.provenance} />;
+    return props.phone ? (
+      <UserSessionDetail provenance={props.provenance} />
+    ) : null;
   }
   const detail = provenanceDetailText(props.provenance);
   if (detail === null) return null;
@@ -983,6 +987,41 @@ function ArtifactVersionHistoryPanelResizeHandle() {
   );
 }
 
+function versionProvenanceLabel(
+  provenance: Provenance,
+  phone: boolean,
+  viewerId: string | null,
+): string {
+  if (phone) return PROVENANCE_LABELS[provenance.kind];
+  if (provenance.kind === "user_session")
+    return provenance.userId === viewerId ? "You" : "Person";
+  if (provenance.kind === "system") return "Autosaved";
+  return PROVENANCE_LABELS[provenance.kind];
+}
+
+function phoneFormatChanged(
+  phone: boolean,
+  entry: ArtifactVersionObservationEntry,
+  olderEntry: ArtifactVersionObservationEntry | undefined,
+): boolean {
+  return (
+    phone &&
+    olderEntry !== undefined &&
+    entry.serializerVersion !== olderEntry.serializerVersion
+  );
+}
+
+function startsVersionDay(
+  day: string,
+  entries: readonly ArtifactVersionObservationEntry[],
+  index: number,
+): boolean {
+  const previousEntry = index === 0 ? undefined : entries.at(index - 1);
+  return (
+    previousEntry === undefined || day !== dayLabel(previousEntry.capturedAt)
+  );
+}
+
 function VersionObservationList(props: {
   readonly entries: readonly ArtifactVersionObservationEntry[];
   readonly selectedId: string | null;
@@ -990,16 +1029,20 @@ function VersionObservationList(props: {
   readonly onSelect: (observationId: string) => void;
   readonly onOpenChat: (chatId: string) => void;
 }): ReactNode {
-  let previousDay: string | null = null;
+  const phone = useIsMobileViewport();
+  const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
   return props.entries.map((entry, index) => {
+    const provenanceLabel = versionProvenanceLabel(
+      entry.provenance,
+      phone,
+      viewerId,
+    );
     const olderEntry = props.entries.at(index + 1);
     const badges: {
       text: string;
       variant: "info" | "destructive" | "success";
     }[] = [];
-    const formatChanged =
-      olderEntry !== undefined &&
-      entry.serializerVersion !== olderEntry.serializerVersion;
+    const formatChanged = phoneFormatChanged(phone, entry, olderEntry);
     if (entry.degraded) {
       badges.push({
         text: "Body only — images missing",
@@ -1029,7 +1072,7 @@ function VersionObservationList(props: {
       entry.capturedAt,
     );
     const versionName = [
-      PROVENANCE_LABELS[entry.provenance.kind],
+      provenanceLabel,
       formatCapturedTime(entry.capturedAt),
       ...(formatChanged ? ["Saved in a different format"] : []),
       ...badges.map((badge) => badge.text),
@@ -1040,8 +1083,7 @@ function VersionObservationList(props: {
         ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
         : undefined;
     const day = dayLabel(entry.capturedAt);
-    const showDay = day !== previousDay;
-    previousDay = day;
+    const showDay = startsVersionDay(day, props.entries, index);
     return (
       <div key={entry.observationId}>
         {showDay ? (
@@ -1064,9 +1106,7 @@ function VersionObservationList(props: {
             className="w-full px-3 py-2.5 text-left"
           >
             <span className="flex items-baseline justify-between gap-2">
-              <span className="text-ui-sm font-medium">
-                {PROVENANCE_LABELS[entry.provenance.kind]}
-              </span>
+              <span className="text-ui-sm font-medium">{provenanceLabel}</span>
               <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
                 {formatCapturedTime(entry.capturedAt)}
               </span>
@@ -1088,6 +1128,7 @@ function VersionObservationList(props: {
             chatAccessibleName={chatName}
             provenance={entry.provenance}
             onOpenChat={props.onOpenChat}
+            phone={phone}
           />
         </div>
       </div>

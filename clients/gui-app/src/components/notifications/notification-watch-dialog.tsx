@@ -35,6 +35,13 @@ function selectWatchAttempt(mutation: Mutation) {
 }
 
 const method = "host.notifications.watch";
+const descriptions: Record<NotificationWatchMode, string> = {
+  automatic: "Use your automatic notification settings.",
+  watch: "Watch for updates and new threads.",
+  mentions: "Only mentions alert you.",
+  mute: "Mute silences mentions too.",
+};
+
 const choices: Record<NotificationWatchMode, string> = {
   automatic: "Automatic",
   watch: "Watch",
@@ -125,7 +132,7 @@ function WatchScope({
         >
           <SelectValue className={mobile ? "min-w-0" : undefined} />
         </SelectTrigger>
-        <SelectContent side="top">
+        <SelectContent side={mobile ? "top" : "bottom"}>
           <SelectItem value="task" className="[&>span:last-child]:min-w-0">
             <span className="min-w-0 truncate">Task · {taskTitle}</span>
           </SelectItem>
@@ -156,6 +163,7 @@ function WatchScope({
         </p>
       ) : null}
       <WatchMode
+        mobile={mobile}
         key={JSON.stringify([target, epicId, scope])}
         hostId={target}
         epicId={epicId}
@@ -166,10 +174,12 @@ function WatchScope({
 }
 
 function WatchMode({
+  mobile,
   epicId,
   hostId,
   chatId,
 }: {
+  readonly mobile: boolean;
   readonly epicId: string;
   readonly hostId: string;
   readonly chatId: string | null;
@@ -324,7 +334,9 @@ function WatchMode({
         </SelectContent>
       </Select>
       <p id={muteDescriptionId} className="text-sm text-muted-foreground">
-        Mute silences mentions too.
+        {mobile
+          ? "Mute silences mentions too."
+          : descriptions[current.data.mode]}
       </p>
       {showRetry ? (
         <div role="alert" className="flex items-center gap-2">

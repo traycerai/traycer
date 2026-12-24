@@ -46,6 +46,9 @@ test.describe("side column at 1280x800", () => {
     await nextFrames(page, 6);
     await save(page, "after-1280");
 
-    expectOneDraftAndNoSystemTabs(await rowIds(page.locator("body")));
+    const ids = await rowIds(page.locator("body"));
+    expectOneDraftAndNoSystemTabs(ids);
+    await expect(page.getByTestId("task-list-count")).toHaveText("5");
+    await expect(page.getByText("Tasks, 5", { exact: true })).toBeAttached();
   });
 });

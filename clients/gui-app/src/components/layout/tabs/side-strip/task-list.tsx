@@ -467,7 +467,9 @@ export function TaskList(props: {
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
   const drawnCount = model.sections.reduce(
     (total, section) =>
-      total + section.pinnedEntries.length + section.rows.length,
+      total +
+      section.pinnedEntries.length +
+      section.rows.filter((row) => !row.draft).length,
     0,
   );
   const context: RowContext = {

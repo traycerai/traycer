@@ -170,6 +170,7 @@ test("places filters outside the feed for top, left and right layouts", async ({
     if (feedBox === null || menuBox === null)
       throw new Error("Missing feed or filter menu");
     expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    if (placement === "top") expect(menuBox.y).toBeGreaterThanOrEqual(55);
     expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(960);
     expect(
       menuBox.x + menuBox.width <= feedBox.x + 1 ||

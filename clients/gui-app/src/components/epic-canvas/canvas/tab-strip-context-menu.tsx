@@ -4,13 +4,17 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
+  ContextMenuSubContent,
 } from "@/components/ui/context-menu";
 
 import {
-  ChevronUp,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
+  PanelTop,
+  PanelBottom,
+  PanelLeft,
+  PanelRight,
+  X,
   Copy,
   Eye,
   LineChart,
@@ -106,10 +110,13 @@ function RevealInSidebarItem(props: {
   readonly onSelect: () => void;
 }): ReactNode {
   return (
-    <ContextMenuItem onSelect={props.onSelect}>
-      <Eye className="size-4" />
-      Reveal in task panel
-    </ContextMenuItem>
+    <>
+      <ContextMenuSeparator />
+      <ContextMenuItem onSelect={props.onSelect}>
+        <Eye className="size-4" />
+        Reveal in task panel
+      </ContextMenuItem>
+    </>
   );
 }
 
@@ -121,6 +128,40 @@ function RevealRowInSidebarItem(props: {
   // chat, so there is nothing to reveal on its tab.
   if (!useTaskPanelHasRow(props.row)) return null;
   return <RevealInSidebarItem onSelect={props.onSelect} />;
+}
+
+function PrimaryTabMenuItems(props: TabStripContextMenuProps): ReactNode {
+  const {
+    canRename,
+    onEditTitle,
+    renameOffReason,
+    onOpenUsage,
+    onCopyFilePath,
+    chatRouting,
+  } = props;
+  return (
+    <>
+      {canRename ? (
+        <RenameItem onEditTitle={onEditTitle} offReason={renameOffReason} />
+      ) : null}
+      {onOpenUsage === null ? null : (
+        <ContextMenuItem onSelect={onOpenUsage}>
+          <LineChart className="size-4" />
+          Usage
+        </ContextMenuItem>
+      )}
+      {chatRouting === null ? null : <ChatRoutingTabMenu {...chatRouting} />}
+      {onCopyFilePath === null ? null : (
+        <ContextMenuItem onSelect={onCopyFilePath}>
+          <Copy className="size-4" />
+          Copy path
+        </ContextMenuItem>
+      )}
+      {canRename || onOpenUsage !== null || onCopyFilePath !== null ? (
+        <ContextMenuSeparator />
+      ) : null}
+    </>
+  );
 }
 
 /**
@@ -146,12 +187,6 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     onSplit,
     onRevealInSidebar,
     revealRow,
-    onCopyFilePath,
-    canRename,
-    onEditTitle,
-    renameOffReason,
-    onOpenUsage,
-    chatRouting,
   } = props;
   const tabId = tab.instanceId;
   const closeChord = useShownChord("tab.close");
@@ -165,6 +200,39 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       className="w-max [&_[data-slot=context-menu-item]]:whitespace-nowrap"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
+      <PrimaryTabMenuItems {...props} />
+      <ContextMenuItem
+        onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
+      >
+        <PanelRight className="size-4" />
+        Split right
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={() => onSplit(groupId, tabId, "vertical", false)}
+      >
+        <PanelBottom className="size-4" />
+        Split down
+      </ContextMenuItem>
+      <ContextMenuSub>
+        <ContextMenuSubTrigger>
+          <PanelLeft className="size-4" />
+          More splits
+        </ContextMenuSubTrigger>
+        <ContextMenuSubContent>
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
+          >
+            <PanelLeft className="size-4" />
+            Split left
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "vertical", true)}
+          >
+            <PanelTop className="size-4" />
+            Split up
+          </ContextMenuItem>
+        </ContextMenuSubContent>
+      </ContextMenuSub>
       {revealRow === null ? (
         <RevealInSidebarItem onSelect={() => onRevealInSidebar(tab)} />
       ) : (
@@ -173,52 +241,14 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
           onSelect={() => onRevealInSidebar(tab)}
         />
       )}
-      {onOpenUsage === null ? null : (
-        <ContextMenuItem onSelect={onOpenUsage}>
-          <LineChart className="size-4" />
-          Usage
-        </ContextMenuItem>
-      )}
-      {canRename ? (
-        <RenameItem onEditTitle={onEditTitle} offReason={renameOffReason} />
-      ) : null}
-      {chatRouting === null ? null : <ChatRoutingTabMenu {...chatRouting} />}
-      {onCopyFilePath === null ? null : (
-        <ContextMenuItem onSelect={onCopyFilePath}>
-          <Copy className="size-4" />
-          Copy path
-        </ContextMenuItem>
-      )}
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
-      >
-        <ChevronRight className="size-4" />
-        Split right
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "vertical", false)}
-      >
-        <ChevronDown className="size-4" />
-        Split down
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
-      >
-        <ChevronLeft className="size-4" />
-        Split left
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "vertical", true)}
-      >
-        <ChevronUp className="size-4" />
-        Split up
-      </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={() => onClose(groupId, tabId)}>
+        <X className="size-4" />
         Close <MenuChord chord={props.shortcutTargetsTab ? closeChord : null} />
       </ContextMenuItem>
       {canCloseOthers ? (
         <ContextMenuItem onSelect={() => onCloseOthers(groupId, tabId)}>
+          <X className="size-4" />
           Close others{" "}
           <MenuChord
             chord={props.shortcutTargetsTab ? closeOthersChord : null}
@@ -227,6 +257,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       ) : null}
       {canCloseRight ? (
         <ContextMenuItem onSelect={() => onCloseRight(groupId, tabId)}>
+          <X className="size-4" />
           Close to the right{" "}
           <MenuChord
             chord={props.shortcutTargetsTab ? closeRightChord : null}
@@ -234,6 +265,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         </ContextMenuItem>
       ) : null}
       <ContextMenuItem onSelect={() => onCloseAll(groupId)}>
+        <X className="size-4" />
         Close all{" "}
         <MenuChord chord={props.shortcutTargetsGroup ? closeAllChord : null} />
       </ContextMenuItem>

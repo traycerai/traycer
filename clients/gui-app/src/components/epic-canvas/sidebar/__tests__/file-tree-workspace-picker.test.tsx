@@ -385,7 +385,9 @@ describe("<FileTreeWorkspacePicker />", () => {
     stubLoadedNonGitWorkspace();
     openPicker(null, onSelectPath);
 
-    fireEvent.click(screen.getByRole("option", { name: /notes.*detached/i }));
+    const notes = screen.getByRole("option", { name: /notes/i });
+    expect(notes.textContent).not.toContain("detached");
+    fireEvent.click(notes);
 
     expect(onSelectPath).toHaveBeenCalledWith("/work/notes");
   });
@@ -419,7 +421,7 @@ describe("<FileTreeWorkspacePicker />", () => {
     fireEvent.click(worktreeOption);
     expect(onSelectPath).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("option", { name: /notes.*detached/i }));
+    fireEvent.click(screen.getByRole("option", { name: /notes/i }));
     expect(onSelectPath).toHaveBeenCalledWith("/work/notes");
   });
 

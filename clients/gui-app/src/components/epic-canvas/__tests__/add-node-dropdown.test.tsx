@@ -15,6 +15,7 @@ describe("<AddNodeDropdown /> placement", () => {
       render(
         <ColumnEdgeContext.Provider value={edge}>
           <AddNodeDropdown
+            panelHeader={false}
             open
             onOpenChange={() => undefined}
             menuTestId="header-add-node-menu"
@@ -41,6 +42,7 @@ describe("<AddNodeDropdown /> placement", () => {
   it("lists creatable artifacts in the same order as the type filter", async () => {
     render(
       <AddNodeDropdown
+        panelHeader={false}
         open
         onOpenChange={() => undefined}
         menuTestId="header-add-node-menu"

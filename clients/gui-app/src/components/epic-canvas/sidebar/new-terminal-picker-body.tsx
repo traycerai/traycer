@@ -36,6 +36,7 @@ import {
   type WorktreeFolderListBodyProps,
 } from "@/components/worktree/worktree-folder-list-body";
 import { WorktreePickerHostSection } from "@/components/worktree/worktree-picker-host-section";
+import { WorktreeFolderNoMatchContext } from "@/components/worktree/worktree-folder-no-match-context";
 import {
   useStageTaskSandboxDefault,
   useTaskSandboxHost,
@@ -53,6 +54,7 @@ import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { withoutResolvedMissingRows } from "@/lib/worktree/worktree-row-resolved-missing";
 import type { TerminalLaunchTarget } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
 import { usePrimaryActionShortcut } from "@/hooks/use-primary-action-shortcut";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ConsequencesBlock } from "@/components/composer/consequences-block";
 import {
   useSandboxStaging,
@@ -107,10 +109,20 @@ function useNewTerminalPlacement(
   return { pin, defaultHostId };
 }
 
+function folderFilterBlocksLaunch(
+  staging: boolean,
+  mobile: boolean,
+  noMatch: boolean,
+): boolean {
+  return !staging && !mobile && noMatch;
+}
+
 export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
   const { autoFocusSearch, epicId, onLaunch, surfaceKey } = props;
   const [explicitRow, setExplicitRow] =
     useState<WorktreeBindingSelectorRowV12 | null>(null);
+  const [noMatchingFolder, setNoMatchingFolder] = useState(false);
+  const mobile = useIsMobileViewport();
   const { pin, defaultHostId } = useNewTerminalPlacement(epicId, surfaceKey);
   const retryDisabled = usePoolComputerUnavailable(pin.resolvedHostId);
   const client = useSurfaceHostClient(pin.resolvedHostId);
@@ -187,10 +199,16 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
       resolvedHostId: pin.resolvedHostId,
       onLaunch: launchOnce,
     });
+  const filterBlocksLaunch = folderFilterBlocksLaunch(
+    stage !== null,
+    mobile,
+    noMatchingFolder,
+  );
   const handleLaunch = useCallback(() => {
+    if (filterBlocksLaunch) return;
     if (stagedSend.intercept(null)) return;
     if (launchTarget !== null) launchOnce(launchTarget);
-  }, [launchOnce, launchTarget, stagedSend]);
+  }, [launchOnce, launchTarget, stagedSend, filterBlocksLaunch]);
   usePrimaryActionShortcut(true, handleLaunch);
 
   let folderlessCwdStatus: ReactNode = null;
@@ -242,18 +260,20 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
           composer={staging === null ? null : staging.composer}
         />
         {consequences === null ? (
-          <TerminalFolderList
-            noFolders={hasLoadedNoRows}
-            defaultFolder={folderlessCwd}
-            isPending={bindingsQuery.isPending}
-            isError={bindingsQuery.isError}
-            rows={rows}
-            selectedRow={selectedRow}
-            secondaryLabel={(row) => row.runningDir}
-            onSelect={setExplicitRow}
-            autoFocusSearch={autoFocusSearch}
-            emptyMessage="No folders available. Add a folder to this task first."
-          />
+          <WorktreeFolderNoMatchContext value={setNoMatchingFolder}>
+            <TerminalFolderList
+              noFolders={hasLoadedNoRows}
+              defaultFolder={folderlessCwd}
+              isPending={bindingsQuery.isPending}
+              isError={bindingsQuery.isError}
+              rows={rows}
+              selectedRow={selectedRow}
+              secondaryLabel={(row) => row.runningDir}
+              onSelect={setExplicitRow}
+              autoFocusSearch={autoFocusSearch}
+              emptyMessage="No folders available. Add a folder to this task first."
+            />
+          </WorktreeFolderNoMatchContext>
         ) : (
           <div className="flex flex-col gap-2 p-2.5">
             {stagedSend.line}
@@ -270,6 +290,7 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-border/60 bg-muted/20 px-2.5 py-2.5">
         <div className="min-w-0 text-xs text-muted-foreground">
+          {filterBlocksLaunch ? <span>Choose a matching folder.</span> : null}
           <TerminalFolderRetry
             visible={bindingsQuery.isError || hasUnverifiedRows}
             pending={bindingsQuery.isFetching}
@@ -287,7 +308,9 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
         <TerminalLaunchButton
           staged={stage !== null}
           disabled={
-            stage === null ? launchTarget === null : stage.phase !== "staged"
+            stage === null
+              ? launchTarget === null || filterBlocksLaunch
+              : stage.phase !== "staged"
           }
           onClick={handleLaunch}
         />

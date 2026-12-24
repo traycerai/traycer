@@ -53,6 +53,7 @@ import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import "@/lib/theme-applier";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
 
@@ -88,6 +89,7 @@ declare global {
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
       readonly openNewTaskDraft: () => void;
+      readonly setTheme: (mode: "light" | "dark") => void;
     };
   }
 }
@@ -261,6 +263,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   });
 
 window.__appColumnTopProbe = {
+  setTheme: (mode) => {
+    useSettingsStore.getState().setThemePreset("traycer-green");
+    useSettingsStore.getState().setTheme(mode);
+  },
   setStripWidth: (widthPx) => {
     useSideTabStripStore.getState().setWidthPx(widthPx);
   },

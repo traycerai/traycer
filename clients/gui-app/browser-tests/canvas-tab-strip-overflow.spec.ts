@@ -139,6 +139,11 @@ test("reveals hidden tile tabs and opens a new tab on desktop", async ({
     chooser.getByRole("combobox", { name: "Search hidden tabs" }),
   ).toBeVisible();
   await expect(chooser.getByRole("option")).toHaveCount(count);
+  const selectedRow = chooser.locator(
+    '[data-slot="command-item"][data-selected="true"]',
+  );
+  await expect(selectedRow).toHaveCSS("outline-style", "none");
+  await expect(selectedRow).not.toHaveCSS("box-shadow", "none");
   await page.screenshot({
     path: test.info().outputPath("hidden-tile-tabs.png"),
   });

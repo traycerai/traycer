@@ -12,6 +12,7 @@ import {
   type HighlightRanges,
 } from "@/lib/git/path-highlight";
 import { cn } from "@/lib/utils";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { GitStatusBadge } from "./git-status-badge";
 import { HighlightedText } from "./highlighted-text";
 
@@ -152,6 +153,7 @@ function PanelRowContent(props: {
   readonly showStats: boolean;
 }): ReactNode {
   const { metadata } = props;
+  const mobile = useIsMobileViewport();
   const hasDirectory = metadata.directoryName.length > 0;
   const { fileNameRanges, directoryRanges } = splitPathMatchRanges(
     props.file.path,
@@ -171,10 +173,17 @@ function PanelRowContent(props: {
       <MiddleTruncatedFileName
         fileName={metadata.fileName}
         ranges={fileNameRanges}
-        className="flex-1"
+        className={mobile ? "flex-1" : "flex-[1_1_auto]"}
       />
       {hasDirectory ? (
-        <span className="min-w-[4ch] max-w-[30%] shrink overflow-hidden text-ui-xs text-muted-foreground">
+        <span
+          className={cn(
+            "overflow-hidden text-ui-xs text-muted-foreground",
+            mobile
+              ? "min-w-[4ch] max-w-[30%] shrink"
+              : "min-w-0 max-w-[25%] flex-[0_999_5rem]",
+          )}
+        >
           <StartTruncatedText className="block min-w-0">
             <HighlightedText
               text={metadata.directoryName}

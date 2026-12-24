@@ -7,7 +7,11 @@
  * root drills into a detail page with Back instead of flipping left.
  */
 import { ChevronLeft, ChevronRight, ListFilter, RotateCcw } from "lucide-react";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import {
+  useColumnOverlayGeometry,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { EPIC_NODE_LABELS } from "@/lib/artifacts/node-display";
 import { Button } from "@/components/ui/button";
@@ -239,6 +243,24 @@ export function ArtifactFilterMenu(props: {
   const filterCount = artifactFilterCount(filter);
   const active = filterActive || isSortModeActive(sort);
   const menu = useViewMenuState<ArtifactViewDetail>(props.tabId, "artifacts");
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const placement = useColumnOverlayPlacement("top");
+  const geometry = useColumnOverlayGeometry({
+    trigger: triggerRef,
+    content: contentRef,
+    preferred: mobile ? undefined : placement?.side,
+    open: menu.open,
+    minimumWidthRem: 16,
+  });
+  const setTriggerElement = menu.setTriggerElement;
+  const setTrigger = useCallback(
+    (node: HTMLButtonElement | null) => {
+      triggerRef.current = node;
+      setTriggerElement(node);
+    },
+    [setTriggerElement],
+  );
 
   const detailProps = {
     desktop: !mobile,
@@ -275,10 +297,17 @@ export function ArtifactFilterMenu(props: {
       <ViewMenuTrigger
         filterCount={filterCount}
         label={triggerLabel}
-        setTriggerElement={menu.setTriggerElement}
+        setTriggerElement={setTrigger}
       />
       <DropdownMenuContent
-        align="end"
+        ref={contentRef}
+        side={mobile ? "bottom" : geometry.side}
+        sideOffset={mobile ? 4 : geometry.offset}
+        align={
+          mobile || geometry.side === "bottom"
+            ? "end"
+            : (placement?.align ?? "start")
+        }
         className={VIEW_MENU_CONTENT_CLASS}
         style={{ maxHeight: VIEW_MENU_MAX_HEIGHT }}
         data-testid="epic-sidebar-artifact-view-menu"

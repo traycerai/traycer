@@ -277,7 +277,9 @@ test("recovers focus when a focused usage warning disappears with the panel open
 }) => {
   await page.setViewportSize({ width: 1100, height: 600 });
   await page.goto(`${fixture("status-bar-usage-scroll")}?warning=1`);
-  const warning = page.getByRole("button", { name: "Review usage failures" });
+  const warning = page.getByRole("button", {
+    name: /Review usage failures · \d+ issues?/,
+  });
   await warning.focus();
   await page.keyboard.press("Enter");
   await expect(

@@ -1,5 +1,10 @@
 import { NODE_TINT_CLASS } from "@/components/epic-canvas/use-epic-node-icon-tone";
-import type { CSSProperties, ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  useColumnOverlayGeometry,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
 import {
   EPIC_NODE_ICONS,
   DEFAULT_EPIC_NODE_NAMES,
@@ -18,6 +23,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 
 export interface AddArtifactDropdownProps {
   children: ReactNode;
+  panelHeader: boolean;
   open: boolean | undefined;
   onOpenChange: ((open: boolean) => void) | undefined;
   menuTestId: string;
@@ -39,6 +45,26 @@ export interface AddArtifactDropdownProps {
  * Shared dropdown that lists all addable artifact types. Used by the
  * sidebar header "+", per-row inline "+", and other add-node entry points.
  */
+function panelMenuPosition(
+  enabled: boolean,
+  geometry: {
+    readonly side: "left" | "right" | "bottom";
+    readonly offset: number;
+  },
+  placement: { readonly align: "start" | "end" } | null,
+): {
+  readonly side: "left" | "right" | "bottom";
+  readonly sideOffset: number;
+  readonly align: "start" | "end";
+} {
+  if (!enabled) return { side: "bottom", sideOffset: 4, align: "end" };
+  return {
+    side: geometry.side,
+    sideOffset: geometry.offset,
+    align: geometry.side === "bottom" ? "end" : (placement?.align ?? "start"),
+  };
+}
+
 export function AddNodeDropdown(props: AddArtifactDropdownProps) {
   const {
     children,
@@ -53,6 +79,20 @@ export function AddNodeDropdown(props: AddArtifactDropdownProps) {
     excludeTypes,
     onCloseAutoFocus,
   } = props;
+  const [observedOpen, setObservedOpen] = useState(false);
+  const triggerRef = useRef<HTMLSpanElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const mobile = useIsMobileViewport();
+  const placement = useColumnOverlayPlacement("top");
+  const panelPlacement = props.panelHeader && !mobile;
+  const geometry = useColumnOverlayGeometry({
+    trigger: triggerRef,
+    content: contentRef,
+    preferred: panelPlacement ? placement?.side : undefined,
+    open: open ?? observedOpen,
+    minimumWidthRem: 11,
+  });
+  const position = panelMenuPosition(panelPlacement, geometry, placement);
   const visibleTypes =
     excludeTypes === undefined || excludeTypes.length === 0
       ? ADDABLE_TYPES
@@ -84,10 +124,19 @@ export function AddNodeDropdown(props: AddArtifactDropdownProps) {
   }
 
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange}>
-      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setObservedOpen(next);
+        onOpenChange?.(next);
+      }}
+    >
+      <span ref={triggerRef} className="inline-flex">
+        <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
+      </span>
       <DropdownMenuContent
-        align="end"
+        ref={contentRef}
+        {...position}
         className="w-[min(90vw,11rem)]"
         data-testid={menuTestId}
         onCloseAutoFocus={onCloseAutoFocus}

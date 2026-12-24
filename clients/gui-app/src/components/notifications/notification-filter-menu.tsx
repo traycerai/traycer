@@ -130,6 +130,7 @@ export function NotificationFilterMenu(
       next = {
         side: "bottom",
         offset: 4,
+
         maxHeight: Math.max(
           2 * rem,
           Math.floor(box.bottom - button.bottom - footerHeight - 6 * rem - 8),
@@ -226,6 +227,9 @@ export function NotificationFilterMenu(
         sideOffset={mobile ? 4 : placement.offset}
         align={mobile || placement.side === "bottom" ? "end" : "start"}
         data-testid="notifications-filter-menu"
+        collisionPadding={
+          mobile ? undefined : { top: 56, right: 8, bottom: 8, left: 8 }
+        }
         className="w-52"
         style={
           mobile || placement.maxHeight === null

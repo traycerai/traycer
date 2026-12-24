@@ -7,7 +7,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ThemePreset } from "@/lib/theme-presets";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
-import { GitChangedFileStats } from "@/components/epic-canvas/git-diff/git-changed-file-row";
+import {
+  GitChangedFileRow,
+  GitChangedFileStats,
+} from "@/components/epic-canvas/git-diff/git-changed-file-row";
 import { statusBadgeStyle } from "@/lib/git/status-icon";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/lib/theme-applier";
@@ -40,6 +43,11 @@ const files: readonly GitChangedFile[] = [
     worktreeOid: null,
   })),
 ];
+const firstFile = files[0];
+const longFile: GitChangedFile = {
+  ...firstFile,
+  path: "src/integrations/carriers/north-america/webhooks/normalize-delivery-update.ts",
+};
 const params = new URLSearchParams(window.location.search);
 const dark = params.get("dark") === "1";
 if (params.get("native") === "1") {
@@ -54,7 +62,7 @@ Object.assign(window, {
 });
 useSettingsStore.getState().setTheme(dark ? "dark" : "light");
 export function Fixture() {
-  const { model } = useGitPierreFileTreeModel(files);
+  const { model } = useGitPierreFileTreeModel([...files, longFile]);
   return (
     <TooltipProvider>
       <div className="flex gap-4 bg-background text-foreground">
@@ -65,6 +73,22 @@ export function Fixture() {
           />
         </div>
         <div style={{ width: 280 }}>
+          <div data-testid="git-long-list-row">
+            <GitChangedFileRow
+              file={longFile}
+              density="panel"
+              active={false}
+              leading={null}
+              trailing={null}
+              showStats
+              pathRanges={[]}
+              onClick={null}
+              onDoubleClick={undefined}
+              ariaExpanded={undefined}
+              nested={false}
+              className={undefined}
+            />
+          </div>
           {files.map((file) => {
             const status = statusBadgeStyle(file.status);
             return (

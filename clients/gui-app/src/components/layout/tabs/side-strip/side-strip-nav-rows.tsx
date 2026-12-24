@@ -72,13 +72,14 @@ export function SideStripNavRows(props: {
 export function SideStripNewTask(props: {
   readonly variant: SideTabRowVariant;
   readonly onNewTab: () => void;
+  readonly label: string | undefined;
 }): ReactNode {
+  const label = props.label ?? NEW_TASK_LABEL;
   const collapsed = props.variant === "collapsed";
   const placement = useColumnOverlayPlacement("top");
   const chord = useShownChord("epic.new");
   const shortcut = chord === null ? null : formatChordForDisplay(chord);
-  const tooltip =
-    shortcut === null ? NEW_TASK_LABEL : `${NEW_TASK_LABEL} (${shortcut})`;
+  const tooltip = shortcut === null ? label : `${label} (${shortcut})`;
   const content = (
     <>
       <Plus
@@ -94,7 +95,7 @@ export function SideStripNewTask(props: {
               "min-w-0 flex-1 truncate text-left",
             )}
           >
-            {NEW_TASK_LABEL}
+            {label}
           </span>
           {shortcut === null ? null : (
             <span
@@ -123,7 +124,7 @@ export function SideStripNewTask(props: {
         // Non-editable chrome, dimmed while a layout session is live (4.2).
         data-layout-passive
         data-testid="side-strip-new-task"
-        aria-label={collapsed ? NEW_TASK_LABEL : undefined}
+        aria-label={collapsed ? label : undefined}
         onClick={props.onNewTab}
         className={cn(
           collapsed ? "self-center" : "w-full",

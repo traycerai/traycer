@@ -262,6 +262,18 @@ describe("the threads under each bot in the Bots tab", () => {
     expect(listed("Started by me")).toBe(true);
   });
 
+  it("explains hidden threads and can show them without changing the default", () => {
+    renderBotsTab();
+    expect(screen.getByText("2 threads hidden.")).toBeTruthy();
+    expect(
+      useTaskPanelStore.getState().threadFilterByTabId[TAB],
+    ).toBeUndefined();
+    act(() => screen.getByRole("button", { name: "Show all threads" }).click());
+    expect(listed("Replied in, started by a teammate")).toBe(true);
+    expect(listed("Started by the system")).toBe(true);
+    expect(screen.queryByText("2 threads hidden.")).toBeNull();
+  });
+
   it("lists nothing as the person's while the person is not known", () => {
     profile(null);
     renderBotsTab();

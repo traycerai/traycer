@@ -1090,7 +1090,7 @@ function WorkspaceFileSettingsMenu(props: {
   if (!mobile) {
     return (
       <TooltipWrapper
-        label="Toggle word wrap"
+        label={`Word wrap: ${props.wordWrap ? "on" : "off"}`}
         side="top"
         sideOffset={undefined}
         align={undefined}
@@ -1099,7 +1099,7 @@ function WorkspaceFileSettingsMenu(props: {
           type="button"
           variant="muted"
           size="icon-sm"
-          aria-label="Toggle word wrap"
+          aria-label={`Word wrap: ${props.wordWrap ? "on" : "off"}`}
           aria-pressed={props.wordWrap}
           data-testid="workspace-file-settings"
           className="shrink-0"

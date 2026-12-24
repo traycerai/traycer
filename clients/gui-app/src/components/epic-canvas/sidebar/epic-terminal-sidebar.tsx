@@ -3,6 +3,10 @@ import { useSurfaceNotificationIndicatorState } from "@/components/notifications
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
+import {
+  useColumnOverlayGeometry,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
 /**
  * Host-driven raw-terminal list rendered as a left-panel rail entry. Durable
  * rows come from the authoritative `terminal.plain.list` collection stream;
@@ -363,6 +367,19 @@ interface TerminalRowProps {
   readonly authority: EpicTerminalRowAuthority;
 }
 
+function terminalMenuTestIds(sessionId: string, context: boolean) {
+  return {
+    rename: {
+      dropdown: `epic-terminal-sidebar-${context ? "context-rename" : "rename"}-${sessionId}`,
+      context: `epic-terminal-sidebar-context-rename-${sessionId}`,
+    },
+    close: {
+      dropdown: `epic-terminal-sidebar-${context ? "context-kill" : "kill-menu"}-${sessionId}`,
+      context: `epic-terminal-sidebar-context-kill-${sessionId}`,
+    },
+  };
+}
+
 function TerminalRow(props: TerminalRowProps) {
   const {
     authority,
@@ -397,6 +414,19 @@ function TerminalRow(props: TerminalRowProps) {
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreContentRef = useRef<HTMLDivElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [contextRequested, setContextRequested] = useState(false);
+  const mobile = useIsMobileViewport();
+  const placement = useColumnOverlayPlacement("row");
+  const geometry = useColumnOverlayGeometry({
+    trigger: moreTriggerRef,
+    content: moreContentRef,
+    preferred: mobile ? undefined : placement?.side,
+    open: moreOpen,
+    minimumWidthRem: 8,
+  });
   const tile = useMemo(
     () =>
       makeListedEpicTerminalRef({
@@ -476,6 +506,19 @@ function TerminalRow(props: TerminalRowProps) {
     if (isRenaming || !actions.canRename) return;
     startRename();
   };
+  const handleContextPlacement = (event: MouseEvent<HTMLDivElement>) => {
+    if (
+      isRenaming ||
+      mobile ||
+      placement === null ||
+      event.currentTarget.closest("[data-epic-sidebar-panel]") === null
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    setContextRequested(true);
+    setMoreOpen(true);
+  };
   const copyIdEntry = useSidebarCopyIdMenuEntry(session.sessionId);
   const rowMenuEntries = terminalRowMenuEntries({
     copyIdEntry,
@@ -483,16 +526,7 @@ function TerminalRow(props: TerminalRowProps) {
     onStartRename: startRename,
     renameDisabled: !actions.canRename,
     onRequestClose: actions.requestClose,
-    testIds: {
-      rename: {
-        dropdown: `epic-terminal-sidebar-rename-${session.sessionId}`,
-        context: `epic-terminal-sidebar-context-rename-${session.sessionId}`,
-      },
-      close: {
-        dropdown: `epic-terminal-sidebar-kill-menu-${session.sessionId}`,
-        context: `epic-terminal-sidebar-context-kill-${session.sessionId}`,
-      },
-    },
+    testIds: terminalMenuTestIds(session.sessionId, contextRequested),
   });
 
   return (
@@ -500,6 +534,7 @@ function TerminalRow(props: TerminalRowProps) {
       <ContextMenu>
         <ContextMenuTrigger asChild disabled={isRenaming}>
           <div
+            onContextMenuCapture={handleContextPlacement}
             data-sidebar-node-id={epicTerminalUiIdentityKey(
               "session",
               hostId,
@@ -582,9 +617,16 @@ function TerminalRow(props: TerminalRowProps) {
                     menu is also the touch path to Rename, which a mouse
                     reaches by double-clicking the row. */}
                 <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/term-row:opacity-100 pointer-coarse:opacity-100">
-                  <DropdownMenu>
+                  <DropdownMenu
+                    open={moreOpen}
+                    onOpenChange={(open) => {
+                      setMoreOpen(open);
+                      if (!open) setContextRequested(false);
+                    }}
+                  >
                     <DropdownMenuTrigger asChild>
                       <Button
+                        ref={moreTriggerRef}
                         type="button"
                         variant="ghost"
                         size={coarse ? "icon-sm-touch" : "icon-xs"}
@@ -595,7 +637,17 @@ function TerminalRow(props: TerminalRowProps) {
                         <MoreHorizontal className="size-3" />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-max">
+                    <DropdownMenuContent
+                      ref={moreContentRef}
+                      side={mobile ? undefined : geometry.side}
+                      sideOffset={geometry.offset}
+                      align={
+                        mobile || geometry.side === "bottom"
+                          ? "end"
+                          : (placement?.align ?? "start")
+                      }
+                      className="w-max"
+                    >
                       <SidebarDropdownMenuItems entries={rowMenuEntries} />
                     </DropdownMenuContent>
                   </DropdownMenu>

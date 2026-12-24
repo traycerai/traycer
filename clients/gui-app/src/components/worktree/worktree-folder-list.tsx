@@ -20,6 +20,7 @@ import {
 import { formatGitWorktreeLabel } from "@/lib/git/worktree-label";
 import { cn } from "@/lib/utils";
 import { worktreeRowKey } from "@/lib/worktree/worktree-row-key";
+import { WorktreeFolderNoMatchReporter } from "@/components/worktree/worktree-folder-no-match";
 
 /**
  * Searchable "Folders" list over an epic's worktree bindings, shared by every
@@ -99,6 +100,7 @@ export function WorktreeFolderList(props: WorktreeFolderListProps): ReactNode {
             ref={searchInputRef}
             placeholder="Search repo, branch, or path…"
           />
+          <WorktreeFolderNoMatchReporter />
           <CommandList>
             <CommandNoMatch things="folders" empty={props.emptyMessage} />
             <CommandGroup>

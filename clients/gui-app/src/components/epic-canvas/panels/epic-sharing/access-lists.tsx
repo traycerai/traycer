@@ -1,4 +1,5 @@
 import { ArrowRightLeft, Trash2, UserPlus, Users } from "lucide-react";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { ReactNode } from "react";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -406,6 +407,7 @@ function TeamAccessRow(props: {
   onMove: () => void;
 }) {
   const { row, isOwner, isPending, isSharePending, isRevokePending } = props;
+  const mobile = useIsMobileViewport();
   const initials = row.name.slice(0, 1).toUpperCase();
   const memberLabel =
     row.kind === "shared" ? buildMemberLabel(row.members.length) : "Not shared";
@@ -493,13 +495,14 @@ function TeamAccessRow(props: {
                 <Button
                   type="button"
                   variant="muted"
-                  size="icon-sm"
+                  size={mobile ? "icon-sm" : "sm"}
                   aria-label="Move task here…"
                   onClick={props.onMove}
                   disabled={isPending}
                   data-testid="team-move-button"
                 >
                   <ArrowRightLeft aria-hidden className="size-4" />
+                  {mobile ? null : "Move task here…"}
                 </Button>
               </span>
             </TooltipWrapper>

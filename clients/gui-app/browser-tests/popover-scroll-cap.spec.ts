@@ -174,10 +174,11 @@ test("keeps each resource meter under its own label", async ({ page }) => {
     popover.getByTestId("resource-cpu-bar"),
     "CPU bar",
   );
-  const ramBar = await requireBox(
-    popover.getByRole("progressbar", { name: "Tracked RAM share" }),
-    "RAM bar",
-  );
+  const ramMeter = popover.getByRole("progressbar", {
+    name: "Tracked RAM share",
+  });
+  const ramBar = await requireBox(ramMeter, "RAM bar");
+  await expect(ramMeter.locator("div")).toHaveClass(/bg-foreground/);
   expect(cpu.top).toBe(memory.top);
   expect(cpu.top).toBe(ram.top);
   expect(cpuBar.left).toBeLessThan(memory.left);

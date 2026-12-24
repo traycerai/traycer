@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { StripAgentRow } from "../strip-agent-row";
 import type { StripAgent } from "../strip-task-agents";
 
@@ -53,6 +54,29 @@ describe("StripAgentRow's elapsed time", () => {
     ["days, the minutes dropped", 3 * 24 * HOUR_MS + 5 * HOUR_MS, "3d"],
   ])("reads %s as %s", (_name, elapsedMs, expected) => {
     expect(shownAfterGlyph(NOW - elapsedMs)).toEqual(["Runs", expected]);
+  });
+
+  it("shows a short wait before Reply and its full duration in the tooltip", async () => {
+    render(
+      <TooltipProvider delayDuration={0}>
+        <StripAgentRow
+          agent={{
+            ...runningAgent(NOW - 13 * HOUR_MS - 40 * MINUTE_MS),
+            status: "waiting",
+            kind: "interview",
+          }}
+          onScreen={false}
+          onClick={undefined}
+          onHoverChange={undefined}
+        />
+      </TooltipProvider>,
+    );
+    const row = screen.getByTestId("strip-agent-a1");
+    expect(row.textContent).toContain("13hReply");
+    fireEvent.pointerMove(screen.getByText("13h"), { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Waiting 13h 40m",
+    );
   });
 
   it("shows no time when the agent has no start time, not an epoch's worth of hours", () => {

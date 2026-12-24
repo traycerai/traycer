@@ -71,6 +71,7 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
         </TooltipWrapper>
       </PopoverTrigger>
       <PopoverContent
+        data-hidden-tabs-picker=""
         align={align}
         layout="panel"
         className="w-[min(90vw,20rem)]"

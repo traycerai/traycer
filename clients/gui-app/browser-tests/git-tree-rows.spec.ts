@@ -192,3 +192,41 @@ test("wide installed phone keeps its Git tree ordering", async ({ page }) => {
   expect(listColors.badge).toBe(listColors.expected);
   expect(listColors.delta).toBe(listColors.expected);
 });
+
+test("long Git names leave their counts visible in tree and list", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(fixture("git-tree-rows"));
+  const treeRow = page.locator(
+    '[data-item-path="src/integrations/carriers/north-america/webhooks/normalize-delivery-update.ts"]',
+  );
+  await expect(treeRow).toBeVisible();
+  const stats = treeRow.locator('[data-item-section="decoration"]');
+  await expect(stats).toContainText("+2 -1");
+  const [treeBox, statsBox] = await Promise.all([
+    treeRow.boundingBox(),
+    stats.boundingBox(),
+  ]);
+  if (treeBox === null || statsBox === null)
+    throw new Error("Missing tree bounds");
+  expect(statsBox.width).toBeGreaterThanOrEqual(55);
+  expect(statsBox.x + statsBox.width).toBeLessThanOrEqual(
+    treeBox.x + treeBox.width + 1,
+  );
+  const list = page.getByTestId("git-long-list-row");
+  const name = list.locator("span.relative").first();
+  const listStats = list.getByTestId("git-changed-file-stats");
+  const [nameBox, listStatsBox] = await Promise.all([
+    name.boundingBox(),
+    listStats.boundingBox(),
+  ]);
+  if (nameBox === null || listStatsBox === null)
+    throw new Error("Missing list bounds");
+  expect(nameBox.width).toBeGreaterThan(100);
+  expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(listStatsBox.x + 1);
+  await page.screenshot({
+    path: test.info().outputPath("git-long-name.png"),
+    animations: "disabled",
+  });
+});

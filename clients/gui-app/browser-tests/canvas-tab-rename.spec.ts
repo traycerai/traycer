@@ -52,9 +52,16 @@ for (const theme of ["light", "dark"] as const) {
     expect(position("Rename")).toBeGreaterThanOrEqual(0);
     expect(position("Rename")).toBeLessThan(position("Split right"));
     expect(position("Split right")).toBeLessThan(position("Split down"));
-    expect(position("Split down")).toBeLessThan(position("Split left"));
-    expect(position("Split left")).toBeLessThan(position("Split up"));
-    expect(position("Split up")).toBeLessThan(position("Close"));
+    expect(position("Split down")).toBeLessThan(position("More splits"));
+    expect(position("More splits")).toBeLessThan(position("Close"));
+    await page.getByRole("menuitem", { name: "More splits" }).hover();
+    await expect(
+      page.getByRole("menuitem", { name: "Split left" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Split up" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
     const item = page.getByRole("menuitem", { name: /Close to the right/ });
     await expect(item).toBeVisible();
     const geometry = await item.evaluate((element) => {
