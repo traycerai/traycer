@@ -27,6 +27,7 @@ import {
   unmountSkillsPage,
   whenQueryState,
   type RepositoryRow,
+  type ShellAnswer,
 } from "./skill-store-test-support";
 import {
   FOLLOWED_ALREADY,
@@ -453,6 +454,55 @@ describe("Follow or Import", () => {
     );
     await addButtonReady(dialog, 1);
   });
+
+  it.each<{
+    readonly followedAlready: string;
+    readonly subpath: string;
+    readonly other: RepositoryRow;
+    readonly follow: ShellAnswer;
+    readonly said: string;
+  }>([
+    {
+      followedAlready: "another branch",
+      subpath: "",
+      other: { ...FOLLOWED, ref: "next" },
+      follow: answered({ added: 0, sourceId: "source-2" }),
+      said: "Following acme/skills · main. Its skills arrive in a minute.",
+    },
+    {
+      followedAlready: "another folder",
+      subpath: "docs",
+      other: { ...FOLLOWED, subpath: "tools" },
+      follow: { status: 500, body: { code: "internal_error" } },
+      said: "Couldn't follow acme/skills/docs.",
+    },
+  ])(
+    "tells it apart from $followedAlready of it that is followed already",
+    async ({ subpath, other, follow, said }) => {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () =>
+        answered({
+          outcome: "ok",
+          source: { ...BRANCH_SCAN_SOURCE, subpath },
+          truncated: false,
+          mayPropose: true,
+          skills: [scanned("deploy", {})],
+        });
+      shell.repositories = [other];
+      shell.onRepositoryFollow = () => follow;
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await findAcmeSkills(user);
+      await waitFor(() => {
+        expect(shell.callsTo("repository/list")).not.toEqual([]);
+        expect(harness.queryClient.isFetching()).toBe(0);
+      });
+
+      await user.click(addButton(dialog, 1));
+
+      expect(await screen.findByText(said)).toBeTruthy();
+    },
+  );
 });
 
 describe("a refused follow beside what the form is on", () => {
@@ -648,7 +698,12 @@ describe("skills the scan could not read", () => {
     const user = userEvent.setup();
     const dialog = await findAcmeSkills(user);
     const found = within(dialog).getByRole("group", { name: "Skills found" });
-    const expectUnderTheFound = () => {
+    const expectCountedAboveAndSaidUnderTheFound = () => {
+      expect(
+        within(found)
+          .getByText("2 skills can't be read")
+          .compareDocumentPosition(within(found).getByText("deploy")),
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       for (const { message } of unreadable)
         expect(
           within(found)
@@ -657,19 +712,52 @@ describe("skills the scan could not read", () => {
         ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     };
 
-    expectUnderTheFound();
+    expectCountedAboveAndSaidUnderTheFound();
     expect(within(found).queryByRole("checkbox")).toBeNull();
     expect(within(found).getByText("2")).toBeTruthy();
     expect(addButton(dialog, 2)).toBeTruthy();
 
     await user.click(choice(dialog, "Import"));
 
-    expectUnderTheFound();
+    expectCountedAboveAndSaidUnderTheFound();
     // The header's box and one for each found skill.
     expect(within(found).getAllByRole("checkbox")).toHaveLength(3);
     expect(within(found).getByText("2 of 2")).toBeTruthy();
     expect(addButton(dialog, 2)).toBeTruthy();
   });
+
+  it.each<{ readonly unreadable: number; readonly said: string | null }>([
+    { unreadable: 1, said: "1 skill can't be read" },
+    { unreadable: 0, said: null },
+  ])(
+    "says at the top how many cannot be read, with Follow and with Import: $unreadable",
+    async ({ unreadable, said }) => {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () =>
+        answered({
+          outcome: "ok",
+          source: BRANCH_SCAN_SOURCE,
+          truncated: false,
+          mayPropose: true,
+          skills: [scanned("deploy", {})],
+          unreadable: Array.from({ length: unreadable }, () => ({
+            file: "skills/ship/SKILL.md",
+            message: "skills/ship/SKILL.md is too large to read.",
+          })),
+        });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await findAcmeSkills(user);
+      const found = within(dialog).getByRole("group", { name: "Skills found" });
+      // Not the reason at the end of the list, which says "too large to read".
+      const atTheTop = () =>
+        within(found).queryByText(/can't be read$/)?.textContent ?? null;
+
+      expect(atTheTop()).toBe(said);
+      await user.click(choice(dialog, "Import"));
+      expect(atTheTop()).toBe(said);
+    },
+  );
 });
 
 describe("the box over the found skills", () => {
