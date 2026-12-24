@@ -592,6 +592,104 @@ describe("composer rich clipboard paste", () => {
     expect(paragraphTexts).not.toContain("- first");
   });
 
+  it.each([
+    "| name | value |\n| --- | --- |\n| a | 1 |",
+    "| name | value |\r\n| :--- | ---: |\r\n| a\\|b | **literal** |  \r\n",
+    "| name | value |\n| --- | --- |",
+  ])("keeps a plain-text Markdown table's source: %s", (text) => {
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+
+    pastePlainText(editor, text);
+
+    expect(editor.getJSON().content).toEqual(
+      text
+        .replace(/\r\n/g, "\n")
+        .replace(/\n+$/, "")
+        .split("\n")
+        .map((line) => ({
+          type: "paragraph",
+          content: [{ type: "text", text: line }],
+        })),
+    );
+  });
+
+  it.each([
+    "run git checkout <branch-name>",
+    "render a <Button disabled> here",
+    "before <!-- keep me --> after",
+    "use <span>literal tags</span> here",
+    "<div>\nkeep this block\n</div>",
+  ])("keeps angle-bracket text literal when pasting: %s", (text) => {
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+    editor.commands.setContent("<p>prefix suffix</p>");
+    editor.commands.setTextSelection({ from: 8, to: 14 });
+
+    pastePlainText(editor, text);
+
+    expect(
+      editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n"),
+    ).toBe(`prefix ${text}`);
+  });
+
+  it("keeps inline code and angle-bracket autolinks supported", () => {
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+
+    pastePlainText(editor, "use `<Button>` and <https://example.com>");
+
+    expect(editor.state.doc.textContent).toBe(
+      "use <Button> and https://example.com",
+    );
+    expect(editor.getJSON().content[0].content).toMatchObject([
+      { type: "text", text: "use " },
+      { type: "text", text: "<Button>", marks: [{ type: "code" }] },
+      { type: "text", text: " and " },
+      {
+        type: "text",
+        text: "https://example.com",
+        marks: [{ type: "link", attrs: { href: "https://example.com" } }],
+      },
+    ]);
+  });
+
+  it.each([
+    "![diagram](https://example.com/a.png)",
+    "- [ ] write tests\n- [x] ship it",
+    "- ordinary\n- [X] **keep the source**\n  - nested",
+  ])("keeps unsupported Markdown as literal text: %s", (text) => {
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+
+    pastePlainText(editor, text);
+
+    expect(editor.getJSON().content).toEqual(
+      text.split("\n").map((line) => ({
+        type: "paragraph",
+        content: [{ type: "text", text: line }],
+      })),
+    );
+  });
+
+  it("keeps a table between formatted text and an angle-bracket instruction", () => {
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+    const table = "| name | value |\n| --- | --- |\n| a | 1 |";
+
+    pastePlainText(editor, `**before**\n\n${table}\n\ncheckout <branch-name>`);
+
+    expect(editor.getJSON().content).toEqual([
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "before", marks: [{ type: "bold" }] }],
+      },
+      ...table.split("\n").map((line) => ({
+        type: "paragraph",
+        content: [{ type: "text", text: line }],
+      })),
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "checkout <branch-name>" }],
+      },
+    ]);
+  });
+
   it("keeps ordinary plain text paste as plain paragraph content", () => {
     const editor = makeEditor(KNOWN_SLASH_NAMES);
 

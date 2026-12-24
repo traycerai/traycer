@@ -67,22 +67,49 @@ const ComposerBlockquote = Blockquote.extend({
   },
 });
 
-// The composer has no horizontal rule node, and marked's `hr` token has no
-// children, so with no handler for it a pasted `---` was dropped whole. It is
-// kept as the line the user wrote, spaces included, without only the line
-// break that ends the token; the prompt serializer sends it as typed.
-const ComposerRuleAsText = Extension.create({
-  name: "composerRuleAsText",
-  markdownTokenName: "hr",
-  parseMarkdown: (token) => ({
-    type: "paragraph",
-    content: [{ type: "text", text: (token.raw ?? "---").replace(/\n+$/, "") }],
+// These blocks have no representation in the composer schema. Keep their
+// source instead of dropping them or losing a task item's checked state.
+const ComposerBlocksAsText = ["hr", "table", "list"].map((tokenName) =>
+  Extension.create({
+    name: `composer${tokenName}AsText`,
+    priority: 1000,
+    markdownTokenName: tokenName,
+    parseMarkdown: (token) => {
+      if (
+        tokenName === "list" &&
+        !token.items?.some((item) => item.task === true)
+      ) {
+        return [];
+      }
+      const text = (token.raw ?? "").replace(/\n+$/, "");
+      return text.length === 0
+        ? []
+        : { type: "paragraph", content: [{ type: "text", text }] };
+    },
   }),
+);
+
+const ComposerImageAsText = Extension.create({
+  name: "composerImageAsText",
+  markdownTokenName: "image",
+  parseMarkdown: (token) =>
+    token.raw ? { type: "text", text: token.raw } : [],
 });
 
 export function buildComposerExtensions(
   args: BuildComposerExtensionsArgs,
 ): Extensions {
+  const marked = createIsolatedMarked();
+  // Plain-text angle brackets are prompt content, including HTML comments
+  // and custom elements. Returning undefined disables these tokenizers;
+  // returning false would invoke marked's default HTML parsing instead.
+  marked.use({
+    tokenizer: {
+      html: () => undefined,
+      tag: () => undefined,
+    },
+  });
+
   return [
     StarterKit.configure({
       heading: false,
@@ -94,14 +121,15 @@ export function buildComposerExtensions(
     }),
     ComposerBlockquote,
     ComposerSourcedQuote,
-    ComposerRuleAsText,
+    ...ComposerBlocksAsText,
+    ComposerImageAsText,
     // One private `marked` per editor. Without it the extension registers
     // this editor's tokenizers into the module-level `marked` singleton and
     // never removes them, which pinned every composer ever mounted (and the
     // chat-messages render scope behind its callbacks) for the life of the
     // window - see `createIsolatedMarked`. This function runs once per editor,
     // so the instance is per editor.
-    Markdown.configure({ marked: createIsolatedMarked() }),
+    Markdown.configure({ marked }),
     Link.configure({
       openOnClick: false,
       autolink: true,
