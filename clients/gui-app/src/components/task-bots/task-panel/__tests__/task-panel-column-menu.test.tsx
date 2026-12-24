@@ -76,6 +76,7 @@ vi.mock("@/lib/epic-selectors", async () => {
   return {
     ...actual,
     useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useEpicDurabilityView: () => ({
       kind: "stated" as const,
       status: state.paused ? ("paused" as const) : ("protected" as const),

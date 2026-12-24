@@ -498,10 +498,16 @@ interface BodyRig {
   bodyAdapterCloseCount(artifactId: string): number;
   replayOutboundWrites(artifactId: string, startIndex: number): string;
   applyAndAcknowledgeFirstWrite(artifactId: string): Promise<void>;
+  applyAndAcknowledgeNewestWrite(artifactId: string): Promise<void>;
   readBodyAfterOutboundWrites(
     artifactId: string,
     startIndex: number,
   ): ReplayedBody;
+  /**
+   * The status lane names a new authority epoch ahead of its records. Later
+   * records and body frames are that epoch's.
+   */
+  nameNewEpoch(authorityEpoch: string): Promise<void>;
   /** The status lane names the epoch bodies attach under. */
   announceEpoch(permissionRole: "editor" | "viewer" | "owner"): Promise<void>;
   /** The host reports that it has no connection to the cloud, and serves on. */
@@ -564,6 +570,7 @@ function createBodyRig(
 ): BodyRig {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
   let stateCallbacks: EpicStateStreamCallbacks | null = null;
+  let authorityEpoch = EPOCH;
   // Captured PER ARTIFACT ID: a tile that switches artifacts opens a SECOND
   // lane for the new id, and seeding/refusing has to reach the right one.
   const bodyCallbacksByArtifactId = new Map<string, ArtifactStreamCallbacks>();
@@ -634,6 +641,20 @@ function createBodyRig(
   function liveState(): EpicStateStreamCallbacks {
     if (stateCallbacks === null) throw new Error("no state client");
     return stateCallbacks;
+  }
+
+  function currentStatus(
+    permissionRole: "editor" | "viewer" | "owner",
+    cloudSyncStatus: "connected" | "disconnected",
+  ): EpicStatusSnapshotFrame {
+    return {
+      ...statusSnapshot(permissionRole, cloudSyncStatus),
+      authorityEpoch,
+    };
+  }
+
+  function currentState(): EpicStateSnapshotFrame {
+    return { ...stateSnapshot(), authorityEpoch };
   }
 
   function liveBody(artifactId: string): ArtifactStreamCallbacks {
@@ -728,7 +749,7 @@ function createBodyRig(
     const parsed = artifactSubscribeServerFrameSchemaV13.parse({
       kind: "doc",
       hasBinaryPayload: true,
-      authorityEpoch: EPOCH,
+      authorityEpoch,
       artifactId,
       docGuid,
       stateVectorBase64: seed.stateVectorBase64,
@@ -743,12 +764,10 @@ function createBodyRig(
     });
   }
 
-  async function applyAndAcknowledgeFirstWrite(
+  async function applyAndAcknowledgeWrite(
     artifactId: string,
+    write: BodyRig["outboundWrites"][number] | undefined,
   ): Promise<void> {
-    const write = outboundWrites.find(
-      (candidate) => candidate.artifactId === artifactId,
-    );
     if (write === undefined) throw new Error("no body write to acknowledge");
     const seed = hostSeeds.get(artifactId);
     if (seed === undefined) throw new Error("the body must have a host seed");
@@ -767,7 +786,7 @@ function createBodyRig(
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
         kind: "docAck",
         hasBinaryPayload: false,
-        authorityEpoch: EPOCH,
+        authorityEpoch,
         artifactId,
         docGuid: write.docGuid,
         coverageStateVectorBase64: encodeDocStateVectorBase64(authority),
@@ -863,22 +882,40 @@ function createBodyRig(
         replay.destroy();
       }
     },
-    applyAndAcknowledgeFirstWrite,
+    applyAndAcknowledgeFirstWrite(artifactId): Promise<void> {
+      return applyAndAcknowledgeWrite(
+        artifactId,
+        outboundWrites.find((write) => write.artifactId === artifactId),
+      );
+    },
+    applyAndAcknowledgeNewestWrite(artifactId): Promise<void> {
+      return applyAndAcknowledgeWrite(
+        artifactId,
+        outboundWrites.findLast((write) => write.artifactId === artifactId),
+      );
+    },
+    async nameNewEpoch(nextEpoch): Promise<void> {
+      authorityEpoch = nextEpoch;
+      await act(async () => {
+        liveStatus().onSnapshot(currentStatus("editor", "connected"), true);
+        await settle();
+      });
+    },
     async announceEpoch(permissionRole): Promise<void> {
       await act(async () => {
         liveStatus().onConnectionStatus("open", null, null, null);
         liveState().onConnectionStatus("open", null, null, null);
         liveStatus().onSnapshot(
-          statusSnapshot(permissionRole, "connected"),
+          currentStatus(permissionRole, "connected"),
           true,
         );
-        liveState().onSnapshot(stateSnapshot());
+        liveState().onSnapshot(currentState());
         await settle();
       });
     },
     async cloudAway(): Promise<void> {
       await act(async () => {
-        liveStatus().onSnapshot(statusSnapshot("editor", "disconnected"), true);
+        liveStatus().onSnapshot(currentStatus("editor", "disconnected"), true);
         await settle();
       });
     },
@@ -895,7 +932,7 @@ function createBodyRig(
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
         kind: "unavailable",
         hasBinaryPayload: false,
-        authorityEpoch: EPOCH,
+        authorityEpoch,
         artifactId,
         code: "bodyUnavailable",
         reason: "test",
@@ -939,8 +976,8 @@ function createBodyRig(
       await act(async () => {
         liveStatus().onConnectionStatus("open", null, null, null);
         liveState().onConnectionStatus("open", null, null, null);
-        liveStatus().onSnapshot(statusSnapshot("owner", "connected"), true);
-        liveState().onSnapshot(stateSnapshot());
+        liveStatus().onSnapshot(currentStatus("owner", "connected"), true);
+        liveState().onSnapshot(currentState());
         await settle();
       });
     },
@@ -957,7 +994,7 @@ function createBodyRig(
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
         kind: "docUpdate",
         hasBinaryPayload: true,
-        authorityEpoch: EPOCH,
+        authorityEpoch,
         artifactId,
         docGuid,
       });
@@ -3788,6 +3825,85 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       expect(rig.handle.store.getState().isDirty).toBe(false),
     );
     expect(rig.outboundWrites).toHaveLength(1);
+  });
+
+  it("takes the editor off the page after a fresh snapshot is asked for, so nothing is typed that would be lost", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch("editor");
+    await mountTile(rig.handle, NODE_A);
+    await rig.seedDoc(NODE_A.id, "guid-1", false);
+    const editor = latestBodyEditor();
+    if (editor === undefined) throw new Error("Expected the mounted editor");
+    const surface = editor.view.dom;
+    expect(surface.isConnected).toBe(true);
+
+    await act(async () => {
+      rig.handle.store.getState().requestFreshSnapshot();
+      await rig.handle.flush();
+      await rig.handle.flush();
+    });
+
+    expect(rig.handle.store.getState().snapshotLoaded).toBe(false);
+    expect(surface.isConnected).toBe(false);
+  });
+
+  it("keeps the editor, its focus and every typed word through a new authority epoch named ahead of its records", async () => {
+    // With a signed-in user an open document swaps the session instead of
+    // loading again in place.
+    useAuthStore.getState().setSignedOut();
+    const rig = rigUnderTest();
+    await rig.announceEpoch("editor");
+    await mountTile(rig.handle, NODE_A);
+    await rig.seedDoc(NODE_A.id, "guid-1", false);
+    const editor = latestBodyEditor();
+    if (editor === undefined) throw new Error("Expected the mounted editor");
+    const surface = editor.view.dom;
+    act(() => {
+      editor.view.focus();
+      editor.commands.setTextSelection(1);
+    });
+    const type = async (word: string) => {
+      act(() => {
+        editor.commands.insertContent(word);
+      });
+      await settleLeaseAttach(rig.handle);
+    };
+    const expectSameEditor = () => {
+      expect(latestBodyEditor()).toBe(editor);
+      expect(screen.getByTestId("editor-content").contains(surface)).toBe(true);
+      expect(document.activeElement).toBe(surface);
+    };
+
+    await type("before ");
+    await rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+
+    await rig.nameNewEpoch("epoch-2");
+    expect(rig.handle.store.getState().snapshotLoaded).toBe(false);
+    expectSameEditor();
+    await type("during ");
+    expect(editor.getText()).toBe("before during hello");
+
+    await rig.announceEpoch("editor");
+    await settleLeaseAttach(rig.handle);
+    // The body lane was closed and reopened under the new epoch.
+    await rig.seedDoc(NODE_A.id, "guid-1", false);
+    expectSameEditor();
+    // One body write is in flight at a time, so the words typed in the gap are
+    // acknowledged before the next ones can be sent.
+    await waitFor(() =>
+      expect(rig.replayOutboundWrites(NODE_A.id, 0)).toBe(
+        "<paragraph>before during hello</paragraph>",
+      ),
+    );
+    await rig.applyAndAcknowledgeNewestWrite(NODE_A.id);
+    await type("after ");
+
+    expect(editor.getText()).toBe("before during after hello");
+    await waitFor(() =>
+      expect(rig.replayOutboundWrites(NODE_A.id, 0)).toBe(
+        "<paragraph>before during after hello</paragraph>",
+      ),
+    );
   });
 
   it("keeps a shared anchor when one of two panes closes without a document change", async () => {
