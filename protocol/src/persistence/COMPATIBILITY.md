@@ -134,9 +134,8 @@ and keeps one that is there.
   it, and the canonical check runs on the bytes as they are.
 - **Older rows are unchanged.** A ticket and a story of epic 2.0, 3.0 and 4.0
   and of stream minors through 1.6 require the field, in the row and in the
-  scalars of its head. The arms down from 5.0 give a row without one an empty
-  assignee. A head without one does not go down to 4.0: its scalars are those of
-  the revision it names.
+  scalars of its head. The arms down from 5.0 give a row and a head without one
+  an empty assignee. The revision that the head names keeps its bytes and its id.
 
 ### Logged change: the delivery stamp's offline hint
 

@@ -682,24 +682,36 @@ describe("seeded protocol registries", () => {
     );
 
     it.each(["ticket", "story"] as const)(
-      "refuses 4.0, and no older major, a %s whose head's scalars hold no assignee",
+      "gives a %s head's scalars without an assignee an empty one in 4.0, also on a row that is a spec by now, and keeps one that is there",
       (kind) => {
-        const unnamed = epic({ "artifact-1": headed(kind, 2, {}) }, {});
-        const named = epic(
-          { "artifact-1": headed(kind, 2, { assignee: "user-1" }) },
-          {},
+        const { head } = headed(kind, 2, {});
+        const { status: _status, assignee: _assignee, ...row } = ticket(2);
+        const named = headed(kind, 2, { assignee: "user-1" });
+
+        const result = downgradeFromV500(
+          4,
+          epic(
+            {
+              "artifact-1": headed(kind, 2, {}),
+              // The row's kind can change before a version with it is saved.
+              "artifact-2": { ...row, id: "artifact-2", kind: "spec", head },
+              "artifact-3": { ...named, id: "artifact-3" },
+            },
+            {},
+          ),
         );
 
-        expect(downgradeFromV500(4, unnamed)).toMatchObject({
-          ok: false,
-          error: { code: "DOWNGRADE_UNSUPPORTED" },
+        const withEmpty = headed(kind, 2, { assignee: "" }).head;
+        expect(result).toMatchObject({
+          ok: true,
+          value: {
+            artifacts: {
+              "artifact-1": { head: withEmpty },
+              "artifact-2": { head: withEmpty },
+              "artifact-3": { head: named.head },
+            },
+          },
         });
-        expect(downgradeFromV500(4, named)).toMatchObject({ ok: true });
-        for (const target of [3, 2] as const) {
-          expect(downgradeFromV500(target, unnamed)).toMatchObject({
-            ok: true,
-          });
-        }
       },
     );
 
