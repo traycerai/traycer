@@ -53,6 +53,7 @@ import {
   connectRefusalLine,
   githubRefusalLine,
   isAccessDenial,
+  teamsRefusalLine,
 } from "./connector-refusal";
 import { isGithubMcpUrl } from "./mcp-server-form";
 import {
@@ -874,6 +875,7 @@ class Connection {
   ): void {
     const code = typeof failure === "string" ? failure : failure.code;
     if (!this.live()) return;
+    const teams = this.attempt?.provider === "teams";
     this.forget();
     this.queuedReceipt = null;
     let line: string;
@@ -884,6 +886,8 @@ class Connection {
       );
     else if (code === "connector_app_update_required")
       line = `Update Traycer to connect ${this.press.name}.`;
+    else if (teams && typeof failure !== "string")
+      line = teamsRefusalLine(failure);
     else line = connectRefusalLine(code);
     const read = this.press.read;
     const retire = async () => {

@@ -207,6 +207,9 @@ export const sandboxMutationKeys = {
   keep: (sandboxId: string) => ["auth", "sandbox", "keep", sandboxId] as const,
   // Per HOST: the tab open that wakes it knows the host, not the sandbox id.
   wake: (hostId: string) => ["auth", "sandbox", "wake", hostId] as const,
+  // Per HOST, like wake: the host lists catching up with a wake that landed.
+  wakeCatchUp: (hostId: string) =>
+    ["auth", "sandbox", "wake-catch-up", hostId] as const,
   // Per account, like create: the first open creates the row and can take
   // minutes.
   automationOpen: (userId: string | null) =>

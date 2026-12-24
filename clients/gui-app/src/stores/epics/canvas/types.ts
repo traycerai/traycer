@@ -13,6 +13,7 @@ import type { DesktopJsonValue } from "@/lib/windows/types";
 import type { GitStage } from "@traycer/protocol/host";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
+import type { ChatTileMark } from "./tile-schema/chat-tile-mark";
 import type {
   EdgeDropPosition,
   SizesByGroupId,
@@ -122,6 +123,8 @@ export interface EpicArtifactRef {
   readonly htmlVersion?: HtmlArtifactVersionSelection;
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
   readonly fileVersion?: FileArtifactVersion;
+  /** The mark a chat's tab last wore. Only its icon reads it. */
+  readonly chatMark?: ChatTileMark | undefined;
   readonly id: string;
   readonly instanceId: string;
   readonly type: RecordBackedEpicNodeKind;
@@ -683,6 +686,8 @@ export interface PublishedChatTileRef {
   readonly ownerUserId: string;
   /** The host that owns the chat. Row metadata; nothing is bound to it. */
   readonly ownerHostId: string;
+  /** The mark the copy's tab last wore. Only its icon reads it. */
+  readonly chatMark?: ChatTileMark | undefined;
 }
 
 /**
@@ -830,6 +835,15 @@ export function isPublishedChatTileRef(
   value: EpicCanvasTileRef,
 ): value is PublishedChatTileRef {
   return value.type === TILE_KIND_PUBLISHED_CHAT;
+}
+
+/** A tile that shows a chat, so its tab wears the chat's mark. */
+export type ChatTabTileRef = EpicArtifactRef | PublishedChatTileRef;
+
+export function isChatTabTileRef(
+  value: EpicCanvasTileRef,
+): value is ChatTabTileRef {
+  return value.type === "chat" || isPublishedChatTileRef(value);
 }
 
 export function isAgentConversationTileRef(

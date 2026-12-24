@@ -217,6 +217,40 @@ it("shows a failed status read instead of a green dot on a listed-online compute
   ]);
 });
 
+it("keeps a Personal member with a failed status read under its environment as unreachable", () => {
+  const { envHosts } = buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: [],
+    fallbackMembers: [
+      {
+        hostId: "remote",
+        name: "Linux",
+        isThisComputer: false,
+        kind: "personal",
+        statusUnavailable: true,
+      },
+    ],
+    stillLocalRows: [],
+    scopeHosts: [
+      hostScopeOptionFixture({
+        hostId: "remote",
+        isLocalMachine: false,
+        updateState: "available",
+      }),
+    ],
+    listedSandboxes: [],
+    summaryByHostId: null,
+  });
+  expect(envHosts).toMatchObject([
+    {
+      hostId: "remote",
+      dotTone: "idle",
+      statusWord: "Can't reach",
+      canUpdate: false,
+    },
+  ]);
+});
+
 it("keeps a host's own update signal when its directory release is missing", () => {
   const { envHosts } = buildHostsPageRows({
     isTeamEnvironment: false,

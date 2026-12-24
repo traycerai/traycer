@@ -223,6 +223,11 @@ export function personalSubtitle(names: readonly string[]): string {
 interface PersonalRunning {
   readonly state: HostsRunningConfiguration["state"];
   readonly hosts: readonly Pick<RunningHost, "hostId">[];
+  /**
+   * The computer Personal's list names while its own status is still to come
+   * (`unreadListedHostId`): it is left out of `hosts`, and it is not Local.
+   */
+  readonly unreadListedHostId: string | null;
 }
 
 export function environmentPickerModel(input: {
@@ -311,7 +316,8 @@ function noWindowHostDefault(
  * computer cannot be reached, offers no move, and its pages show it away.
  * Only while Personal's host list has answered without it (its settings have
  * not moved, so as far as is known nothing has, and it can be the default),
- * and never for a team's computer.
+ * and never for a team's computer. A computer the list names keeps Personal
+ * while its own status cannot be read: a failed read moves nothing.
  */
 function awayPickerRows(input: {
   readonly hosts: readonly HostScopeOption[];
@@ -336,6 +342,7 @@ function awayPickerRows(input: {
           )) &&
         (input.statuses.get(host.hostId) ?? null) === null &&
         !runningIds.has(host.hostId) &&
+        host.hostId !== input.running.unreadListedHostId &&
         !input.statusRows.some((row) => row.hostId === host.hostId),
     )
     .map((host) => ({
