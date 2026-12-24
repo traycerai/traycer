@@ -8,7 +8,10 @@ import {
   type RefObject,
 } from "react";
 import { Plus } from "lucide-react";
-import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
+import type {
+  ListedSecret,
+  SecretsList,
+} from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
@@ -16,7 +19,6 @@ import {
   type SecretRowSelection,
 } from "@/components/settings/secrets/secret-environment-row";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
-import { useHideSecretsHeaderDetails } from "@/components/settings/secrets/secrets-header-details-visibility";
 import {
   SecretInlineEditor,
   type ExistingSecretLookupEntry,
@@ -28,15 +30,16 @@ import {
   SecretsListFrame,
   SecretsListRow,
 } from "@/components/settings/secrets/secrets-list-layout";
-import { SecretsRemovedRows } from "@/components/settings/secrets/secrets-removed-rows";
-import { SecretsSelectionActions } from "@/components/settings/secrets/secrets-selection-controls";
+import {
+  SecretsSelectionActions,
+  SecretsSelectionHeader,
+} from "@/components/settings/secrets/secrets-selection-controls";
 import {
   useSecretsSelection,
   type SecretsSelection,
 } from "@/components/settings/secrets/use-secrets-selection";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { SelectAllToggle } from "@/components/ui/select-all-toggle";
 import {
   useEnvironmentSecretValueCreateMutation,
   type SecretAccessFields,
@@ -57,7 +60,6 @@ import { SECRET_DUPLICATE_NAME_MESSAGE } from "@/lib/sandboxes/secret-value-edit
 import {
   SECRETS_INLINE_ADD_LABEL,
   SECRETS_READ_ONLY_LABEL,
-  SECRETS_SELECT_ALL_NAME,
   secretCreateUnconfirmedMessage,
   secretNameTakenByRowMessage,
   secretNameTakenMessage,
@@ -230,6 +232,7 @@ function rowSelection(
 ): SecretRowSelection | null {
   if (!selection.offered) return null;
   return {
+    selecting: selection.selecting,
     selected: selection.selected.has(secretId),
     line: selection.selected.get(secretId) ?? null,
     replacing:
@@ -285,29 +288,28 @@ function ReadOnlyMark(): ReactNode {
 /**
  * Settings › Secrets where the environment takes keys by name and value:
  * every current and future sandbox in it can use each one. One bordered list
- * holds Add secret as its first row while it is open, every key, and the
- * removed keys as its last row. Rows and removals come from the page's
- * released list read, whose failure the page draws above this form; each
- * row's mode and limits come from the `include=access` read. A key it does
- * not cover yet is neutral. A viewer who cannot change the list reads the
- * same rows with no menu and no Add.
+ * holds Add secret as its first row while it is open, and every key. A
+ * removed key is not shown, whatever the server still has to clean up. The rows
+ * come from the page's list read, whose failure the page draws above this
+ * form. A key whose access no read names is neutral. A viewer who cannot
+ * change the list reads the same rows with no menu and no Add.
  *
  * A saved key has no row of its own: Add closes on the accepted answer and
  * the key appears when the list's next answer names it. Add takes focus only
  * when the person opened it, never when an emptied list did.
  *
- * Where the server removes several secrets at once, each row starts with a
- * box, the header selects every row that can be removed, and a bar over the
- * selected secrets removes them under one confirmation.
+ * Where the server removes several secrets at once, each row keeps a place for
+ * a box, shown with the pointer or the focus. Select in the header, or a tick,
+ * starts selecting: every box shows, a press on a row ticks it, and the header
+ * has Select all and Cancel instead. A bar over the selected secrets removes
+ * them under one confirmation.
  */
 export function EnvironmentSecretsPage(props: {
   readonly client: HostClient<HostRpcRegistry>;
-  readonly hostName: (hostId: string) => string;
   readonly configurationName: string;
   readonly readOnly: boolean;
   readonly secrets: SecretsList["secrets"] | null;
-  readonly removing: SecretsList["removed"];
-  readonly accessById: ReadonlyMap<string, SecretAccessFields> | null;
+  readonly accessOf: (secret: ListedSecret) => SecretAccessFields | null;
   readonly accessStale: boolean;
   readonly onRefreshAccess: () => void;
   /** How many secrets one request may remove; null to offer no selection. */
@@ -322,8 +324,7 @@ export function EnvironmentSecretsPage(props: {
 }): ReactNode {
   const secrets = props.secrets ?? [];
   const listed = props.secrets !== null;
-  const emptyList =
-    listed && secrets.length === 0 && props.removing.length === 0;
+  const emptyList = listed && secrets.length === 0;
   // An empty list opens Add. The form then stays until Cancel or a save, so a
   // list refresh never takes a draft or a conflict away.
   const [inlineAdding, setInlineAdding] = useState<"pressed" | "empty" | null>(
@@ -379,30 +380,32 @@ export function EnvironmentSecretsPage(props: {
     mayEdit: !props.readOnly,
     max: props.bulkRemoveMax,
   });
-  useHideSecretsHeaderDetails();
 
+  const { offered: selects, selecting, dismissLine } = selection;
+  const { start, toggleAll, end, selectableCount, selectedCount } = selection;
   const adding = inlineAdding !== null && !props.readOnly;
   const showHeaderAdd = [
     listed,
     !props.readOnly,
+    !selecting,
     inlineAdding === null,
     rowPanelsOpen.size === 0,
   ].every(Boolean);
   const face = addEditorFace(result, secrets);
 
+  const { onRefreshAccess } = props;
   const recordDelivery = useCallback(
     (secretId: string, delivery: SandboxSecretDelivery): void => {
-      setFailedDeliveries((prior) =>
-        withMember(prior, secretId, delivery.failed > 0),
-      );
+      const failed = delivery.failed > 0;
+      setFailedDeliveries((prior) => withMember(prior, secretId, failed));
+      // Its Retry sends the key's newest limits.
+      if (failed) onRefreshAccess();
     },
-    [],
+    [onRefreshAccess],
   );
   const clearDeliveryFailed = useCallback((secretId: string): void => {
     setFailedDeliveries((prior) => withMember(prior, secretId, false));
   }, []);
-  const { offered: selects, toggleAll, dismissLine } = selection;
-  const { selectableCount, selectedCount } = selection;
   // A panel is the person's next step on that key: why it was left is read.
   const onRowPanelOpenChange = useCallback(
     (secretId: string, open: boolean): void => {
@@ -431,17 +434,14 @@ export function EnvironmentSecretsPage(props: {
       onHeaderActionChange(
         <div ref={header} className="flex items-center gap-2">
           {selects ? (
-            <div data-selection-controls="">
-              <SelectAllToggle
-                accessibleLabel={SECRETS_SELECT_ALL_NAME}
-                selectableCount={selectableCount}
-                selectedCount={selectedCount}
-                disabled={false}
-                testId="secrets-select-all"
-                onKeyDown={ignoreHeldEnter}
-                onToggle={toggleAll}
-              />
-            </div>
+            <SecretsSelectionHeader
+              selecting={selecting}
+              selectableCount={selectableCount}
+              selectedCount={selectedCount}
+              onStart={start}
+              onToggleAll={toggleAll}
+              onEnd={end}
+            />
           ) : null}
           {showHeaderAdd ? (
             <AddSecretButton onClick={openInlineAdd} ref={addSecret} />
@@ -457,9 +457,12 @@ export function EnvironmentSecretsPage(props: {
     header,
     addSecret,
     selects,
+    selecting,
     selectableCount,
     selectedCount,
+    start,
     toggleAll,
+    end,
   ]);
 
   const createValue = async (input: SecretCreateSubmission): Promise<void> => {
@@ -507,7 +510,7 @@ export function EnvironmentSecretsPage(props: {
     else setResult(createResult(outcome, input.name));
   };
 
-  if (!adding && secrets.length + props.removing.length === 0) {
+  if (!adding && secrets.length === 0) {
     return listed && props.readOnly ? <NoSecretsLine /> : null;
   }
   return (
@@ -520,7 +523,6 @@ export function EnvironmentSecretsPage(props: {
         {adding ? (
           <SecretsListRow
             tinted={false}
-            className={undefined}
             attributes={{
               "data-testid": "secrets-inline-add",
               "data-row-panel": "",
@@ -577,7 +579,7 @@ export function EnvironmentSecretsPage(props: {
           <SecretEnvironmentRow
             key={secret.secretId}
             secret={secret}
-            access={props.accessById?.get(secret.secretId) ?? null}
+            access={props.accessOf(secret)}
             accessStale={props.accessStale}
             onRefreshAccess={props.onRefreshAccess}
             readOnly={props.readOnly}
@@ -596,12 +598,6 @@ export function EnvironmentSecretsPage(props: {
             removing={selection.removing.has(secret.secretId)}
           />
         ))}
-        <SecretsRemovedRows
-          removing={props.removing}
-          client={props.client}
-          hostName={props.hostName}
-          readOnly={props.readOnly}
-        />
       </SecretsListFrame>
       <SecretsSelectionActions
         selection={selection}

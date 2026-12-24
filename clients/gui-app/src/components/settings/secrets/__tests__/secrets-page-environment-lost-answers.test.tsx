@@ -18,6 +18,7 @@ import {
   environmentRow,
   holdClock,
   holdLists,
+  isAccessQuery,
   host,
   liveNames,
   loseAdd,
@@ -74,7 +75,6 @@ describe("a Remove whose answer is lost", () => {
       change: (state: HarnessState) => {
         state.secrets = [];
       },
-      removedGroup: false,
     },
     {
       list: "has the key among the removed ones",
@@ -86,21 +86,16 @@ describe("a Remove whose answer is lost", () => {
           ]),
         ];
       },
-      removedGroup: true,
     },
-  ])(
-    "closes the panel when the list $list",
-    async ({ change, removedGroup }) => {
-      const { harness } = await loseRemove(change);
+  ])("closes the panel when the list $list", async ({ change }) => {
+    const { harness } = await loseRemove(change);
 
-      expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
-      expect(screen.queryByTestId("secret-environment-row")).toBeNull();
-      expect(screen.queryByTestId("secrets-removed-disclosure") !== null).toBe(
-        removedGroup,
-      );
-      expect(destroys(harness)).toHaveLength(1);
-    },
-  );
+    expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
+    expect(screen.queryByTestId("secret-environment-row")).toBeNull();
+    // A removed key is shown nowhere, whichever list it is in.
+    expect(screen.queryByText("STRIPE_KEY")).toBeNull();
+    expect(destroys(harness)).toHaveLength(1);
+  });
 
   it.each([
     { list: "still names the key", change: () => undefined },
@@ -253,7 +248,8 @@ function listReadsAfterCreate(harness: TeamPageHarness): string[] {
     .slice(requests.indexOf("POST /values") + 1)
     .filter(
       (request) =>
-        request.startsWith("GET ?") && !request.includes("include=access"),
+        request.startsWith("GET ?") &&
+        !isAccessQuery(request.slice("GET ".length)),
     );
 }
 

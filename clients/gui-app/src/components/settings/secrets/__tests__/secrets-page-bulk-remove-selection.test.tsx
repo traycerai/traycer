@@ -3,11 +3,8 @@ import {
   LIST_KEY,
   asksForAccess,
   failCalls,
-  host,
-  removedKey,
   SECRET_1_ID,
   SECRET_NEW_ID,
-  SECRET_REMOVED_ID,
   VERSION_REPLACED_ID,
   accessPutKey,
   createRoleStore,
@@ -34,6 +31,7 @@ import {
   STRIPE,
   THIRD,
   boxOf,
+  boxShows,
   confirmButton,
   holdRemoves,
   isChecked,
@@ -41,6 +39,7 @@ import {
   openConfirmation,
   removeSelected,
   selectAll,
+  selectButton,
   selectedLine,
   tick,
 } from "./secrets-bulk-remove-test-support";
@@ -106,25 +105,21 @@ describe("where the page offers no selection", () => {
     await drawn();
 
     expect(boxes()).toHaveLength(0);
+    expect(screen.queryByTestId("secrets-select")).toBeNull();
     expect(screen.queryByTestId("secrets-selection-bar")).toBeNull();
   });
 
-  it("draws no Select all while no key is listed", async () => {
+  it("draws no Select while no key is listed", async () => {
     const { harness } = mountSecretsPage({
       source: personalPoolSource(),
       secrets: [],
-      // A key still being cleaned up keeps the empty list from opening Add.
-      removed: [
-        removedKey(SECRET_REMOVED_ID, "OLD_KEY", [
-          host("dev-box", "requested", false),
-        ]),
-      ],
       capabilities: { bulkRemove: { max: 100 } },
     });
 
-    expect(await screen.findByTestId("secrets-add")).toBeTruthy();
+    expect(await screen.findByTestId("secrets-inline-add")).toBeTruthy();
     await settled(harness);
 
+    expect(screen.queryByTestId("secrets-select")).toBeNull();
     expect(screen.queryByTestId("secrets-select-all")).toBeNull();
   });
 
@@ -184,11 +179,12 @@ describe("a row that can't be removed", () => {
     const name = options.secret.name;
     expect(rowOf(name).getAttribute("data-secret-mode")).toBe(options.mode);
 
-    expect(boxOf(name).hasAttribute("disabled")).toBe(true);
+    expect(boxOf(name).getAttribute("aria-disabled")).toBe("true");
+    await user.click(selectButton());
     await user.click(selectAll());
 
     expect(isChecked(boxOf(name))).toBe(false);
-    expect(selectAll().getAttribute("aria-checked")).toBe("true");
+    expect(selectAll().textContent).toBe("Deselect all");
     expect(selectedLine()).toBe("1 selected");
   });
 
@@ -197,6 +193,7 @@ describe("a row that can't be removed", () => {
       write: "a limits save",
       key: accessPutKey(SECRET_1_ID),
       version: STRIPE.versionId,
+      prepare: () => Promise.resolve(),
       start: async (user: UserEvent) => {
         const row = rowOf("STRIPE_KEY");
         const panel = await openLimitsEditor(user, row);
@@ -208,19 +205,24 @@ describe("a row that can't be removed", () => {
       write: "a Replace",
       key: patch,
       version: VERSION_REPLACED_ID,
+      prepare: () => Promise.resolve(),
       start: (user: UserEvent) => sendReplace(user, rowOf("STRIPE_KEY")),
     },
     {
       write: "a Replace made from Add",
       key: patch,
       version: VERSION_REPLACED_ID,
-      start: async (user: UserEvent) => {
+      // Add is gone while selecting, so its offer is opened before.
+      prepare: async (user: UserEvent) => {
         await user.click(screen.getByTestId("secrets-add"));
         const editor = screen.getByTestId("secrets-inline-add");
         await saveNewKey(user, editor, "STRIPE_KEY");
         await user.click(
           await within(editor).findByTestId("secret-editor-replace-instead"),
         );
+      },
+      start: async (user: UserEvent) => {
+        const editor = screen.getByTestId("secrets-inline-add");
         await user.click(within(editor).getByTestId("secret-editor-submit"));
       },
     },
@@ -233,13 +235,14 @@ describe("a row that can't be removed", () => {
         max: 100,
         roleStore: undefined,
       });
+      await options.prepare(user);
       await tick(user, "STRIPE_KEY", "OTHER_KEY");
       const held = holdCall(harness, options.key, 0);
 
       await options.start(user);
       await held.reached;
 
-      expect(boxOf("STRIPE_KEY").hasAttribute("disabled")).toBe(true);
+      expect(boxOf("STRIPE_KEY").getAttribute("aria-disabled")).toBe("true");
       expect(isChecked(boxOf("STRIPE_KEY"))).toBe(false);
       expect(selectedLine()).toBe("1 selected");
       await user.click(selectAll());
@@ -252,6 +255,10 @@ describe("a row that can't be removed", () => {
       expect(state.removeBodies).toEqual([
         [{ secretId: OTHER.secretId, versionId: OTHER.versionId }],
       ]);
+      // STRIPE_KEY was not sent and is still ticked: the list is still being
+      // selected from.
+      expect(selectAll()).toBeTruthy();
+      expect(boxShows("THIRD_KEY")).toBe(true);
 
       held.release();
       await waitFor(() => {
@@ -265,8 +272,148 @@ describe("a row that can't be removed", () => {
       expect(state.removeBodies[1]).toEqual([
         { secretId: SECRET_1_ID, versionId: options.version },
       ]);
+      // That Remove took everything selected.
+      expect(selectButton()).toBeTruthy();
+      expect(screen.queryByTestId("secrets-select-all")).toBeNull();
+      expect(boxShows("THIRD_KEY")).toBe(false);
     },
   );
+});
+
+describe("selecting", () => {
+  const opener = (name: string): HTMLElement =>
+    within(rowOf(name)).getByTestId("secret-row-name");
+
+  it("shows no box at rest, every box after Select, and none after Cancel, which unticks all and keeps the focus in the header", async () => {
+    const user = userEvent.setup();
+    await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 100,
+      roleStore: undefined,
+    });
+    const shown = (): boolean[] => [
+      boxShows("STRIPE_KEY"),
+      boxShows("OTHER_KEY"),
+    ];
+    expect(shown()).toEqual([false, false]);
+    expect(screen.queryByTestId("secrets-select-all")).toBeNull();
+
+    await user.click(selectButton());
+    expect(shown()).toEqual([true, true]);
+    expect(screen.queryByTestId("secrets-add")).toBeNull();
+    await tick(user, "STRIPE_KEY");
+
+    screen.getByTestId("secrets-select-cancel").focus();
+    await user.keyboard("{Enter>}");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(selectButton());
+    });
+    // The Enter still held from Cancel does not start selecting again.
+    expect(repeatsEnter(selectButton())).toBe(false);
+    await user.keyboard("{/Enter}");
+
+    expect(shown()).toEqual([false, false]);
+    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(false);
+    expect(selectedLine()).toBeNull();
+    expect(screen.getByTestId("secrets-add")).toBeTruthy();
+  });
+
+  it("moves to Select all on Select, where Enter still held presses nothing", async () => {
+    const user = userEvent.setup();
+    await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 100,
+      roleStore: undefined,
+    });
+    selectButton().focus();
+
+    await user.keyboard("{Enter>}");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(selectAll());
+    });
+    expect(repeatsEnter(selectAll())).toBe(false);
+    await user.keyboard("{/Enter}");
+
+    expect(selectedLine()).toBeNull();
+  });
+
+  it("ticks and unticks a row on a press, by pointer, Enter and Space, and opens it only outside selecting", async () => {
+    const user = userEvent.setup();
+    await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 100,
+      roleStore: undefined,
+    });
+    await user.click(opener("STRIPE_KEY"));
+    expect(opener("STRIPE_KEY").getAttribute("aria-expanded")).toBe("true");
+    await user.click(opener("STRIPE_KEY"));
+    await user.click(selectButton());
+
+    const press = opener("STRIPE_KEY");
+    expect(press.getAttribute("aria-label")).toBe(
+      "Toggle selection for STRIPE_KEY",
+    );
+    expect(press.hasAttribute("aria-expanded")).toBe(false);
+    await user.click(press);
+    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(true);
+    expect(within(rowOf("STRIPE_KEY")).queryByTestId("secret-row-usage")).toBe(
+      null,
+    );
+    await user.click(press);
+    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(false);
+    // Unticking the last one stays in selecting.
+    expect(selectAll()).toBeTruthy();
+
+    press.focus();
+    await user.keyboard("{Enter}");
+    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(true);
+    await user.keyboard(" ");
+    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(false);
+  });
+
+  it("ticks nothing on a press on a row that can't be removed, then or once it can", async () => {
+    const user = userEvent.setup();
+    const { harness } = await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 100,
+      roleStore: undefined,
+    });
+    const held = holdCall(harness, accessPutKey(SECRET_1_ID), 0);
+    await user.click(selectButton());
+    const panel = await openLimitsEditor(user, rowOf("STRIPE_KEY"));
+    await editFirstPattern(user, panel, "api.example.com");
+    await user.click(within(panel).getByTestId("secret-access-save"));
+    await held.reached;
+    const press = opener("STRIPE_KEY");
+    expect(press.getAttribute("aria-label")).toBe("Cannot select STRIPE_KEY");
+    expect(press.getAttribute("aria-disabled")).toBe("true");
+
+    await user.click(press);
+    held.release();
+    await waitFor(() => {
+      expect(boxOf("STRIPE_KEY").getAttribute("aria-disabled")).toBe("false");
+    });
+
+    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(false);
+    expect(selectedLine()).toBeNull();
+  });
+
+  it("starts with a tick on a box, and ends with the bar's Clear", async () => {
+    const user = userEvent.setup();
+    await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 100,
+      roleStore: undefined,
+    });
+    await tick(user, "STRIPE_KEY");
+    expect(boxShows("OTHER_KEY")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+
+    expect(boxShows("OTHER_KEY")).toBe(false);
+    expect(selectButton()).toBeTruthy();
+    expect(screen.queryByTestId("secrets-select-all")).toBeNull();
+  });
 });
 
 describe("Select all", () => {
@@ -277,24 +424,24 @@ describe("Select all", () => {
       max: 100,
       roleStore: undefined,
     });
-    const checked = (): string | null =>
-      selectAll().getAttribute("aria-checked");
+    const label = (): string | null => selectAll().textContent;
     await user.click(screen.getByTestId("secrets-add"));
+    await user.click(selectButton());
     expect(screen.getByTestId("secrets-inline-add")).toBeTruthy();
-    expect(checked()).toBe("false");
+    expect(label()).toBe("Select all");
     await openRowMenuAction(user, rowOf("OTHER_KEY"), "secret-row-remove");
     await within(rowOf("OTHER_KEY")).findByTestId("secret-inline-delete-panel");
 
     await tick(user, "STRIPE_KEY");
-    expect(checked()).toBe("mixed");
+    expect(label()).toBe("Select all");
 
     await user.click(selectAll());
-    expect(checked()).toBe("true");
+    expect(label()).toBe("Deselect all");
     expect(isChecked(boxOf("STRIPE_KEY"))).toBe(true);
     expect(isChecked(boxOf("OTHER_KEY"))).toBe(true);
 
     await user.click(selectAll());
-    expect(checked()).toBe("false");
+    expect(label()).toBe("Select all");
     expect(selectedLine()).toBeNull();
   });
 
@@ -368,8 +515,13 @@ describe("how long a selection lasts", () => {
     });
     const failing = failCalls(harness, LIST_KEY, asksForAccess);
 
-    await act(() => harness.queryClient.invalidateQueries());
-    await settled(harness);
+    // Domain limits is what reads access by itself.
+    await openRowMenuAction(
+      user,
+      rowOf("STRIPE_KEY"),
+      "secret-row-domain-limits",
+    );
+    await screen.findByTestId("secrets-page-error");
     await drawn();
     failing.stop();
 
@@ -454,7 +606,7 @@ describe("the selection from the keyboard", () => {
     expect(isChecked(boxOf("STRIPE_KEY"))).toBe(true);
     screen.getByRole("checkbox", { name: "Select OTHER_KEY" }).focus();
     await user.keyboard(" ");
-    expect(selectAll().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: "Deselect all" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
     const remove = screen.getByRole("button", { name: "Remove 2 secrets" });
 
@@ -494,7 +646,7 @@ describe("the selection from the keyboard", () => {
       left: "a row that can be selected",
       secrets: [STRIPE, OTHER],
       select: ["STRIPE_KEY"],
-      focused: () => selectAll(),
+      focused: () => selectButton(),
     },
     {
       left: "only rows that can't be selected",
@@ -509,22 +661,16 @@ describe("the selection from the keyboard", () => {
       left: "no live key",
       secrets: [STRIPE],
       select: ["STRIPE_KEY"],
-      focused: () => screen.getByTestId("secrets-add"),
+      // The emptied list opens Add, which takes no focus of its own.
+      focused: () => screen.getByTestId("secrets-page"),
     },
   ])("moves focus on after a removal that leaves $left", async (options) => {
     const user = userEvent.setup();
-    // A key still being cleaned up keeps the emptied list from opening Add.
-    const { harness, state } = await mountBulk({
+    const { harness } = await mountBulk({
       secrets: options.secrets,
       max: 100,
       roleStore: undefined,
     });
-    state.removed = [
-      removedKey(SECRET_REMOVED_ID, "OLD_KEY", [
-        host("dev-box", "requested", false),
-      ]),
-    ];
-    await act(() => pollList(harness));
     await tick(user, ...options.select);
 
     await openConfirmation(user);
@@ -566,7 +712,7 @@ describe("the selection from the keyboard", () => {
     await settled(harness);
   });
 
-  it("moves focus to Select all after Clear, where Enter still held selects nothing", async () => {
+  it("moves focus to Select after Clear and on to Select all, where Enter still held does nothing", async () => {
     const user = userEvent.setup();
     await mountBulk({
       secrets: [STRIPE, OTHER],
@@ -575,6 +721,14 @@ describe("the selection from the keyboard", () => {
     });
     await tick(user, "STRIPE_KEY");
     screen.getByRole("button", { name: "Clear" }).focus();
+
+    await user.keyboard("{Enter>}");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(selectButton());
+    });
+    expect(repeatsEnter(selectButton())).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(screen.queryByTestId("secrets-select-all")).toBeNull();
 
     await user.keyboard("{Enter>}");
     await waitFor(() => {
@@ -588,51 +742,52 @@ describe("the selection from the keyboard", () => {
     expect(selectedLine()).toBe("2 selected");
   });
 
-  it.each([
-    {
-      control: "Select all, a key left",
+  it("does nothing more with Enter held from the confirmation to Select, a key left", async () => {
+    const user = userEvent.setup();
+    const { harness, state } = await mountBulk({
       secrets: [STRIPE, OTHER],
-      focused: () => selectAll(),
-    },
-    {
-      control: "Add secret, no key left",
+      max: 100,
+      roleStore: undefined,
+    });
+    await tick(user, "STRIPE_KEY");
+    await openConfirmation(user);
+    confirmButton().focus();
+
+    await user.keyboard("{Enter>}");
+    await waitFor(() => {
+      expect(liveNames()).not.toContain("STRIPE_KEY");
+    });
+    await settled(harness);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(selectButton());
+    });
+    expect(repeatsEnter(selectButton())).toBe(false);
+    await user.keyboard("{/Enter}");
+
+    expect(screen.queryByTestId("secrets-select-all")).toBeNull();
+    expect(state.removeBodies).toHaveLength(1);
+  });
+
+  it("sends nothing more with Enter held from the confirmation as the last key goes", async () => {
+    const user = userEvent.setup();
+    const { harness, state } = await mountBulk({
       secrets: [STRIPE],
-      focused: () => screen.getByTestId("secrets-add"),
-    },
-  ])(
-    "does nothing more with Enter held from the confirmation to $control",
-    async (options) => {
-      const user = userEvent.setup();
-      const { harness, state } = await mountBulk({
-        secrets: options.secrets,
-        max: 100,
-        roleStore: undefined,
-      });
-      // A key still being cleaned up keeps the emptied list from opening Add.
-      state.removed = [
-        removedKey(SECRET_REMOVED_ID, "OLD_KEY", [
-          host("dev-box", "requested", false),
-        ]),
-      ];
-      await act(() => pollList(harness));
-      await tick(user, "STRIPE_KEY");
-      await openConfirmation(user);
-      confirmButton().focus();
+      max: 100,
+      roleStore: undefined,
+    });
+    await tick(user, "STRIPE_KEY");
+    await openConfirmation(user);
+    confirmButton().focus();
 
-      await user.keyboard("{Enter>}");
-      await waitFor(() => {
-        expect(liveNames()).not.toContain("STRIPE_KEY");
-      });
-      await settled(harness);
-      await waitFor(() => {
-        expect(document.activeElement).toBe(options.focused());
-      });
-      expect(repeatsEnter(options.focused())).toBe(false);
-      await user.keyboard("{/Enter}");
+    await user.keyboard("{Enter>3}");
+    await waitFor(() => {
+      expect(liveNames()).not.toContain("STRIPE_KEY");
+    });
+    await settled(harness);
+    await user.keyboard("{/Enter}");
 
-      expect(selectedLine()).toBeNull();
-      expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
-      expect(state.removeBodies).toHaveLength(1);
-    },
-  );
+    expect(screen.getByTestId("secrets-inline-add")).toBeTruthy();
+    expect(state.removeBodies).toHaveLength(1);
+    expect(state.createBodies).toEqual([]);
+  });
 });
