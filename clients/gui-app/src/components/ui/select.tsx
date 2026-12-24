@@ -128,6 +128,7 @@ function SelectContent({
   sideOffset = 4,
   collisionPadding,
   onCloseAutoFocus,
+  onKeyDown,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
   // Deliberately NOT `if (!paneFocused) return null` like the sibling wrappers:
@@ -169,6 +170,14 @@ function SelectContent({
         align={align}
         sideOffset={sideOffset}
         onCloseAutoFocus={handleCloseAutoFocus}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          // An item is chosen as Enter goes down. Left to the browser, the same
+          // press then clicks what the choice focused, such as Cancel in a
+          // question it opened. Radix's menus stop this themselves; its select
+          // only does for Space.
+          if (event.key === "Enter") event.preventDefault();
+        }}
         {...props}
       >
         <SelectScrollUpButton />
