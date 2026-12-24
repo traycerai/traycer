@@ -104,8 +104,12 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { untilClockless } from "@/__tests__/until-clockless";
+import { appLogger } from "@/lib/logger";
 import * as landingImageStore from "@/lib/composer/landing-image-store";
-import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import {
+  isDraftBlobConfirmed,
+  resetDraftBlobTransportForTests,
+} from "@/lib/drafts/draft-blob-transport";
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -6766,6 +6770,270 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(attachmentsByHash).toBe(true);
     expect(imageNodes(content)[0].attrs?.b64content).toBeUndefined();
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
+  });
+
+  async function seedUnsentImage(step: "booting" | "applying") {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    seed({ ...SEEDED, send: { content: withImage(hash) }, phase: "creating" });
+    useStagedSandboxStore.getState().report(SURFACE, { step });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    return hash;
+  }
+
+  function handOff(): void {
+    act(() => {
+      useStagedSandboxStore
+        .getState()
+        .report(SURFACE, { phase: "handoff", step: "delivering" });
+    });
+  }
+
+  function watchFailedPuts(): () => boolean {
+    const warn = vi.spyOn(appLogger, "warn");
+    onTestFinished(() => warn.mockRestore());
+    return () =>
+      warn.mock.calls.some(
+        ([message]) => message === "[draft-blobs] putBlob failed",
+      );
+  }
+
+  it("uploads the image while the sandbox's settings apply, and does not send it again at delivery", async () => {
+    const hash = await seedUnsentImage("applying");
+    mount();
+
+    await untilLanded(() => mocks.wire.length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`]);
+    handOff();
+
+    await untilLanded(() => createChatCalls().length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
+    expect(sentMessage().attachmentsByHash).toBe(true);
+  });
+
+  it("sends an image again at delivery when its early upload failed", async () => {
+    const hash = await seedUnsentImage("applying");
+    const sandboxClient = hostClients.useHostClientForHostId(SANDBOX_HOST);
+    if (sandboxClient === null) throw new Error("expected the sandbox client");
+    const put = vi
+      .spyOn(sandboxClient, "requestWithOptions")
+      .mockRejectedValueOnce(new Error("relay dropped"));
+    onTestFinished(() => put.mockRestore());
+    const putFailed = watchFailedPuts();
+    mount();
+
+    await untilLanded(putFailed);
+    handOff();
+
+    await untilLanded(() => createChatCalls().length > 0);
+    // The failed request never reached the wire; this is delivery's own.
+    expect(put).toHaveBeenCalledTimes(2);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
+    const { content, attachmentsByHash } = sentMessage();
+    expect(attachmentsByHash).toBe(true);
+    expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
+    expect(imageNodes(content)[0].attrs?.b64content).toBeUndefined();
+  });
+
+  it("starts no image upload while the sandbox is still booting", async () => {
+    const hash = await seedUnsentImage("booting");
+    // An upload's first step is this read, begun as soon as its effect runs.
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    onTestFinished(() => read.mockRestore());
+    mount();
+
+    // Delivery mounts only once this window owns the send; its model read is
+    // the first sign of it.
+    expect(mocks.modelReads).toEqual([]);
+    await untilLanded(() => mocks.modelReads.length > 0);
+    await settleAsyncWork();
+    expect(read).not.toHaveBeenCalled();
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+    });
+    await untilLanded(() => mocks.wire.length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`]);
+  });
+
+  /** Delivery has mounted and every effect it started has had its turn. */
+  async function untilDeliverySettled(): Promise<void> {
+    await untilLanded(() => mocks.modelReads.length > 0);
+    await settleAsyncWork();
+  }
+
+  it.each([
+    ["an existing sandbox", RESUME_TARGET],
+    ["a team's new sandbox", TEAM_TARGET],
+  ] as const)(
+    "uploads no image to %s until delivery",
+    async (_label, target) => {
+      const hash = await putAndEnd(
+        landingImageStore.startImageWrite(),
+        IMAGE_BYTES,
+      );
+      seed({
+        ...SEEDED,
+        target,
+        send: { content: withImage(hash) },
+        phase: "creating",
+      });
+      useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const read = vi.spyOn(landingImageStore, "getImageBytes");
+      onTestFinished(() => read.mockRestore());
+      mount();
+
+      await untilDeliverySettled();
+      expect(read).not.toHaveBeenCalled();
+      handOff();
+
+      await untilLanded(() => createChatCalls().length > 0);
+      expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
+      expect(sentMessage().attachmentsByHash).toBe(true);
+    },
+  );
+
+  /** An unsent message with an image, and an annotation with or without its own. */
+  async function seedAnnotatedImage(crop: "crop.png" | null): Promise<string> {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    const annotation: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "annotation-1",
+      source: {
+        kind: "canvas",
+        artifactId: "board-1",
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "Check this element",
+      counts: { elements: 0, regions: 1, strokes: 0 },
+      elements: [],
+      imageFileName: crop,
+      imageHash: crop === null ? null : hash,
+      droppedElementCount: 0,
+    };
+    seed({
+      ...SEEDED,
+      send: {
+        content: withImage(hash),
+        request: {
+          kind: "chat",
+          parentId: null,
+          placement: null,
+          browserAnnotations: [annotation],
+        },
+      },
+      phase: "creating",
+    });
+    useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    return hash;
+  }
+
+  it("uploads no image early for a message with a captured image", async () => {
+    await seedAnnotatedImage("crop.png");
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    onTestFinished(() => read.mockRestore());
+    mount();
+
+    await untilDeliverySettled();
+    expect(read).not.toHaveBeenCalled();
+    expect(mocks.wire).toEqual([]);
+  });
+
+  it("uploads the image early for a message whose browser annotation has no image of its own", async () => {
+    const hash = await seedAnnotatedImage(null);
+    mount();
+
+    await untilLanded(() => mocks.wire.length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`]);
+  });
+
+  it("gives the message back with its image on Stop after the early upload finished, creating nothing", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    const hash = await seedUnsentImage("applying");
+    const sandboxClient = hostClients.useHostClientForHostId(SANDBOX_HOST);
+    if (sandboxClient === null) throw new Error("expected the sandbox client");
+    const answerPut = sandboxClient.requestWithOptions.bind(sandboxClient);
+    const release = Promise.withResolvers<void>();
+    const put = vi
+      .spyOn(sandboxClient, "requestWithOptions")
+      .mockImplementationOnce(async (...args) => {
+        await release.promise;
+        return answerPut(...args);
+      });
+    onTestFinished(() => put.mockRestore());
+    const putFailed = watchFailedPuts();
+    mount();
+    await untilLanded(() => put.mock.calls.length > 0);
+    await untilDeliverySettled();
+    expect(isDraftBlobConfirmed(SANDBOX_HOST, hash, "user-1")).toBe(false);
+    release.resolve();
+    await untilLanded(() => isDraftBlobConfirmed(SANDBOX_HOST, hash, "user-1"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(withImage(hash));
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`]);
+    expect(createChatCalls()).toEqual([]);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(putFailed()).toBe(false);
+  });
+
+  it("joins an early upload still on the wire at delivery, and sends the image inline when it then fails", async () => {
+    await seedUnsentImage("applying");
+    const sandboxClient = hostClients.useHostClientForHostId(SANDBOX_HOST);
+    if (sandboxClient === null) throw new Error("expected the sandbox client");
+    const entered = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<never>();
+    const put = vi
+      .spyOn(sandboxClient, "requestWithOptions")
+      .mockImplementationOnce(() => {
+        entered.resolve();
+        return held.promise;
+      });
+    onTestFinished(() => put.mockRestore());
+    mount();
+    await entered.promise;
+
+    handOff();
+    await untilDeliverySettled();
+    expect(createChatCalls()).toEqual([]);
+    await act(async () => {
+      held.reject(new Error("relay dropped"));
+      await held.promise.catch(() => undefined);
+    });
+
+    await untilLanded(() => createChatCalls().length > 0);
+    expect(put).toHaveBeenCalledOnce();
+    const { content, attachmentsByHash } = sentMessage();
+    expect(attachmentsByHash).toBe(false);
+    expect(imageNodes(content)[0].attrs?.b64content).toEqual(
+      expect.any(String),
+    );
+  });
+
+  it("uploads no image while another account than the one that queued the message is signed in", async () => {
+    await seedUnsentImage("applying");
+    mocks.requestContextUserId = "user-b";
+    const putFailed = watchFailedPuts();
+    mount();
+
+    await untilLanded(() => putFailed() || mocks.wire.length > 0);
+    expect(mocks.wire).toEqual([]);
   });
 
   it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", () =>
