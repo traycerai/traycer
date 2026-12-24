@@ -16,6 +16,10 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
+import {
+  TaskActionControl,
+  type TaskActionSurface,
+} from "@/components/epic-canvas/panels/task-action-control";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -247,21 +251,22 @@ function useEpicUsageTarget(): EpicUsageTarget | null {
 }
 
 export function TaskDashboardAction(props: {
-  readonly surface: "menu" | "card";
+  readonly surface: TaskActionSurface | "card";
   readonly onSelect: () => void;
 }): ReactNode {
   const hostId = useEpicSessionHostId();
   const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
   if (hostId === null || !supported) return null;
-  if (props.surface === "menu")
+  if (props.surface !== "card")
     return (
-      <DropdownMenuItem
-        data-testid="task-dashboard-menu-item"
+      <TaskActionControl
+        id="dashboard"
+        surface={props.surface}
+        menuTestId="task-dashboard-menu-item"
+        disabled={false}
+        count={0}
         onSelect={props.onSelect}
-      >
-        <LayoutDashboard />
-        Dashboard
-      </DropdownMenuItem>
+      />
     );
   return (
     <Button

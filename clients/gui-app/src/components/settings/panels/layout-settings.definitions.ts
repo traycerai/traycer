@@ -6,6 +6,8 @@ import {
   isMobileFooterRowAvailable,
   neverOffered,
 } from "@/lib/settings/settings-availability";
+import { TASK_TITLE_ACTION_IDS } from "@/lib/layout/layout-arrangement";
+import { TASK_TITLE_ACTIONS } from "@/lib/layout/task-title-actions";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
 /**
@@ -167,6 +169,27 @@ export const LAYOUT_MEMBERS = {
       "default",
       "new task",
       "start",
+    ],
+  },
+  /**
+   * Which of the task menu's actions also show as buttons beside the task's
+   * title: a surface-level row, drawn by `TaskTitleActionsRow` on both hosts.
+   */
+  taskTitleActions: {
+    kind: "row",
+    group: "sidebar",
+    search: { anchor: "layout-task-title-actions" },
+    label: "Buttons by the task title",
+    description: "Show these next to the “…” menu. The menu keeps them all.",
+    availableWhen: isDesktopLayoutRowAvailable,
+    keywords: [
+      ...TASK_TITLE_ACTION_IDS.map((id) => TASK_TITLE_ACTIONS[id].label),
+      "pin",
+      "task title",
+      "buttons",
+      "icons",
+      "menu",
+      "more",
     ],
   },
   /**

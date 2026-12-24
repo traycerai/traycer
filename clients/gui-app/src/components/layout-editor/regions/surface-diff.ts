@@ -19,6 +19,7 @@ import {
   revertLayoutChange,
   sidebarSideChanged,
   tabStripPlacementChanged,
+  taskTitleActionsChanged,
   usageProvidersChanged,
 } from "@/lib/layout/layout-diff";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
@@ -123,7 +124,8 @@ const SURFACE_FIELDS_CHANGED: Readonly<
   sidebar: (arrangement) =>
     sidebarSideChanged(arrangement, DEFAULT_ARRANGEMENT) ||
     arrangement.sidebarStartCollapsed !==
-      DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
+      DEFAULT_ARRANGEMENT.sidebarStartCollapsed ||
+    taskTitleActionsChanged(arrangement, DEFAULT_ARRANGEMENT),
   chat: (arrangement) =>
     arrangement.minimapSide !== DEFAULT_ARRANGEMENT.minimapSide ||
     arrangement.readingWidth !== DEFAULT_ARRANGEMENT.readingWidth ||

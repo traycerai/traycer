@@ -26,6 +26,9 @@ declare global {
       readonly setMusicControls: (enabled: boolean) => void;
       readonly setMusicWaitingForLock: (waiting: boolean) => void;
       readonly setTeamSlug: (slug: string | null) => void;
+      readonly setTaskTitleActions: (
+        ids: ReadonlyArray<"dashboard" | "workerOffice" | "cleanUpWorktrees">,
+      ) => void;
       readonly openedTiles: () => ReadonlyArray<string>;
     };
   }
@@ -953,6 +956,144 @@ test.describe("column header menu and status dot", () => {
     await expect(dot).toBeVisible();
     await expect(dot).toHaveClass(/bg-muted-foreground/);
     await expect(more).toHaveAccessibleName("More: 1 pending change");
+  });
+});
+
+test.describe("the buttons beside the task's title", () => {
+  /** The column of a task whose computer offers Dashboard, at the app's own type size. */
+  async function openTitledColumn(
+    page: Page,
+    side: "left" | "right",
+  ): Promise<void> {
+    await page.goto(
+      `${fixture("task-column")}?dashboard=1&side=${side}&title=${encodeURIComponent("Unify the Appearance and Layout settings pages")}`,
+    );
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "15px";
+    });
+    await nextFrames(page, 4);
+  }
+
+  const visibleButtons = (page: Page): Promise<ReadonlyArray<string | null>> =>
+    page
+      .getByTestId(/^task-title-action-/)
+      .evaluateAll((buttons) =>
+        buttons
+          .filter((button) => button.checkVisibility())
+          .map((button) => button.getAttribute("aria-label")),
+      );
+
+  const DASHBOARD = "Dashboard";
+  const OFFICE = "Worker office";
+  const CLEAN_UP = "Clean up worktrees";
+
+  test("go one by one from the menu's side as the column narrows, and leave the title about eight letters", async ({
+    page,
+  }) => {
+    await openTitledColumn(page, "left");
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setTaskTitleActions([
+        "dashboard",
+        "workerOffice",
+        "cleanUpWorktrees",
+      ]);
+    });
+    const title = page
+      .getByTestId("epic-sidebar-task-header")
+      .getByText("Unify the Appearance");
+
+    for (const [width, slug, shown] of [
+      [400, null, [DASHBOARD, OFFICE, CLEAN_UP]],
+      [320, null, [DASHBOARD, OFFICE, CLEAN_UP]],
+      [274, null, [DASHBOARD, OFFICE, CLEAN_UP]],
+      [260, null, [DASHBOARD, OFFICE]],
+      [230, null, [DASHBOARD]],
+      // As narrow as the column goes.
+      [200, null, []],
+      // A team's badge takes the title's room, so fewer fit.
+      [400, "acme-engineering", [DASHBOARD, OFFICE, CLEAN_UP]],
+      [345, "acme-engineering", [DASHBOARD, OFFICE]],
+      [317, "acme-engineering", [DASHBOARD]],
+      [274, "acme-engineering", []],
+    ] as const) {
+      await page.evaluate(
+        ([widthPx, teamSlug]) => {
+          window.__taskColumnProbe?.setTeamSlug(teamSlug);
+          window.__taskColumnProbe?.setSidebarWidthPx(widthPx);
+        },
+        [width, slug] as const,
+      );
+      await expect(page.getByTestId("team-task-chip")).toHaveCount(
+        slug === null ? 0 : 1,
+      );
+      await expect
+        .poll(() => visibleButtons(page), `${width}px, ${slug ?? "no team"}`)
+        .toEqual(shown);
+      if (shown.length > 0) {
+        const box = await title.boundingBox();
+        expect(box?.width).toBeGreaterThanOrEqual(60);
+      }
+      await expect(page.getByTestId("task-panel-more")).toBeVisible();
+    }
+  });
+
+  for (const side of ["left", "right"] as const) {
+    test(`the menu opens under the row of a ${side} column, so a button pinned in it shows at once`, async ({
+      page,
+    }) => {
+      await openTitledColumn(page, side);
+      const more = page.getByTestId("task-panel-more");
+      await more.focus();
+      await page.keyboard.press("Enter");
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+
+      const [menuBox, moreBox, headerBox] = await Promise.all([
+        menu.boundingBox(),
+        more.boundingBox(),
+        page.getByTestId("epic-sidebar-task-header").boundingBox(),
+      ]);
+      if (menuBox === null || moreBox === null || headerBox === null) {
+        throw new Error("no layout");
+      }
+      expect(menuBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+      expect(
+        Math.abs(menuBox.x + menuBox.width - (moreBox.x + moreBox.width)),
+      ).toBeLessThan(1);
+
+      // Dashboard is the first row; its pin is one ArrowRight away.
+      await expect(page.getByTestId("task-dashboard-menu-item")).toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByTestId("task-title-pin-dashboard")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(menu).toBeVisible();
+      const button = page.getByTestId("task-title-action-dashboard");
+      await expect(button).toBeVisible();
+      const buttonBox = await button.boundingBox();
+      if (buttonBox === null) throw new Error("no button box");
+      expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(menuBox.y);
+      expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(moreBox.x);
+    });
+  }
+
+  test("a dialog opened from a button gives it the focus back", async ({
+    page,
+  }) => {
+    await openTitledColumn(page, "left");
+    await page.evaluate(async () => {
+      window.__taskColumnProbe?.setTaskTitleActions(["cleanUpWorktrees"]);
+      await window.__taskColumnProbe?.setWorktrees(3);
+    });
+    const button = page.getByTestId("task-title-action-cleanUpWorktrees");
+    await expect(button).not.toHaveAttribute("aria-disabled", "true");
+
+    await button.click();
+    await expectDialogSettled(page);
+    const dialog = page.getByTestId("sweep-worktrees-dialog");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
   });
 });
 

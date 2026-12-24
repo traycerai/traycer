@@ -283,6 +283,46 @@ describe("<SidebarStartCollapsedRow />", () => {
   });
 });
 
+describe("the Buttons by the task title row", () => {
+  const REVERT = { name: "Reset buttons by the task title to default: None" };
+  const stored = () => useLayoutStore.getState().arrangement.taskTitleActions;
+
+  it("ticks an action into the stored list in the menu's order, and puts the list back empty", () => {
+    render(<AreaRows surface="sidebar" place="leading" />);
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
+      "Dashboard",
+      "Worker office",
+      "Clean up worktrees",
+    ]);
+    expect(screen.queryByRole("button", REVERT)).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Clean up worktrees" }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dashboard" }));
+    expect(stored()).toEqual(["dashboard", "cleanUpWorktrees"]);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dashboard" }));
+    expect(stored()).toEqual(["cleanUpWorktrees"]);
+
+    fireEvent.click(screen.getByRole("button", REVERT));
+    expect(stored()).toEqual([]);
+    expect(screen.queryByRole("button", REVERT)).toBeNull();
+  });
+
+  it("is one undo step in a session", () => {
+    beginSession();
+    render(<AreaRows surface="sidebar" place="leading" />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Worker office" }));
+    expect(historyDepth()).toBe(1);
+
+    useLayoutEditorStore.getState().undo();
+    expect(stored()).toEqual([]);
+  });
+});
+
 describe("<SidebarSideRow />", () => {
   it("draws Left / Right over the stored side", () => {
     render(<SidebarSideRow {...LIVE_ROW} />);

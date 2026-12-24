@@ -158,6 +158,17 @@ describe("settings search", () => {
     expect(labelsFor("proxy", DESKTOP)).toContain("Variables & shells");
   });
 
+  it.each([
+    "buttons by the task title",
+    "dashboard",
+    "worker office",
+    "clean up worktrees",
+    "pin",
+  ])("finds the task title's buttons with %s", (query) => {
+    expect(labelsFor(query, DESKTOP)).toContain("Buttons by the task title");
+    expect(labelsFor(query, MOBILE)).not.toContain("Buttons by the task title");
+  });
+
   it("reaches Start a task and the download card on Getting started", () => {
     expect(landingFor("start a task", DESKTOP)).toBe(
       "getting-started#getting-started-start-task",

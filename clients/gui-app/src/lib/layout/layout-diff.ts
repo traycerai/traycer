@@ -179,6 +179,14 @@ export function sidebarSideChanged(
   return a.sidebarSide !== b.sidebarSide;
 }
 
+/** Whether the buttons beside the task's title differ between two arrangements. */
+export function taskTitleActionsChanged(
+  a: LayoutArrangement,
+  b: LayoutArrangement,
+): boolean {
+  return !sameFieldList(a.taskTitleActions, b.taskTitleActions);
+}
+
 // ── The change list ─────────────────────────────────────────────────────────
 
 /** Any one leaf some region's value bag holds. */
@@ -197,7 +205,7 @@ export interface StyleChange {
   readonly baseline: LayoutValueLeaf;
 }
 
-/** The arrangement's single-valued fields a change line can name. */
+/** The arrangement's fields a change line can name, each set by one row. */
 export type ArrangementField =
   | "tabStripPlacement"
   | "taskTabLayout"
@@ -205,6 +213,7 @@ export type ArrangementField =
   | "wideReadingWidthPx"
   | "sidebarSide"
   | "sidebarStartCollapsed"
+  | "taskTitleActions"
   | "minimapSide"
   | "usageHost"
   | "usageSide"
@@ -219,6 +228,7 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<ArrangementField> = [
   "wideReadingWidthPx",
   "sidebarSide",
   "sidebarStartCollapsed",
+  "taskTitleActions",
   "minimapSide",
   "usageHost",
   "usageSide",
@@ -226,6 +236,16 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<ArrangementField> = [
   "resourceSide",
   "mobileFooter",
 ];
+
+function fieldChanged(
+  a: LayoutArrangement,
+  b: LayoutArrangement,
+  field: ArrangementField,
+): boolean {
+  return field === "taskTitleActions"
+    ? taskTitleActionsChanged(a, b)
+    : a[field] !== b[field];
+}
 
 /**
  * One piece of where things live that differs from the arrangement it is
@@ -284,8 +304,8 @@ export function layoutChanges(snapshot: LayoutSnapshot): LayoutChanges {
       .filter(isRailRegionId)
       .flatMap((region) => regionStyleChanges(snapshot, values, region)),
     arrangement: [
-      ...ARRANGEMENT_FIELDS.filter(
-        (field) => arrangement[field] !== DEFAULT_ARRANGEMENT[field],
+      ...ARRANGEMENT_FIELDS.filter((field) =>
+        fieldChanged(arrangement, DEFAULT_ARRANGEMENT, field),
       ).map((field): ArrangementChange => ({
         kind: "field",
         field,
@@ -390,8 +410,8 @@ export function sessionLayoutChanges(
         }));
     }),
     arrangement: [
-      ...ARRANGEMENT_FIELDS.filter(
-        (field) => after[field] !== before[field],
+      ...ARRANGEMENT_FIELDS.filter((field) =>
+        fieldChanged(after, before, field),
       ).map((field): ArrangementChange => ({
         kind: "field",
         field,
