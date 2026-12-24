@@ -730,6 +730,43 @@ describe("connector service actions", () => {
     ).toBe(false);
   });
 
+  it.each([
+    {
+      answer: "names Sentry's uninstall page",
+      field: {
+        sentryUninstallUrl:
+          "https://sentry.io/settings/acme/sentry-apps/traycer/",
+      },
+      resolved: "https://sentry.io/settings/acme/sentry-apps/traycer/",
+    },
+    { answer: "names no page", field: {}, resolved: null },
+    {
+      answer: "names some other page",
+      field: {
+        sentryUninstallUrl:
+          "https://sentry.example/settings/acme/sentry-apps/traycer/",
+      },
+      resolved: null,
+    },
+  ])(
+    "resolves a service disconnect whose answer $answer",
+    async ({ field, resolved }) => {
+      const { cloud } = cloudAnswering(200, {
+        status: "disconnected",
+        ...field,
+      });
+
+      await expect(
+        disconnectConfigurationConnectorService(
+          cloud,
+          ENVIRONMENT_ID,
+          "sentry",
+          serviceSnapshot,
+        ),
+      ).resolves.toBe(resolved);
+    },
+  );
+
   it("does not post a stale snapshot again after revision_conflict", async () => {
     const attempts: readonly {
       readonly snapshot: typeof serviceSnapshot | typeof githubSnapshot;

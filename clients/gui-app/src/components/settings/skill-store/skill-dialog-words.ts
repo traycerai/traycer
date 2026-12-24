@@ -348,7 +348,7 @@ export function removalQuestion(
       ? { title, description: REMOVE_DESCRIPTION }
       : {
           title: `Remove ${skill.inUse.name} from ${team}?`,
-          description: `Agents of everyone in ${team} stop using it. It stays under Deleted in ${team}.`,
+          description: `Agents stop using it for everyone in ${team}. It stays under Deleted in ${team}.`,
         };
   const ofTeam = team === null ? "" : ` of ${team}`;
   if (skill.mode !== "self_evolving")

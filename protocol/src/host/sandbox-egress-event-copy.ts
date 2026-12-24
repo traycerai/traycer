@@ -172,7 +172,11 @@ const EVENT_KINDS: readonly EventKind[] = [
     describe: (destination) =>
       `A connection to ${destination} could not be made.`,
     failed: true,
-    codes: ["destination_unreachable", "upstream_unreachable"],
+    codes: [
+      "destination_unreachable",
+      "upstream_certificate_unverified",
+      "upstream_unreachable",
+    ],
   },
   TEMPORARY_FAULT,
 ];

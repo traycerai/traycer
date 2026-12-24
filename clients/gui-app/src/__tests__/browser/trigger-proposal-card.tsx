@@ -102,6 +102,7 @@ const CONNECTOR = {
   connected: false,
   dismissed: false,
   showConnect: true,
+  reconnect: false,
   connectDisabled: false,
   dismissDisabled: false,
   onConnect: () => undefined,

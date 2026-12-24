@@ -14,6 +14,7 @@ import {
   mountSkillsPageInApp,
   noticeIsShown,
   unmountSkillsPage,
+  type RepositoryRow,
 } from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
@@ -235,6 +236,53 @@ describe("Add skill while new skills become pull requests", () => {
     async ({ repository, line }) => {
       const shell = shellRaisingNewSkills();
       shell.repositories = [{ ...repository, mayPropose: true, skills: [] }];
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const dialog = await giveDeployNotes(user);
+
+      expect(await within(dialog).findByText(line)).toBeTruthy();
+    },
+  );
+
+  it.each<{
+    readonly where: string;
+    readonly goesTo: Partial<RepositoryRow>;
+    readonly other: RepositoryRow;
+    readonly line: string;
+  }>([
+    {
+      where: "another branch of it is followed too",
+      goesTo: { ref: "dev" },
+      other: { sourceId: "source-2", ref: "main", follow: {}, skills: [] },
+      line: "Becomes a pull request in acme/skills · dev.",
+    },
+    {
+      where: "another folder of it is followed too",
+      goesTo: { subpath: "docs" },
+      other: {
+        sourceId: "source-2",
+        ref: "next",
+        subpath: "tools",
+        follow: {},
+        skills: [],
+      },
+      line: "Becomes a pull request in acme/skills/docs.",
+    },
+    {
+      where: "another branch of it was only imported from",
+      goesTo: {},
+      other: { sourceId: "source-2", ref: "next", follow: null, skills: [] },
+      line: "Becomes a pull request in acme/skills.",
+    },
+  ])(
+    "names the repository so it is told apart, where $where",
+    async ({ goesTo, other, line }) => {
+      const shell = shellRaisingNewSkills();
+      shell.repositories = [
+        { ...goesTo, follow: {}, mayPropose: true, skills: [] },
+        other,
+      ];
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 

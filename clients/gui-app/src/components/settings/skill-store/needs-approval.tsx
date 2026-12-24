@@ -745,15 +745,9 @@ function acceptConfirmPrimary(
   };
 }
 
-function declineConfirmPrimary(
-  rows: readonly WaitingRow[],
-  competing: readonly WaitingRow[],
-): string {
-  if (rows.length === 1 && competing.length === 1) {
-    const count = competing[0].changes.length;
-    return count === 2 ? "Decline both" : `Decline all ${String(count)}`;
-  }
-  return `Decline all ${String(rows.length)}`;
+function declineConfirmPrimary(rows: readonly WaitingRow[]): string {
+  const count = rows.flatMap(({ changes }) => changes).length;
+  return count === 2 ? "Decline both" : `Decline all ${String(count)}`;
 }
 
 function bulkConfirmSummary(
@@ -786,7 +780,7 @@ function bulkConfirmSpec(
   if (kind === "decline") {
     return {
       title: "Decline selected changes?",
-      primaryLabel: declineConfirmPrimary(rows, parts.competing),
+      primaryLabel: declineConfirmPrimary(rows),
       primaryTargets: rows,
       competing: parts.competing,
       customizedCallouts: [],

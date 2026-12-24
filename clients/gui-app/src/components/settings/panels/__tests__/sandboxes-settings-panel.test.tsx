@@ -55,11 +55,13 @@ import {
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
+  setTeamEnvironmentCloudOverride,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import userEvent from "@testing-library/user-event";
+import { EditorView } from "@uiw/react-codemirror";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
-import type { ReactElement, ReactNode } from "react";
+import type { ComponentProps, ReactElement, ReactNode } from "react";
 import type {
   SandboxVerbFetchResult,
   SandboxListFetchResult,
@@ -81,6 +83,7 @@ import {
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
+import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import type {
   SandboxAutomationResponse,
   SandboxCatalogue,
@@ -100,10 +103,7 @@ import {
   AUTHENTICATED_USER_FIXTURE_ID,
   createAuthenticatedUserFixture,
 } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type {
-  SandboxRowPod,
-  SandboxSessionReport,
-} from "@/lib/sandboxes/sandbox-row-lines";
+import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
 import { toast } from "sonner";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -229,6 +229,8 @@ const mocks = vi.hoisted(() => ({
   realActions: false,
   /** The Automations read and open run through their real hooks and query. */
   realAutomation: false,
+  /** The Setup reads run through their real hook and queries. */
+  realSetupReads: false,
   configurations: [{ kind: "personal" }] as SandboxPageConfiguration[],
   personalEnvironmentId: null as string | null,
   catalogue: null as SandboxCatalogue | null,
@@ -245,6 +247,8 @@ const mocks = vi.hoisted(() => ({
   sessionFailed: false,
   resumePending: false,
   realSessions: false,
+  /** How many times the list, and any of its rows, has rendered. */
+  renders: { list: 0, rows: 0 },
   costs: null as UserSandboxCost | null,
   /** `GET /api/sandboxes/automation`; `null` while it has not answered. */
   automation: null as SandboxAutomationResponse | null,
@@ -357,7 +361,9 @@ vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
 }));
 vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
-  useRefreshSandboxCosts: () => undefined,
+  useRefreshSandboxCosts: () => {
+    mocks.renders.list += 1;
+  },
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: mocks.catalogue }),
@@ -374,8 +380,14 @@ vi.mock(
       useSandboxSetupData: (
         target: SandboxSetupTarget | null,
       ): SandboxSetupData => {
-        if (target === null) return { kind: "idle" };
-        const data = mocks.setupDataByOs.get(target.os);
+        const real = original.useSandboxSetupData(
+          mocks.realSetupReads ? target : null,
+        );
+        if (mocks.realSetupReads) return real;
+        if (target === null) return { kind: "unread" };
+        const data =
+          mocks.setupDataByOs.get(`${target.environmentId}/${target.os}`) ??
+          mocks.setupDataByOs.get(target.os);
         return data === undefined
           ? { kind: "idle" }
           : { kind: "active", target, ...data };
@@ -439,6 +451,7 @@ vi.mock(
         failed: mocks.sessionFailed,
       }),
       useSandboxRowSessionReport: (summary: SandboxSummary) => {
+        mocks.renders.rows += 1;
         useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
         const real = original.useSandboxRowSessionReport(summary);
         return mocks.realSessions
@@ -530,22 +543,15 @@ vi.mock(
       >();
     return {
       ...original,
-      SandboxRowActions: (props: {
-        summary: SandboxSummary;
-        pod: SandboxRowPod | null;
-        configuration: SandboxPageConfiguration;
-        credits: SandboxPageConfiguration | null;
-        unreachable: boolean;
-        frozenOffersAddCredits: boolean;
-        settingsFailed: boolean;
-        now: number;
-      }) => {
+      SandboxRowActions: (
+        props: ComponentProps<typeof original.SandboxRowActions>,
+      ) => {
         if (mocks.realActions) return <original.SandboxRowActions {...props} />;
         const { primary } = sandboxRowActions(props);
-        return (
+        return props.children(
           <span data-testid="row-primary">
             {primary === null ? "" : sandboxRowActionLabel(primary)}
-          </span>
+          </span>,
         );
       },
     };
@@ -554,7 +560,7 @@ vi.mock(
 
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
-import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import {
   __resetTabNavigationControllerForTesting,
   tabNavigationController,
@@ -889,12 +895,14 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.personalEnvironmentId = null;
     mocks.catalogue = null;
     mocks.setupDataByOs.clear();
+    mocks.realSetupReads = false;
     mocks.report = { kind: "unknown" };
     mocks.reports.clear();
     useSettingsSearchStore.getState().clearReveal();
     mocks.sessionFailed = false;
     mocks.resumePending = false;
     mocks.realSessions = false;
+    mocks.renders = { list: 0, rows: 0 };
     host.status.mockClear();
     mocks.costs = null;
     mocks.automation = null;
@@ -909,9 +917,7 @@ describe("<SandboxesSettingsPanel />", () => {
     host.members = [];
     host.put = null;
     harness = null;
-    useSandboxesPageStore.setState({
-      requestedConfiguration: null,
-    });
+    resetSandboxesPage();
     useSettingsEnvironmentPickStore.setState({
       pick: null,
       defaultPick: PERSONAL_PICK,
@@ -2125,6 +2131,147 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   describe("row ordering", () => {
+    /** The page with its real row actions, signed in so they can be sent. */
+    function renderActionableRows(rows: readonly SandboxSummary[]) {
+      mocks.realActions = true;
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "u1", username: "ada" },
+      });
+      if (mocks.fallbackBinding === null) throw new Error("no sandbox binding");
+      // The dialogs read the local entry.
+      Object.assign(mocks.fallbackBinding.directory, {
+        getLocalEntry: () => null,
+      });
+      mocks.sandboxes = rows;
+      const view = renderUi(<SandboxesSettingsPanel />);
+      return {
+        binding: mocks.fallbackBinding,
+        /** A list read in which `id` is awake and has just been active. */
+        readAwake: (id: string, lastActivityAt: number): void => {
+          mocks.sandboxes = mocks.sandboxes.map((summary) =>
+            summary.id === id
+              ? { ...summary, state: "awake", lastActivityAt }
+              : summary,
+          );
+          view.rerender(<SandboxesSettingsPanel />);
+        },
+      };
+    }
+
+    it("keeps a row in its place while its Suspend confirmation is open", async () => {
+      const page = renderActionableRows([
+        row("first", { lastActivityAt: 300 }),
+        row("held", { lastActivityAt: 200 }),
+        row("last", { state: "suspended", lastActivityAt: 100 }),
+      ]);
+      fireEvent.click(within(rowOf("held")).getByTestId("sandbox-row-suspend"));
+      const dialog = await screen.findByRole("dialog");
+
+      page.readAwake("last", 400);
+      expect(names()).toEqual(["last", "held", "first"]);
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(names()).toEqual(["last", "first", "held"]);
+      });
+    });
+
+    it("keeps a failed row in its place while its Destroy is confirmed and while it runs", async () => {
+      const page = renderActionableRows([
+        row("first", { state: "stopped", lastActivityAt: 300 }),
+        row("held", { state: "failed", lastActivityAt: 200 }),
+        row("last", { state: "stopped", lastActivityAt: 100 }),
+      ]);
+      const answer = Promise.withResolvers<{
+        readonly kind: "ok";
+        readonly settled: boolean;
+      }>();
+      page.binding.auth.destroySandbox.mockImplementation(() => answer.promise);
+      fireEvent.click(
+        within(rowOf("held")).getByTestId("sandbox-row-menu-destroy"),
+      );
+      const dialog = await screen.findByRole("dialog");
+
+      page.readAwake("last", 400);
+      expect(names()).toEqual(["last", "held", "first"]);
+
+      fireEvent.change(
+        within(dialog).getByTestId("sandbox-confirm-destroy-typed"),
+        { target: { value: "held" } },
+      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Destroy" }));
+      await waitFor(() => {
+        expect(page.binding.auth.destroySandbox).toHaveBeenCalled();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      page.readAwake("first", 500);
+      expect(names()).toEqual(["first", "held", "last"]);
+
+      await act(async () => {
+        answer.resolve({ kind: "ok", settled: true });
+        await answer.promise;
+      });
+      await waitFor(() => {
+        expect(names()).toEqual(["first", "last", "held"]);
+      });
+    });
+
+    it("brings the top of the list into view for the pager, not for a page the list resets", () => {
+      mocks.sandboxes = Array.from({ length: 11 }, (_, index) =>
+        row(`box-${index + 10}`, {}),
+      );
+      const scrollTo = vi.fn();
+      function Paged() {
+        return (
+          <div data-testid="pane" style={{ overflowY: "auto" }}>
+            <SandboxesSettingsPanel />
+          </div>
+        );
+      }
+      const view = renderUi(<Paged />);
+      const pane = screen.getByTestId("pane");
+      const card = screen
+        .getByTestId("sandboxes-list")
+        .querySelector("ul")?.parentElement;
+      if (!card) throw new Error("no list card");
+      Object.defineProperties(pane, {
+        scrollTo: { value: scrollTo },
+        scrollHeight: { value: 2000 },
+        clientHeight: { value: 400 },
+        scrollTop: { value: 500 },
+      });
+      vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 100, 600, 400),
+      );
+      vi.spyOn(card, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, -200, 600, 900),
+      );
+      const next = (): void => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Go to next page" }),
+        );
+        expect(names()).toEqual(["box-20"]);
+      };
+
+      next();
+      expect(scrollTo.mock.calls).toEqual([
+        [expect.objectContaining({ top: 200 })],
+      ]);
+
+      scrollTo.mockClear();
+      searchFor("box");
+      expect(names()).toHaveLength(10);
+      expect(scrollTo).not.toHaveBeenCalled();
+
+      next();
+      scrollTo.mockClear();
+      mocks.sandboxes = mocks.sandboxes.slice(0, 10);
+      view.rerender(<Paged />);
+      expect(names()).toHaveLength(10);
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
+
     it("holds row positions through activity reports while rendering fresh data", () => {
       mocks.sandboxes = [
         row("sleeping", { state: "suspended", lastActivityAt: 300 }),
@@ -2202,6 +2349,26 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(
         within(rowOf("waking")).getByTestId("row-primary").textContent,
       ).toBe("Suspend");
+    });
+
+    it("moves a row up to the awake ones when its wait for a machine ends", () => {
+      const waiting = row("waiting", {
+        state: "resuming",
+        lastActivityAt: 300,
+        wakeOperationId: "0b6f3c1e-2a4d-4a53-9a57-1b1f7f0f4d21",
+        capacityWait: {
+          operationId: "0b6f3c1e-2a4d-4a53-9a57-1b1f7f0f4d21",
+          since: 1,
+        },
+      });
+      const awake = row("awake", { lastActivityAt: 100 });
+      mocks.sandboxes = [waiting, awake];
+      const { rerender } = renderUi(<SandboxesSettingsPanel />);
+      expect(names()).toEqual(["awake", "waiting"]);
+
+      mocks.sandboxes = [{ ...waiting, capacityWait: undefined }, awake];
+      rerender(<SandboxesSettingsPanel />);
+      expect(names()).toEqual(["waiting", "awake"]);
     });
 
     it("places every added row by the rule and counts it immediately", () => {
@@ -2891,6 +3058,42 @@ describe("<SandboxesSettingsPanel />", () => {
     });
 
     expect(names()).toEqual(["acme-box"]);
+  });
+
+  it("keeps Personal's and a team's own search as the person switches between them", () => {
+    mocks.configurations = [
+      { kind: "personal" },
+      {
+        kind: "team",
+        teamId: "team-1",
+        teamName: "Acme",
+        environmentId: "env-acme",
+      },
+    ];
+    renderPanel([
+      row("mine", { environmentId: null }),
+      row("acme-box", { environmentId: "env-acme" }),
+    ]);
+    const search = (): HTMLInputElement =>
+      screen.getByTestId<HTMLInputElement>("sandboxes-search");
+    const pickTeam = (): void =>
+      act(() =>
+        useSettingsEnvironmentPickStore
+          .getState()
+          .setPick({ kind: "team", environmentId: "env-acme" }),
+      );
+    searchFor("mine");
+
+    pickTeam();
+    expect(search().value).toBe("");
+    searchFor("acme");
+
+    act(() =>
+      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK),
+    );
+    expect(search().value).toBe("mine");
+    pickTeam();
+    expect(search().value).toBe("acme");
   });
 
   it("stages this configuration's New sandbox row on a new task's tab from New task, creating nothing", async () => {
@@ -4270,7 +4473,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
     });
 
-    it("wakes nothing when the filter hides the clicked row before the lookup answers", async () => {
+    it("still wakes the pod when a search hides the row whose Retry was pressed", async () => {
       const { binding, answerLookup } = mountHeldRetry();
       await clickRetryHeldInLookup(binding);
 
@@ -4279,28 +4482,11 @@ describe("<SandboxesSettingsPanel />", () => {
       answerLookup();
       await settleHeldRetry("u1");
 
-      expect(binding.auth.openSandboxAutomation).not.toHaveBeenCalled();
-      expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
-
-      await userEvent.clear(screen.getByTestId("sandboxes-search"));
-      const remountedRetry =
-        await screen.findByTestId<HTMLButtonElement>("sandbox-row-retry");
-      expect(remountedRetry.disabled).toBe(false);
-      expect(screen.queryByRole("alert")).toBeNull();
-
-      await userEvent.click(remountedRetry);
-      answerLookup();
-      await waitFor(() => {
-        expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
-      });
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith({
         environmentId: "env-acme",
         ordinal: 2,
       });
-      await waitFor(() => {
-        expect(binding.auth.openSandboxAutomation).toHaveResolved();
-      });
-      await settleHeldRetry("u1");
       expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
     });
 
@@ -4375,6 +4561,20 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeNull();
       expect(tabCount()).toBe("3");
       expect(figure("Awake now")).toBe("2of 3 sandboxes");
+    });
+
+    it("lists the Automations row ahead of the sandboxes, on page 1 only", () => {
+      mocks.automation = NOT_CREATED;
+      const boxes = Array.from(
+        { length: 10 },
+        (_, index) => `box-${index + 10}`,
+      );
+      renderPanel(boxes.map((id) => row(id, {})));
+      expect(names()).toEqual(["Automations", ...boxes.slice(0, 9)]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
+
+      expect(names()).toEqual(["box-19"]);
     });
 
     it("matches a Personal automation by its visible name while ordinary names keep their spacing", () => {
@@ -4580,32 +4780,55 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toHaveProperty("value", "77");
     });
 
-    it("keeps the segment and the search through a visit to another tab", () => {
-      renderPanel([
+    it("keeps the segment, search and page through another tab and reopening, until the account changes", () => {
+      mocks.sandboxes = [
+        ...Array.from({ length: 11 }, (_, index) =>
+          row(`box-${index + 10}`, { state: "suspended" }),
+        ),
         row("box-awake", {}),
-        row("box-asleep", { state: "suspended" }),
         row("other", { state: "suspended" }),
-      ]);
+      ];
+      const first = renderUi(<SandboxesSettingsPanel />);
       fireEvent.click(segment("Asleep"));
       searchFor("box");
+      fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
+      const expectKept = (): void => {
+        expect(names()).toEqual(["box-20"]);
+        expect(segment("Asleep").getAttribute("aria-pressed")).toBe("true");
+        expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
+          "value",
+          "box",
+        );
+      };
 
       openTab("Setup");
       openTab(LIST_TAB);
+      expectKept();
 
-      expect(names()).toEqual(["box-asleep"]);
-      expect(segment("Asleep").getAttribute("aria-pressed")).toBe("true");
+      first.unmount();
+      const second = renderUi(<SandboxesSettingsPanel />);
+      expectKept();
+
+      second.unmount();
+      act(() => resetSandboxesPage());
+      renderUi(<SandboxesSettingsPanel />);
+      expect(segment("All").getAttribute("aria-pressed")).toBe("true");
       expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
         "value",
-        "box",
+        "",
       );
+      expect(names()[0]).toBe("box-awake");
     });
 
-    it("selects the list and clears the filter hiding a row that a link reveals", () => {
+    it("selects the list, clears what hides a linked row and opens its page", () => {
       renderPanel([
+        ...Array.from({ length: 11 }, (_, index) =>
+          row(`other-${index + 10}`, {}),
+        ),
         row("wanted", { state: "suspended" }),
-        row("other", { state: "awake" }),
       ]);
       fireEvent.click(segment("Awake"));
+      searchFor("other");
       openTab("Setup");
 
       act(() => {
@@ -4616,7 +4839,11 @@ describe("<SandboxesSettingsPanel />", () => {
 
       expect(tab(LIST_TAB).getAttribute("aria-selected")).toBe("true");
       expect(segment("All").getAttribute("aria-pressed")).toBe("true");
-      expect(names()).toContain("wanted");
+      expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
+        "value",
+        "",
+      );
+      expect(names()).toEqual(["other-20", "wanted"]);
     });
 
     it("selects Setup when a link reveals it", () => {
@@ -4629,6 +4856,525 @@ describe("<SandboxesSettingsPanel />", () => {
       });
 
       expect(tab("Setup").getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("keeps the picked configuration's own tab while a link is still waiting for its row", () => {
+      addTeamConfiguration();
+      renderPanel([]);
+      pickTeam();
+      openTab("Setup");
+      act(() => {
+        useSettingsEnvironmentPickStore.setState({
+          pick: { kind: "personal" },
+        });
+      });
+
+      // No list holds this row, so nothing ends the reveal.
+      act(() => {
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("sandboxes", sandboxSettingsRowAnchor("not-listed"));
+      });
+      pickTeam();
+
+      expect(useSettingsSearchStore.getState().pendingReveal).not.toBeNull();
+      expect(tab("Setup").getAttribute("aria-selected")).toBe("true");
+    });
+
+    const SETUP_TAB = /^Setup/;
+    const PERSONAL_SCRIPT = "echo personal";
+    const TYPED_SCRIPT = "echo typed";
+    const APPROVED_VERSION_ID = "11111111-1111-4111-8111-111111111111";
+
+    function approvedScript(script: string) {
+      return {
+        settings: {
+          ...setupSettings,
+          approved: {
+            versionId: APPROVED_VERSION_ID,
+            approvalNumber: 1,
+            approvedAt: "2026-11-28T00:00:00.000Z",
+            approver: null,
+            repositories: [],
+            script,
+          },
+        },
+        builds: [],
+      };
+    }
+
+    async function scriptEditor(os: "Linux" | "Windows"): Promise<EditorView> {
+      const view = EditorView.findFromDOM(
+        await screen.findByRole("textbox", { name: `Setup script (${os})` }),
+      );
+      if (view === null) throw new Error("expected a CodeMirror editor");
+      return view;
+    }
+
+    function typeScript(view: EditorView, script: string): void {
+      act(() => {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: script },
+        });
+      });
+    }
+
+    async function scriptText(): Promise<string> {
+      return (await scriptEditor("Linux")).state.doc.toString();
+    }
+
+    function unsavedMark(): HTMLElement | null {
+      return within(tab(SETUP_TAB)).queryByRole("img", { name: "Unsaved" });
+    }
+
+    function addTeamConfiguration(): void {
+      mocks.configurations = [
+        { kind: "personal" },
+        {
+          kind: "team",
+          teamId: "team-acme",
+          teamName: "Acme",
+          environmentId: TEAM_ENV,
+        },
+      ];
+      host.environments = [
+        descriptor(PERSONAL_ENV, "user", "u1", "owner"),
+        descriptor(TEAM_ENV, "organization", "team-acme", "editor"),
+      ];
+    }
+
+    function pickTeam(): void {
+      act(() => {
+        useSettingsEnvironmentPickStore.setState({
+          pick: { kind: "team", environmentId: TEAM_ENV },
+        });
+      });
+    }
+
+    type SetupRead =
+      | "settings"
+      | "version"
+      | "edit"
+      | "repositories"
+      | "builds";
+
+    /**
+     * The setup account behind the real reads: Personal has an approved Linux
+     * script and none for Windows, and no builds.
+     */
+    function realSetupAccount() {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-me", username: "me" },
+      });
+      mocks.realSetupReads = true;
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      const page = hostPage();
+      const gates = new Map<
+        SetupRead,
+        {
+          readonly reached: PromiseWithResolvers<void>;
+          readonly released: PromiseWithResolvers<void>;
+        }
+      >();
+      const account = {
+        page,
+        edits: [] as unknown[],
+        editStatus: 200,
+        /** The repositories of the approved Linux setup. */
+        repositories: [] as Array<typeof setupRepository>,
+        /** Holds every later request for `read` until `release`. */
+        hold: (read: SetupRead) => {
+          const gate = {
+            reached: Promise.withResolvers<void>(),
+            released: Promise.withResolvers<void>(),
+          };
+          gates.set(read, gate);
+          return {
+            reached: gate.reached.promise,
+            release: (): void => {
+              gates.delete(read);
+              gate.released.resolve();
+            },
+          };
+        },
+      };
+      function answered<T>(read: SetupRead, answer: () => T): Promise<T> {
+        const gate = gates.get(read);
+        if (gate === undefined) return Promise.resolve(answer());
+        gate.reached.resolve();
+        return gate.released.promise.then(answer);
+      }
+      const settingsFor = (body: unknown): SandboxSetupSettings => {
+        if (JSON.stringify(body).includes('"os":"windows"'))
+          return setupSettings;
+        const { settings } = approvedScript(PERSONAL_SCRIPT);
+        return {
+          ...settings,
+          approved: {
+            ...settings.approved,
+            repositories: account.repositories,
+          },
+        };
+      };
+      const editAnswer = () => ({
+        status: account.editStatus,
+        text: JSON.stringify({
+          environmentId: PERSONAL_ENV,
+          os: "linux",
+          versionId: APPROVED_VERSION_ID,
+          turnOnCount: 4,
+          approvalNumber: 2,
+        }),
+      });
+      const versionAnswer = () => ({
+        status: 200,
+        text: JSON.stringify({
+          setup: setupSettings.setup,
+          version: {
+            versionId: APPROVED_VERSION_ID,
+            os: "linux",
+            state: "approved",
+            current: true,
+            replaced: false,
+            sender: null,
+            approver: null,
+            discarder: null,
+            baseVersionId: null,
+            sourceHostId: null,
+            author: null,
+            proposalRepositories: [],
+            baseScript: null,
+            content: {
+              script: PERSONAL_SCRIPT,
+              needsSecrets: false,
+              repositories: [],
+              repositoryVersions: [],
+              card: {
+                summary: "",
+                installed: [],
+                checks: [],
+                toCommit: [],
+                updates: [],
+                downloadUrls: [],
+              },
+            },
+          },
+        }),
+      });
+      const cloud =
+        requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
+      setTeamEnvironmentCloudOverride({
+        ...cloud,
+        bearer: { kind: "cloud", getBearerToken: () => "setup-token" },
+        onOriginSignIn: () => true,
+        transport: (request) => {
+          switch (new URL(request.url).pathname.split("/").at(-1)) {
+            case "settings":
+              return answered("settings", () => ({
+                status: 200,
+                text: JSON.stringify(settingsFor(request.body)),
+              }));
+            case "version":
+              return answered("version", versionAnswer);
+            case "edit":
+              account.edits.push(request.body);
+              return answered("edit", editAnswer);
+            case "repositories":
+              return answered("repositories", () => ({
+                status: 200,
+                text: JSON.stringify({ approvals: [] }),
+              }));
+            default:
+              return cloud.transport(request);
+          }
+        },
+      });
+      if (mocks.fallbackBinding === null) throw new Error("no sandbox binding");
+      Object.assign(mocks.fallbackBinding.auth, {
+        listSandboxSetupBuilds: () =>
+          answered("builds", () => ({
+            kind: "ok" as const,
+            value: { builds: [] },
+          })),
+      });
+      return account;
+    }
+
+    function saveButton(): HTMLElement {
+      return screen.getByRole("button", { name: "Save" });
+    }
+
+    /** Types into the real reads' Linux script, once it can be saved. */
+    async function typeUnsavedScript(): Promise<void> {
+      openTab(SETUP_TAB);
+      typeScript(await scriptEditor("Linux"), TYPED_SCRIPT);
+      await waitFor(() => {
+        expect(saveButton()).toHaveProperty("disabled", false);
+      });
+    }
+
+    it("keeps an unsaved script until the setup is read again after its answer left the cache, and saves it", async () => {
+      const account = realSetupAccount();
+      const view = renderUi(<SandboxesSettingsPanel />);
+      await typeUnsavedScript();
+
+      mocks.personalEnvironmentId = null;
+      view.rerender(<SandboxesSettingsPanel />);
+      act(() => {
+        account.page.queryClient.removeQueries({
+          queryKey: sandboxSetupQueryKeys.environment("user-me", PERSONAL_ENV),
+        });
+      });
+      const settings = account.hold("settings");
+      const builds = account.hold("builds");
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      view.rerender(<SandboxesSettingsPanel />);
+      await act(() => settings.reached);
+      expect(unsavedMark()).not.toBeNull();
+
+      // The builds are asked for only once Settings' "on" has been rendered.
+      settings.release();
+      await act(() => builds.reached);
+      expect(unsavedMark()).not.toBeNull();
+      builds.release();
+
+      expect(await scriptText()).toBe(TYPED_SCRIPT);
+      await waitFor(() => {
+        expect(saveButton()).toHaveProperty("disabled", false);
+      });
+      fireEvent.click(saveButton());
+
+      await waitFor(() => {
+        expect(unsavedMark()).toBeNull();
+      });
+      expect(account.edits).toEqual([
+        {
+          environmentId: PERSONAL_ENV,
+          os: "linux",
+          turnOnCount: 4,
+          baseVersionId: APPROVED_VERSION_ID,
+          script: TYPED_SCRIPT,
+          needsSecrets: false,
+        },
+      ]);
+    });
+
+    it("says a save failed while the environment was unread, once it is read again", async () => {
+      const account = realSetupAccount();
+      const view = renderUi(<SandboxesSettingsPanel />);
+      await typeUnsavedScript();
+      const edit = account.hold("edit");
+      fireEvent.click(saveButton());
+      await act(() => edit.reached);
+
+      mocks.personalEnvironmentId = null;
+      view.rerender(<SandboxesSettingsPanel />);
+      account.editStatus = 500;
+      edit.release();
+      await waitFor(() => {
+        expect(account.page.queryClient.isMutating()).toBe(0);
+      });
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      view.rerender(<SandboxesSettingsPanel />);
+
+      expect(await screen.findByText("Could not save setup.")).toBeTruthy();
+      expect(await scriptText()).toBe(TYPED_SCRIPT);
+    });
+
+    it("marks Setup for an unsaved Windows script", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.setupDataByOs.set("linux", approvedScript(PERSONAL_SCRIPT));
+      mocks.setupDataByOs.set("windows", approvedScript("echo windows"));
+      renderPanel([]);
+      openTab(SETUP_TAB);
+      fireEvent.mouseDown(await screen.findByRole("tab", { name: "Windows" }), {
+        button: 0,
+      });
+      const editor = await scriptEditor("Windows");
+      expect(unsavedMark()).toBeNull();
+
+      typeScript(editor, TYPED_SCRIPT);
+
+      expect(unsavedMark()).not.toBeNull();
+    });
+
+    it("leaves the list's rows alone while a setup script is typed", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.setupDataByOs.set("linux", approvedScript(PERSONAL_SCRIPT));
+      renderPanel([row("first", {}), row("second", {})]);
+      openTab(SETUP_TAB);
+      const editor = await scriptEditor("Linux");
+      const rows = screen.getAllByTestId("sandboxes-row");
+      const renders = { ...mocks.renders };
+
+      typeScript(editor, TYPED_SCRIPT);
+
+      expect(unsavedMark()).not.toBeNull();
+      expect(mocks.renders).toEqual(renders);
+      screen.getAllByTestId("sandboxes-row").forEach((node, index) => {
+        expect(node).toBe(rows[index]);
+      });
+    });
+
+    it("starts another configuration's list with All shown and nothing searched", () => {
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      addTeamConfiguration();
+      renderPanel([
+        row("mine", { state: "suspended" }),
+        row("acme-awake", { environmentId: TEAM_ENV }),
+        row("acme-asleep", { state: "suspended", environmentId: TEAM_ENV }),
+      ]);
+      fireEvent.click(segment("Asleep"));
+      searchFor("mine");
+
+      pickTeam();
+
+      expect(names().sort()).toEqual(["acme-asleep", "acme-awake"]);
+      expect(segment("All").getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
+        "value",
+        "",
+      );
+    });
+
+    it("keeps an unsaved script through a visit to another tab, and marks Setup until it is put back", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.setupDataByOs.set("linux", approvedScript(PERSONAL_SCRIPT));
+      renderPanel([]);
+      openTab(SETUP_TAB);
+      const editor = await scriptEditor("Linux");
+      expect(unsavedMark()).toBeNull();
+
+      typeScript(editor, TYPED_SCRIPT);
+      expect(unsavedMark()).not.toBeNull();
+      openTab("Defaults");
+      expect(unsavedMark()).not.toBeNull();
+      openTab(SETUP_TAB);
+      expect(await scriptText()).toBe(TYPED_SCRIPT);
+
+      typeScript(await scriptEditor("Linux"), PERSONAL_SCRIPT);
+      expect(unsavedMark()).toBeNull();
+    });
+
+    it("drops an unsaved script when another configuration is picked", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      addTeamConfiguration();
+      mocks.setupDataByOs.set("linux", approvedScript(PERSONAL_SCRIPT));
+      mocks.setupDataByOs.set(`${TEAM_ENV}/linux`, approvedScript("echo acme"));
+      renderPanel([]);
+      openTab(SETUP_TAB);
+      typeScript(await scriptEditor("Linux"), TYPED_SCRIPT);
+
+      pickTeam();
+      expect(unsavedMark()).toBeNull();
+      expect(await scriptText()).toBe("echo acme");
+
+      act(() => {
+        useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
+      });
+      expect(unsavedMark()).toBeNull();
+      expect(await scriptText()).toBe(PERSONAL_SCRIPT);
+    });
+
+    it("drops a repository change being saved when another configuration is picked", async () => {
+      const account = realSetupAccount();
+      account.repositories = [setupRepository];
+      addTeamConfiguration();
+      const change = account.hold("repositories");
+      const addButton = () =>
+        screen.findByRole<HTMLButtonElement>("button", {
+          name: "Add repository",
+        });
+      const pressEnter = (view: EditorView) =>
+        fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+      renderPanel([]);
+      openTab(SETUP_TAB);
+      const actions = await screen.findByRole("button", {
+        name: "Actions for acme/api",
+      });
+      const personalAdd = await addButton();
+      await waitFor(() => expect(personalAdd.disabled).toBe(false));
+      fireEvent.pointerDown(actions, { button: 0, ctrlKey: false });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Remove",
+        }),
+      );
+      await act(() => change.reached);
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      expect((await addButton()).getAttribute("aria-busy")).toBe("true");
+      const locked = await scriptEditor("Linux");
+      pressEnter(locked);
+      expect(locked.state.doc.toString()).toBe(PERSONAL_SCRIPT);
+
+      pickTeam();
+      const teamAdd = await addButton();
+      await waitFor(() => expect(teamAdd.disabled).toBe(false));
+      expect(teamAdd.getAttribute("aria-busy")).toBe("false");
+      expect(teamAdd.getAttribute("aria-disabled")).toBeNull();
+      const editor = await scriptEditor("Linux");
+      pressEnter(editor);
+      expect(editor.state.doc.toString()).not.toBe(PERSONAL_SCRIPT);
+    });
+
+    it("keeps an unsaved script while the Personal environment is briefly unread", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.setupDataByOs.set("linux", approvedScript(PERSONAL_SCRIPT));
+      const view = renderUi(<SandboxesSettingsPanel />);
+      openTab(SETUP_TAB);
+      typeScript(await scriptEditor("Linux"), TYPED_SCRIPT);
+
+      mocks.personalEnvironmentId = null;
+      view.rerender(<SandboxesSettingsPanel />);
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      view.rerender(<SandboxesSettingsPanel />);
+
+      expect(await scriptText()).toBe(TYPED_SCRIPT);
+      expect(unsavedMark()).not.toBeNull();
+    });
+
+    it("reads Setup with the page, before its tab is opened, once the environment is known", async () => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-me", username: "me" },
+      });
+      mocks.realSetupReads = true;
+      hostPage();
+      const cloud =
+        requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
+      const settingsReads: unknown[] = [];
+      setTeamEnvironmentCloudOverride({
+        ...cloud,
+        bearer: { kind: "cloud", getBearerToken: () => "setup-token" },
+        onOriginSignIn: () => true,
+        transport: (request) => {
+          if (!request.url.endsWith("/api/v3/sandbox-setup/settings"))
+            return cloud.transport(request);
+          settingsReads.push(request.body);
+          return Promise.resolve({ status: 404, text: "{}" });
+        },
+      });
+      const view = renderUi(<SandboxesSettingsPanel />);
+      expect(settingsReads).toEqual([]);
+
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      view.rerender(<SandboxesSettingsPanel />);
+
+      await waitFor(() => {
+        expect(settingsReads).toEqual([
+          { environmentId: PERSONAL_ENV, os: "linux" },
+          { environmentId: PERSONAL_ENV, os: "windows" },
+        ]);
+      });
+      expect(tab(LIST_TAB).getAttribute("aria-selected")).toBe("true");
     });
   });
 

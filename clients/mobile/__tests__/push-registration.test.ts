@@ -2526,6 +2526,27 @@ describe("activationPayloadFromPushData", () => {
         blockId: "feedback-1",
       },
     },
+    {
+      target: "agent request",
+      data: { requestId: "request-1", requestBlockId: "block-1" },
+      route: {
+        kind: "chat",
+        epicId: "ep",
+        chatId: "ch",
+        requestId: "request-1",
+        requestBlockId: "block-1",
+      },
+    },
+    {
+      target: "agent request with no block",
+      data: { requestId: "request-1" },
+      route: {
+        kind: "chat",
+        epicId: "ep",
+        chatId: "ch",
+        requestId: "request-1",
+      },
+    },
   ])("maps an exact $target route with its origin host", ({ data, route }) => {
     expect(
       activationPayloadFromPushData({

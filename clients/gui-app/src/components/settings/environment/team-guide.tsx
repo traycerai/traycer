@@ -246,6 +246,7 @@ function GuideOnHost({
       <MarkdownEditPreview
         value={current.text}
         onChange={() => {}}
+        language="markdown"
         readOnly
         placeholder={undefined}
         ariaLabel="Agent selection guide"

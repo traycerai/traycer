@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
@@ -299,7 +299,7 @@ const FIRST_ROW_INDEX = 2;
 /** The table, or a line that nothing changed in the period. */
 function ActivityTable(props: {
   readonly period: ActivityPeriod;
-  readonly rows: readonly ReactNode[];
+  readonly rows: readonly ReactElement[];
 }): ReactNode {
   if (props.rows.length === 0)
     return (

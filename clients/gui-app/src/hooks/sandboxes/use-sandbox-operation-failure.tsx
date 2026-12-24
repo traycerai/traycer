@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { SuspendAnywayAction } from "@/components/hosts/sandbox-confirm-dialogs";
+import {
+  SuspendAnywayAction,
+  SuspendAnywayButton,
+} from "@/components/hosts/sandbox-confirm-dialogs";
 import { Button } from "@/components/ui/button";
 import type {
   SandboxRowOperation,
@@ -29,6 +32,8 @@ import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 /** The same lasting outcome and remedies on every sandbox action surface. */
 export interface SandboxOperationFailureProps {
   readonly suspendTarget?: SandboxSummary | null;
+  /** From a surface that holds this confirmation itself, instead of a target. */
+  readonly onSuspendAnyway?: (() => void) | null;
   readonly sandboxId: string;
   readonly name: string;
   readonly hostId?: string;
@@ -97,13 +102,14 @@ export function useSandboxOperationFailure(
       )}
       {operation.busySuspend !== undefined &&
       !props.busy &&
-      props.suspendTarget !== undefined &&
-      props.suspendTarget !== null &&
-      props.suspendTarget.id === props.sandboxId ? (
+      props.suspendTarget?.id === props.sandboxId ? (
         <SuspendAnywayAction
           key={operation.busySuspend}
           sandbox={props.suspendTarget}
         />
+      ) : null}
+      {props.onSuspendAnyway ? (
+        <SuspendAnywayButton onClick={props.onSuspendAnyway} />
       ) : null}
       {onRetry === null ? null : (
         <Button

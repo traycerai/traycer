@@ -1,106 +1,146 @@
 import {
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
-  type Dispatch,
+  useSyncExternalStore,
+  type ReactElement,
   type ReactNode,
-  type SetStateAction,
 } from "react";
+import { drawnIn, NOTHING_SEEN, seenIn, type Layout } from "./rows-seen";
 
-const ROWS_IN_BLOCK = 25;
-
-/** What a row measures, and the list's width it does so at. */
-interface RowHeight {
-  readonly px: number;
-  readonly width: number;
-}
-
-/** Taken for every row until one was drawn: a wide row of the Skills table. */
-const NOT_MEASURED: RowHeight = { px: 46, width: 0 };
+const PANE = "[data-settings-panel-pane]";
 
 /**
  * A table's rows, drawn only near the screen: with thousands of them, each
  * letter typed in the search would wait for them all. They stay in the page's
- * own flow, in blocks that keep their height while they are empty. The app's
- * other long lists use `@tanstack/react-virtual`, which gives every row a fixed
- * offset: a heading would no longer stay in view over its rows by itself.
+ * own flow, each under its own key, with an empty space where rows are not
+ * drawn. So a row that stays drawn stays the same element, whatever comes, goes
+ * or moves around it: the keyboard stays on it, and the browser holds the
+ * reader's place.
+ *
+ * The app's other long lists use `@tanstack/react-virtual`. Here it would need
+ * one instance for each heading's rows, told anew where they begin with every
+ * fold above them, and it draws nothing in a test without a made-up layout.
  */
 export function RowsNearScreen(props: {
-  readonly rows: readonly ReactNode[];
+  /** Each draws one element, and has a key of its own. */
+  readonly rows: readonly ReactElement[];
   /** The index of a row to draw wherever it is; -1 for none. */
   readonly always: number;
 }): ReactNode {
   const { rows, always } = props;
-  const [listHeight, setListHeight] = useState(NOT_MEASURED);
-  const starts = rows.flatMap((_, index) =>
-    index % ROWS_IN_BLOCK === 0 ? [index] : [],
-  );
-  return starts.map((start) => {
-    const block = rows.slice(start, start + ROWS_IN_BLOCK);
-    return (
-      <RowBlock
-        key={start}
-        rows={block}
-        always={always >= start && always < start + block.length}
-        listHeight={listHeight}
-        onListHeight={setListHeight}
-      />
-    );
+  const list = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(NOTHING_SEEN);
+  const children = useRef<readonly ReactElement[]>([]);
+  const listed = useRef(rows);
+  const placeIsHeld = useRef(false);
+  const look = useCallback(() => {
+    if (list.current === null) return;
+    const layout = layoutOf(list.current, children.current);
+    const keys = listed.current.map(keyOf);
+    const held = placeIsHeld.current;
+    setSeen((before) => seenIn(layout, keys, before, held));
+  }, []);
+
+  const tableTopIsInView = useSyncExternalStore(tellNobody, () => {
+    const table = list.current?.closest("[role=table]") ?? null;
+    return table === null || topInPane(table) >= 0;
   });
+  const drawn: ReactElement[] = [];
+  const isDrawn = drawnIn(rows.map(keyOf), seen, tableTopIsInView);
+  let space = 0;
+  const closeSpace = (below: string) => {
+    if (space > 0)
+      drawn.push(<EmptySpace key={`space over ${below}`} height={space} />);
+    space = 0;
+  };
+  rows.forEach((row, index) => {
+    if (index !== always && !isDrawn[index]) {
+      space += seen.heights.get(keyOf(row)) ?? seen.usualHeight;
+      return;
+    }
+    closeSpace(keyOf(row));
+    drawn.push(row);
+  });
+  closeSpace("");
+
+  useLayoutEffect(() => {
+    // The browser moves the page for the changed rows while it draws the next
+    // frame, so the place is held in the one after it.
+    placeIsHeld.current = false;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        placeIsHeld.current = true;
+        look();
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [rows, look]);
+  useLayoutEffect(() => {
+    children.current = drawn;
+    listed.current = rows;
+    look();
+    if (list.current === null) return;
+    // A new one each time, which tells at once of a space that has stayed near.
+    const observer = new IntersectionObserver(look, {
+      root: list.current.closest(PANE),
+      rootMargin: "100% 0px",
+    });
+    for (const [index, child] of drawn.entries())
+      if (child.type === EmptySpace)
+        observer.observe(list.current.children[index]);
+    return () => observer.disconnect();
+  });
+  useLayoutEffect(() => {
+    if (list.current === null) return;
+    const observer = new ResizeObserver(look);
+    observer.observe(list.current);
+    return () => observer.disconnect();
+  }, [look]);
+  return <div ref={list}>{drawn}</div>;
 }
 
-function RowBlock(props: {
-  readonly rows: readonly ReactNode[];
-  readonly always: boolean;
-  /** What a row of this list measures, for a block that was not drawn at this width. */
-  readonly listHeight: RowHeight;
-  readonly onListHeight: Dispatch<SetStateAction<RowHeight>>;
-}): ReactNode {
-  const { rows, listHeight, onListHeight } = props;
-  const box = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState(false);
-  const [ownHeight, setOwnHeight] = useState(NOT_MEASURED);
-  useLayoutEffect(() => {
-    const block = box.current;
-    if (block === null) return;
-    // The observer answers after the first paint, which would show no rows.
-    if (block.getBoundingClientRect().top <= window.innerHeight) setNear(true);
-    const nearness = new IntersectionObserver(
-      (entries) => {
-        const { isIntersecting, boundingClientRect } =
-          entries[entries.length - 1];
-        // While another tab of the app is in front this one has no layout,
-        // which is not being far away.
-        if (boundingClientRect.width === 0) return;
-        // A focused row stays: without it the keyboard would no longer scroll.
-        setNear(isIntersecting || block.contains(document.activeElement));
-      },
-      {
-        root: block.closest("[data-settings-panel-pane]"),
-        rootMargin: "100% 0px",
-      },
-    );
-    const size = new ResizeObserver((entries) => {
-      const { width, height } = entries[entries.length - 1].contentRect;
-      if (width === 0 || block.childElementCount === 0) return;
-      const measured = { px: height / block.childElementCount, width };
-      setOwnHeight(measured);
-      // The first block drawn at a width speaks for the others, so the scroll
-      // bar does not change under the hand with every block.
-      onListHeight((known) => (known.width === width ? known : measured));
-    });
-    nearness.observe(block);
-    size.observe(block);
-    return () => {
-      nearness.disconnect();
-      size.disconnect();
-    };
-  }, [onListHeight]);
-  const drawn = props.always || near;
-  const { px } = ownHeight.width === listHeight.width ? ownHeight : listHeight;
+/** Where the page is scrolled to is read with each drawing. By itself it calls for none. */
+function tellNobody(): () => void {
+  return () => {};
+}
+
+/** The browser holds the reader's place by a row, never by a space. */
+function EmptySpace(props: { readonly height: number }): ReactNode {
   return (
-    <div ref={box} style={drawn ? undefined : { height: rows.length * px }}>
-      {drawn ? rows : null}
-    </div>
+    <div className="[overflow-anchor:none]" style={{ height: props.height }} />
   );
+}
+
+function keyOf(row: ReactElement): string {
+  return String(row.key);
+}
+
+function layoutOf(
+  list: HTMLElement,
+  children: readonly ReactElement[],
+): Layout {
+  const heights = new Map<string, number>();
+  let focused: string | null = null;
+  children.forEach((child, index) => {
+    if (child.type === EmptySpace) return;
+    const row = list.children[index];
+    heights.set(keyOf(child), row.getBoundingClientRect().height);
+    if (row.contains(document.activeElement)) focused = keyOf(child);
+  });
+  return {
+    width: list.getBoundingClientRect().width,
+    top: topInPane(list),
+    paneHeight:
+      list.closest(PANE)?.getBoundingClientRect().height ?? window.innerHeight,
+    heights,
+    focused,
+  };
+}
+
+/** Where the element begins, from the top of the pane that scrolls. */
+function topInPane(element: Element): number {
+  const pane = element.closest(PANE)?.getBoundingClientRect();
+  return element.getBoundingClientRect().top - (pane?.top ?? 0);
 }
