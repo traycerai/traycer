@@ -342,15 +342,20 @@ test("a task shown again has its selection and its caret where they were", async
   await expect(first.box).toHaveText("X twoY three");
 });
 
-test("undo in a task shown again takes back that task's typing and no other's", async () => {
-  await page.keyboard.type("alpha");
+test("undo in a task shown again takes back that task's last typing and no other's", async () => {
+  await page.keyboard.type("one two three");
+  // The editor makes one step of changes that touch and follow each other
+  // closely. Away from the text before it, the X is a step of its own.
+  await page.keyboard.press("Home");
+  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await page.keyboard.type("X");
+  await expect(first.box).toHaveText("Xone two three");
   await show(second);
   await page.keyboard.type("beta");
   await show(first);
-  await expect(async () => {
-    await page.keyboard.press("ControlOrMeta+Z");
-    await expect(first.box).toHaveText("", { timeout: 100 });
-  }).toPass();
+  // Pressed once: a second press could reach past a step that is not the person's.
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(first.box).toHaveText("one two three");
   await expect(second.box).toHaveText("beta");
 });
 

@@ -43,7 +43,9 @@ interface PaintedFrame {
   readonly rowTop: number | null;
   readonly clientHeight: number;
   readonly hasMarker: boolean;
-  readonly color: string;
+  /** The colour and the size, in px, of an answer's text. */
+  readonly textColor: string;
+  readonly textSize: number;
   /** What the elements that fade show (`putFades`); null while there are none. */
   readonly fades: Fades | null;
 }
@@ -73,6 +75,11 @@ const LONG_STEPS = 40;
 const WATCHED_FRAMES = 20;
 const FADE_MS = 300;
 const OPENED_PX = 120;
+/** A text size a person can choose that is not the app's own. */
+const CHOSEN_TEXT_SIZE = 19;
+const RESIZED_BY = { width: 60, height: 160 } as const;
+/** An answer's text in the long thread. */
+const ANSWER_TEXT = '[data-thread="long"] .prose p';
 
 const DEVICES = [
   { device: "desktop", query: "", size: { width: 1280, height: 800 } },
@@ -112,6 +119,18 @@ async function open(page: Page, device: Device, query: string): Promise<void> {
   await nextFrames(page, WATCHED_FRAMES);
 }
 
+/** The text colour these classes have now, read outside every chat. */
+async function themeColor(page: Page, className: string): Promise<string> {
+  return page.evaluate((name) => {
+    const sample = document.createElement("span");
+    sample.className = name;
+    document.body.append(sample);
+    const { color } = getComputedStyle(sample);
+    sample.remove();
+    return color;
+  }, className);
+}
+
 interface Reading {
   readonly rowKey: string;
   readonly offset: number;
@@ -141,45 +160,55 @@ async function framesOfReturn(
   page: Page,
   watched: { readonly rowKey: string; readonly marker: string },
 ): Promise<readonly PaintedFrame[]> {
-  await page.evaluate(({ rowKey, marker }) => {
-    window.__returnFrames = { frames: [], running: true };
-    const readFades = (): Fades | null => {
-      const part = (name: string): HTMLElement | null =>
-        document.querySelector(`[data-testid="fade-${name}"]`);
-      const colour = part("colour");
-      const arrived = part("arrived");
-      const opened = part("opened");
-      if (colour === null || arrived === null || opened === null) return null;
-      return {
-        color: getComputedStyle(colour).color,
-        arrived: Number(getComputedStyle(arrived).opacity),
-        opened: opened.offsetHeight,
+  await page.evaluate(
+    ({ rowKey, marker, answerText }) => {
+      window.__returnFrames = { frames: [], running: true };
+      const readFades = (): Fades | null => {
+        const part = (name: string): HTMLElement | null =>
+          document.querySelector(`[data-testid="fade-${name}"]`);
+        const colour = part("colour");
+        const arrived = part("arrived");
+        const opened = part("opened");
+        if (colour === null || arrived === null || opened === null) return null;
+        return {
+          color: getComputedStyle(colour).color,
+          arrived: Number(getComputedStyle(arrived).opacity),
+          opened: opened.offsetHeight,
+        };
       };
-    };
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => {
-      const probe = window.__switchProbe;
-      const paint = probe.paint("long");
-      const view = probe.shown() === "long" ? probe.view() : null;
-      const text = document.querySelector('[data-thread="long"] p');
-      window.__returnFrames.frames.push({
-        shown:
-          view !== null && paint !== null && paint.opacity === 1 && !paint.held,
-        fromEnd: view === null ? -1 : view.fromEnd,
-        mode: view === null ? null : view.mode,
-        rowTop: view === null ? null : probe.rowTop(rowKey),
-        clientHeight: view === null ? 0 : view.clientHeight,
-        hasMarker: probe.hasText("long", marker),
-        color: text === null ? "" : getComputedStyle(text).color,
-        fades: readFades(),
-      });
-    };
-    const tick = (): void => {
-      channel.port2.postMessage(null);
-      if (window.__returnFrames.running) requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  }, watched);
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        const probe = window.__switchProbe;
+        const paint = probe.paint("long");
+        const view = probe.shown() === "long" ? probe.view() : null;
+        const text = document.querySelector(answerText);
+        window.__returnFrames.frames.push({
+          shown:
+            view !== null &&
+            paint !== null &&
+            paint.opacity === 1 &&
+            !paint.held,
+          fromEnd: view === null ? -1 : view.fromEnd,
+          mode: view === null ? null : view.mode,
+          rowTop: view === null ? null : probe.rowTop(rowKey),
+          clientHeight: view === null ? 0 : view.clientHeight,
+          hasMarker: probe.hasText("long", marker),
+          textColor: text === null ? "" : getComputedStyle(text).color,
+          textSize:
+            text === null
+              ? 0
+              : Number.parseFloat(getComputedStyle(text).fontSize),
+          fades: readFades(),
+        });
+      };
+      const tick = (): void => {
+        channel.port2.postMessage(null);
+        if (window.__returnFrames.running) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    },
+    { ...watched, answerText: ANSWER_TEXT },
+  );
   await show(page, "long");
   await page.waitForFunction(
     (count) =>
@@ -228,13 +257,22 @@ for (const device of DEVICES) {
         page,
       }) => {
         await open(page, device, query);
+        const before = await page.evaluate(
+          () => window.__switchProbe.view()?.clientHeight ?? 0,
+        );
         await show(page, "short");
-        const { width, height } = device.size;
-        await page.setViewportSize({ width: width - 60, height: height - 160 });
+        await page.setViewportSize({
+          width: device.size.width - RESIZED_BY.width,
+          height: device.size.height - RESIZED_BY.height,
+        });
         await nextFrames(page, 3);
         const frames = await framesOfReturn(page, { rowKey: "", marker: "" });
         expectAtTheEnd(frames);
-        expect(frames[0].clientHeight).toBe(frames.at(-1)?.clientHeight);
+        const resized = before - RESIZED_BY.height;
+        expect(
+          frames.filter((frame) => frame.clientHeight !== resized),
+          `every painted frame is ${String(resized)}px tall`,
+        ).toEqual([]);
       });
     }
 
@@ -277,9 +315,10 @@ for (const device of DEVICES) {
         rowKey: "",
         marker: "ENDED-WHILE-HIDDEN",
       });
-      expect(frames[0].hasMarker, "the first painted frame is current").toBe(
-        true,
-      );
+      expect(
+        frames.filter((frame) => !frame.hasMarker),
+        "every painted frame is current",
+      ).toEqual([]);
       expectAtTheEnd(frames);
     });
 
@@ -287,15 +326,42 @@ for (const device of DEVICES) {
       page,
     }) => {
       await open(page, device, "");
+      const before = await page.evaluate((answerText) => {
+        const text = document.querySelector(answerText);
+        const answer = text?.closest(".prose") ?? null;
+        if (text === null || answer === null)
+          throw new Error("the thread has no answer");
+        const { color, fontSize } = getComputedStyle(text);
+        return {
+          color,
+          classes: answer.className,
+          size: Number.parseFloat(fontSize),
+          appSize: Number.parseFloat(
+            getComputedStyle(document.documentElement).fontSize,
+          ),
+        };
+      }, ANSWER_TEXT);
+      expect(before.color, "an answer has the theme's colour").toBe(
+        await themeColor(page, before.classes),
+      );
       await show(page, "short");
-      await page.evaluate(() => {
-        document.documentElement.style.fontSize = "19px";
-        document.documentElement.classList.toggle("dark");
-      });
+      await page.evaluate(
+        (size) => window.__switchProbe.chooseLook("dark", size),
+        CHOSEN_TEXT_SIZE,
+      );
       await nextFrames(page, 3);
+      const color = await themeColor(page, before.classes);
+      expect(color, "the theme changed").not.toBe(before.color);
+      const size = (before.size * CHOSEN_TEXT_SIZE) / before.appSize;
       const frames = await framesOfReturn(page, { rowKey: "", marker: "" });
       expectAtTheEnd(frames);
-      expect(new Set(frames.map((frame) => frame.color)).size).toBe(1);
+      expect(
+        frames.filter(
+          (frame) =>
+            frame.textColor !== color || Math.abs(frame.textSize - size) > 0.01,
+        ),
+        `every painted frame has ${color} at ${size.toFixed(2)}px`,
+      ).toEqual([]);
     });
 
     test("fades that ran out while hidden are over in the first frame", async ({
@@ -305,17 +371,23 @@ for (const device of DEVICES) {
       await putFades(page);
       await show(page, "short");
       await startFades(page);
-      // Twice as long as they run: a hidden chat's fades end while it is hidden.
-      await page.waitForTimeout(FADE_MS * 2);
+      await fadeTimeIsOver(page);
+      const ended: Fades = {
+        color: await themeColor(page, "text-destructive"),
+        arrived: 1,
+        opened: OPENED_PX,
+      };
       const frames = await framesOfReturn(page, { rowKey: "", marker: "" });
-      const last = frames.at(-1)?.fades ?? null;
-      expect(last).toMatchObject({ arrived: 1, opened: OPENED_PX });
-      const late = frames.filter(
-        (frame) => JSON.stringify(frame.fades) !== JSON.stringify(last),
-      );
-      expect(late, "every painted frame shows the end of the fades").toEqual(
-        [],
-      );
+      expect(
+        frames.filter(
+          ({ fades }) =>
+            fades === null ||
+            fades.color !== ended.color ||
+            fades.arrived !== ended.arrived ||
+            fades.opened !== ended.opened,
+        ),
+        `every painted frame shows the end of the fades, ${JSON.stringify(ended)}`,
+      ).toEqual([]);
       expectAtTheEnd(frames);
     });
   });
@@ -369,6 +441,22 @@ async function startFades(page: Page): Promise<void> {
     arrived.style.animationDuration = `${String(ms)}ms`;
     arrived.textContent = "arrived";
     place.append(arrived);
+  }, FADE_MS);
+}
+
+/**
+ * Resolves when a fade as long as theirs, outside every chat and started after
+ * them, has ended: their time has run out by then, on the browser's own
+ * animation clock. The hidden chat's own fades are not asked, since the
+ * question makes the browser style what it may leave alone while hidden.
+ */
+async function fadeTimeIsOver(page: Page): Promise<void> {
+  await nextFrames(page, 2);
+  await page.evaluate(async (ms) => {
+    const clock = document.createElement("div");
+    document.body.append(clock);
+    await clock.animate([{ opacity: 0 }, { opacity: 1 }], ms).finished;
+    clock.remove();
   }, FADE_MS);
 }
 
