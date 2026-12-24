@@ -1094,10 +1094,10 @@ describe("<SandboxesSettingsPanel />", () => {
       fireEvent.click(size);
       expect(
         screen.getByRole("option", { name: /2 vCPU · 4 GB/ }).textContent,
-      ).toBe("2 vCPU · 4 GB$0.12/h");
+      ).toBe("2 vCPU · 4 GB20 GB disk$0.12/h");
       expect(
         screen.getByRole("option", { name: /4 vCPU · 8 GB/ }).textContent,
-      ).toBe("4 vCPU · 8 GBfrom $0.12/h");
+      ).toBe("4 vCPU · 8 GB40 GB diskfrom $0.12/h");
     });
 
     it("gives a viewer the item read-only, naming who can change it", async () => {

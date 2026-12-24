@@ -446,6 +446,15 @@ export type HostUsageSummaryResponse = z.infer<
   typeof hostUsageSummaryResponseSchemaV41
 >;
 
+/** The most sandboxes one page of a task's sandbox usage can carry. */
+export const SANDBOX_USAGE_PAGE_LIMIT_MAX = 100;
+
+const sandboxUsageCursorSchema = lazySchema(() => z.string().min(1).max(256));
+
+/**
+ * A task's read takes exactly one of `page` and `sandboxId`; an account's
+ * takes neither.
+ */
 export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
   z
     .object({
@@ -454,6 +463,17 @@ export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
       timezone: z.string().min(1).max(100),
       windowDays: z.number().int().positive(),
       window: z.literal("epic").optional(),
+      /** The task's sandboxes charged in the window, largest charge first. */
+      page: z
+        .object({
+          limit: z.number().int().min(1).max(SANDBOX_USAGE_PAGE_LIMIT_MAX),
+          /** Opaque: the previous page's `nextCursor`, null for the first page. */
+          cursor: sandboxUsageCursorSchema.nullable(),
+        })
+        .strict()
+        .nullable(),
+      /** One sandbox of the task, whether or not it was charged. */
+      sandboxId: z.string().min(1).max(36).nullable(),
     })
     .strict(),
 );
@@ -468,6 +488,18 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
       toAtMs: nonNegativeIntSchema,
     }),
     coverage: z.enum(["complete", "partial", "unavailable"]),
+    /**
+     * Every sandbox of the task charged in the window, not only this page's.
+     * Both are null while charges are unavailable. Set only for a page.
+     */
+    totals: z
+      .object({
+        settledAmountMc: z.number().int().nullable(),
+        sandboxCount: nonNegativeIntSchema.nullable(),
+      })
+      .nullable(),
+    /** Null when no charged sandbox follows this page. */
+    nextCursor: sandboxUsageCursorSchema.nullable(),
     sandboxes: z.array(
       z.object({
         sandboxId: z.string().min(1).max(36),

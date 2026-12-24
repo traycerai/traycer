@@ -7,6 +7,10 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useThreadStart } from "@/components/courier/use-thread-start";
 import { CourierEmptyStart } from "@/components/courier/courier-empty-start";
+import {
+  NEW_THREAD_NOTE,
+  newThreadTitle,
+} from "@/components/courier/new-thread-words";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -47,8 +51,8 @@ export function CourierThreadStart(props: {
       <CourierEmptyStart
         botChatId={facts.botChatId}
         appearance={facts.botAppearance}
-        title={`New thread with ${facts.botName}`}
-        note="The same bot, in a side conversation. It starts without the messages from your other threads."
+        title={newThreadTitle(facts.botName)}
+        note={NEW_THREAD_NOTE}
       />
     );
   }

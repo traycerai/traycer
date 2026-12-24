@@ -1,6 +1,7 @@
+import "fake-indexeddb/auto";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { TabItemIcon } from "@/components/epic-canvas/canvas/tab-strip";
 import {
@@ -28,6 +29,10 @@ import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { TileKindToRefMap } from "@/stores/epics/canvas/tile-kind-types";
+import {
+  createChatDraft,
+  useChatDrafts,
+} from "@/stores/task-bots/chat-draft-store";
 
 type NonNodeTileKind = Exclude<TileKindId, EpicNodeRef["type"]>;
 type NonNodeTileRefs = { readonly [K in NonNodeTileKind]: TileKindToRefMap[K] };
@@ -37,6 +42,7 @@ const EPIC_ID = "agent-conversation-icon";
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useChatDrafts.setState(new Map(), true);
 });
 
 describe("agent conversation tile icon", () => {
@@ -139,5 +145,51 @@ describe("agent conversation tile icon", () => {
       expect(container.firstElementChild, tab.type).not.toBeNull();
       unmount();
     }
+  });
+});
+
+describe("draft tab icon", () => {
+  it.each([
+    ["a new bot its mascot", null],
+    [
+      "a new thread the thread mark",
+      { botChatId: "launch", anchorMessageId: null, anchorAt: null },
+    ],
+  ])("gives %s", async (_name, thread) => {
+    const draft = await createChatDraft(
+      {
+        userId: "viewer",
+        epicId: EPIC_ID,
+        hostId: "host-a",
+        thread,
+        fork: null,
+        anchorTitle: null,
+        anchorText: null,
+        startMessage: null,
+      },
+      null,
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TabItemIcon
+          epicId={EPIC_ID}
+          tab={{
+            type: "chat-draft",
+            id: draft.id,
+            instanceId: "draft",
+            name: "Draft",
+            hostId: "host-a",
+          }}
+          titleGenerationPending={false}
+          browserPresentation={null}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByTestId(`bot-mascot-${draft.chatId}`) !== null).toBe(
+      thread === null,
+    );
+    expect(screen.queryByTestId("thread-mark") !== null).toBe(thread !== null);
   });
 });

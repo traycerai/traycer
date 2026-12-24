@@ -99,7 +99,7 @@ function DeletedSkillRow(props: {
     <DeletedRowLayout name={skill.name} removed={skill.deleted} builtIn={false}>
       <RestoreSkill environmentId={props.environmentId} row={props.row} />
       {restore === null && waiting ? (
-        <SkillWaitingDot sourcePublisher={null} />
+        <SkillWaitingDot words="A restore is waiting." />
       ) : null}
     </DeletedRowLayout>
   );

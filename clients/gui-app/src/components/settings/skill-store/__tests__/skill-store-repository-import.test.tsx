@@ -26,6 +26,7 @@ import {
   mountSkillsPage,
   tooltipOf,
   unmountSkillsPage,
+  type ShellAnswer,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -264,7 +265,7 @@ describe("Add skill from a repository", () => {
       within(dialog).getByRole("button", { name: "Add 2 skills" }),
     );
 
-    await findNotice("Imported 2 skills.");
+    await findNotice("Added 2 skills.");
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
@@ -374,7 +375,7 @@ describe("Add skill from a repository", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "Add 1 skill" }),
     );
-    await findNotice("Imported 1 skill.");
+    await findNotice("Added 1 skill.");
     expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
       mode: "frozen",
     });
@@ -747,7 +748,7 @@ describe("Add skill from a repository", () => {
       answer: "names some",
       came: ["deploy", "review"],
       leftOut: { tooLarge: ["big", "huge"] },
-      notice: "Imported 2 skills.",
+      notice: "Added 2 skills.",
       said: "Not added, too large for a skill: big, huge.",
     },
     {
@@ -761,14 +762,14 @@ describe("Add skill from a repository", () => {
       answer: "names none",
       came: ["deploy", "review"],
       leftOut: { tooLarge: [] },
-      notice: "Imported 2 skills.",
+      notice: "Added 2 skills.",
       said: null,
     },
     {
       answer: "is from a server that does not say",
       came: ["deploy", "review"],
       leftOut: {},
-      notice: "Imported 2 skills.",
+      notice: "Added 2 skills.",
       said: null,
     },
   ])(
@@ -831,5 +832,104 @@ describe("Add skill from a repository", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
+  });
+});
+
+describe("the keyboard after Find skills", () => {
+  it.each<{ readonly ends: string; readonly answer: ShellAnswer }>([
+    {
+      ends: "an error",
+      answer: { status: 500, body: { code: "internal_error" } },
+    },
+    {
+      ends: "a repository that can't be read",
+      answer: answered({
+        outcome: "unreadable",
+        owner: "acme",
+        repo: "skills",
+        canConnect: false,
+      }),
+    },
+    {
+      ends: "no skills",
+      answer: answered({ outcome: "empty", source: BRANCH_SCAN_SOURCE }),
+    },
+  ])(
+    "is back in the field after each of two searches that end in $ends",
+    async ({ answer }) => {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () => answer;
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+      const field = within(dialog).getByRole("textbox", {
+        name: "From a repository",
+      });
+
+      // By the button first, then by Enter in the field it came back to: the
+      // first answer is still shown while the second is looked for.
+      for (const find of [
+        () => submitRepoInput(user, dialog, "acme/skills"),
+        () => user.keyboard("{Enter}"),
+      ]) {
+        const release = shell.hold("repository/scan");
+        await find();
+        expect(field.hasAttribute("disabled")).toBe(true);
+        // A browser takes the keyboard from a field turned off; jsdom does not.
+        act(() => dialog.focus());
+
+        release();
+
+        await waitFor(() => {
+          expect(document.activeElement).toBe(field);
+        });
+      }
+      expect(shell.callsTo("repository/scan")).toHaveLength(2);
+    },
+  );
+
+  it("stays closed on a touch screen, where it would cover the reason", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    const touch = vi
+      .spyOn(window, "matchMedia")
+      .mockImplementation((query) =>
+        query === "(pointer: coarse)"
+          ? { ...matchMedia(query), matches: true }
+          : matchMedia(query),
+      );
+    try {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () =>
+        answered({ outcome: "empty", source: BRANCH_SCAN_SOURCE });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+      const release = shell.hold("repository/scan");
+      await submitRepoInput(user, dialog, "acme/skills");
+      act(() => dialog.focus());
+
+      release();
+
+      await within(dialog).findByRole("alert");
+      expect(document.activeElement).toBe(dialog);
+    } finally {
+      touch.mockRestore();
+    }
+  });
+
+  it("is not moved by a search that finds skills", async () => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () => answered(SCANNED_DEPLOY_CHECKS);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    const release = shell.hold("repository/scan");
+    await submitRepoInput(user, dialog, "acme/skills");
+    act(() => dialog.focus());
+
+    release();
+
+    await within(dialog).findByRole("group", { name: "Skills found" });
+    expect(document.activeElement).toBe(dialog);
   });
 });

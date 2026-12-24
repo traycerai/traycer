@@ -2798,6 +2798,8 @@ function ComputerLandingComposer(
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
         placeholder={null}
+        turnStarting={false}
+        settingsLocked={false}
         header={
           <NewTaskIdeas
             boxHoldsAnything={boxHoldsAnything(runtimeState.content)}

@@ -55,6 +55,7 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import type { HeaderTabDragData } from "@/components/layout/tabs/header-tab-dnd";
 import {
@@ -329,7 +330,8 @@ function EpicCanvasNodeDragOverlay(props: {
   if (props.node.type === "chat-draft") {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
-        {props.node.name}
+        <ChatDraftMark draftId={props.node.id} />
+        <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );
   }

@@ -13,6 +13,7 @@ import {
   type SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  A_CHANGE_IS_WAITING,
   frozenLockTooltip,
   skillModeLabel,
   sourceUpdateName,
@@ -118,7 +119,13 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
     <span className="col-start-1 row-start-1 flex min-w-0 flex-col">
       <span className="flex min-w-0 items-center gap-1.5 font-medium">
         {row.waiting.length === 0 ? null : (
-          <SkillWaitingDot sourcePublisher={sourceUpdate ?? null} />
+          <SkillWaitingDot
+            words={
+              sourceUpdate === undefined
+                ? A_CHANGE_IS_WAITING
+                : `${sourceUpdate} has an update.`
+            }
+          />
         )}
         <span
           className={cn(
