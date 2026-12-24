@@ -20,12 +20,18 @@ function layoutAt(scrolled: number, focused: string | null): Layout {
   };
 }
 
+/** As while another tab of the app is in front. */
+function hidden(): Layout {
+  return { ...layoutAt(0, null), width: 0 };
+}
+
 function lookAt(scrolled: number, before: Seen): Seen {
   return seenIn(layoutAt(scrolled, null), KEYS, before, true);
 }
 
 function drawnRows(seen: Seen): readonly number[] {
-  if (seen.drawn === "all") throw new Error("every row is drawn");
+  if (seen.drawn === null || seen.drawn === "all")
+    throw new Error("no rows are told of");
   return seen.drawn.map((key) => KEYS.indexOf(key));
 }
 
@@ -61,12 +67,20 @@ describe("which rows are drawn", () => {
     expect(drawnRows(seen)).toEqual([4, 5, 6, ...upTo(80, 129)]);
   });
 
-  it("are all of them while there is no layout, and those drawn before stay", () => {
-    const hidden = { ...layoutAt(0, null), width: 0 };
-    const seen = lookAt(100, NOTHING_SEEN);
+  it("are all of them when the first look finds no layout, until there is one", () => {
+    const all = seenIn(hidden(), KEYS, NOTHING_SEEN, true);
 
-    expect(seenIn(hidden, KEYS, NOTHING_SEEN, true).drawn).toBe("all");
-    expect(seenIn(hidden, KEYS, seen, true)).toBe(seen);
+    expect(all.drawn).toBe("all");
+    expect(drawnRows(lookAt(100, all))).toEqual(upTo(80, 129));
+  });
+
+  it.each([
+    { where: "on the screen", scrolled: 100 },
+    { where: "far from it", scrolled: 1000 },
+  ])("stay as they are while a list $where has no layout", ({ scrolled }) => {
+    const seen = lookAt(scrolled, NOTHING_SEEN);
+
+    expect(seenIn(hidden(), KEYS, seen, true)).toBe(seen);
   });
 });
 
@@ -90,6 +104,25 @@ describe("the rows of a list that has changed", () => {
     expect(drawnOf(["row-110", ...jumped])).toEqual(
       jumped.filter((key) => seen.drawn.includes(key)),
     );
+  });
+
+  it("have it drawn anew at once where it lands near the screen", () => {
+    const near = lookAt(6, NOTHING_SEEN);
+    const jumped = ["row-10", ...KEYS.filter((key) => key !== "row-10")];
+    expect(drawnIn(jumped, near)[0]).toBe(false);
+
+    const after = seenIn(layoutAt(6, null), jumped, near, false);
+
+    expect(drawnIn(jumped, after).slice(0, 27)).toEqual(
+      Array.from({ length: 27 }, () => true),
+    );
+  });
+
+  it("keep one that jumped at the list's own top, where there is no place to hold", () => {
+    const atTop = lookAt(0, NOTHING_SEEN);
+    const jumped = ["row-3", ...KEYS.filter((key) => key !== "row-3")];
+
+    expect(drawnIn(jumped, atTop)[0]).toBe(true);
   });
 
   it("keep one that jumped down, which moves no other", () => {

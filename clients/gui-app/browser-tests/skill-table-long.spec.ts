@@ -22,6 +22,19 @@ async function openTable(page: Page, query: string) {
   return { table, first, pane };
 }
 
+interface SkillsChange {
+  readonly added: number;
+  readonly dropped: number;
+  readonly changed: readonly string[];
+}
+
+/** Others change the list, as the fixture's page takes it. */
+async function changeSkills(page: Page, change: SkillsChange): Promise<void> {
+  await page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent("skills-change", { detail }));
+  }, change);
+}
+
 function scrolledBy(pane: Locator): Promise<number> {
   return pane.evaluate((element) => element.scrollTop);
 }
@@ -185,9 +198,7 @@ for (const { what, change } of CHANGES) {
       if (focused) await row.focus();
       const before = await boxOf(row);
 
-      await page.evaluate((detail) => {
-        window.dispatchEvent(new CustomEvent("skills-change", { detail }));
-      }, change);
+      await changeSkills(page, change);
 
       await expect(table).toHaveAttribute(
         "aria-rowcount",
@@ -242,4 +253,56 @@ test("is as long as it was while a focused row far from the screen stays drawn",
   await nextFrames(page, 10);
 
   expect(await length()).toBe(before);
+});
+
+test("leaves no empty line at the top when a skill on the screen moves there", async ({
+  page,
+}) => {
+  const { table, pane } = await openTable(page, "");
+  await pane.evaluate((element) => {
+    element.scrollTop = 300;
+  });
+  await nextFrames(page, 3);
+
+  await changeSkills(page, { added: 0, dropped: 0, changed: ["skill-010"] });
+  await pane.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+
+  const firstRow = table.getByRole("row").nth(1);
+  await expect(firstRow).toContainText("skill-010");
+  await expect(firstRow).toBeInViewport();
+  await expect(table.getByRole("row").nth(2)).toContainText("skill-000");
+});
+
+test("keeps the keyboard on a row of the first screen that moves to the top", async ({
+  page,
+}) => {
+  const { table } = await openTable(page, "");
+  const row = table.getByRole("button", { name: /^skill-003/ });
+  await row.focus();
+
+  await changeSkills(page, { added: 0, dropped: 0, changed: ["skill-003"] });
+
+  await expect(table.getByRole("row").nth(1)).toContainText("skill-003");
+  await expect(row).toBeFocused();
+});
+
+test("draws no more rows after another tab of the app was in front", async ({
+  page,
+}) => {
+  const { table, pane } = await openTable(page, "?group=who");
+  await nextFrames(page, 10);
+  const before = await table.getByRole("row").count();
+
+  await pane.evaluate((element) => {
+    element.style.display = "none";
+  });
+  await nextFrames(page, 10);
+  await pane.evaluate((element) => {
+    element.style.display = "";
+  });
+  await nextFrames(page, 10);
+
+  expect(await table.getByRole("row").count()).toBe(before);
 });

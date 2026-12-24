@@ -5,9 +5,15 @@ export interface Seen {
   readonly heights: ReadonlyMap<string, number>;
   /** What a row that was never drawn is taken to measure. */
   readonly usualHeight: number;
-  /** The drawn rows, from the top down; all of them without a layout. */
-  readonly drawn: readonly string[] | "all";
-  /** The first one on the screen. */
+  /**
+   * The drawn rows, from the top down; null before the first look, and all of
+   * them when that found no layout.
+   */
+  readonly drawn: readonly string[] | "all" | null;
+  /**
+   * The first one on the screen; null where the browser holds no place: at the
+   * list's own top, and for a list off the screen.
+   */
   readonly topRow: string | null;
 }
 
@@ -16,7 +22,7 @@ export const NOTHING_SEEN: Seen = {
   width: 0,
   heights: new Map(),
   usualHeight: 46,
-  drawn: [],
+  drawn: null,
   topRow: null,
 };
 
@@ -35,7 +41,7 @@ export function drawnIn(
   keys: readonly string[],
   { drawn, topRow }: Seen,
 ): readonly boolean[] {
-  if (drawn === "all") return keys.map(() => true);
+  if (drawn === null || drawn === "all") return keys.map(() => drawn === "all");
   const known = new Set(drawn);
   const fromTopRow = new Set(
     topRow === null ? [] : drawn.slice(drawn.indexOf(topRow)),
@@ -63,10 +69,12 @@ export function seenIn(
   // Without a layout, as while another tab of the app is in front, nothing is
   // near or far.
   if (layout.width === 0)
-    return before.drawn.length === 0 ? { ...before, drawn: "all" } : before;
-  const measured = measuredIn(layout, before);
+    return before.drawn === null ? { ...before, drawn: "all" } : before;
+  const looked = before.drawn === null ? { ...before, drawn: [] } : before;
+  const measured = measuredIn(layout, looked);
   const near = (screens: number) => keysNear(layout, keys, measured, screens);
-  const drawnBefore = new Set(before.drawn === "all" ? [] : before.drawn);
+  const wasDrawn = drawnIn(keys, before);
+  const drawnBefore = new Set(keys.filter((_, index) => wasDrawn[index]));
   // A little more than what calls for a look, so that every call is answered.
   const lacksOne = near(1.1).some((key) => !drawnBefore.has(key));
   const wanted = new Set(drawnBefore);
@@ -85,10 +93,11 @@ export function seenIn(
     wanted.clear();
     [...near(2), ...besideFocus].forEach((key) => wanted.add(key));
   }
+  const [topRow = null] = near(0);
   return {
     ...measured,
     drawn: keys.filter((key) => wanted.has(key)),
-    topRow: placeIsHeld ? (near(0).at(0) ?? null) : before.topRow,
+    topRow: placeIsHeld ? (topRow === keys[0] ? null : topRow) : before.topRow,
   };
 }
 
