@@ -12,7 +12,11 @@ import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import {
   Select,
   SelectContent,
@@ -26,7 +30,6 @@ import {
 } from "@/hooks/skill-store/use-skill-settings-mutations";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import type {
-  NewSkillsIn,
   NewSkillsMode,
   SkillList,
   SkillRepository,
@@ -118,8 +121,9 @@ export function NewSkillsSettings(props: {
           environmentId={environmentId}
           reviewer={reviewer}
           mode={list.newSkillsMode}
-          newSkillsIn={newSkillsIn}
-          besideSkills={target.follow?.newSkillsFolder ?? ""}
+          sourceId={target.sourceId}
+          followedFolder={target.subpath}
+          folder={newSkillsIn.folder ?? target.follow?.newSkillsFolder ?? ""}
         />
       )}
       {offered.length === 0 ? null : (
@@ -242,32 +246,27 @@ function NewSkillsSelect(props: {
   );
 }
 
-/** A folder as the row shows it, its repository's top included. */
-function shownFolder(folder: string): string {
-  return folder === "" ? "/" : folder;
-}
-
-/** What was typed, as the store takes it: "/" alone is the top, and nothing typed is beside the skills already there. */
-function typedFolder(typed: string): string | null {
-  const folder = typed.trim();
-  return folder === "" ? null : folder.replace(/^\/+|\/+$/g, "");
+/** The path of `folder` from the top of the repository, for one inside the folder followed. */
+function pathInRepository(followedFolder: string, folder: string): string {
+  return [followedFolder, folder].filter((part) => part !== "").join("/");
 }
 
 /**
- * Where in the repository new skills go, in the folder followed: beside the
- * skills already there until another is typed.
+ * Where in the repository new skills go. It is always in the folder followed,
+ * since one made elsewhere would never arrive here. So the row shows the whole
+ * path, and only what comes after the folder followed can be typed.
  */
 function NewSkillsFolder(props: {
   readonly environmentId: string;
   readonly reviewer: boolean;
   readonly mode: NewSkillsMode;
-  readonly newSkillsIn: NewSkillsIn;
-  /** Where most of the repository's skills lie. */
-  readonly besideSkills: string;
+  readonly sourceId: string;
+  /** The folder of the repository that is followed; empty for all of it. */
+  readonly followedFolder: string;
+  /** The folder in it that new skills go to; empty for the one followed itself. */
+  readonly folder: string;
 }): ReactNode {
-  const { besideSkills } = props;
-  const { sourceId, folder } = props.newSkillsIn;
-  const shown = shownFolder(folder ?? besideSkills);
+  const { sourceId, followedFolder, folder } = props;
   const [draft, setDraft] = useState<string | null>(null);
   // The field had the keyboard when it closed, so "Change" takes it back.
   const [closedByKey, setClosedByKey] = useState(false);
@@ -281,7 +280,7 @@ function NewSkillsFolder(props: {
   const errorId = useId();
   const refused =
     change.error instanceof NewSkillsFolderRefusedError
-      ? change.error.message
+      ? `${pathInRepository(followedFolder, change.error.folder)} can't hold skills. Choose another folder.`
       : null;
 
   const close = (byKey: boolean): void => {
@@ -291,8 +290,8 @@ function NewSkillsFolder(props: {
   };
   const save = (byKey: boolean): void => {
     if (draft === null || changing || refused !== null) return;
-    const next = typedFolder(draft);
-    if (next === folder || shownFolder(next ?? besideSkills) === shown) {
+    const next = draft.trim().replace(/^\/+|\/+$/g, "");
+    if (next === folder) {
       close(byKey);
       return;
     }
@@ -303,7 +302,7 @@ function NewSkillsFolder(props: {
           createdIn: { sourceId, folder: next },
           followedSkillsPropose: undefined,
         },
-        value: shownFolder(next ?? besideSkills),
+        value: `${pathInRepository(followedFolder, next)}/`,
       },
       { onSuccess: () => close(byKey) },
     );
@@ -326,7 +325,7 @@ function NewSkillsFolder(props: {
           {draft === null ? (
             <>
               <span className="min-w-0 truncate font-mono text-ui-sm">
-                {shown}
+                {`${pathInRepository(followedFolder, folder)}/`}
               </span>
               <AdminOnly reviewer={props.reviewer}>
                 <Button
@@ -338,7 +337,7 @@ function NewSkillsFolder(props: {
                   disabled={!props.reviewer || held}
                   onClick={() => {
                     setClosedByKey(false);
-                    setDraft(shown);
+                    setDraft(folder);
                   }}
                 >
                   Change
@@ -347,8 +346,8 @@ function NewSkillsFolder(props: {
             </>
           ) : (
             <FolderField
+              followedFolder={followedFolder}
               value={draft}
-              placeholder={shownFolder(besideSkills)}
               saving={change.isPending}
               errorId={refused === null ? null : errorId}
               onType={(typed) => {
@@ -367,8 +366,8 @@ function NewSkillsFolder(props: {
 
 /** The folder being typed: Enter or leaving the field saves it, Escape does not. */
 function FolderField(props: {
+  readonly followedFolder: string;
   readonly value: string;
-  readonly placeholder: string;
   readonly saving: boolean;
   /** What says why it was refused; null while it was not. */
   readonly errorId: string | null;
@@ -377,6 +376,7 @@ function FolderField(props: {
   readonly onCancel: () => void;
 }): ReactNode {
   const field = useRef<HTMLInputElement>(null);
+  const followedFolderId = useId();
   const cancel = useEffectEvent(props.onCancel);
   useEffect(() => {
     field.current?.focus();
@@ -391,32 +391,42 @@ function FolderField(props: {
     [],
   );
   return (
-    <Input
-      ref={field}
-      font="mono"
-      size="sm"
-      className="w-[min(60vw,18rem)] max-md:min-w-0 max-md:flex-1"
-      aria-label={SKILLS.definitions.newSkillsFolder.label}
-      aria-invalid={props.errorId !== null}
-      aria-describedby={props.errorId ?? undefined}
-      placeholder={props.placeholder}
-      // Not disabled while saving, so a refusal finds the keyboard still here.
-      readOnly={props.saving}
-      value={props.value}
-      onChange={(event) => props.onType(event.target.value)}
-      onBlur={() => props.onSave(false)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") {
-          // Closing hands the focus to "Change", which this same key would press.
-          event.preventDefault();
-          props.onSave(true);
-        }
-        if (event.key === "Escape" && !event.defaultPrevented) {
-          event.preventDefault();
-          event.stopPropagation();
-          props.onCancel();
-        }
-      }}
-    />
+    <InputGroup className="w-[min(60vw,18rem)] max-md:min-w-0 max-md:flex-1">
+      <InputGroupAddon
+        className="max-w-[60%]"
+        // A press here would take the focus from the field, which saves it.
+        onMouseDown={(event) => event.preventDefault()}
+      >
+        <span id={followedFolderId} className="truncate font-mono font-normal">
+          {props.followedFolder}/
+        </span>
+      </InputGroupAddon>
+      <InputGroupInput
+        ref={field}
+        font="mono"
+        aria-label={SKILLS.definitions.newSkillsFolder.label}
+        aria-invalid={props.errorId !== null}
+        aria-describedby={[followedFolderId, props.errorId]
+          .filter((id) => id !== null)
+          .join(" ")}
+        // Not disabled while saving, so a refusal finds the keyboard still here.
+        readOnly={props.saving}
+        value={props.value}
+        onChange={(event) => props.onType(event.target.value)}
+        onBlur={() => props.onSave(false)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            // Closing hands the focus to "Change", which this same key would press.
+            event.preventDefault();
+            props.onSave(true);
+          }
+          if (event.key === "Escape" && !event.defaultPrevented) {
+            event.preventDefault();
+            event.stopPropagation();
+            props.onCancel();
+          }
+        }}
+      />
+    </InputGroup>
   );
 }

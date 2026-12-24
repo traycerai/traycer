@@ -270,7 +270,7 @@ export interface NewSkillsChange {
 /** GitHub acts by itself on what lies in the folder chosen for new skills, or no folder can have the name. */
 export class NewSkillsFolderRefusedError extends Error {
   constructor(readonly folder: string) {
-    super(`${folder} can't hold skills. Choose another folder.`);
+    super(`${folder} can't hold skills.`);
     this.name = "NewSkillsFolderRefusedError";
   }
 }
