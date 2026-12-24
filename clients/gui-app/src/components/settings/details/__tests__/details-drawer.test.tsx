@@ -843,7 +843,7 @@ describe("the Secrets header's Details", () => {
               "/api/v3/environments/env-a/secrets",
         )
         .map((request) => new URL(request.url).searchParams.get("include")),
-    ).toEqual(["cleanup_failure,version_dates"]);
+    ).toEqual(["access,cleanup_failure,version_dates"]);
   });
 
   it.each([

@@ -26,6 +26,7 @@ import {
   removeSelected,
   rowAlert,
   selectAll,
+  selectButton,
   selectedLine,
   tick,
 } from "./secrets-bulk-remove-test-support";
@@ -63,6 +64,39 @@ describe("a key the last run left", () => {
     await settled(mounted.harness);
     return mounted;
   }
+
+  it("brings selecting back with why, after Cancel of an earlier selection and after the page is opened again", async () => {
+    const user = userEvent.setup();
+    const { harness, state, remount } = await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 100,
+      roleStore: undefined,
+    });
+    state.removeOutcomes.set(STRIPE.secretId, { outcome: "not_found" });
+    await tick(user, "STRIPE_KEY");
+    const held = holdRemoves(harness);
+    await removeSelected(user);
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    await user.click(selectButton());
+    await user.click(screen.getByTestId("secrets-select-cancel"));
+    expect(screen.queryByTestId("secrets-select-all")).toBeNull();
+
+    held[0]();
+    await waitFor(() => {
+      expect(rowAlert("STRIPE_KEY")).toBe("That didn't go through.");
+    });
+    expect(selectAll()).toBeTruthy();
+
+    remount();
+    await environmentRow("STRIPE_KEY");
+    await settled(harness);
+
+    expect(selectAll()).toBeTruthy();
+    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(true);
+    expect(rowAlert("STRIPE_KEY")).toBe("That didn't go through.");
+  });
 
   it("drops the line while it is sent again", async () => {
     const user = userEvent.setup();
@@ -137,7 +171,7 @@ describe("a key the last run left", () => {
     await waitFor(() => {
       expect(liveNames()).toEqual(["STRIPE_KEY"]);
     });
-    expect(selectAll().getAttribute("aria-checked")).toBe("true");
+    expect(selectAll().textContent).toBe("Deselect all");
 
     await user.click(selectAll());
 
@@ -242,15 +276,16 @@ describe("a left key's own write after the run", () => {
       },
     },
     {
-      write: "a Replace from Add",
-      before: () => Promise.resolve(),
-      send: async (user) => {
+      write: "a Replace from Add, open since before the run",
+      before: async (user) => {
         await user.click(screen.getByTestId("secrets-add"));
         const editor = await screen.findByTestId("secret-inline-editor");
         await saveNewKey(user, editor, "STRIPE_KEY");
         await user.click(
           await within(editor).findByTestId("secret-editor-replace-instead"),
         );
+      },
+      send: async (user) => {
         await user.click(
           await within(screen.getByTestId("secrets-inline-add")).findByTestId(
             "secret-editor-submit",
