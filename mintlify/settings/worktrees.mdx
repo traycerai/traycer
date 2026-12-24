@@ -131,7 +131,7 @@ By default, **age alone never makes a worktree safe to delete.** It must pass bo
 | **At base commit** | No committed work has been added beyond the starting point, with no uncommitted changes or unproven owned-submodule work. |
 | **Unreferenced** | The checkout is clean, fully pushed, and referenced by no Task or agent. Automatic cleanup also requires a successful check that no PR exists, or proof that a merged PR covers the current commit. |
 
-Automatic cleanup leaves worktrees alone when they have uncommitted changes, unproven work, a detached HEAD, unreadable Git data, or orphaned metadata. It also skips worktrees with active agents, tasks, shells, terminals, or sessions holding them. It does not stop that activity to make a worktree eligible.
+By default, automatic cleanup leaves worktrees alone when they have uncommitted changes, unproven work, or a detached HEAD. It always skips worktrees with unreadable Git data or orphaned metadata, and worktrees that active agents, tasks, shells, terminals, or sessions hold. It does not stop that activity to make a worktree eligible.
 
 Missing activity information or an inconclusive required PR check also prevents deletion. A green status in the list is therefore not, by itself, a promise that automatic cleanup will remove the worktree.
 
