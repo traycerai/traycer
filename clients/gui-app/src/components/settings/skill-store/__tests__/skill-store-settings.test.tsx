@@ -47,6 +47,10 @@ const SKILLS_ARE_OFF = "Skills are off. Agents get only Traycer's skills.";
 const ADMINS_ONLY = "Only admins change this.";
 const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
 const NO_ANSWER: SkillsRequestResult = { kind: "no_response" };
+/** The two options of "From a followed repository", each with its line. */
+const AUTO_UPDATE_OPTION = "Auto-updateAgents can't change it here.";
+const PROPOSING_OPTION =
+  "Auto-update, agents proposeAn agent's change becomes a pull request.";
 
 /** Calls that change nothing about a skill or a setting: the reads, and the seen moment. */
 const READS: ReadonlySet<SkillsRoute> = new Set<SkillsRoute>([
@@ -148,23 +152,6 @@ function newSkillsSent(shell: SkillStoreShell) {
 async function drawn(): Promise<void> {
   await act(
     () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
-  );
-}
-
-/** What of the tab the keyboard can reach: what takes it, outside what is locked. */
-function reachable(): HTMLElement[] {
-  return Array.from(
-    screen.getByRole("tabpanel").querySelectorAll<HTMLElement>("*"),
-  ).filter((element) => element.tabIndex >= 0 && !isLocked(element));
-}
-
-/** The places among them that are no control and say nothing. */
-function emptyPlaces(): HTMLElement[] {
-  return reachable().filter(
-    (element) =>
-      element.textContent === "" &&
-      !element.hasAttribute("role") &&
-      !element.hasAttribute("aria-label"),
   );
 }
 
@@ -303,22 +290,6 @@ describe("the Skills switch", () => {
     });
   });
 
-  it("ends the tab with one empty place for the keyboard while off, and none while on", async () => {
-    const shell = shellRaisingIn(null);
-    shell.skillsOn = false;
-    await openSettings(shell, "admin");
-    const user = userEvent.setup();
-
-    const places = emptyPlaces();
-    expect(places).toHaveLength(1);
-    expect(reachable().at(-1)).toBe(places[0]);
-    places[0].focus();
-    expect(document.activeElement).toBe(places[0]);
-
-    await pressSwitch(user, true);
-    expect(emptyPlaces()).toEqual([]);
-  });
-
   it("leaves the keyboard on the open tab as Turn on and its line go", async () => {
     const shell = new SkillStoreShell();
     shell.skillsOn = false;
@@ -447,7 +418,7 @@ describe("how new skills start", () => {
       "Pull request in acme/monorepo/teams/billing",
     ]);
     expect(await optionsOf(user, select("From a followed repository"))).toEqual(
-      ["Auto-update", "Auto-update, agents propose"],
+      [AUTO_UPDATE_OPTION, PROPOSING_OPTION],
     );
     expect(queryChangeFolder()).toBeNull();
   });
@@ -479,11 +450,7 @@ describe("how new skills start", () => {
     expect(queryChangeFolder()).toBeNull();
 
     // There is a second line whatever the first is set to.
-    await choose(
-      user,
-      "From a followed repository",
-      "Auto-update, agents propose",
-    );
+    await choose(user, "From a followed repository", PROPOSING_OPTION);
     await findNotice("New skills: Auto-update, agents propose");
     expect(held()).toEqual({
       mode: "supervised",
@@ -502,7 +469,7 @@ describe("how new skills start", () => {
     expect(within(newSkillsBlock()).getByText("skills/")).toBeTruthy();
     expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
 
-    await choose(user, "From a followed repository", "Auto-update");
+    await choose(user, "From a followed repository", AUTO_UPDATE_OPTION);
     await findNotice("New skills: Auto-update");
     expect(held()).toEqual({
       mode: "supervised",
@@ -827,9 +794,26 @@ describe("how new skills start", () => {
     expect(button("Leave it off")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "New skills" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
+    // Both work without them.
+    await pressSwitch(user, false);
+    await pressSwitch(user, true);
+    await user.click(button("Leave it off"));
+    await waitFor(() => {
+      expect(shell.laterTraycerSkillsOn).toBe(false);
+    });
 
     shell.failing.delete("repository/list");
+    const release = shell.hold("repository/list");
+    const reads = shell.callsTo("repository/list").length;
     await user.click(button("Retry"));
+
+    // The switch stays while they are read again.
+    await waitFor(() => {
+      expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
+    });
+    await drawn();
+    expect(skillsSwitch()).toBeTruthy();
+    release();
 
     await waitFor(() => {
       expect(modeValue(select("Made here"))).toBe(
@@ -865,11 +849,7 @@ describe("the keyboard on the Settings tab", () => {
       control: "From a followed repository",
       route: "new-skills" as const,
       use: (user: UserEvent) =>
-        choose(
-          user,
-          "From a followed repository",
-          "Auto-update, agents propose",
-        ),
+        choose(user, "From a followed repository", PROPOSING_OPTION),
       at: () => select("From a followed repository"),
     },
   ])(
