@@ -275,6 +275,7 @@ import {
   useChatQuoteJumpValue,
 } from "@/components/chat/chat-quote-jump";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
+import { foldTraycerNoticeRows } from "@/stores/chats/traycer-notice-fold";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type {
@@ -5879,11 +5880,16 @@ function useChatTileSessionViewModel(
   const reactions = useStableValue(pairedReactions, courierReactionsEqual);
   // The same renderer policy: background events the agent let pass fold into
   // the newest card from their source, and the rows they leave behind are
-  // omitted the same way. Their neighbours are proven against the window's
+  // omitted the same way. So do notices from Traycer, into the newest of each
+  // run, once the background rows between them are gone. Their neighbours are proven against the window's
   // ordinals, which only the windowed line has.
   const foldWindow = windowedTranscript ? transcript.transcriptWindow : null;
   const paintedMessages = useMemo(
-    () => foldBackgroundEventRows(unfoldedPaintedMessages, foldWindow),
+    () =>
+      foldTraycerNoticeRows(
+        foldBackgroundEventRows(unfoldedPaintedMessages, foldWindow),
+        foldWindow,
+      ),
     [unfoldedPaintedMessages, foldWindow],
   );
   // On the legacy line the rendered rows are the full history, so the pinned

@@ -15,6 +15,7 @@ import {
   connectorHeaderLabel,
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
+import { unnamedGitlabProject } from "@traycer/protocol/environment/gitlab-projects";
 
 const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "slack",
@@ -313,6 +314,13 @@ export function createBindingWrite(input: {
 export function shownLabel(label: string, fallback: string): string {
   const cleaned = connectorHeaderLabel(label);
   return cleaned.length > 0 ? cleaned : fallback;
+}
+
+/** What to call a place whose name can't be read. */
+export function unnamedPlace(provider: string, scopeKey: string): string {
+  const project =
+    provider === "gitlab" ? /^project:([0-9]+)$/u.exec(scopeKey) : null;
+  return project === null ? scopeKey : unnamedGitlabProject(project[1]);
 }
 
 const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {

@@ -5,7 +5,6 @@ import {
   ChevronUp,
   Copy,
   ImagePlus,
-  Info,
   MoreHorizontal,
   Pencil,
   SendHorizontal,
@@ -185,8 +184,7 @@ import {
   ReplyExpectedNote,
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
-import { InterviewMarkdown } from "./segments/interview-visuals";
-import { OutcomeLine } from "./segments/request-shell";
+import { TraycerNotices } from "./segments/traycer-notices";
 import { outcomeLook } from "./segments/request-look";
 import {
   requestIdOfAnswerMessage,
@@ -316,10 +314,7 @@ export function UserMessageBody({
   if (message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
     const answeredRequestId = requestIdOfAnswerMessage(message.id);
     return answeredRequestId === null ? (
-      <TraycerNoticeLine
-        messageText={message.content}
-        sentAt={message.sentAt ?? message.createdAt}
-      />
+      <TraycerNotices message={message} />
     ) : (
       <RequestAnswerBubble
         messageId={message.id}
@@ -672,43 +667,6 @@ function RequestAnswerWords(props: {
         </p>
       );
   }
-}
-
-/**
- * Any other message Traycer sent the agent (a call held for the person, a
- * delivery it could not make). Its words are written for the agent, so the
- * line only says the agent was told, and opens to what it was told.
- */
-function TraycerNoticeLine(props: {
-  readonly messageText: string;
-  readonly sentAt: number;
-}): ReactNode {
-  return (
-    <div className="w-full min-w-0">
-      <OutcomeLine
-        initiallyOpen={false}
-        findUnitId={null}
-        icon={Info}
-        tone="muted"
-        verdict="Told the agent"
-        subject={null}
-        mono={false}
-        at={props.sentAt}
-        details={<ToldText messageText={props.messageText} />}
-        notice={null}
-      />
-    </div>
-  );
-}
-
-/** What Traycer told the agent, under an opened line. */
-function ToldText(props: { readonly messageText: string }): ReactNode {
-  return (
-    <InterviewMarkdown
-      markdown={props.messageText}
-      className="text-ui-xs text-muted-foreground"
-    />
-  );
 }
 
 /**
