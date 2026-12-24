@@ -93,6 +93,7 @@ const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
 /** `sam@acme.example:password` */
 const EMAIL_LOGIN = /(?<![^\s@:])[^\s@:]+@[^\s@:]+\.[a-z]+:([^\s/]{6,})/gi;
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const MARK = "•";
 
 function digitCount(value: string): number {
@@ -123,6 +124,28 @@ function isBareSite(value: string): boolean {
     );
 }
 
+/**
+ * Whether one word is a program's path. A key may start with a slash and hold
+ * more, but then none of its parts is a folder's plain name, and one of them
+ * mixes letters and digits as no file does.
+ */
+function isPath(value: string): boolean {
+  if (/^(?:~|\.\.?|[A-Za-z]:)\//.test(value)) return true;
+  if (!value.startsWith("/") || /[+=]/.test(value)) return false;
+  return (
+    /^\/[A-Z]?[a-z]{2,}\//.test(value) ||
+    !value
+      .split("/")
+      .some(
+        (part) =>
+          part.length >= 12 &&
+          /\d/.test(part) &&
+          (/^[0-9a-f]+$/i.test(part) ||
+            (/[A-Z]/.test(part) && /[a-z]/.test(part))),
+      )
+  );
+}
+
 /** Whether one word reads as a key. */
 export function looksLikeKey(value: string): boolean {
   if (
@@ -130,7 +153,8 @@ export function looksLikeKey(value: string): boolean {
     isPlaceholder(value) ||
     value.includes("://") ||
     isBareSite(value) ||
-    LOCAL_SITE.test(value)
+    LOCAL_SITE.test(value) ||
+    isPath(value)
   )
     return false;
   if (TOKEN_START.test(value)) return true;
@@ -285,6 +309,9 @@ function secretsIn(text: string): readonly string[] {
         if (isSurelyKey(part)) add(part);
   }
   for (const [, password = ""] of text.matchAll(EMAIL_LOGIN)) add(password);
+  // An address with an id like this in it may need no other key.
+  for (const [address] of text.matchAll(/:\/\/[^\s"'`<>]+/g))
+    for (const [id] of address.matchAll(UUID)) add(id);
   return [...found];
 }
 
@@ -434,7 +461,7 @@ export function isCommandLine(line: string): boolean {
   const [program = ""] = words;
   return (
     (LAUNCHER.test(program) && words.length > 1) ||
-    /^(?:\/|~\/|\.\.?\/|[A-Z]:\\)\S/.test(program)
+    /^(?:\/|~\/|\.\.?\/|[A-Z]:[\\/])\S/.test(program)
   );
 }
 

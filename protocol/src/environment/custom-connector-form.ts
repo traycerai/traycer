@@ -1016,8 +1016,7 @@ function detectedSignIn(
   if (form.headers.some((row) => sameHeaderName(row.name, "Authorization")))
     return "none";
   const asked = check.kind === "answered" ? check.signIn : null;
-  // The check sent the whole address, so it asks for a browser despite a key in it.
-  return keyInAddress(form) && asked !== "browser" ? "none" : asked;
+  return asked === null && keyInAddress(form) ? "none" : asked;
 }
 
 /**
