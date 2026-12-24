@@ -360,6 +360,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
     readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     getTeamChatAutoArchive: () =>
       Promise.resolve({ kind: "unauthorized" as const }),

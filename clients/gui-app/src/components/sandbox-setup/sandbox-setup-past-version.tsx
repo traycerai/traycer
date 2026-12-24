@@ -145,7 +145,7 @@ function usePastImage(
       image={image}
       usual={sandboxSetupUsualBuild(builds, version.os)}
       effect={null}
-      canFix={false}
+      edit={null}
     />
   );
 }

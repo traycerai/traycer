@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 import {
   REQUEST_END_TARGET,
   REQUEST_PRIMARY_TARGET,
@@ -16,12 +16,15 @@ import {
 /** What is asked before it is sent: a note to go with it, or a reason. */
 export type SandboxSetupMessageKind = "send" | "decline-version";
 
-export interface SandboxSetupFooterAction {
+interface FooterButtonAction {
   readonly label: string;
   readonly onPress: () => void;
   /** This is the action being sent. */
   readonly working: boolean;
   readonly disabled: boolean;
+}
+
+export interface SandboxSetupFooterAction extends FooterButtonAction {
   /** The form it opens, rather than doing it at once. */
   readonly opens: SandboxSetupMessageKind | null;
 }
@@ -103,13 +106,19 @@ function FooterButtons(
 ) {
   const { closedForm, onFocusReturned, pinned } = props;
   const { primary, secondary, openChat, discard } = props.actions;
+  const takeFocus = (button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    button.focus();
+    onFocusReturned();
+  };
+  const refOf = ({ opens }: SandboxSetupFooterAction) =>
+    opens !== null && opens === closedForm ? takeFocus : undefined;
   return (
     <div className="flex w-full flex-wrap items-center gap-2">
       {primary === null ? null : (
-        <FooterButton
+        <SandboxSetupFooterButton
+          ref={refOf(primary)}
           action={primary}
-          closedForm={closedForm}
-          onFocusReturned={onFocusReturned}
           variant="default"
           className={REQUEST_PRIMARY_TARGET}
         />
@@ -120,21 +129,19 @@ function FooterButtons(
         <span aria-hidden className="basis-full" />
       ) : null}
       {secondary === null ? null : (
-        <FooterButton
+        <SandboxSetupFooterButton
+          ref={refOf(secondary)}
           action={secondary}
-          closedForm={closedForm}
-          onFocusReturned={onFocusReturned}
           variant="outline"
-          className="@max-md:min-h-11"
+          className={undefined}
         />
       )}
       {openChat === null ? null : (
-        <FooterButton
+        <SandboxSetupFooterButton
+          ref={refOf(openChat)}
           action={openChat}
-          closedForm={closedForm}
-          onFocusReturned={onFocusReturned}
           variant="outline"
-          className="@max-md:min-h-11"
+          className={undefined}
         />
       )}
       {props.to === null ? null : (
@@ -143,10 +150,9 @@ function FooterButtons(
         </span>
       )}
       {discard === null ? null : (
-        <FooterButton
+        <SandboxSetupFooterButton
+          ref={refOf(discard)}
           action={discard}
-          closedForm={closedForm}
-          onFocusReturned={onFocusReturned}
           variant="ghost"
           className={REQUEST_END_TARGET}
         />
@@ -167,26 +173,22 @@ function SaveCost(props: { readonly facts: SandboxSetupSaveFacts | null }) {
   );
 }
 
-function FooterButton(props: {
-  readonly action: SandboxSetupFooterAction;
-  readonly closedForm: SandboxSetupMessageKind | null;
-  readonly onFocusReturned: () => void;
+/** At least 44px tall on a narrow column, whatever the root font size. */
+export function SandboxSetupFooterButton(props: {
+  readonly ref?: Ref<HTMLButtonElement> | undefined;
+  readonly action: FooterButtonAction;
   readonly variant: "default" | "outline" | "ghost";
-  readonly className: string;
+  readonly className: string | undefined;
 }) {
-  const { label, onPress, working, disabled, opens } = props.action;
-  const takeFocus = (button: HTMLButtonElement | null) => {
-    if (button === null) return;
-    button.focus();
-    props.onFocusReturned();
-  };
+  const { ref, action, variant, className } = props;
+  const { label, onPress, working, disabled } = action;
   return (
     <Button
-      ref={opens !== null && opens === props.closedForm ? takeFocus : undefined}
+      ref={ref}
       type="button"
       size="sm"
-      variant={props.variant}
-      className={props.className}
+      variant={variant}
+      className={cn(className, "@max-md:min-h-[max(2.75rem,44px)]")}
       onClick={onPress}
       disabled={disabled}
       aria-busy={working}

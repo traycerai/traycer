@@ -5,6 +5,8 @@ import type {
 } from "../../environment/environment-cloud";
 import {
   createSandboxSetupBuildCalls,
+  knownSandboxSetupFailureKind,
+  sandboxSetupVersionBuild,
   type SandboxSetupBuildCalls,
 } from "../sandbox-setup-builds";
 
@@ -52,6 +54,7 @@ describe("setup build calls wait as long as the server may still answer", () => 
     list: { builds: [] },
     log: { text: "", before: null, detail: null },
     rebuild: { buildId: "build-2" },
+    cancel: { buildIds: ["build-1"] },
     use: {
       os: "linux",
       turnOnCount: 1,
@@ -70,15 +73,27 @@ describe("setup build calls wait as long as the server may still answer", () => 
         turnOnCount: 1,
         approvalNumber: 1,
       }),
+    cancel: (api: SandboxSetupBuildCalls) =>
+      api.cancelSandboxSetupBuild("bearer", environmentId, {
+        os: "linux",
+        turnOnCount: 1,
+        approvalNumber: 1,
+      }),
     use: (api: SandboxSetupBuildCalls) =>
       api.useSandboxSetupBuild("bearer", environmentId, "build-1", 1),
   };
 
   // The list is a read whose late answer changes nothing, so it has its own
-  // shorter bound; the other three wait as long as the server may still answer.
-  const bounds = { list: 30_000, log: 60_000, rebuild: 60_000, use: 60_000 };
+  // shorter bound; the others wait as long as the server may still answer.
+  const bounds = {
+    list: 30_000,
+    log: 60_000,
+    rebuild: 60_000,
+    cancel: 60_000,
+    use: 60_000,
+  };
 
-  it.each(["list", "log", "rebuild", "use"] as const)(
+  it.each(["list", "log", "rebuild", "cancel", "use"] as const)(
     "takes a %s answer that arrives a second before its bound",
     async (call) => {
       vi.useFakeTimers();
@@ -97,7 +112,7 @@ describe("setup build calls wait as long as the server may still answer", () => 
     },
   );
 
-  it.each(["list", "log", "rebuild", "use"] as const)(
+  it.each(["list", "log", "rebuild", "cancel", "use"] as const)(
     "gives up on a %s call once its bound has passed",
     async (call) => {
       vi.useFakeTimers();
@@ -109,7 +124,7 @@ describe("setup build calls wait as long as the server may still answer", () => 
     },
   );
 
-  it.each(["list", "log", "rebuild", "use"] as const)(
+  it.each(["list", "log", "rebuild", "cancel", "use"] as const)(
     "gives a %s call its whole bound after a slow proxy token",
     async (call) => {
       vi.useFakeTimers();
@@ -227,6 +242,50 @@ describe("setup build answers with values a later server adds", () => {
         ],
       },
     });
+  });
+
+  it("reads a cancelled build as the version's own, unlike a stopped one", async () => {
+    const cancelled = {
+      state: "failed",
+      failedStep: "system",
+      failureKind: "cancelled",
+    };
+    const result = await calls(
+      answering({
+        builds: [
+          build({ ...cancelled, buildId: "stopped", failureKind: "stopped" }),
+          build({ ...cancelled, buildId: "cancelled" }),
+          build({ buildId: "built-before" }),
+        ],
+      }),
+    ).listSandboxSetupBuilds("bearer", environmentId);
+
+    if (result.kind !== "ok") throw new Error("Expected builds");
+    const shown = sandboxSetupVersionBuild(result.value.builds, {
+      versionId: "version-1",
+      os: "linux",
+    });
+    expect(shown?.buildId).toBe("cancelled");
+    expect(knownSandboxSetupFailureKind("cancelled")).toBe("cancelled");
+  });
+
+  it("reads whether an image can be reused, and a row from a server that does not say", async () => {
+    const result = await calls(
+      answering({
+        builds: [
+          build({ imageReusable: true }),
+          build({ imageReusable: false }),
+          build({}),
+        ],
+      }),
+    ).listSandboxSetupBuilds("bearer", environmentId);
+
+    if (result.kind !== "ok") throw new Error("Expected builds");
+    expect(result.value.builds.map((row) => row.imageReusable)).toEqual([
+      true,
+      false,
+      undefined,
+    ]);
   });
 
   it("drops a build for a platform it does not know and keeps the rest", async () => {

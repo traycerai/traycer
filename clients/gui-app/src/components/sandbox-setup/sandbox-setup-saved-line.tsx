@@ -22,6 +22,8 @@ export function SandboxSetupSavedLine(props: {
   readonly image: SandboxSetupImageStatus | null;
   readonly usual: SandboxSetupBuildRun | null;
   readonly here: "waiting" | "has-tools" | null;
+  /** An image of this setup is what new sandboxes start with. */
+  readonly inUse: boolean;
   /** What goes on from the verdict, before the image's status. */
   readonly about: string | null;
   readonly details: ReactNode;
@@ -32,7 +34,12 @@ export function SandboxSetupSavedLine(props: {
   const status =
     image === null || image.kind === "replaced" ? null : (
       <SandboxSetupImageWords kind={image.kind}>
-        <LineStatus image={image} usual={props.usual} here={props.here} />
+        <LineStatus
+          image={image}
+          usual={props.usual}
+          here={props.here}
+          inUse={props.inUse}
+        />
       </SandboxSetupImageWords>
     );
   const end =
@@ -75,6 +82,7 @@ function LineStatus(props: {
   readonly image: Exclude<SandboxSetupImageStatus, { kind: "replaced" }>;
   readonly usual: SandboxSetupBuildRun | null;
   readonly here: "waiting" | "has-tools" | null;
+  readonly inUse: boolean;
 }) {
   const { image, here } = props;
   switch (image.kind) {
@@ -103,5 +111,9 @@ function LineStatus(props: {
       return image.stage === null
         ? "Image did not build"
         : `Image failed while ${sandboxSetupStageWords[image.stage]}`;
+    case "cancelled":
+      return props.inUse
+        ? "Image: not built · the last one is still in use"
+        : "Image: not built · nothing uses this setup yet";
   }
 }

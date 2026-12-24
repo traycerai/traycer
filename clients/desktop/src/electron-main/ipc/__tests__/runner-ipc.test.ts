@@ -948,6 +948,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.listSandboxSetupBuilds,
           RunnerHostInvoke.readSandboxSetupBuildLog,
           RunnerHostInvoke.rebuildSandboxSetup,
+          RunnerHostInvoke.cancelSandboxSetupBuild,
           RunnerHostInvoke.useSandboxSetupBuild,
           RunnerHostInvoke.sandboxArtifactRegister,
           RunnerHostInvoke.sandboxArtifactUnregister,
@@ -1527,6 +1528,7 @@ describe("RunnerIpcBridge", () => {
       { status: 200, body: { builds: [] } },
       { status: 200, body: { text: "log text", before: null, detail: null } },
       { status: 200, body: { buildId: "build-new" } },
+      { status: 200, body: { buildIds: ["build-new"] } },
       {
         status: 200,
         body: {
@@ -1594,6 +1596,14 @@ describe("RunnerIpcBridge", () => {
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
     await expect(
       invoke(
+        RunnerHostInvoke.cancelSandboxSetupBuild,
+        "bearer-1",
+        "env-1",
+        approval,
+      ),
+    ).resolves.toEqual({ kind: "ok", value: { buildIds: ["build-new"] } });
+    await expect(
+      invoke(
         RunnerHostInvoke.useSandboxSetupBuild,
         "bearer-1",
         "env-1",
@@ -1626,6 +1636,11 @@ describe("RunnerIpcBridge", () => {
       },
       {
         path: "/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        body: JSON.stringify(approval),
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-1/cancel",
         method: "POST",
         body: JSON.stringify(approval),
       },

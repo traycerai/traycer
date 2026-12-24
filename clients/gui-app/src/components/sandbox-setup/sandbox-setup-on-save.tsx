@@ -51,7 +51,6 @@ function runningEffect({ changes, writtenOn }: SandboxSetupSaveFacts): string {
         : "";
       return `switch tools when it is ready${from}. Commands already running keep their versions.`;
     }
-    // Says no more than is known: they may have these very tools.
     case "unknown":
       return "use this setup's tools when it is ready.";
   }

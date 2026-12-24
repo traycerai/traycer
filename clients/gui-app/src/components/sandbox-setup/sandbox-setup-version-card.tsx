@@ -26,6 +26,7 @@ const pills = {
   changed: { label: "Setup changed", variant: "warning" },
   replaced: { label: "Replaced", variant: "secondary" },
   saved: { label: "Saved", variant: "success" },
+  unused: { label: "Saved, not in use", variant: "secondary" },
   failed: { label: "Image did not build", variant: "destructive" },
 } as const;
 

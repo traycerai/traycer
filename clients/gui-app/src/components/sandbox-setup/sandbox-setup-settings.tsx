@@ -1,8 +1,5 @@
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
-import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import type { SandboxSetupApproval } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,10 +7,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
+import { useSandboxSetupBuildActions } from "@/hooks/sandbox-setup/use-sandbox-setup-build-actions";
 import {
   isSandboxSetupOn,
   useSandboxSetupIdentity,
@@ -25,10 +22,7 @@ import type {
   SandboxSetupOs,
   SandboxSetupTarget,
 } from "./sandbox-setup-account";
-import {
-  SandboxSetupBuilds,
-  type UseSetupBuildInput,
-} from "./sandbox-setup-builds";
+import { SandboxSetupBuilds } from "./sandbox-setup-builds";
 import {
   SandboxSetupError,
   SandboxSetupReadFailed,
@@ -197,48 +191,6 @@ function editableSetup(
       settings.canEdit &&
       settings.setup.turnOnCount === selection.turnOnCount,
   );
-}
-
-function useSandboxSetupBuildActions(environmentId: string) {
-  const { auth, userId } = useSandboxSetupIdentity();
-  const queryClient = useQueryClient();
-  const capturePress = () => {
-    if (auth === null) throw new Error("Sign in to rebuild setup.");
-    return { auth, cloud: auth.environmentCloud() };
-  };
-  const invalidate = async (): Promise<void> => {
-    await queryClient.invalidateQueries({
-      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
-    });
-  };
-  const rebuild = usePressCapturedMutation(capturePress, {
-    mutationKey: sandboxSetupQueryKeys.action(environmentId, "rebuild"),
-    mutationFn: async (approval: SandboxSetupApproval, pressed) => {
-      if (!pressed.cloud.onOriginSignIn()) return;
-      const result = await pressed.auth.rebuildSandboxSetup(
-        environmentId,
-        approval,
-      );
-      // What is shown is the reads' to decide: a write's answer, a missing
-      // route included, is only a failed save.
-      if (result.kind !== "ok") throw new Error("Could not rebuild setup.");
-    },
-    onSuccess: invalidate,
-  });
-  const useBuild = usePressCapturedMutation(capturePress, {
-    mutationKey: sandboxSetupQueryKeys.action(environmentId, "use-build"),
-    mutationFn: async (input: UseSetupBuildInput, pressed) => {
-      if (!pressed.cloud.onOriginSignIn()) return;
-      const result = await pressed.auth.selectSandboxSetupBuild(
-        environmentId,
-        input.buildId,
-        input.turnOnCount,
-      );
-      if (result.kind !== "ok") throw new Error("Could not use this setup.");
-    },
-    onSuccess: invalidate,
-  });
-  return { rebuild, useBuild };
 }
 
 function SettingsWaiting(props: {

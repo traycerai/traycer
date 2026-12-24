@@ -7,6 +7,7 @@ import {
   useSandboxSetupBuilds,
   useSandboxSetupIdentity,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import type { AskSandboxSetupBot } from "@/hooks/sandbox-setup/use-ask-bot-to-fix-setup";
 import { useSetupSandboxHere } from "@/hooks/sandbox-setup/use-sandbox-setup-sandboxes";
 import { useSetupTime } from "@/hooks/sandbox-setup/use-setup-time";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
@@ -21,6 +22,7 @@ import {
   sandboxSetupLineRepositories,
   sandboxSetupRepositoryWords,
   sandboxSetupSavedVerdict,
+  sandboxSetupVersionName,
 } from "./sandbox-setup-card-model";
 import { SandboxSetupError } from "./sandbox-setup-cards";
 import {
@@ -29,8 +31,12 @@ import {
   type SandboxSetupBuildRun,
   type SandboxSetupImageStatus,
 } from "./sandbox-setup-image-status";
+import { SandboxSetupSavedFooter } from "./sandbox-setup-saved-footer";
 import { SandboxSetupSavedLine } from "./sandbox-setup-saved-line";
-import { sandboxSetupSwitchWords } from "./sandbox-setup-tool-changes";
+import {
+  sandboxSetupRunningWords,
+  sandboxSetupSwitchWords,
+} from "./sandbox-setup-tool-changes";
 import {
   SandboxSetupVersionBadge,
   SandboxSetupVersionCard,
@@ -38,9 +44,17 @@ import {
 } from "./sandbox-setup-version-card";
 import { SandboxSetupVersionImage } from "./sandbox-setup-version-image";
 import {
+  useSandboxSetupRunningChanges,
+  type SandboxSetupRunningChangesInput,
+} from "./use-sandbox-setup-save-facts";
+import {
   useSandboxSetupToolsHere,
   type SandboxSetupToolsHere,
 } from "./use-sandbox-setup-tools-here";
+import {
+  useSavedSetupActions,
+  type SavedSetupActions,
+} from "./use-saved-setup-actions";
 
 interface SavedSandboxSetupProps {
   readonly environmentId: string;
@@ -49,6 +63,8 @@ interface SavedSandboxSetupProps {
   readonly evidence: SandboxSetupVersion | null;
   readonly repositories: readonly SandboxSetupRepository[];
   readonly settings: SandboxSetupSettings;
+  /** The way to ask the bot that wrote it, where there is one. */
+  readonly ask: AskSandboxSetupBot | undefined;
 }
 
 /** A saved proposal: one line that follows its image, open to what was saved. */
@@ -110,6 +126,13 @@ function SavedSetup(
   const { current, image } = standing;
   const onSandbox =
     useSetupSandboxHere({ environmentId, os: version.os }) !== null;
+  const actions = useSavedSetupActions({
+    environmentId,
+    os: version.os,
+    settings,
+    builds: props.builds ?? [],
+    build: standing.build,
+  });
   const waiting = onSandbox && !standing.inUse ? "waiting" : null;
   // Its sender waited for this, so the line says when it came.
   const when = useSetupTime(
@@ -127,10 +150,15 @@ function SavedSetup(
       image={current ? image : null}
       usual={standing.usual}
       here={standing.toolsHere === null ? waiting : "has-tools"}
+      inUse={standing.inUse}
       about={when === null ? about : `· ${when}`}
       details={
         evidence === null && image === null ? null : (
-          <SavedSetupCard {...props} standing={standing} />
+          <SavedSetupCard
+            {...props}
+            standing={standing}
+            actions={current ? actions : null}
+          />
         )
       }
     />
@@ -139,19 +167,24 @@ function SavedSetup(
 
 /** What was saved, read-only, with how its image is doing. */
 function SavedSetupCard(
-  props: SavedSandboxSetupProps & { readonly standing: SavedStanding },
+  props: SavedSandboxSetupProps & {
+    readonly standing: SavedStanding;
+    /** `null` for a viewer who cannot edit setup, or with a newer one saved. */
+    readonly actions: SavedSetupActions | null;
+  },
 ) {
-  const { environmentId, evidence, standing } = props;
-  const { current, image } = standing;
-  const canFix = current && standing.build?.failureKind === "script";
+  const { environmentId, evidence, standing, actions, ask } = props;
+  const { current, image, build, inUse, usual } = standing;
+  const { versionNumber } = props.version;
+  const name = sandboxSetupVersionName(versionNumber) ?? "this setup";
   const narrow = useIsNarrowWindow();
   return (
     <SandboxSetupVersionCard
       environmentId={environmentId}
       repositories={props.repositories}
       version={evidence}
-      versionNumber={props.version.versionNumber}
-      badge={<SandboxSetupVersionBadge pill={savedPill(image)} />}
+      versionNumber={versionNumber}
+      badge={<SandboxSetupVersionBadge pill={savedPill(image, inUse)} />}
       note=""
       message={
         current && image?.kind === "failed"
@@ -163,15 +196,27 @@ function SavedSetupCard(
         image === null ? null : (
           <SandboxSetupVersionImage
             environmentId={environmentId}
-            build={standing.build}
+            build={build}
             image={image}
-            usual={standing.usual}
-            effect={current ? imageEffect(image, standing, evidence) : null}
-            canFix={canFix}
+            usual={usual}
+            effect={current ? imageEffect(image, standing, props) : null}
+            edit={actions === null ? null : { name, inUse, actions }}
           />
         )
       }
-      footer={null}
+      footer={
+        actions === null ? null : (
+          <SandboxSetupSavedFooter
+            environmentId={environmentId}
+            actions={actions}
+            name={name}
+            inUseId={props.settings.running?.versionId ?? null}
+            usual={usual}
+            build={build}
+            ask={ask ?? null}
+          />
+        )
+      }
     />
   );
 }
@@ -187,7 +232,9 @@ function imageOf(
 
 function savedPill(
   image: SandboxSetupImageStatus | null,
+  inUse: boolean,
 ): SandboxSetupVersionPill {
+  if (image?.kind === "cancelled" && !inUse) return "unused";
   return image?.kind === "failed" || image?.kind === "replaced"
     ? image.kind
     : "saved";
@@ -205,14 +252,20 @@ function failureEffect(standing: SavedStanding, short: boolean): string {
 function imageEffect(
   image: SandboxSetupImageStatus,
   { inUse, toolsHere }: SavedStanding,
-  evidence: SandboxSetupVersion | null,
+  { environmentId, evidence, settings }: SavedSandboxSetupProps,
 ): ReactNode {
   switch (image.kind) {
     case "queued":
     case "building":
-      return inUse
-        ? "New sandboxes start with the new image once it is ready."
-        : "Nothing has changed on any sandbox yet. New sandboxes start with this setup, and running ones switch tools, once the image is ready.";
+      return inUse ? (
+        "New sandboxes start with the new image once it is ready."
+      ) : (
+        <NothingChangedYet
+          environmentId={environmentId}
+          setup={evidence}
+          inUseId={settings.running?.versionId ?? null}
+        />
+      );
     case "ready":
       return (
         <>
@@ -228,10 +281,27 @@ function imageEffect(
           )}
         </>
       );
+    case "cancelled":
+      return `The build was cancelled. ${
+        inUse
+          ? "The last image of this setup is still in use."
+          : "Sandboxes stay as they are until an image is built."
+      }`;
     case "failed":
     case "replaced":
       return null;
   }
+}
+
+function NothingChangedYet(props: SandboxSetupRunningChangesInput) {
+  const running = sandboxSetupRunningWords(
+    useSandboxSetupRunningChanges(props),
+  );
+  return `Nothing has changed on any sandbox yet. New sandboxes start with this setup${
+    running === null
+      ? " once the image is ready. Running ones keep the tools they have."
+      : `, and running ones ${running}, once the image is ready.`
+  }`;
 }
 
 function SwitchedHere(props: {
