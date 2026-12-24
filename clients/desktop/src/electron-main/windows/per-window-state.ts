@@ -147,8 +147,6 @@ interface LandingBinding {
   readonly admissionId: number;
   readonly writeAdmissionId: number;
   readonly windowLifetime: symbol;
-  /** The snapshot taken at this bind leaves the account's saved tabs out. */
-  readonly tabsHeld: boolean;
 }
 
 export function createEmptyPerWindowSnapshot(): PerWindowSnapshot {
@@ -511,7 +509,6 @@ export class PerWindowState {
       admissionId,
       writeAdmissionId,
       windowLifetime,
-      tabsHeld: this.store?.holdsLandingTabs() === true,
     });
     const saved =
       this.store?.getWindowSnapshots()[windowId] ??
@@ -698,7 +695,6 @@ export class PerWindowState {
         : {
             landingAdmissionId: binding?.writeAdmissionId,
           }),
-      ...(binding?.tabsHeld === true ? { landingTabsHeld: true } : {}),
       ...(served.activeLandingDraftId === null &&
       this.store?.hasPendingLandingRoute(
         windowId,

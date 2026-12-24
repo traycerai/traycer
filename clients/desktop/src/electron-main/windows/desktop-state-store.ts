@@ -1012,19 +1012,12 @@ export class DesktopStateStore {
     if (startupIndexHeld) {
       this.landingOwner = hash;
       this.landingOwnerIndexHeld = true;
+      this.showTabsBeforeDrafts(hash);
       return true;
     }
     const section = this.payload.landingByAccount?.[hash];
     const windows = { ...this.payload.windows };
-    // Tabs saved before accounts name no owner: the first unheld mount takes
-    // them, verified or not, merging them after any tabs its windows already
-    // hold, and its next write moves them into its section.
-    const unowned = Object.fromEntries(
-      Object.entries(this.unownedTasks).filter(([, tasks]) =>
-        showsTasks(tasks),
-      ),
-    );
-    this.unownedTasks = {};
+    const unowned = this.takeUnownedTasks();
     const saved = { ...section?.windows };
     for (const id of Object.keys(unowned))
       saved[id] ??= splitLandingSnapshot(
@@ -1045,8 +1038,8 @@ export class DesktopStateStore {
         neutralActiveRoute: tasks.activeRoute ?? null,
         activeRoute:
           this.landingOwnerIndexHeld &&
-          isSelectedNeutralRoute(tasks.activeRoute)
-            ? tasks.activeRoute
+          isSelectedNeutralRoute(neutral.activeRoute)
+            ? neutral.activeRoute
             : (merged.activeRoute ?? tasks.activeRoute),
         landingPlacements: merged.placements,
       };
@@ -1063,9 +1056,57 @@ export class DesktopStateStore {
     return true;
   }
 
-  /** The mounted account's saved tabs are left out: the import index is unread. */
-  holdsLandingTabs(): boolean {
-    return this.landingOwnerIndexHeld;
+  /**
+   * The mounted account's tabs, while its drafts wait for the import index.
+   * They leave the section, so that the later mount brings back no tab the
+   * person closed in between.
+   */
+  private showTabsBeforeDrafts(hash: string): void {
+    const section = this.payload.landingByAccount?.[hash];
+    const windows = { ...this.payload.windows };
+    const unowned = this.takeUnownedTasks();
+    const held = { ...section?.windows };
+    for (const id of new Set([...Object.keys(held), ...Object.keys(unowned)])) {
+      const live = windows[id] ?? emptyPerWindowSnapshot();
+      const landing = held[id];
+      const tasks = withHeldTabs(landing?.tasks ?? live, unowned[id]);
+      const route = tasks.activeRoute ?? null;
+      windows[id] = {
+        ...live,
+        ...tasks,
+        neutralActiveRoute: route,
+        // A held draft that was in front comes back to the front.
+        activeRoute: landing?.activeRoute == null ? route : null,
+      };
+      if (landing !== undefined) held[id] = { ...landing, tasks: undefined };
+    }
+    this.payload = {
+      ...this.payload,
+      windows: repairDuplicateTabsAcrossWindows(windows).windows,
+      ...(section === undefined
+        ? {}
+        : {
+            landingByAccount: {
+              ...this.payload.landingByAccount,
+              [hash]: { ...section, windows: held },
+            },
+          }),
+    };
+  }
+
+  /**
+   * Tabs saved before accounts name no owner: the first mount takes them,
+   * verified or not, after any tabs its windows already hold, and its next
+   * write moves them into its section.
+   */
+  private takeUnownedTasks(): Readonly<Record<string, TaskWindow>> {
+    const unowned = Object.fromEntries(
+      Object.entries(this.unownedTasks).filter(([, tasks]) =>
+        showsTasks(tasks),
+      ),
+    );
+    this.unownedTasks = {};
+    return unowned;
   }
 
   allLandingRoots(): readonly unknown[] {
@@ -1777,7 +1818,12 @@ export class DesktopStateStore {
     ) {
       const section = sections[owner];
       const landing = { ...section.windows };
-      delete landing[windowId];
+      // The window never showed the drafts still held for it.
+      if (
+        !this.landingOwnerIndexHeld ||
+        (landing[windowId]?.landingDrafts.length ?? 0) === 0
+      )
+        delete landing[windowId];
       sections[owner] = { ...section, windows: landing };
     }
     const retained =
@@ -3484,10 +3530,7 @@ function mergeLandingWindow(
     ),
   );
   return {
-    tasks:
-      current.tasks === undefined
-        ? incoming.tasks
-        : withHeldTabs(current.tasks, incoming.tasks),
+    tasks: current.tasks ?? incoming.tasks,
     landingDrafts: drafts,
     activeLandingDraftId: selected,
     activeRoute:

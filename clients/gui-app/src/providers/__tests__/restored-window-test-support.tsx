@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { act, render, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
 import type { VerifiedDesktopAuthSessionSnapshot } from "../../../../desktop/src/electron-main/auth/desktop-auth-session";
 import { nodeDesktopStateFs } from "../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
@@ -49,9 +50,9 @@ const PROFILE = {
 };
 
 interface SavedWindows {
-  /** Every window as it was saved, by window id. */
+  /** Every window as the account's last run saved it, by window id. */
   readonly windows: Readonly<Record<string, PerWindowSnapshot>>;
-  /** Main can read which saved drafts it already moved, so it serves the tabs. */
+  /** Main can read which saved start-page drafts are gone, so it serves them. */
   readonly indexReadable: boolean;
 }
 
@@ -66,7 +67,8 @@ export interface RestoredWindow {
   readonly accountAgreed: () => Promise<void>;
   /** Main loses the account before it answers which window holds which task. */
   readonly signOutBeforeOwnershipAnswer: () => void;
-  readonly ownershipReads: () => number;
+  /** Main can read its index, does so and binds the window again. */
+  readonly letIndexBeRead: () => Promise<void>;
   /** What main serves the window now. */
   readonly served: () => DesktopPerWindowSnapshot;
   readonly close: () => Promise<void>;
@@ -128,11 +130,18 @@ export async function createRestoredWindow(
   });
   const filePath = join(directory, "desktop-windows.json");
   const logger = { warn: () => undefined, error: () => undefined };
+  const lastRun = new DesktopStateStore({ filePath, logger });
+  await lastRun.load();
+  await lastRun.mountLandingAccount(
+    credentialAccountHash(RESTORED_ACCOUNT),
+    () => true,
+    () => true,
+  );
+  const written = lastRun.setWindowSnapshots(saved.windows, [], null);
+  await lastRun.flush();
+  await written;
   const file = new DesktopStateStore({ filePath, logger });
   await file.load();
-  for (const [windowId, snapshot] of Object.entries(saved.windows))
-    await file.setWindowSnapshot(windowId, snapshot);
-  await file.flush();
   stops.push(file.bindClearFence(main.service));
   const ownership = new EpicWindowOwnership(file);
   const windows = new PerWindowState(file);
@@ -159,7 +168,6 @@ export async function createRestoredWindow(
   };
   await openDesktopPreferences(main.bridge);
 
-  let ownershipReads = 0;
   let onOwnershipRead: () => void = () => undefined;
   let firstRead: Promise<void> = Promise.resolve();
   const bridge = windowsBridge(windows, stops, {
@@ -169,7 +177,6 @@ export async function createRestoredWindow(
     },
     // As main's own handler answers it.
     ownership: async (admission) => {
-      ownershipReads += 1;
       await Promise.resolve();
       onOwnershipRead();
       return windows.landingMoveLifetime(RESTORED_WINDOW, admission)()
@@ -229,7 +236,18 @@ export async function createRestoredWindow(
           credentialVersion: 2,
         });
     },
-    ownershipReads: () => ownershipReads,
+    letIndexBeRead: async () => {
+      indexReadable = true;
+      await main.service.flush();
+      const { admissionId } = main.admissions.current();
+      expect(
+        await windows.bindLandingAccount(
+          RESTORED_WINDOW,
+          RESTORED_ACCOUNT,
+          admissionId,
+        ),
+      ).toBe(true);
+    },
     served: () => windows.landingProjection(RESTORED_WINDOW),
     close: async () => {
       indexReadable = true;
