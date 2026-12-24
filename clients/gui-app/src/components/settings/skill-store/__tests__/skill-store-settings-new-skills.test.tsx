@@ -199,7 +199,7 @@ describe("how new skills start", () => {
 
     // There is a second line whatever the first is set to.
     await choose(user, "From a followed repository", PROPOSING_OPTION);
-    await findNotice("New skills: Auto-update, agents propose");
+    await findNotice("From a followed repository: Auto-update, agents propose");
     expect(held()).toEqual({
       mode: "supervised",
       createdIn: null,
@@ -218,7 +218,7 @@ describe("how new skills start", () => {
     expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
 
     await choose(user, "From a followed repository", AUTO_UPDATE_OPTION);
-    await findNotice("New skills: Auto-update");
+    await findNotice("From a followed repository: Auto-update");
     expect(held()).toEqual({
       mode: "supervised",
       createdIn: raised,
@@ -228,7 +228,7 @@ describe("how new skills start", () => {
     await openFolderField(user);
     await typeFolder(user, "team/skills");
     await user.keyboard("{Enter}");
-    await findNotice("New skills: team/skills/");
+    await findNotice("Folder: team/skills/");
     expect(held().createdIn).toEqual({ ...raised, folder: "team/skills" });
 
     await user.click(button("Leave it off"));

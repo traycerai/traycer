@@ -201,7 +201,11 @@ function MadeHereSelect(props: {
               (option) => option.value === value,
             );
             if (picked !== undefined)
-              change.mutate({ change: picked.change, value: picked.label });
+              change.mutate({
+                change: picked.change,
+                setting: SKILLS.definitions.newSkills.label,
+                value: picked.label,
+              });
           }}
         >
           <SelectTrigger
@@ -249,6 +253,7 @@ function FromFollowedSelect(props: {
               createdIn: undefined,
               followedSkillsPropose: setting === "auto_update_proposing",
             },
+            setting: SKILLS.definitions.fromFollowed.label,
             value: skillModeLabel(setting),
           })
         }
@@ -321,6 +326,7 @@ function NewSkillsFolder(props: {
           createdIn: { sourceId, folder: next },
           followedSkillsPropose: undefined,
         },
+        setting: SKILLS.definitions.newSkillsFolder.label,
         value: `${pathInRepository(followedFolder, next)}/`,
       },
       { onSuccess: close },
