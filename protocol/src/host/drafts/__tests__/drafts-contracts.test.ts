@@ -43,6 +43,7 @@ import {
   draftsRetractResponseSchema,
   draftsRetractV10,
   draftsSaveForHostV10,
+  draftsSubscribeChangesV10,
   draftsSubscribeClientFrameSchemaV10,
   draftsSubscribeOpenRequestSchemaV10,
   draftsSubscribeServerFrameSchemaV10,
@@ -667,6 +668,39 @@ describe("drafts.subscribe@1.0 contract", () => {
       STREAM_METHOD,
     );
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("drafts.subscribeChanges@1.0 contract", () => {
+  const CHANGES_METHOD = "drafts.subscribeChanges";
+  const manifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+
+  it("registers one stream at 1.0, off the released floor", () => {
+    expect(draftsSubscribeChangesV10.method).toBe(CHANGES_METHOD);
+    expect(manifest[CHANGES_METHOD]).toEqual({ major: 1, minor: 0 });
+    expect(hostStreamRpcRegistry[CHANGES_METHOD][1].versions[0].contract).toBe(
+      draftsSubscribeChangesV10,
+    );
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(CHANGES_METHOD);
+  });
+
+  it("is refused alone by a peer that lacks it, whose other draft stream still works", () => {
+    const { [CHANGES_METHOD]: _absent, ...older } = manifest;
+    const compatible = (peer: typeof older, method: string): boolean =>
+      checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        manifest,
+        peer,
+        "host",
+        method,
+      ).ok;
+
+    expect(compatible(manifest, CHANGES_METHOD)).toBe(true);
+    expect(compatible(older, CHANGES_METHOD)).toBe(false);
+    expect(compatible(older, STREAM_METHOD)).toBe(true);
   });
 });
 

@@ -830,6 +830,7 @@ import {
   draftsDeleteForHostV10,
   draftsListForHostV10,
   draftsSaveForHostV10,
+  draftsSubscribeChangesV10,
 } from "@traycer/protocol/host/drafts/for-host";
 import {
   chatLocateRowV10,
@@ -17981,6 +17982,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
           contract: draftsSubscribeV11,
         },
       },
+    },
+  },
+  "drafts.subscribeChanges": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: draftsSubscribeChangesV10 } },
     },
   },
 } as const;

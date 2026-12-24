@@ -320,7 +320,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the four pool-only streams, the team guide and a computer's drafts to the pool", () => {
+  it("routes the five pool-only streams, the team guide and a computer's drafts to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -333,6 +333,7 @@ describe("host RPC routing table", () => {
       "drafts.deleteForHost",
       "drafts.listForHost",
       "drafts.saveForHost",
+      "drafts.subscribeChanges",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
       "environment.configuration.guide.get",
