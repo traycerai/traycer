@@ -10,7 +10,9 @@ const textFrameFields = {
  *
  * - `live` - the chat's owner host is awake, holds the chat's authority and
  *   has hydrated it and taken its local writer lease: it serves the chat, live
- *   turn included.
+ *   turn included. The server knows of a sandbox whether it is awake, and not
+ *   of a computer: a computer's chat is `live` as long as the computer holds
+ *   the chat's records, also while it is switched off.
  * - `catching-up` - a host is awake for the chat or has just left it, but the
  *   chat is not yet served live and the pool's copy may be behind:
  *   {@link CHAT_CATCHING_UP_REASONS} says which. The pool serves what it has,
@@ -91,9 +93,10 @@ export type ChatServingSubscribeClientFrame = z.infer<
 /**
  * `chat.continueHere`: move a chat to THIS host, keeping the chat id. The host
  * asks the chat's current host to hand it over (`chat.give`) and, when that
- * host does not answer, asks the server to move the chat's authority to it. It
- * then hydrates the chat from its published parts and takes its writer lease;
- * the witness turns `live` for this host once all of it is done.
+ * host does not answer or has nothing to give, asks the server to move the
+ * chat's authority to it. It then hydrates the chat from its published parts
+ * and takes its writer lease; the witness turns `live` for this host once all
+ * of it is done.
  *
  * `operationId` names the move: a retry with the same id (a lost answer, a
  * restarted host) resumes it and never moves the chat twice.
@@ -115,8 +118,9 @@ export type ChatContinueHereRequest = z.infer<
  *
  * - `source-live` - the chat's record states no kind and its current host still
  *   exists: the chat stays there until that host has stated one.
- * - `other-environment` - this host is not in the environment that owns the
- *   chat: clone instead.
+ * - `other-environment` - this host cannot take the chat over: it is not in
+ *   the environment that owns the chat, or the chat is of an unsupported kind,
+ *   is quarantined or has changed since the move began. Clone instead.
  * - `already-moved` - another continue already moved the chat to
  *   `ownerHostId`.
  * - `never-published` - the chat's host never published it, so there is

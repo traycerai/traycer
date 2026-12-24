@@ -13,7 +13,8 @@ import {
 /**
  * The per-chat readiness and authority witness: whether a chat is served live
  * by its owner host or at rest by the pool. Served by the pool only, from the
- * server's published fact; never inferred from a host's reachability.
+ * server's published fact; never inferred from a host's reachability, so a
+ * computer's chat can read `live` while the computer is switched off.
  */
 export const chatServingSubscribeV10 = defineStreamRpcContract({
   method: "chat.serving.subscribe",

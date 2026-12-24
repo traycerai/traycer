@@ -24,7 +24,7 @@ The host owns live work that depends on the machine it runs on:
 - agents, and the provider and coding-agent setup that depends on tools installed on that machine
 - in-app browser sessions and [port forwards](/concepts/hosts/port-forwarding)
 
-Cloud sync carries your Tasks and their history across machines, but live work still runs on the host that started it. See [Sync and offline](/concepts/sync-and-offline).
+Cloud sync carries your Tasks and their history across machines, but live work runs on one host at a time. You can move an agent to another host; terminals, files and diffs stay where they are. See [Sync and offline](/concepts/sync-and-offline).
 
 ## Multiple Hosts
 
@@ -54,7 +54,7 @@ Agents, terminals, files and diffs stay on the host where you opened them, even 
 
 | Tab | Behavior |
 |---|---|
-| **Agent** | You can move the agent to another computer. If its host is offline, click **Change host** in its tab. |
+| **Agent** | An agent using the Message interface can move: yours to another computer that runs Personal, a team's to another of the team's hosts. If its host is offline, click **Change host** in its tab. An agent using the Terminal interface stays on its computer. |
 | **Terminal** | Wait for the computer to reconnect. If the terminal is permanently closed, start a new one. |
 | **File preview** and **Git diff** | Load again when their host comes back online. |
 
