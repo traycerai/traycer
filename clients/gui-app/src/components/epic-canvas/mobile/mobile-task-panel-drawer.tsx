@@ -15,6 +15,7 @@ import {
   TaskPanelLoading,
 } from "@/components/task-bots/task-panel/task-panel";
 import {
+  TaskPanelDrawerCloseThenContext,
   TaskPanelDrawerContext,
   TaskPanelDrawerFrontItemsContext,
 } from "@/components/task-bots/task-panel/task-panel-drawer-context";
@@ -89,6 +90,17 @@ function PresentedTaskPanelDrawer(
     const { openedFrom } = useMobileTaskPanelStore.getState();
     if ((openedFrom ?? "primary") === slot) setOpen(tabId, false);
   }, [setOpen, slot, tabId]);
+  const afterClose = useRef<(() => void) | null>(null);
+  const closeThen = useCallback(
+    (then: () => void) => {
+      afterClose.current = then;
+      close();
+    },
+    [close],
+  );
+  useEffect(() => {
+    if (open) afterClose.current = null;
+  }, [open]);
   // An open with no target takes the first tile, which is the first's own.
   const pickTarget = useMemo(
     () => (slot === "secondary" ? { tabId, slot } : null),
@@ -137,6 +149,11 @@ function PresentedTaskPanelDrawer(
           event.preventDefault();
           content.focus({ preventScroll: true });
         }}
+        onFocusReturnComplete={() => {
+          const then = afterClose.current;
+          afterClose.current = null;
+          then?.();
+        }}
       >
         <SheetTitle className="sr-only">In this task</SheetTitle>
         <TaskPanelDrawerContext value={close}>
@@ -154,15 +171,17 @@ function PresentedTaskPanelDrawer(
                 className="h-full min-h-0 w-full flex-col"
               >
                 <MobileTileOpenTargetContext value={pickTarget}>
-                  {sessionReady || handoff !== null ? (
-                    <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-                  ) : (
-                    <TaskPanelLoading
-                      key={epicId}
-                      epicId={epicId}
-                      tabId={tabId}
-                    />
-                  )}
+                  <TaskPanelDrawerCloseThenContext value={closeThen}>
+                    {sessionReady || handoff !== null ? (
+                      <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+                    ) : (
+                      <TaskPanelLoading
+                        key={epicId}
+                        epicId={epicId}
+                        tabId={tabId}
+                      />
+                    )}
+                  </TaskPanelDrawerCloseThenContext>
                 </MobileTileOpenTargetContext>
               </SidebarProvider>
             </ColumnEdgeContext.Provider>
