@@ -21,7 +21,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { NodeProps } from "@xyflow/react";
+import type { NodeProps, ReactFlowProps } from "@xyflow/react";
 import type {
   SandboxFrameProps,
   SandboxSource,
@@ -67,6 +67,25 @@ vi.mock("../canvas-comments", () => ({
   CanvasCommentPins: () => null,
   CanvasCommentPointPins: () => null,
 }));
+// React Flow draws whatever follows the edges again for a new list of them.
+vi.mock("@xyflow/react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@xyflow/react")>();
+  const { memo } = await import("react");
+  const EdgeReader = memo(function EdgeReader(): null {
+    actual.useStore((state) => state.edges);
+    drawn.push("edges");
+    return null;
+  });
+  return {
+    ...actual,
+    ReactFlow: ({ children, ...props }: ReactFlowProps<CanvasFlowNode>) => (
+      <actual.ReactFlow {...props}>
+        {children}
+        <EdgeReader />
+      </actual.ReactFlow>
+    ),
+  };
+});
 // Counted inside the components: a Profiler does not report a draw that only a
 // context caused, and a changed context draws every node at once. Not memo
 // components, so a draw of React Flow's own wrapper around a node counts too.
@@ -294,7 +313,7 @@ describe("moving the camera over a canvas of boards and notes", () => {
       quietMs: 120,
     },
   ])(
-    "draws no board, note or frame again for $move, and sets no new canvas view",
+    "draws no board, note, frame or edge again for $move, and sets no new canvas view",
     ({ wheel, quietMs }) => {
       const { onCanvasView } = mountEditor({
         boards: BOARDS,
