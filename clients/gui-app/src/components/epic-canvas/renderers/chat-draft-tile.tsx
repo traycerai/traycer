@@ -194,6 +194,8 @@ import {
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
+  launchSettingsPending,
+  showsAnotherPick,
   withoutDefaultAccount,
   type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
@@ -2131,7 +2133,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     readPendingEdit: local.readPendingEdit,
   });
   const selection = useStore(toolbarStore, (s) => s.selection);
-  const picking = useStore(toolbarStore, (s) => s.pendingSettingsEmit);
+  const picking = useStore(toolbarStore, launchSettingsPending);
   const packGate = useProviderPackGateForClient(
     hostClient,
     settingsPending ? null : selection.harnessId,
@@ -2338,6 +2340,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
           pickerStore.getState().knownSlashCommands,
         ),
         settings,
+        // Until the bot's settings are read, the agent shown is a default's.
+        showsAnotherPick: !settingsPending && showsAnotherPick(toolbarState),
         threadIsAway: place.away,
         workspaceMode: sendWorkspaceMode,
         worktreeIntent: sendWorktreeIntent,

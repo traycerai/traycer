@@ -909,6 +909,38 @@ function profileIdForRunHistory(
     : null;
 }
 
+/**
+ * Whether another agent or model is shown, and launched, in place of the
+ * person's own: their agent cannot run here, or its list lacks their model.
+ */
+export function showsAnotherPick(
+  state: Pick<
+    ComposerToolbarState,
+    "values" | "selection" | "selectionHealedForDisplay"
+  >,
+): boolean {
+  return (
+    state.selection.harnessId !== state.values.selection.harnessId ||
+    state.selectionHealedForDisplay
+  );
+}
+
+/**
+ * Whether an edit still waits for the model or the account's list that Send
+ * would launch with. An edit held only because another agent or model is shown
+ * in the pick's place is not waited for: Send launches on the one shown, and
+ * the edit is written once the pick is back.
+ */
+export function launchSettingsPending(state: ComposerToolbarState): boolean {
+  const { catalog, selection } = state;
+  return (
+    state.pendingSettingsEmit &&
+    (selection.modelSlug.length === 0 ||
+      !catalogMatchesSelection(catalog, selection) ||
+      (!catalog.modelsLoaded && !catalog.modelsFailed))
+  );
+}
+
 export type RunHistoryOverride = Pick<ChatRunSettings, "profileId"> &
   Partial<ChatRunSettings>;
 
@@ -921,11 +953,7 @@ export function runHistoryOverride(
   state: ComposerToolbarState,
 ): RunHistoryOverride | undefined {
   const { values } = state;
-  if (
-    values.selection.harnessId !== state.selection.harnessId ||
-    state.selectionHealedForDisplay
-  )
-    return buildChatRunSettings(values);
+  if (showsAnotherPick(state)) return buildChatRunSettings(values);
   const profileId = profileIdForRunHistory(state);
   if (profileId === undefined || profileId === state.selection.profileId)
     return undefined;
