@@ -12,13 +12,10 @@ import {
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  ACME_PLACE,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -127,7 +124,6 @@ function mountSkillsPageAsViewer(
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: ENVIRONMENT_ID },
   });
-  useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
   render(
     <harness.Wrapper>
       <RunnerHostProvider runnerHost={harness.runnerHost}>

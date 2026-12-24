@@ -17,12 +17,12 @@ import type {
   Author,
   DeletedSkill,
 } from "@/lib/skill-store/skill-store-answers";
+import { RemovedBy } from "./changed-by";
 import { TRAYCER_SKILL_MARK } from "./skill-dialog-words";
 import type {
   DeletedSkillsView,
   RemovedTraycerSkill,
 } from "./skill-list-model";
-import { ChangedBy } from "./skill-list-tab";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 export function DeletedSkillsTab(props: {
@@ -122,7 +122,13 @@ function DeletedTraycerSkillRow(props: {
         skill.at === null
           ? null
           : {
-              by: { person: skill.by, bot: null, source: null, agent: null },
+              by: {
+                person: skill.by,
+                avatarUrl: null,
+                bot: null,
+                source: null,
+                agent: null,
+              },
               at: skill.at,
             }
       }
@@ -166,9 +172,7 @@ function DeletedRowLayout(props: {
         )}
       </span>
       <span className="col-start-1 row-start-2 flex min-w-0 @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1">
-        {props.removed === null ? null : (
-          <ChangedBy event="Removed" {...props.removed} />
-        )}
+        {props.removed === null ? null : <RemovedBy {...props.removed} />}
       </span>
       <span className="col-start-2 row-start-1 row-span-2 flex items-center justify-self-end empty:hidden @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
         {props.children}
