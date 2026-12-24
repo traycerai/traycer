@@ -211,6 +211,12 @@ interface InitialChatHandoffStore {
   /** Local to the window that sent the task. Only the delivery record is persisted. */
   readonly newTaskOpenings: ReadonlyMap<string, NewTaskOpening>;
   /**
+   * The first messages this window's New bot and New thread tabs have sent, by
+   * draft id: from the press until the chat draws its own copy. The saved draft
+   * owns the delivery, so none of this is persisted.
+   */
+  readonly sentDrafts: ReadonlyMap<string, InitialChatHandoff>;
+  /**
    * Follow-up `clientActionId`s already dispatched or restored for an opening
    * handoff while its persisted clear (`attachFollowUps([])` / `consume`) is
    * still owed. Local to memory so a failed desktop write/readback retries the
@@ -540,6 +546,7 @@ const handoffState: StateCreator<
     (set) => ({
       handoffs: {},
       newTaskOpenings: new Map(),
+      sentDrafts: new Map(),
       settledFollowUpIds: new Map(),
       pendingConsumeKeys: new Set(),
       register: (input) => {
@@ -886,6 +893,7 @@ const handoffState: StateCreator<
         set({
           handoffs: {},
           newTaskOpenings: new Map(),
+          sentDrafts: new Map(),
           settledFollowUpIds: new Map(),
           pendingConsumeKeys: new Set(),
         });
@@ -1501,8 +1509,62 @@ export function selectShowsInitialChatHandoff(
 
 /** Delivery survives a sign-in change, but the outgoing renderer presentation ends. */
 export function clearNewTaskOpenings(): void {
-  if (useInitialChatHandoffStore.getState().newTaskOpenings.size > 0)
-    setHandoffMemory({ newTaskOpenings: new Map() });
+  const { newTaskOpenings, sentDrafts } = useInitialChatHandoffStore.getState();
+  if (newTaskOpenings.size > 0 || sentDrafts.size > 0)
+    setHandoffMemory({ newTaskOpenings: new Map(), sentDrafts: new Map() });
+}
+
+/** What a draft's Send shows of its first message while it is on its way. */
+export type SentDraftInput = Pick<
+  InitialChatHandoff,
+  | "content"
+  | "browserAnnotations"
+  | "settings"
+  | "worktreeIntent"
+  | "workspaceBindings"
+  | "createdAt"
+> & {
+  readonly draftId: string;
+  readonly userId: string;
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly messageId: string;
+  readonly clientActionId: string;
+};
+
+/** Shows a draft's first message as sent, from its Send's press. */
+export function openSentDraft(input: SentDraftInput): void {
+  const { draftId, ...fields } = input;
+  putSentDraft(draftId, {
+    ...fields,
+    key: draftId,
+    status: "pending",
+    placement: null,
+    opensNewTask: false,
+    failureReason: null,
+    updatedAt: input.createdAt,
+  });
+}
+
+/** The host has created the chat with its first message. */
+export function markSentDraftDelivered(draftId: string): void {
+  const sent = useInitialChatHandoffStore.getState().sentDrafts.get(draftId);
+  if (sent !== undefined) putSentDraft(draftId, { ...sent, status: "sending" });
+}
+
+function putSentDraft(draftId: string, sent: InitialChatHandoff): void {
+  const { sentDrafts } = useInitialChatHandoffStore.getState();
+  setHandoffMemory({ sentDrafts: new Map(sentDrafts).set(draftId, sent) });
+}
+
+/** The first message is the draft's to show again, or its chat's own. */
+export function closeSentDraft(draftId: string): void {
+  const { sentDrafts } = useInitialChatHandoffStore.getState();
+  if (!sentDrafts.has(draftId)) return;
+  const next = new Map(sentDrafts);
+  next.delete(draftId);
+  setHandoffMemory({ sentDrafts: next });
 }
 
 export function retireNewTaskOpening(epicId: string): void {
@@ -1572,13 +1634,17 @@ export function selectHasActiveInitialChatHandoffForEpic(
 }
 
 /**
- * A new task's first message, still on its way to its chat: the new task
- * this window sent (`selectNewTaskHandoff`), for this chat on this host. Its
- * chat draws it as a running turn until the chat's own records arrive.
+ * A chat's first message, still on its way to it: the new task this window
+ * sent (`selectNewTaskHandoff`), or the New bot or New thread draft it sent
+ * (`sentDrafts`), for this chat on this host. Its chat draws it as a running
+ * turn until the chat's own records arrive.
  * Presentation only: nothing reads it as the host's confirmation.
  */
 export function selectOpeningHandoff(
-  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
+  state: Pick<
+    InitialChatHandoffStore,
+    "handoffs" | "newTaskOpenings" | "sentDrafts"
+  >,
   chat: {
     readonly userId: string | null;
     readonly hostId: string;
@@ -1591,14 +1657,29 @@ export function selectOpeningHandoff(
     saved?.opening?.committed && saved.status === "sending"
       ? saved
       : selectNewTaskHandoff(state, chat.epicId, chat.userId);
-  if (
-    handoff === null ||
-    handoff.hostId !== chat.hostId ||
-    handoff.chatId !== chat.chatId ||
-    handoff.messageId === null
-  )
-    return null;
-  return handoff;
+  if (opensChat(handoff, chat)) return handoff;
+  for (const sent of state.sentDrafts.values())
+    if (opensChat(sent, chat)) return sent;
+  return null;
+}
+
+function opensChat(
+  handoff: InitialChatHandoff | null,
+  chat: {
+    readonly userId: string | null;
+    readonly hostId: string;
+    readonly epicId: string;
+    readonly chatId: string;
+  },
+): handoff is InitialChatHandoff {
+  return (
+    handoff !== null &&
+    handoff.userId === chat.userId &&
+    handoff.epicId === chat.epicId &&
+    handoff.hostId === chat.hostId &&
+    handoff.chatId === chat.chatId &&
+    handoff.messageId !== null
+  );
 }
 
 /** A create refused while its task's chat file converts, paused until it is sent again or fails. */

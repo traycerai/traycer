@@ -139,6 +139,8 @@ vi.mock(
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>
     selector({ artifacts: holder.artifacts, tree: treeIndex() }),
+  useMaybeEpicStore: (selector: (state: unknown) => unknown) =>
+    selector({ artifacts: holder.artifacts, tree: treeIndex() }),
 }));
 // The archive rule asks which tiles are open, so an archived-but-open row is
 // never hidden. Partial mock: everything else in the canvas store stays real.

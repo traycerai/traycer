@@ -10,6 +10,7 @@ import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import {
   makeSnapshotCumulativeDiffTile,
   makeSnapshotHashDiffTile,
+  makeSnapshotTextDiffTile,
 } from "@/lib/chat/snapshot-diff-tile";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import {
@@ -360,6 +361,34 @@ describe("<SnapshotDiffTileBody />", () => {
         },
       ],
       ignoreWhitespace: true,
+    });
+  });
+
+  it("draws the two texts a tile carries, with no chat session", () => {
+    state.handle = null;
+    renderSnapshotTile(
+      makeSnapshotTextDiffTile({
+        hostId: "host-1",
+        chatId: "chat-1",
+        textId: "setup-script:version-1",
+        filePath: "setup.sh",
+        beforeContent: "echo base\n",
+        afterContent: "echo proposed\n",
+        title: "Setup script",
+      }),
+    );
+
+    expect(screen.getByText("Setup script")).toBeTruthy();
+    expect(screen.getByTestId("snapshot-diff-primitive")).toBeTruthy();
+    expect(state.buildPatch).toHaveBeenLastCalledWith({
+      entries: [
+        {
+          filePath: "setup.sh",
+          beforeContent: "echo base\n",
+          afterContent: "echo proposed\n",
+        },
+      ],
+      ignoreWhitespace: false,
     });
   });
 

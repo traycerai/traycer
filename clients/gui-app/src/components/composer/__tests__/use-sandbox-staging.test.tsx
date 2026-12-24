@@ -94,14 +94,14 @@ import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
+import { expectPeriod } from "@/components/hosts/__tests__/sandbox-shape-sheet.test-fixtures";
 import type {
   SandboxConfigurationDefaults,
   StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
-  idleAndRestingLine,
   SANDBOXES_CANT_BE_CREATED,
-  USE_THIS_SHAPE,
+  USE_THESE_SETTINGS,
   WAKE_STRING_MEMORY,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
@@ -856,7 +856,9 @@ describe("a staged name at create", () => {
       fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
         target: { value: "typed-terminal-box" },
       });
-      fireEvent.click(screen.getByRole("button", { name: "Use this shape" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Use these settings" }),
+      );
       if (reselect)
         act(() => {
           staging().composer.onPickNew("personal");
@@ -1398,7 +1400,7 @@ describe("useSandboxStaging New rows", () => {
     const { composer } = mount([LAPTOP]);
 
     act(() => composer.onOpenShape("personal"));
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
 
     expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
       kind: "new",
@@ -1491,7 +1493,7 @@ describe("useSandboxStaging New rows", () => {
 
     act(() => composer.onOpenShape("personal"));
 
-    expect(screen.getByText(idleAndRestingLine(45, 10_080))).toBeDefined();
+    expectPeriod("Suspend when idle for", "45", "minutes");
     // Cancel closes the sheet, clearing the open configuration it is keyed by.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
@@ -1502,7 +1504,8 @@ describe("useSandboxStaging New rows", () => {
 
     act(() => composer.onOpenShape("personal"));
 
-    expect(screen.getByText(idleAndRestingLine(2, 120))).toBeDefined();
+    expectPeriod("Suspend when idle for", "2", "minutes");
+    expectPeriod("Destroy when asleep for", "2", "hours");
     // Cancel closes the sheet, clearing the open configuration it is keyed by.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });

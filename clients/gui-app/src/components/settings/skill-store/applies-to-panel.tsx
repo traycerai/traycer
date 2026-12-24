@@ -1,12 +1,16 @@
 import { useId, useState, type ReactNode, type RefObject } from "react";
+import type { UseInfiniteQueryResult } from "@tanstack/react-query";
 import {
+  Bot,
   ChevronDown,
   Globe,
+  Layers,
   Search,
   User,
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,26 +27,33 @@ import {
 } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useSkillPlacesQuery } from "@/hooks/skill-store/use-skill-places-query";
+import {
+  useSkillPlacesQuery,
+  type SkillPlacesPages,
+} from "@/hooks/skill-store/use-skill-places-query";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
   consequenceLine,
+  isOpenable,
   isTicked,
   openablePart,
+  placesByTask,
   placesOf,
+  taskOrBotKey,
   taskOrBotOf,
   tick,
   type AppliesTo,
   type AppliesToBox,
+  type PlacesOfTask,
 } from "@/lib/skill-store/skill-applies-to";
-import { reachWords } from "@/lib/skill-store/skill-store-words";
 import {
-  skillsPickKey,
-  skillsPickName,
-  type SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
+  reachWords,
+  type TaskOrBotPlace,
+} from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import { cn } from "@/lib/utils";
 import { InfoTip } from "./info-tip";
-import { LoadFailed, Loading, PickIcon } from "./skills-picker";
+import { placeValue } from "./skill-table-model";
 import { unavailableAria } from "./unavailable-aria";
 
 /** Each search goes to the server, so typing sends one once the person pauses. */
@@ -147,11 +158,41 @@ export function AppliesToPopover({
   );
 }
 
+/** "Applies to" of a skill not added yet, in Add skill, beside its name `labelledBy`. */
+export function NewSkillAppliesTo(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly labelledBy: string;
+  readonly appliesTo: AppliesTo;
+  readonly disabled: boolean;
+  readonly onApply: (appliesTo: AppliesTo) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <AppliesToPopover
+      environment={props.environment}
+      appliesTo={props.appliesTo}
+      appliesNow={null}
+      place={{ labelledBy: props.labelledBy }}
+      trigger={null}
+      open={open}
+      onOpenChange={setOpen}
+      disabled={props.disabled}
+      unavailable={null}
+      pending={false}
+      onApply={(appliesTo) => {
+        setOpen(false);
+        props.onApply(appliesTo);
+      }}
+    />
+  );
+}
+
 /**
  * Mounted only while the popover is open, so each opening starts from where
  * the skill applies, with nothing searched, and reads nothing while closed.
- * The boxes start from the tasks and bots this person can open; the rest
- * have no box and keep the skill whatever is applied.
+ * Those tasks and bots stand on top until it closes, since the list may load
+ * them only pages later. One this person cannot open keeps the skill whatever
+ * is applied, so its box is off.
  */
 function AppliesToPanel(props: {
   readonly environment: SkillsPickEnvironment;
@@ -165,6 +206,7 @@ function AppliesToPanel(props: {
   const [selection, setSelection] = useState<AppliesTo | null>(() =>
     openablePart(props.start),
   );
+  const [onTop] = useState(() => placesByTask(props.start));
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const line =
@@ -210,8 +252,9 @@ function AppliesToPanel(props: {
         />
       </InputGroup>
       <TaskAndBotBoxes
-        environmentId={environment.environmentId}
+        environment={environment}
         query={query}
+        onTop={query === "" ? onTop : []}
         selection={selection}
         onTick={onTick}
       />
@@ -275,75 +318,146 @@ function WideBox(props: {
 }
 
 /**
- * The environment's tasks and bots this person can open, whose name holds
- * what is searched, a page at a time as the list is scrolled. The search
- * answers the environment's own row too, which is not a box here.
+ * `onTop`, then the environment's other tasks and bots this person can open,
+ * whose name holds what is searched, a page at a time as the list is scrolled.
+ * The search answers the environment's own row too, which is not a box here.
  */
 function TaskAndBotBoxes(props: {
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
   readonly query: string;
+  readonly onTop: readonly PlacesOfTask[];
   readonly selection: AppliesTo | null;
   readonly onTick: (box: AppliesToBox, ticked: boolean) => void;
 }): ReactNode {
-  const places = useSkillPlacesQuery({
-    query: props.query,
+  const { environment, query, onTop } = props;
+  const list = useSkillPlacesQuery({
+    query,
     kind: "all",
-    environmentId: props.environmentId,
+    environmentId: environment.environmentId,
     taskId: null,
   });
-  if (places.data === undefined)
-    return places.isError ? (
-      <LoadFailed onRetry={() => void places.refetch()} />
-    ) : (
-      <Loading />
-    );
-  const boxes = places.data.pages
+  const keysOnTop = new Set(
+    onTop.flatMap(({ places }) => places.map(taskOrBotKey)),
+  );
+  const others = list.data?.pages
     .flatMap((page) => page.rows)
-    .flatMap((row) => {
-      const place = taskOrBotOf(row);
-      return place === null ? [] : [{ row, place }];
-    });
-  if (boxes.length === 0)
-    return props.query === "" ? null : (
+    .flatMap((row) => taskOrBotOf(row) ?? [])
+    .filter((place) => !keysOnTop.has(taskOrBotKey(place)));
+  if (others?.length === 0 && onTop.length === 0)
+    return query === "" ? null : (
       <p role="status" className="px-2 text-muted-foreground">
         No matches
       </p>
     );
+  const box = (place: TaskOrBotPlace) => (
+    <PlaceBox
+      key={taskOrBotKey(place)}
+      place={place}
+      label={placeValue(environment, place).label}
+      selection={props.selection}
+      onTick={props.onTick}
+    />
+  );
   return (
     <div
       onScroll={(event) => {
         // A failed page waits for its Retry rather than being asked again
         // on every scroll.
-        if (!places.hasNextPage || places.isFetchNextPageError) return;
-        const list = event.currentTarget;
-        const left = list.scrollHeight - list.clientHeight - list.scrollTop;
+        if (!list.hasNextPage || list.isFetchNextPageError) return;
+        const pane = event.currentTarget;
+        const left = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
         if (left <= NEXT_PAGE_MARGIN_PX)
-          void places.fetchNextPage({ cancelRefetch: false });
+          void list.fetchNextPage({ cancelRefetch: false });
       }}
       className="max-h-60 min-h-0 overflow-y-auto overscroll-contain"
     >
-      <ul className="flex flex-col gap-px">
-        {boxes.map(({ row, place }) => (
-          <li key={skillsPickKey(row)}>
-            <label className="flex h-9 min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 hover:bg-foreground/5">
-              <Checkbox
-                checked={isTicked(props.selection, place)}
-                onCheckedChange={(checked) =>
-                  props.onTick(place, checked === true)
-                }
-              />
-              <PickIcon pick={row} />
-              <span className="min-w-0 flex-1 truncate">
-                {skillsPickName(row)}
-              </span>
-            </label>
-          </li>
-        ))}
-      </ul>
-      {places.isFetchingNextPage ? <Loading /> : null}
-      {places.isFetchNextPageError ? (
-        <LoadFailed onRetry={() => void places.fetchNextPage()} />
+      {onTop.map(({ under, places }) => (
+        <ul key={taskOrBotKey(places[0])} className="flex flex-col gap-px">
+          {under === null ? null : (
+            <li className="truncate px-2 pt-1 text-ui-xs text-muted-foreground">
+              {under}
+            </li>
+          )}
+          {places.map(box)}
+        </ul>
+      ))}
+      {onTop.length > 0 && others?.length !== 0 ? (
+        <Separator className="my-1" />
       ) : null}
+      {others === undefined ? null : (
+        <ul className="flex flex-col gap-px">{others.map(box)}</ul>
+      )}
+      <ListEnd list={list} />
+    </div>
+  );
+}
+
+/** Under the rows there are: that more are on their way, or could not be loaded. */
+function ListEnd(props: {
+  readonly list: UseInfiniteQueryResult<SkillPlacesPages>;
+}): ReactNode {
+  const { list } = props;
+  if (list.isPending || list.isFetchingNextPage) return <Loading />;
+  if (list.isLoadingError)
+    return <LoadFailed onRetry={() => void list.refetch()} />;
+  return list.isFetchNextPageError ? (
+    <LoadFailed onRetry={() => void list.fetchNextPage()} />
+  ) : null;
+}
+
+function PlaceBox(props: {
+  readonly place: TaskOrBotPlace;
+  readonly label: string;
+  readonly selection: AppliesTo | null;
+  readonly onTick: (box: AppliesToBox, ticked: boolean) => void;
+}): ReactNode {
+  const { place } = props;
+  const canOpen = isOpenable(place);
+  return (
+    <li>
+      <label
+        className={cn(
+          "flex h-9 min-w-0 items-center gap-2.5 rounded-md px-2",
+          canOpen && "cursor-pointer hover:bg-foreground/5",
+        )}
+      >
+        <Checkbox
+          disabled={!canOpen}
+          checked={isTicked(props.selection, place)}
+          onCheckedChange={(checked) => props.onTick(place, checked === true)}
+        />
+        <PlaceIcon kind={place.kind} />
+        <span className="min-w-0 flex-1 truncate">{props.label}</span>
+      </label>
+    </li>
+  );
+}
+
+function PlaceIcon(props: { readonly kind: "factory" | "bot" }): ReactNode {
+  const className = "size-4 shrink-0 text-muted-foreground";
+  return props.kind === "bot" ? (
+    <Bot aria-hidden className={className} />
+  ) : (
+    <Layers aria-hidden className={className} />
+  );
+}
+
+function Loading(): ReactNode {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2 px-2 py-2 text-muted-foreground"
+    >
+      <MutedAgentSpinner />
+      Loading…
+    </p>
+  );
+}
+
+function LoadFailed(props: { readonly onRetry: () => void }): ReactNode {
+  return (
+    <div className="px-2 py-2">
+      <TeamReadFailed message="Couldn't load." onRetry={props.onRetry} />
     </div>
   );
 }

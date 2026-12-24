@@ -54,7 +54,8 @@ export class FirstSendValidationError extends Error {
 export interface PendingLocalDraftEdit {
   readonly content: JsonContent;
   readonly selection: ChatDraft["selection"];
-  readonly markSaved: () => void;
+  /** Called with the draft that now holds the edit. */
+  readonly markSaved: (saved: ChatDraft) => void;
 }
 
 export interface RecoverChatDraftOptions {
@@ -76,7 +77,22 @@ interface FirstSend {
   deferWorktreeProvisioning?: boolean;
   content?: JsonContent;
   flushLocalDraft: (() => Promise<void> | void) | null;
-  readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
+  /**
+   * The edit to save with the outcome in `current`: `destination` is the chat
+   * the message reached, or `null` when it reached none.
+   */
+  readPendingEdit:
+    | ((
+        current: ChatDraft,
+        destination: string | null,
+      ) => PendingLocalDraftEdit | null)
+    | null;
+  /**
+   * What was typed since the press, from a sender that hands it to the chat
+   * this draft creates. It is saved as the draft's `later` until then, and the
+   * draft owes that chat only an edit made elsewhere, such as in another window.
+   */
+  readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
   dispatch: (
     request: CreateChatRequestV18,
@@ -132,14 +148,29 @@ function ownWorkspace(
   };
 }
 
+/** The first message `content` sends: its captures as images, under the message a thread is from. */
+export function firstMessageContent(
+  draft: ChatDraft,
+  content: JsonContent,
+  threadIsAway: boolean,
+): JsonContent {
+  return withAnchorQuote(draft, threadIsAway, withCaptures(draft, content));
+}
+
+function withCaptures(draft: ChatDraft, content: JsonContent): JsonContent {
+  return stripInlineImageHashes(
+    appendImageAttachmentAtoms(content, draft.crops),
+  );
+}
+
 /** `content` under the message a thread is from, when only it can carry it. */
 function withAnchorQuote(
   draft: ChatDraft,
-  input: FirstSend,
+  threadIsAway: boolean,
   content: JsonContent,
 ): JsonContent {
   const anchor = draft.anchorText?.trim() ?? "";
-  if (!input.threadIsAway || anchor.length === 0) return content;
+  if (!threadIsAway || anchor.length === 0) return content;
   const text =
     anchor.length <= ANCHOR_QUOTE_MAX_CHARS
       ? anchor
@@ -179,11 +210,10 @@ function freeze(
     browserAnnotations,
   } = draft;
   const opening = openingSettings(draft, input);
-  const content = stripInlineImageHashes(
-    appendImageAttachmentAtoms(input.content ?? draft.content, draft.crops),
-  );
+  const content = withCaptures(draft, input.content ?? draft.content);
   return {
     revision: draft.revision,
+    typed: draft.content,
     files: attachedFiles(draft, content),
     request: {
       epicId,
@@ -205,7 +235,7 @@ function freeze(
         messageId,
         clientActionId,
         sender: { type: "user", userId },
-        content: withAnchorQuote(draft, input, content),
+        content: withAnchorQuote(draft, input.threadIsAway, content),
         sentFromHostId: readLocalHostIdSnapshot(),
         accountContext: useAccountContextStore.getState().accountContext,
         ...opening,
@@ -374,6 +404,7 @@ function withFoldedEdit(
         ...current,
         content: edit.content,
         selection: edit.selection,
+        later: null,
         revision: current.revision + 1,
       };
 }
@@ -402,21 +433,33 @@ export async function sendChatDraft(
     outcome = failure(error);
   }
   const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
+  const { readLaterText } = input;
   const folded: { edit: PendingLocalDraftEdit | null } = { edit: null };
   const saved = await changeChatDraft(pending, (current) => {
     if (current.token !== pending.token) {
       folded.edit = null;
       return current;
     }
-    folded.edit = input.readPendingEdit ? input.readPendingEdit() : null;
-    return recordOutcome(
-      withFoldedEdit(current, folded.edit),
-      outcome,
-      mismatch,
-    );
+    const handsOver =
+      readLaterText !== undefined &&
+      mismatch === null &&
+      outcome.destination === current.chatId &&
+      current.revision === draft.revision &&
+      capturesWereSent(current);
+    folded.edit =
+      handsOver || input.readPendingEdit === null
+        ? null
+        : input.readPendingEdit(current, outcome.destination);
+    return handsOver
+      ? { ...current, ...outcome, later: readLaterText() }
+      : recordOutcome(
+          withFoldedEdit({ ...current, later: null }, folded.edit),
+          outcome,
+          mismatch,
+        );
   });
   if (saved !== undefined && folded.edit !== null) {
-    folded.edit.markSaved();
+    folded.edit.markSaved(saved);
   } else if (flushFailed) {
     input.onFlushError?.();
   }
@@ -473,6 +516,18 @@ function recordOutcome(
     };
   }
   return { ...current, ...outcome };
+}
+
+/** A capture attached after the press is still the draft's to move. */
+function capturesWereSent(draft: ChatDraft): boolean {
+  const sent = new Set(
+    draft.submission?.request.initialMessage?.browserAnnotations?.map(
+      (record) => record.annotationId,
+    ),
+  );
+  return draft.browserAnnotations.every((record) =>
+    sent.has(record.annotationId),
+  );
 }
 
 export function canRecoverChatDraft(
@@ -569,10 +624,10 @@ export async function recoverChatDraft(
       readPendingEdit: options ? options.readPendingEdit : null,
       edit: null,
     };
-    await changeChatDraft(draft, (current) =>
+    const saved = await changeChatDraft(draft, (current) =>
       commitRecoveredDraft(current, context),
     );
-    context.edit?.markSaved();
+    if (saved !== undefined) context.edit?.markSaved(saved);
   } catch {
     // The durable unsent state offers another transfer, including after restart.
     return;

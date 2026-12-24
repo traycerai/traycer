@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ReactNode } from "react";
 import {
   act,
@@ -35,6 +43,7 @@ import {
   frozenDestroyAt,
   type SandboxRunwayWarning,
 } from "@/lib/sandboxes/sandbox-balance";
+import { SANDBOX_REFUSAL_CODE_BUSY } from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
   refusal,
@@ -48,6 +57,7 @@ import {
   expectGrowingRestingAwakeRateCard,
   GROWING_RESTING_CARD_OVERRIDES,
 } from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   ConfigurationSourceContext,
@@ -1764,6 +1774,45 @@ describe("verbs", () => {
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
     expect(mocks.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("offers Suspend anyway after a Suspend is refused as busy", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u1", username: "ada" },
+    });
+    onTestFinished(() => {
+      useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+    });
+    const binding = mocks.binding;
+    const sandbox = sandboxOf("awake", false, {});
+    if (binding === null || sandbox.summary === null) {
+      throw new Error("Expected the signed-in binding and a summary");
+    }
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(409, SANDBOX_REFUSAL_CODE_BUSY),
+      forceSuspendSupported: true,
+    });
+    const client = new QueryClient();
+    // The card reads the list its surface has read; it starts no read itself.
+    client.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
+      sandboxes: [sandbox.summary],
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <SandboxHeaderActions
+          hostName="Host name"
+          sandbox={sandbox}
+          onDestroyed={null}
+          renderActions={renderSandboxHeaderActions}
+        />
+      </QueryClientProvider>,
+    );
+    suspend();
+
+    expect(
+      await screen.findByRole("button", { name: "Suspend anyway" }),
+    ).toBeTruthy();
   });
 
   it("a Suspend the server answers with a stopped row toasts Stopped, not Suspended", async () => {

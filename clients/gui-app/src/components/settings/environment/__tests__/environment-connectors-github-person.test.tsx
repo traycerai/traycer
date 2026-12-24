@@ -20,10 +20,22 @@ const UNLINK = "Unlink";
 const ROLES = ["editor", "viewer"] as const;
 
 const UNCONNECTED = [
-  { state: "no account", accounts: [] },
-  { state: "a request waiting for an owner", accounts: [WAITING_ACCOUNT] },
-  { state: "an approved account", accounts: [APPROVED_ACCOUNT] },
-  { state: "a disconnected account", accounts: [DISCONNECTED_ACCOUNT] },
+  { state: "no account", accounts: [], top: "Connect" },
+  {
+    state: "a request waiting for an owner",
+    accounts: [WAITING_ACCOUNT],
+    top: "Connect",
+  },
+  {
+    state: "an approved account",
+    accounts: [APPROVED_ACCOUNT],
+    top: "Connect",
+  },
+  {
+    state: "a disconnected account",
+    accounts: [DISCONNECTED_ACCOUNT],
+    top: "Connect another account",
+  },
 ];
 
 /** The GitHub item once the accounts read has answered and nothing is in flight. */
@@ -41,14 +53,14 @@ function buttonsNamed(scope: HTMLElement, name: string): HTMLElement[] {
 describe("the person control on the GitHub row", () => {
   describe("for an editor", () => {
     it.each(UNCONNECTED)(
-      "offers no Link my account beside $state when the viewer is not linked, and its one Connect stays",
-      async ({ accounts }) => {
+      "offers no Link my account beside $state when the viewer is not linked, and keeps its one $top button",
+      async ({ accounts, top }) => {
         const github = await loadedGithub(
           mountGithub(newWorld([...accounts]), "editor", [], []),
         );
 
         expect(topConnects(github).map((button) => button.textContent)).toEqual(
-          ["Connect"],
+          [top],
         );
         expect(within(github).queryAllByRole("listitem")).toHaveLength(
           accounts.length,

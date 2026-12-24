@@ -1,3 +1,4 @@
+import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
 import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
@@ -20,7 +21,6 @@ import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dial
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   clearSandboxUsage,
-  registerOpenUsageMenuDialog,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
@@ -174,52 +174,11 @@ function EpicUsageMenuDialogBody(props: {
 }): ReactNode {
   const target = useEpicUsageTarget();
   const active = props.open && target !== null;
-  const request = useSandboxUsageNavigation((state) => state.request);
-  const viewerId = useAuthStore((state) =>
-    state.status === "signed-in"
-      ? (state.contextMetadata?.userId ?? null)
-      : null,
+  const { selectedSandboxId, clearOwnRequest } = useTaskUsageNavigation(
+    props.epicId,
+    active,
   );
-  const matchingRequest = request?.epicId === props.epicId ? request : null;
-  const selectedSandboxId =
-    viewerId !== null && matchingRequest?.viewerId === viewerId
-      ? matchingRequest.sandboxId
-      : null;
-  const ownedRequestRef = useRef(active ? matchingRequest : null);
-  useLayoutEffect(() => {
-    ownedRequestRef.current = active ? matchingRequest : null;
-  }, [active, matchingRequest]);
-  // While this dialog is open it owns any sandbox request for this task,
-  // keeping the same dialog instance (and its window, metric and grouping)
-  // while `EpicUsageRequestDialog` stays silent.
-  useLayoutEffect(() => {
-    if (!active) return;
-    const unregister = registerOpenUsageMenuDialog(props.epicId);
-    return () => {
-      const current = ownedRequestRef.current;
-      if (
-        current !== null &&
-        useSandboxUsageNavigation.getState().request === current
-      )
-        clearSandboxUsage();
-      unregister();
-    };
-  }, [active, props.epicId]);
-  useEffect(() => {
-    if (
-      active &&
-      matchingRequest !== null &&
-      (viewerId === null || matchingRequest.viewerId !== viewerId)
-    ) {
-      if (useSandboxUsageNavigation.getState().request === matchingRequest)
-        clearSandboxUsage();
-    }
-  }, [active, matchingRequest, viewerId]);
   if (target === null) return null;
-  const clearOwnRequest = (): void => {
-    if (useSandboxUsageNavigation.getState().request?.epicId === props.epicId)
-      clearSandboxUsage();
-  };
   return (
     <EpicUsageDialog
       epicId={props.epicId}
@@ -276,14 +235,15 @@ interface EpicUsageTarget {
 }
 
 /**
- * The session host's client, or null where Usage is not offered: no session
- * host yet, or one that has not negotiated the method.
+ * Hosts with task metrics expose Usage inside Dashboard. The standalone
+ * shortcut remains available on hosts that only support Usage.
  */
 function useEpicUsageTarget(): EpicUsageTarget | null {
   const hostId = useEpicSessionHostId();
   const client = useHostClientForHostId(hostId);
   const supported = useUsageSummarySupported(hostId);
-  return hostId === null || !supported ? null : { client };
+  const dashboard = useHostSupportsMethod(hostId, "host.factory.metrics");
+  return hostId === null || !supported || dashboard ? null : { client };
 }
 
 export function TaskDashboardAction(props: {

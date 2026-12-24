@@ -28,6 +28,7 @@ import {
   ArrivedEdits,
   NO_SESSION_RECORDS,
   type SessionRecords,
+  type UnansweredDeletes,
 } from "../session-records";
 import { ServedBody } from "./served-body";
 import type { PlacedSessions } from "./own-body-edits";
@@ -145,9 +146,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       nativeSequence([tail.last, added[0]], 0).length > 1
     )
       return false;
-    return !added.some((carry) =>
-      this.arrived.takesBack(carry.source.sourceDocGuid, () => editOf(carry)),
-    );
+    return !added.some(({ source }) => this.arrived.deletesMore(source));
   }
 
   stage(offered: readonly Placement[]): void {
@@ -218,7 +217,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       staging: this.staging,
       output: this.output,
       served: this.served,
-      takenBack: this.arrived.takenBack(carry.source.sourceDocGuid),
+      unanswered: this.arrived.unansweredDeletes(carry.source.sourceDocGuid),
     });
     if (placed.kind === "unplaced") {
       this.unplacedCarries.push(carry);
@@ -338,7 +337,8 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     const first = carries[at];
     if (!authority || !attempt || first.work.repeatsEdits) return 0;
     // A run is appended as it was typed, with what was deleted again after it.
-    if (this.arrived.takenBack(first.source.sourceDocGuid)?.clients.size)
+    const { sourceDocGuid } = first.source;
+    if (this.arrived.unansweredDeletes(sourceDocGuid)?.takenBack.clients.size)
       return 0;
     const bytes = first.work.placeTranslatedSequence(
       this.artifactId,
@@ -521,12 +521,12 @@ function stageCarry(
     staging,
     output,
     served,
-    takenBack,
+    unanswered,
   }: {
     staging: BodyCarryStaging;
     output: PassOutput;
     served: ServedBody;
-    takenBack: Y.Snapshot["ds"] | undefined;
+    unanswered: UnansweredDeletes | undefined;
   },
 ) {
   return carry.work.place(
@@ -542,7 +542,7 @@ function stageCarry(
       staging,
       output,
       served,
-      takenBack,
+      unanswered,
       authority,
       binding: carry.sourceBinding,
     },

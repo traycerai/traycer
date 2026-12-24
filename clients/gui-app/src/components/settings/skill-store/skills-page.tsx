@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useConfirmedSkillList,
   useDeletedSkillsQuery,
+  useRereadSkillStoreEachRound,
   useRereadSkillStoreOnFocus,
   useSkillListQuery,
   type SkillListAnswer,
@@ -22,6 +23,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import {
   acknowledgeSettingsOpenIntent,
   skillReviewStillAsked,
@@ -39,6 +41,7 @@ import { NeedsApproval } from "./needs-approval";
 import { SkillListRead } from "./skill-list-read";
 import { SkillListTab } from "./skill-list-tab";
 import {
+  ALL_OPEN,
   NO_TICKS,
   OPENING_VIEW,
   type SkillListView,
@@ -55,23 +58,24 @@ import {
   isListed,
   reviewPositionOf,
   reviewSteps,
+  openOnceClosed,
   type OpenOverList,
   type ReviewSteps,
   type ShownOverList,
 } from "./skill-open-selection";
+import { viewForBot } from "./skill-table-model";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
+import { LOCK_TOOLTIP_VIEWER } from "./skill-dialog-words";
+import { SkillsOffNote } from "./skills-off-note";
 import { SkillsPageShell } from "./skills-page-shell";
 import { SkillsSettingsTab } from "./skills-settings-tab";
 import { TraycerSkillDialog } from "./traycer-skill-dialog";
+import { ViewerLock } from "./viewer-lock";
 import { useAskedPage } from "./use-asked-page";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import {
-  skillsPickKey,
-  type SkillsPick,
-  type SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
   SkillDerivation,
@@ -81,6 +85,7 @@ import type {
 import {
   listRows,
   skillListsForActions,
+  TRAYCER_SOURCE,
   waitingRows,
   type DeletedRow,
   type ListRow,
@@ -98,31 +103,36 @@ const TABS = [
 type SkillsPageTab = (typeof TABS)[number];
 
 /**
+ * The line under the title. A person's skills reach every computer of theirs,
+ * also one that is in no environment, so it names that one while it is picked.
+ */
+function useSkillsReachLine(): string | null {
+  const sidebarPick = useEnvironmentPick();
+  return useEnvironmentReachLine({
+    localHostName: null,
+    usedOnHostName: sidebarPick.kind === "local" ? sidebarPick.hostName : null,
+  });
+}
+
+/**
  * The Skills page of one environment: the header, its tabs, and the dialogs
- * opened over them. `pick` narrows only what the Skills tab lists. `canAdd` is
- * false until the person is known to have the environment.
+ * opened over them. `canAdd` is false until the person is known to have the
+ * environment, and `viewsOnly` until they are known to be a viewer there.
  */
 export function SkillsPage(props: {
   readonly environment: SkillsPickEnvironment;
-  readonly pick: SkillsPick;
   readonly canAdd: boolean;
+  readonly viewsOnly: boolean;
 }): ReactNode {
   const { environment } = props;
+  const canAdd = props.canAdd && !props.viewsOnly;
   const { environmentId } = environment;
-  const reachLine = useEnvironmentReachLine(null);
+  const reachLine = useSkillsReachLine();
   const lists = useSkillLists(environment);
   const { read } = lists;
   const failed = lists.status === "failed";
   const [tab, setTab] = useState<SkillsPageTab>("skills");
   const [view, setView] = useState<SkillListView>(OPENING_VIEW);
-  // A new pick starts on Skills with nothing searched.
-  const pickKey = skillsPickKey(props.pick);
-  const [shownPick, setShownPick] = useState(pickKey);
-  if (shownPick !== pickKey) {
-    setShownPick(pickKey);
-    setView(OPENING_VIEW);
-    setTab("skills");
-  }
   const selection = usePageSelection({
     environmentId,
     listState: lists.listState,
@@ -139,10 +149,15 @@ export function SkillsPage(props: {
     setTab(shownTab);
     selection.clear();
   };
-  const addSkill = useAddSkillOpen(props.canAdd);
-  const pageOpen = useAskedPage(environmentId, (asked) =>
-    showTab(asked.opens === "activity" ? "activity" : "needs-approval"),
-  );
+  const addSkill = useAddSkillOpen(canAdd);
+  const pageOpen = useAskedPage(environmentId, ({ opens }) => {
+    if (typeof opens === "string") {
+      showTab(opens === "activity" ? "activity" : "needs-approval");
+      return;
+    }
+    setView(viewForBot(opens.skillsOf));
+    showTab("skills");
+  });
   const page = useNeedsApprovalFromTop(pageOpen);
   /**
    * Shows a tab from inside another one. The pressed control goes with its own
@@ -155,124 +170,142 @@ export function SkillsPage(props: {
       .item(TABS.indexOf(shownTab))
       .focus();
   };
-  /** Opens the list from elsewhere on the page, with these ticks and nothing searched. */
+  /** Opens the list from elsewhere on the page, with these ticks, nothing searched and no heading folded. */
   const showList = (ticks: SkillTicks) => {
-    setView((current) => ({ ...current, search: "", ticks }));
+    setView((current) => ({
+      ...current,
+      search: "",
+      ticks,
+      folding: ALL_OPEN,
+    }));
     moveToTab("skills");
   };
   return (
-    <SkillsPageShell
-      description={reachLine}
-      actions={
-        <AddSkillButton
-          onAdd={props.canAdd ? () => addSkill.openAddSkill(null) : null}
-        />
-      }
-    >
-      <Tabs
-        ref={page}
-        value={tab}
-        onValueChange={(value) => {
-          const pressed = TABS.find((entry) => entry === value);
-          if (pressed !== undefined) showTab(pressed);
-        }}
-        className="gap-4"
+    <ViewerLock.Provider value={props.viewsOnly ? LOCK_TOOLTIP_VIEWER : null}>
+      <SkillsPageShell
+        description={reachLine}
+        actions={
+          <AddSkillButton
+            onAdd={canAdd ? () => addSkill.openAddSkill(null) : null}
+          />
+        }
       >
-        <TabsList variant="line" size="wrap" className="w-full">
-          <TabsTrigger value="skills">Skills</TabsTrigger>
-          <TabsTrigger value="needs-approval">
-            Needs approval
-            <WaitingCount count={read?.waiting.length ?? 0} />
-          </TabsTrigger>
-          <TabsTrigger value="activity">
-            Activity
-            <ActivityTabDot
-              environmentId={environmentId}
-              activityOpen={tab === "activity"}
-            />
-          </TabsTrigger>
-          <TabsTrigger value="deleted">Deleted</TabsTrigger>
-          <TabsTrigger value="settings">Settings</TabsTrigger>
-        </TabsList>
-        <TabsContent value="skills">
-          <SkillListTab
-            pick={props.pick}
-            rows={read?.rows}
-            failed={failed}
-            onRetry={lists.reread}
-            view={view}
-            onSearch={(search) => setView({ ...view, search })}
-            onOpen={openManually}
-          />
-        </TabsContent>
-        <TabsContent value="needs-approval">
-          <SkillListRead
-            environmentName={environment.name}
-            failed={failed}
-            onRetry={lists.reread}
-          >
-            {read === null ? null : (
-              <NeedsApproval
-                environment={environment}
-                rows={read.waiting}
-                newSkillsMode={read.list.newSkillsMode}
-                onChangeNewSkills={() => moveToTab("settings")}
-                onOpenReview={(row) =>
-                  openManually({
-                    kind: "review",
-                    skillId: row.skill.skillId,
-                    version: row.changes[0].version,
-                  })
-                }
+        <Tabs
+          ref={page}
+          value={tab}
+          onValueChange={(value) => {
+            const pressed = TABS.find((entry) => entry === value);
+            if (pressed !== undefined) showTab(pressed);
+          }}
+          className="gap-4"
+        >
+          <TabsList variant="line" size="wrap" className="w-full">
+            <TabsTrigger value="skills">Skills</TabsTrigger>
+            <TabsTrigger value="needs-approval">
+              Needs approval
+              <WaitingCount count={read?.waiting.length ?? 0} />
+            </TabsTrigger>
+            <TabsTrigger value="activity">
+              Activity
+              <ActivityTabDot
+                environmentId={environmentId}
+                activityOpen={tab === "activity"}
               />
-            )}
-          </SkillListRead>
-        </TabsContent>
-        <TabsContent value="activity">
-          <ActivityTab
-            key={pageOpen?.opens === "activity" ? pageOpen.id : null}
+            </TabsTrigger>
+            <TabsTrigger value="deleted">Deleted</TabsTrigger>
+            <TabsTrigger value="settings">Settings</TabsTrigger>
+          </TabsList>
+          {tab === "settings" ? null : (
+            <SkillsOffNote environmentId={environmentId} />
+          )}
+          <TabsContent value="skills">
+            <SkillListTab
+              environment={environment}
+              rows={read?.rows}
+              failed={failed}
+              onRetry={lists.reread}
+              view={view}
+              onView={setView}
+              onOpen={(opened) => {
+                // What it opens on is the newest there is, not what the last
+                // round left in the list.
+                lists.reread();
+                openManually(opened);
+              }}
+            />
+          </TabsContent>
+          <TabsContent value="needs-approval">
+            <SkillListRead
+              environmentName={environment.name}
+              failed={failed}
+              onRetry={lists.reread}
+            >
+              {read === null ? null : (
+                <NeedsApproval
+                  environment={environment}
+                  rows={read.waiting}
+                  newSkillsMode={read.list.newSkillsMode}
+                  newSkillsIn={read.list.newSkillsIn}
+                  onChangeNewSkills={() => moveToTab("settings")}
+                  onOpenReview={(row) =>
+                    openManually({
+                      kind: "review",
+                      skillId: row.skill.skillId,
+                      version: row.changes[0].version,
+                      fromSkill: false,
+                    })
+                  }
+                />
+              )}
+            </SkillListRead>
+          </TabsContent>
+          <TabsContent value="activity">
+            <ActivityTab
+              key={pageOpen?.opens === "activity" ? pageOpen.id : null}
+              environment={environment}
+              rows={read?.rows}
+              onOpen={openManually}
+            />
+          </TabsContent>
+          <TabsContent value="deleted">
+            <DeletedSkillsTab
+              environmentId={environmentId}
+              view={lists.deletedView}
+              onRetry={lists.reread}
+            />
+          </TabsContent>
+          {/* Its controls are the stops for Tab. The panel itself would be one that nothing shows. */}
+          <TabsContent value="settings" tabIndex={-1}>
+            <SkillsSettingsTab
+              environment={environment}
+              failed={failed}
+              onRetry={lists.reread}
+              onShowTraycerSkills={() =>
+                showList({ ...NO_TICKS, source: new Set([TRAYCER_SOURCE]) })
+              }
+              onImportMore={canAdd ? addSkill.openAddSkill : null}
+            />
+          </TabsContent>
+        </Tabs>
+        {read === null ? null : (
+          <OpenedOverTabs
             environment={environment}
-            rows={read?.rows}
-            onOpen={openManually}
+            read={read}
+            selection={selection}
           />
-        </TabsContent>
-        <TabsContent value="deleted">
-          <DeletedSkillsTab
-            environmentId={environmentId}
-            view={lists.deletedView}
-            onRetry={lists.reread}
+        )}
+        {addSkill.open === null ? null : (
+          <AddSkillDialog
+            environment={environment}
+            repository={addSkill.open.repository}
+            onAdded={(shownOn) =>
+              shownOn === "skills" ? showList(NO_TICKS) : moveToTab(shownOn)
+            }
+            onClose={addSkill.closeAddSkill}
           />
-        </TabsContent>
-        <TabsContent value="settings">
-          <SkillListRead
-            environmentName={environment.name}
-            failed={failed}
-            onRetry={lists.reread}
-          >
-            {read === null ? null : (
-              <SkillsSettingsTab environment={environment} />
-            )}
-          </SkillListRead>
-        </TabsContent>
-      </Tabs>
-      {read === null ? null : (
-        <OpenedOverTabs
-          environment={environment}
-          read={read}
-          selection={selection}
-        />
-      )}
-      {addSkill.open === null ? null : (
-        <AddSkillDialog
-          environment={environment}
-          repository={addSkill.open.repository}
-          onAdded={(shownOn) =>
-            shownOn === "skills" ? showList(NO_TICKS) : moveToTab(shownOn)
-          }
-          onClose={addSkill.closeAddSkill}
-        />
-      )}
-    </SkillsPageShell>
+        )}
+      </SkillsPageShell>
+    </ViewerLock.Provider>
   );
 }
 
@@ -323,6 +356,7 @@ function useSkillLists(environment: SkillsPickEnvironment) {
     queryClient.getQueryState<readonly DeletedSkill[] | null>(deletedKey),
   );
   useRereadSkillStoreOnFocus(environmentId);
+  useRereadSkillStoreEachRound(environmentId);
   const answer = list.data ?? null;
   // Null until the list has answered, and when it was refused.
   const read: ReadList | null =
@@ -353,7 +387,7 @@ function OpenedOverTabs(props: {
 }): ReactNode {
   const { environment, read } = props;
   const { environmentId } = environment;
-  const { shown, steps, askCount, openManually, onDecided, close } =
+  const { shown, steps, askCount, openManually, onDecided, close, clear } =
     props.selection;
   return (
     <>
@@ -368,7 +402,7 @@ function OpenedOverTabs(props: {
       {shown?.kind === "skill" ? (
         <SkillDialog
           key={`${shown.skill.skillId}:${askCount}`}
-          environmentId={environmentId}
+          environment={environment}
           skill={shown.skill}
           historyAt={shown.historyAt}
           onClose={close}
@@ -377,6 +411,7 @@ function OpenedOverTabs(props: {
               kind: "review",
               skillId: shown.skill.skillId,
               version: change.version,
+              fromSkill: true,
             })
           }
           openSource={(source) => {
@@ -406,6 +441,7 @@ function OpenedOverTabs(props: {
             onStep={openManually}
             onDecided={() => onDecided(shown)}
             onClose={close}
+            onLeave={clear}
           />
           <ReviewBack onClose={close} />
         </>
@@ -523,12 +559,14 @@ function usePageSelection(input: {
           kind: "review",
           skillId: asked.skill.skillId,
           version: asked.version,
+          fromSkill: false,
         });
       else setOpen(asked);
     },
   );
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
+  const onceClosed = openOnceClosed(open, skills);
   const queue = useReviewQueue({
     rows: waiting,
     listStatus,
@@ -541,17 +579,15 @@ function usePageSelection(input: {
         listState?.dataUpdateCount ?? 0,
         confirmed,
       ),
+    onceClosed,
     writing,
   });
   const { shown } = queue;
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
   if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
-  else if (goneFromLists(open, list, shown, deletedRead)) {
+  else if (goneFromLists(open, list, shown, deletedRead))
     setOpen(writing || list === null ? null : { kind: "gone" });
-    // One of Traycer's skills leaves the list only for Deleted.
-    if (writing && open?.kind === "traycer-skill") setTab("deleted");
-  }
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
@@ -564,7 +600,7 @@ function usePageSelection(input: {
     steps: queue.steps,
     onDecided: queue.onDecided,
     openManually: show,
-    close: () => setOpen(null),
+    close: () => setOpen(onceClosed),
     clear: () => show(null),
     askCount,
   };
@@ -575,13 +611,15 @@ function usePageSelection(input: {
  * listed, and where it goes once its own decision lands. By then the
  * decision's write has read the list again. Only when that read answered does
  * the change after it take its place; otherwise, or with none left, the review
- * closes on Needs approval, which shows what is left.
+ * closes.
  */
 function useReviewQueue(input: {
   readonly rows: readonly WaitingRow[] | undefined;
   readonly listStatus: SkillListsStatus;
   readonly open: OpenOverList | null;
   readonly shown: ShownOverList | null;
+  /** What closing the review leaves open. */
+  readonly onceClosed: OpenOverList | null;
   readonly writing: boolean;
 }): {
   /**
@@ -616,7 +654,8 @@ function useReviewQueue(input: {
     afterDecision:
       decided === null
         ? undefined
-        : reviewAfterDecision(decided, input.listStatus, rows),
+        : (reviewAfterDecision(decided, input.listStatus, rows) ??
+          input.onceClosed),
     onDecided: setDecided,
   };
 }

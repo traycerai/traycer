@@ -1,7 +1,7 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
+import { SandboxHeldCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -29,6 +29,7 @@ import {
   SandboxKeepDialog,
   SandboxRenameDialog,
   SandboxStopDialog,
+  SandboxSuspendAnywayDialog,
   SandboxSuspendDialog,
 } from "@/components/hosts/sandbox-confirm-dialogs";
 import {
@@ -38,16 +39,22 @@ import {
 import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
 import { sandboxCardActions } from "@/components/hosts/sandbox-card-model";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
-import { SandboxFailedRowActions } from "@/components/hosts/sandbox-failed-row-actions";
+import { SandboxFailedRow } from "@/components/hosts/sandbox-failed-row-actions";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import {
+  useCapacityWaitCancel,
+  type CapacityWaitCancel,
+} from "@/hooks/sandboxes/use-capacity-wait-cancel";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
-  suspendTarget,
+  suspendAnywayTarget,
   useSandboxOperation,
+  useSandboxOperationInFlight,
+  type SandboxRowOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
@@ -59,7 +66,10 @@ import {
   useSandboxSettingsOperation,
 } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
+import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canceller";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useOpenLink } from "@/lib/links/open-link";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
@@ -79,6 +89,10 @@ import {
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  usePublishSandboxRowUse,
+  type SandboxRowFactsStore,
+} from "@/stores/sandboxes/sandbox-row-facts-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 type RowDialog = "suspend" | "stop" | "destroy" | "keep" | "rename" | "idle";
@@ -101,6 +115,14 @@ interface SandboxRowActionsProps {
   readonly unreachable: boolean;
   readonly frozenOffersAddCredits: boolean;
   readonly settingsFailed: boolean;
+  /** The list's last read failed, so the row may have changed since. */
+  readonly listFailed: boolean;
+  readonly facts: SandboxRowFactsStore;
+  /**
+   * Draws the row around its controls, or nothing where the row is not
+   * shown. The hooks and the dialogs are above it, so they stay either way.
+   */
+  readonly children: (controls: ReactNode) => ReactNode;
   /**
    * The list's minute clock. The actions read the row's rather than their
    * own: a reader joining the clock wakes every reader of it.
@@ -136,6 +158,76 @@ function useRowDialog(
 }
 
 /**
+ * The confirmation "Suspend anyway" opens, held above the failure that offers
+ * it. A newer refusal, a changed row or a busy one closes it, as
+ * `useRowDialog` closes the others.
+ */
+function useSuspendAnyway(input: {
+  readonly summary: SandboxSummary;
+  readonly offered: boolean;
+  readonly listFailed: boolean;
+  readonly busy: boolean;
+  readonly failure: SandboxRowOperation | null;
+}): {
+  readonly dialog: ReactNode;
+  readonly dialogOpen: boolean;
+  /** `null` while nothing may be suspended anyway. */
+  readonly onOpen: (() => void) | null;
+} {
+  const { failure } = input;
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const refusal = failure?.kind === "failed" ? failure.busySuspend : undefined;
+  const target = input.busy ? null : suspendAnywayTarget(input);
+  // One refusal, of one stretch awake.
+  const key =
+    target === null || refusal === undefined
+      ? null
+      : `${refusal} ${target.key}`;
+  if (confirming !== null && confirming !== key) setConfirming(null);
+  if (target === null || key === null) {
+    return { dialog: null, dialogOpen: false, onOpen: null };
+  }
+  return {
+    dialog: (
+      <SandboxSuspendAnywayDialog
+        key={key}
+        sandbox={target.sandbox}
+        open={confirming === key}
+        onOpenChange={(open) => setConfirming(open ? key : null)}
+      />
+    ),
+    dialogOpen: confirming === key,
+    onOpen: () => setConfirming(key),
+  };
+}
+
+/** The row's wait for a machine, and the Cancel that ends it. */
+function useRowCapacityWait(summary: SandboxSummary): {
+  readonly waiting: boolean;
+  /** `null` where the viewer has none to press. */
+  readonly cancel: CapacityWaitCancel | null;
+  /** A Cancel has not settled, whether or not its wait is still listed. */
+  readonly cancelling: boolean;
+} {
+  const wait = sandboxCapacityWait(summary);
+  const userId = useSandboxWaitCanceller();
+  const cancel = useCapacityWaitCancel({
+    sandboxId: summary.id,
+    operationId: wait?.operationId ?? "",
+    userId,
+    onCancelled: null,
+  });
+  const cancels = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.cancelWakes(userId, summary.id),
+  });
+  return {
+    waiting: wait !== null,
+    cancel: userId === null ? null : cancel,
+    cancelling: cancels > 0,
+  };
+}
+
+/**
  * One primary button, inline recovery and Details controls, and a More menu.
  * Give it another <period> appears before the retention deadline.
  * Interrupting and ending actions confirm in their dialogs; a wake is one click
@@ -143,13 +235,7 @@ function useRowDialog(
  */
 export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
   if (props.summary.state === "failed" && props.summary.kind !== "automation") {
-    return (
-      <SandboxFailedRowActions
-        summary={props.summary}
-        configuration={props.configuration}
-        credits={props.credits}
-      />
-    );
+    return <FailedRowActions {...props} />;
   }
   const settingsFailure =
     props.settingsFailed || props.summary.guestConfigured === false;
@@ -165,6 +251,39 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
       automationTerminal={null}
     />
   );
+}
+
+function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
+  const { summary, configuration, credits, facts, children } = props;
+  return (
+    <SandboxFailedRow
+      summary={summary}
+      configuration={configuration}
+      credits={credits}
+    >
+      {({ controls, dialogOpen, inFlight }) => (
+        <>
+          <PublishRowUse
+            facts={facts}
+            sandboxId={summary.id}
+            dialogOpen={dialogOpen}
+            inFlight={inFlight}
+          />
+          {children(controls)}
+        </>
+      )}
+    </SandboxFailedRow>
+  );
+}
+
+function PublishRowUse(props: {
+  readonly facts: SandboxRowFactsStore;
+  readonly sandboxId: string;
+  readonly dialogOpen: boolean;
+  readonly inFlight: boolean;
+}): ReactNode {
+  usePublishSandboxRowUse(props.facts, props.sandboxId, props);
+  return null;
 }
 
 /** Only an Automations row holds the Automations reads and its retry claim. */
@@ -249,7 +368,9 @@ function SandboxLifecycleRowActions(
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
   const operation = useSandboxOperation(summary.id);
-  const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const operationInFlight = useSandboxOperationInFlight(summary.id);
+  const pendingVerb = pendingVerbOf(operation);
+  const capacityWait = useRowCapacityWait(summary);
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
   const repairGuestSetup = useSandboxRepairGuestSetupOnHost(summary.hostId);
@@ -261,7 +382,6 @@ function SandboxLifecycleRowActions(
   const registryState = useRegistryState(summary.hostId);
   const actions = settingsRowActions(props);
   const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
-  const giveAnother = sandboxGiveAnotherLabel(summary, props.now);
   const inlineActions = settingsFailureInlineActions(
     actions.menu,
     summary.kind,
@@ -287,6 +407,18 @@ function SandboxLifecycleRowActions(
     repairGuestSetup.isPending ||
     applyingOperation === "pending" ||
     openAutomationTerminal?.starting === true;
+  const shownFailure = capacityWait.waiting ? null : shownOperation;
+  const suspendAnyway = useSuspendAnyway({
+    summary,
+    offered: offered("suspend"),
+    listFailed: props.listFailed,
+    busy,
+    failure: shownFailure,
+  });
+  usePublishSandboxRowUse(props.facts, summary.id, {
+    dialogOpen: dialog !== null || suspendAnyway.dialogOpen,
+    inFlight: busy || operationInFlight || capacityWait.cancelling,
+  });
 
   // A team wake no longer asks first: its payer is said where it is picked.
   const wake = (pressed: SandboxLifecycleVerb): void => {
@@ -324,49 +456,36 @@ function SandboxLifecycleRowActions(
     immediate[action]?.();
   };
 
-  return (
+  const controls = (
     <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
       <AutomationRetryFailure
         terminal={openAutomationTerminal}
         offered={offered("retry")}
       />
       <SettingsApplyFailure operation={applyingOperation} name={name} />
-      {giveAnother === null ? null : (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          data-testid="sandbox-row-give-another"
-          onClick={() =>
-            patch.mutate(
-              {
-                displayName: null,
-                idleMinutes: null,
-                destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes,
+      <GiveAnotherButton
+        label={sandboxGiveAnotherLabel(summary, props.now)}
+        busy={busy}
+        pending={patch.isPending}
+        onClick={() =>
+          patch.mutate(
+            {
+              displayName: null,
+              idleMinutes: null,
+              destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes,
+            },
+            {
+              onSuccess: (outcome) => {
+                if (outcome === "gone") {
+                  toast.info(alreadyDestroyedLine(summary.displayName));
+                }
               },
-              {
-                onSuccess: (outcome) => {
-                  if (outcome === "gone") {
-                    toast.info(alreadyDestroyedLine(summary.displayName));
-                  }
-                },
-              },
-            )
-          }
-        >
-          {patch.isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          {giveAnother}
-        </Button>
-      )}
-      {sandboxCapacityWait(summary) !== null ? (
-        <SandboxCapacityWait summary={summary} />
+            },
+          )
+        }
+      />
+      {capacityWait.waiting ? (
+        <SandboxHeldCapacityWait cancel={capacityWait.cancel} />
       ) : (
         <SandboxRowPrimaryAction
           primary={primary}
@@ -415,13 +534,11 @@ function SandboxLifecycleRowActions(
         run={run}
       />
       <SandboxOperationFailure
-        suspendTarget={suspendTarget(summary, offered("suspend"))}
+        onSuspendAnyway={suspendAnyway.onOpen}
         sandboxId={summary.id}
         name={name}
         configuration={props.credits ?? undefined}
-        operation={
-          sandboxCapacityWait(summary) === null ? shownOperation : null
-        }
+        operation={shownFailure}
         busy={busy}
         onRetry={(pressed) => {
           const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
@@ -435,6 +552,11 @@ function SandboxLifecycleRowActions(
           else wake(pressed);
         }}
       />
+    </div>
+  );
+  return (
+    <>
+      {props.children(controls)}
       <SandboxSuspendDialog
         sandbox={summary}
         open={dialog === "suspend"}
@@ -469,7 +591,43 @@ function SandboxLifecycleRowActions(
         open={dialog === "idle"}
         onOpenChange={(open) => setDialog(open ? "idle" : null)}
       />
-    </div>
+      {suspendAnyway.dialog}
+    </>
+  );
+}
+
+function pendingVerbOf(
+  operation: SandboxRowOperation | null,
+): SandboxRowVerb | null {
+  return operation?.kind === "pending" ? operation.verb : null;
+}
+
+function GiveAnotherButton(props: {
+  /** `null` until the retention deadline is near. */
+  readonly label: string | null;
+  readonly busy: boolean;
+  readonly pending: boolean;
+  readonly onClick: () => void;
+}): ReactNode {
+  if (props.label === null) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      disabled={props.busy}
+      data-testid="sandbox-row-give-another"
+      onClick={props.onClick}
+    >
+      {props.pending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {props.label}
+    </Button>
   );
 }
 

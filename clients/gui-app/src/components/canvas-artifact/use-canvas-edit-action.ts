@@ -3,30 +3,21 @@ import type {
   ArtboardEdit,
   EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
+import { BoardStillSavingError } from "@/lib/comments/board-file-order";
+import { MAY_BE_IN_FILE } from "./artboard-edit-refusals";
 import { useArtboardEdit } from "./use-artboard-edit";
 import {
-  sameCanvasElement,
+  isSelectedOnCanvas,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "./canvas-selection-store";
 
 export function canvasSelectionIsCurrent(target: CanvasSelection): boolean {
-  const state = useCanvasSelectionStore.getState();
-  const current = state.selection;
   return (
-    state.pendingPick === null &&
-    current !== null &&
-    current.artifactId === target.artifactId &&
-    current.boardPath === target.boardPath &&
-    current.servedSha256 === target.servedSha256 &&
-    sameCanvasElement(current.element, target.element)
+    useCanvasSelectionStore.getState().pendingPick === null &&
+    isSelectedOnCanvas(target)
   );
 }
-
-const MAY_BE_IN_FILE: ReadonlySet<string> = new Set([
-  "outcome-unknown",
-  "accepted-pending",
-]);
 
 type SavedCanvasEdit = Extract<EpicEditArtboardResponse, { ok: true }>;
 
@@ -72,7 +63,11 @@ export function useCanvasEditAction(artifactId: string) {
       return MAY_BE_IN_FILE.has(result.reason) ? "unknown" : null;
     } catch (error) {
       const mayBeSaved = mutation.mayBeSaved(error);
-      setMessage(canvasEditFailureMessage(mayBeSaved));
+      setMessage(
+        error instanceof BoardStillSavingError
+          ? error.message
+          : canvasEditFailureMessage(mayBeSaved),
+      );
       return mayBeSaved ? "unknown" : null;
     }
   };

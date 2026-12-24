@@ -146,7 +146,7 @@ function FencedCodeBlock({
       <div className="traycer-md-shiki overflow-x-auto px-3.5 py-3 font-mono text-code">
         {highlightedNodes ?? (
           <pre ref={inReply && cold && !isStreaming ? fallback : null}>
-            <code>{code}</code>
+            <code className="text-foreground">{code}</code>
           </pre>
         )}
       </div>

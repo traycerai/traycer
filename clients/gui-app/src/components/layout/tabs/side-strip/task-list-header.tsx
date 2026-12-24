@@ -21,12 +21,11 @@ import {
 import { TASK_LIST_GROUPINGS } from "./task-list-grouping";
 
 /**
- * The line over the task list: what it lists and how many rows, then at its
+ * The line over the task list: "Tabs" and how many rows it lists, then at its
  * end the view options and the plus. The plus starts a new task as every other
  * New Task control does.
  */
 export function TaskListHeader(props: {
-  readonly title: string;
   /** The rows the list holds, the draft not counted. */
   readonly count: number;
   readonly onNewTask: () => void;
@@ -46,7 +45,7 @@ export function TaskListHeader(props: {
         {/* Inset as a row's title is, so the label lines up with the names. */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 ps-2">
           <span className="truncate text-ui-xs font-normal tracking-wide text-muted-foreground uppercase">
-            {props.title}
+            Tabs
           </span>
           <span
             data-testid="task-list-count"

@@ -367,6 +367,8 @@ export interface ReleaseRig {
   readonly newPoolSeeds: (
     seed: Pick<SeedOptions, "paragraphs" | "position" | "receipt">,
   ) => Promise<void>;
+  /** Another computer serves the task instead of the one it was opened on. */
+  readonly otherComputerSeeds: (seed: SeedOptions) => Promise<void>;
   /** The same computer restarts and serves a fresh snapshot on a new session. */
   readonly restartComputer: (
     seed: Pick<SeedOptions, "paragraphs" | "position" | "makeBody">,
@@ -1232,6 +1234,33 @@ export async function openReleaseRig(
     } while (poolDelivery().owed);
   };
 
+  /** A computer serves the task from here on, with a document of its own. */
+  const serveFrom = async (
+    hostId: string,
+    epoch: string,
+    seed: SeedOptions,
+  ): Promise<void> => {
+    const next = await openHost(hostId, 1, epoch);
+    const doc = served(base + 6, seed.paragraphs, seed.makeBody);
+    computerSession = next.session;
+    computerRef.doc = doc;
+    computerRef.lane = next.lane;
+    computerRef.worker = next.worker;
+    computerRef.epoch = next.epoch;
+    computerRef.guid = next.guid;
+    computerRef.taken = 0;
+    computerRef.answers = true;
+    computerRef.position = seed.position;
+    await act(async () => {
+      sendDoc(next.lane, next.guid, doc, {
+        position: seed.position,
+        receipt: undefined,
+      });
+      await next.worker.flush();
+    });
+    await serveComputer();
+  };
+
   return {
     transportSpy: spy,
     artifactId,
@@ -1911,26 +1940,9 @@ export async function openReleaseRig(
       act(() => {
         source.session.status.onSnapshot(statusSnapshot(nextEpoch), true);
       });
-      const next = await openHost("host-a", 1, nextEpoch);
-      const doc = served(base + 6, seed.paragraphs, seed.makeBody);
-      computerSession = next.session;
-      computerRef.doc = doc;
-      computerRef.lane = next.lane;
-      computerRef.worker = next.worker;
-      computerRef.epoch = next.epoch;
-      computerRef.guid = next.guid;
-      computerRef.taken = 0;
-      computerRef.answers = true;
-      computerRef.position = seed.position;
-      await act(async () => {
-        sendDoc(next.lane, next.guid, doc, {
-          position: seed.position,
-          receipt: undefined,
-        });
-        await next.worker.flush();
-      });
-      await serveComputer();
+      await serveFrom("host-a", nextEpoch, seed);
     },
+    otherComputerSeeds: (seed) => serveFrom("host-b", `${name}-other`, seed),
     newPoolSeeds: async (seed) => {
       const old = pool();
       const nextEpoch = `${name}-pool-new`;

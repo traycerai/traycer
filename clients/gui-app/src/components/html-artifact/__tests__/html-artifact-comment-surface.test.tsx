@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   act,
   cleanup,
@@ -19,6 +20,7 @@ import type {
 } from "@/components/sandbox/sandbox-frame";
 import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { ElementStamper } from "@/lib/comments/element-stamp";
 import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-draft-popover";
 import {
   clearCommentEditorRegistryForTests,
@@ -26,6 +28,7 @@ import {
 } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import {
+  canvasElement,
   disposeBridges,
   realBridge,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
@@ -44,6 +47,7 @@ const frames = vi.hoisted(() => ({
   onTidInserted: null as
     | ((insertion: AnchoredDraftTidInsertion) => Promise<void>)
     | null,
+  stamper: null as ElementStamper | null,
 }));
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
@@ -76,8 +80,10 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
     readonly onTidInserted?: (
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
+    readonly stamper?: ElementStamper;
   }) => {
     frames.onTidInserted = props.onTidInserted ?? null;
+    frames.stamper = props.stamper ?? null;
     return null;
   },
 }));
@@ -200,6 +206,7 @@ beforeEach(() => {
   frames.latest = null;
   frames.bridge = null;
   frames.onTidInserted = null;
+  frames.stamper = null;
   commentsFlag.enabled = true;
   commentThreads.current = [];
 });
@@ -398,6 +405,77 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
   it("reloads when the entry page changed to a revision nobody adopted", async () => {
     await commentOnFirstElement(new QueryClient());
     expect(equivalent(revised({ "index.html": "e".repeat(64) }))).toBe(false);
+  });
+
+  it("keeps a page that took a comment's id, and loads it again when the save fails", async () => {
+    const html = "<main><p>One</p></main>";
+    const bytes = new TextEncoder().encode(html);
+    const served = createHash("sha256").update(html).digest("hex");
+    const source = {
+      ...SOURCE,
+      manifest: {
+        files: {
+          "index.html": {
+            sha256: served,
+            byteLength: bytes.length,
+            mediaType: "text/html",
+          },
+        },
+      },
+      readSpan: () =>
+        Promise.resolve({
+          bytes,
+          totalBytes: bytes.length,
+          mediaType: "text/html",
+        }),
+    };
+    frames.bridge = realBridge();
+    vi.spyOn(frames.bridge, "stampTid").mockResolvedValue(true);
+    vi.spyOn(frames.bridge, "shiftMarkers").mockResolvedValue(true);
+    render(tree(source));
+    markReady();
+    const stamp = await act(async () =>
+      frames.stamper?.stamp(
+        {
+          artifactId: "html-1",
+          boardPath: "index.html",
+          page: null,
+          servedSha256: served,
+          element: canvasElement({
+            marker: html.indexOf("<p>"),
+            tagName: "p",
+            tid: null,
+          }),
+          textRange: null,
+        },
+        "comment-id",
+      ),
+    );
+    if (typeof stamp !== "object") throw new Error("not stamped");
+
+    const insertion = await act(async () => stamp.insertion());
+    if (typeof insertion === "string") throw new Error(insertion);
+    const frame = frames.latest;
+    if (frame === null || frame.source.kind !== "artifact")
+      throw new Error("no artifact frame");
+    expect(
+      frame.sourceEquivalent?.(frame.source, {
+        ...frame.source,
+        manifest: {
+          files: {
+            "index.html": {
+              ...source.manifest.files["index.html"],
+              sha256: insertion.sha256After,
+            },
+          },
+        },
+      }),
+    ).toBe(true);
+    const mounted = frame.remountKey;
+
+    act(() => stamp.disown());
+
+    expect(frames.latest?.remountKey).not.toBe(mounted);
   });
 
   it("keeps only the page on show when that page adopted the revision", async () => {

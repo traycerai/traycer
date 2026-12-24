@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   RELEASE_BOT,
-  RELEASE_BOT_PICK,
   TEAM_OWNER,
   WHOLE_ENVIRONMENT,
   skillOn,
@@ -14,13 +13,14 @@ import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
+  drawnIn,
   findListRow,
   findNotice,
   minutesAgo,
   mountSkillsPage,
-  mountSkillsPageForPick,
   mountSkillsPageWithHandlers,
   openMoreMenu,
+  rowUnderDeleted,
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
@@ -75,14 +75,6 @@ function switched(shell: SkillStoreShell): unknown[] {
   return shell.callsTo("traycer-skill").map((call) => call.body);
 }
 
-function rowUnderDeleted(name: string): HTMLElement {
-  const row = within(screen.getByLabelText("Deleted skills"))
-    .getByText(name)
-    .closest("div.grid");
-  if (!(row instanceof HTMLElement)) throw new Error(`no row for ${name}`);
-  return row;
-}
-
 describe("Traycer's skills on the Skills page", () => {
   it.each(["team", "personal"] as const)(
     "are listed from the cloud in %s with no computer there to read them from",
@@ -95,15 +87,18 @@ describe("Traycer's skills on the Skills page", () => {
         "environment.host.list": () => ({ hosts: [] }),
       });
 
-      expect(await findListRow("traycer-debate")).toBeTruthy();
-      expect(await findListRow("traycer-housekeeping")).toBeTruthy();
+      for (const name of ["traycer-debate", "traycer-housekeeping"]) {
+        // Its source, and in place of a time.
+        expect(
+          within(await findListRow(name)).getAllByText("Traycer"),
+        ).toHaveLength(2);
+      }
       const list = screen.getByRole("tabpanel", { name: /^Skills/ });
-      expect(within(list).getByText("From Traycer · built-in")).toBeTruthy();
       expect(within(list).queryByText(/computer|online/i)).toBeNull();
     },
   );
 
-  it("open on their text, marked Built-in, with Remove and nothing else to set", async () => {
+  it("open on their text, marked Built-in, with no description under the name and nothing to set, only Remove", async () => {
     mountSkillsPage(
       shellWithTraycers(traycerSkill({ name: "traycer-review" })),
       "team",
@@ -116,7 +111,7 @@ describe("Traycer's skills on the Skills page", () => {
     expect(
       await within(dialog).findByText("traycer-review's text."),
     ).toBeTruthy();
-    expect(within(dialog).getByText("What traycer-review does.")).toBeTruthy();
+    expect(within(dialog).queryByText("What traycer-review does.")).toBeNull();
     expect(within(dialog).getByText("Built-in")).toBeTruthy();
     expect(within(dialog).queryByText("Customized")).toBeNull();
     expect(
@@ -134,7 +129,7 @@ describe("Traycer's skills on the Skills page", () => {
     ).toEqual(["Remove"]);
   });
 
-  it("can be removed and restored by a member, at once, with nothing left waiting", async () => {
+  it("can be removed and restored by a member, at once, from the tab they are on, with nothing left waiting", async () => {
     const shell = shellWithTraycers(traycerSkill({ name: "traycer-review" }));
     shell.reviewer = false;
     mountSkillsPage(shell, "team", "editor");
@@ -157,9 +152,11 @@ describe("Traycer's skills on the Skills page", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(
       screen
-        .getByRole("tab", { name: /^Deleted/ })
+        .getByRole("tab", { name: /^Skills/ })
         .getAttribute("aria-selected"),
     ).toBe("true");
+    const deletedTab = screen.getByRole("tab", { name: /^Deleted/ });
+    await user.click(deletedTab);
     const removed = rowUnderDeleted("traycer-review");
     expect(within(removed).getByText("Built-in")).toBeTruthy();
     expect(await tooltipOf(within(removed).getByText("Me"))).toMatch(
@@ -172,6 +169,7 @@ describe("Traycer's skills on the Skills page", () => {
 
     await findNotice("Restored");
     expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+    expect(document.activeElement).toBe(deletedTab);
     await user.click(screen.getByRole("tab", { name: /^Skills/ }));
     expect(await findListRow("traycer-review")).toBeTruthy();
     expect(switched(shell)).toEqual(
@@ -200,7 +198,7 @@ describe("Traycer's skills on the Skills page", () => {
 
     const erased = rowUnderDeleted("traycer-erased");
     expect(await tooltipOf(within(erased).getByText("Someone"))).toBe(
-      "Removed by Someone, 1h ago. A deleted account.",
+      "Removed by someone, 1h ago. A deleted account.",
     );
     // Nobody removed the one that arrived off, so it names nobody.
     const arrived = rowUnderDeleted("traycer-arrived");
@@ -345,7 +343,7 @@ describe("a copy of one of Traycer's skills", () => {
     ).toBeNull();
   });
 
-  it("under the same name for a bot is that bot's skill: it replaces Traycer's there, and removing it leaves Traycer's", async () => {
+  it("under the same name for a bot is that bot's skill: both are listed, and removing it leaves Traycer's", async () => {
     const shell = shellWithTraycers(traycerSkill({ name: "traycer-review" }));
     shell.skills = [skillOn(TEAM_OWNER, "traycer-review", [RELEASE_BOT])];
     shell.addVersion(
@@ -360,19 +358,19 @@ describe("a copy of one of Traycer's skills", () => {
         body: { outcome: "live", skillId: "traycer-review", version: "gone" },
       };
     };
-    mountSkillsPageForPick(shell, RELEASE_BOT_PICK, "admin", {});
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await waitFor(() => {
       expect(
         screen.getAllByRole("button", { name: /^traycer-review/ }),
       ).toHaveLength(2);
     });
-    // The bot's own group comes before what reaches it from outside.
+    // Newest first, so Traycer's, which has no time, stands last.
     const [own, traycers] = screen.getAllByRole("button", {
       name: /^traycer-review/,
     });
-    expect(within(own).queryByText("not in use")).toBeNull();
-    expect(within(traycers).getByText("not in use")).toBeTruthy();
+    expect(within(own).getByText("Release bot")).toBeTruthy();
+    expect(drawnIn(traycers, "All of Acme")).toBeTruthy();
 
     await user.click(own);
     const dialog = await screen.findByRole("dialog", {
@@ -391,8 +389,10 @@ describe("a copy of one of Traycer's skills", () => {
       ).toHaveLength(1);
     });
     expect(
-      screen.getByRole("button", { name: /^traycer-review/ }).textContent,
-    ).toContain("Built-in");
+      within(
+        screen.getByRole("button", { name: /^traycer-review/ }),
+      ).getAllByText("Traycer"),
+    ).toHaveLength(2);
     expect(shell.writes()).toEqual([
       {
         kind: "delete",

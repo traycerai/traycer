@@ -16,6 +16,10 @@ import type {
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type {
+  TaskAppearance,
+  TaskKind,
+} from "@traycer/protocol/host/epic/task-kind";
 import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
   mountTeamPage,
@@ -30,16 +34,11 @@ import {
   PERSONAL_PICK,
   UNRESOLVED_PICK,
 } from "@/lib/settings-environment-pages";
-import {
-  environmentPick,
-  type SkillPlacesKind,
-  type SkillsPick,
-} from "@/lib/skill-store/skills-pick";
+import { type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { BellReader } from "./bell-reader";
 import { stopHoldingDrawing } from "./diff-drawing-gate";
@@ -63,6 +62,8 @@ export type SavedByAgent = {
 /** The answers of `contract.md`, as the server sends them. */
 export type Author = {
   readonly person: string | null;
+  /** The person's picture; absent from a server from before it was sent. */
+  readonly avatarUrl?: string | null;
   /**
    * The bot that made it, by its chat and its saved look (null for none); the
    * name, the look and, from a server before they were sent, the chat are
@@ -94,6 +95,10 @@ export type Place =
       readonly kind: "factory";
       readonly taskId: string;
       readonly name: string | null;
+      /** Whether the task is a factory; a server from before it was sent leaves it out, read as a task. */
+      readonly taskKind?: TaskKind;
+      /** A factory's saved look, which its badge is drawn in; a server from before it was sent leaves it out. */
+      readonly appearance?: TaskAppearance | null;
     }
   | {
       readonly kind: "bot";
@@ -103,6 +108,10 @@ export type Place =
       readonly name: string | null;
       /** The bot's saved look, null for none; a server from before it was sent leaves it out. */
       readonly appearance?: ChatAppearance | null;
+      /** The bot's task by name, whether it is a factory, and its saved look; a server from before them leaves them out. */
+      readonly taskName?: string | null;
+      readonly taskKind?: TaskKind;
+      readonly taskAppearance?: TaskAppearance | null;
     };
 
 export type WaitingChange = {
@@ -134,8 +143,16 @@ export type SkillMode =
 /** The modes an environment can start its new skills on. */
 export type NewSkillsMode = "self_evolving" | "supervised";
 
+/** What a skill's dropdown sets: a mode, or Auto-update with agents proposing. */
+export type SkillSetting = SkillMode | "auto_update_proposing";
+
+/** Where a skill from a repository is changed: here (imported) or there (followed). */
+export type SkillHome = "traycer" | "git";
+
 export type SkillSourceRef = {
   readonly label: string;
+  /** A server from before it was sent leaves it out, which reads as imported. */
+  readonly home?: SkillHome;
   readonly refKind: "branch" | "pinned";
   readonly ref: string;
   readonly commitSha: string;
@@ -147,14 +164,63 @@ export type SkillSource =
   | {
       readonly kind: "repo";
       readonly label: string;
+      readonly home?: SkillHome;
       readonly customized?: boolean;
     }
   | SkillSourceRef;
+
+/** A pull request still open on a followed skill, as the list sends it. */
+export type PullRequest = {
+  readonly number: number;
+  readonly url: string;
+  readonly by: Author;
+  readonly at: number;
+};
+
+/** A row of `repository/list`, as far as the app reads it. */
+export type RepositoryRow = {
+  readonly sourceId?: string;
+  readonly owner?: string;
+  readonly repo?: string;
+  /** `pinned`: the import was taken at a tag or a commit. */
+  readonly refKind?: "branch" | "pinned";
+  readonly ref?: string;
+  readonly subpath?: string;
+  /** Null for a repository that skills were only imported from. */
+  readonly follow?: { readonly newSkillsFolder?: string } | null;
+  readonly mayPropose?: boolean;
+  /** Null where GitHub has not said; a server from before it was sent leaves it out. */
+  readonly isPublic?: boolean | null;
+  readonly skills: readonly { readonly skillId: string }[];
+  /** How many skills it held when last read; left out, nobody has counted them. */
+  readonly skillsHeld?: number | null;
+  /** Null while a check is owed, and for a pinned one. */
+  readonly lastCheckedAt?: number | null;
+  readonly failure?: {
+    readonly kind: string;
+    readonly message: string;
+  } | null;
+};
+
+/** What the server always says of a repository, for the fields a case leaves out. */
+const UNFOLLOWED_REPOSITORY = {
+  sourceId: "source-1",
+  owner: "acme",
+  repo: "skills",
+  refKind: "branch",
+  ref: "main",
+  subpath: "",
+  follow: null,
+  lastCheckedAt: null,
+  failure: null,
+};
 
 export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
   readonly mode: SkillMode;
+  readonly agentsPropose?: boolean;
+  readonly pullRequests?: readonly PullRequest[];
   readonly customized?: boolean;
   /** Optional external repo source metadata for imported skills. */
   readonly source?: SkillSource | null;
@@ -343,6 +409,8 @@ export function byBotChat(
 
 /** One change that took effect, as `activity` sends it. */
 type ActivityChangeEntry = {
+  /** The version it made; null when it left nothing of the skill here. */
+  readonly version: string | null;
   readonly before: string | null;
   readonly at: number;
   readonly change:
@@ -363,6 +431,7 @@ type ActivityChangeEntry = {
  */
 export function activityChange(fields: {
   readonly at: number;
+  readonly version?: string | null;
   readonly before?: string | null;
   readonly kind?: "created" | "removed" | "restored" | "changed";
   readonly text?: boolean;
@@ -372,7 +441,10 @@ export function activityChange(fields: {
   readonly told?: boolean;
 }): ActivityChangeEntry {
   const kind = fields.kind ?? "changed";
+  // A removal leaves nothing here, so the store names no version for it.
+  const made = kind === "removed" ? null : "after";
   return {
+    version: fields.version === undefined ? made : fields.version,
     before: fields.before === undefined ? "before" : fields.before,
     at: fields.at,
     change:
@@ -382,6 +454,69 @@ export function activityChange(fields: {
     by: fields.by ?? byBot("Integration head"),
     mine: fields.mine ?? false,
     told: fields.told ?? true,
+  };
+}
+
+/**
+ * One decision on a proposed change, as `activity` sends it: unless a case says
+ * otherwise, Ada's on Scout's. A skill's name is its id.
+ */
+export function skillDecision(fields: {
+  readonly at: number;
+  readonly kind: "new" | "change" | "removal" | "restore" | "update";
+  readonly outcome: "accepted" | "declined";
+  readonly skillId: string;
+  readonly request?: string;
+  readonly before?: string | null;
+  readonly version?: string | null;
+  readonly by?: Author;
+  readonly askedBy?: Author;
+  readonly mine?: boolean;
+}) {
+  const held = fields.kind === "new" ? null : "before";
+  // A removal has no text of its own, accepted or declined.
+  const made = fields.kind === "removal" ? null : "after";
+  return {
+    request:
+      fields.request ?? `${fields.skillId}:${fields.kind}:${fields.outcome}`,
+    at: fields.at,
+    outcome: fields.outcome,
+    kind: fields.kind,
+    skillId: fields.skillId,
+    name: fields.skillId,
+    owner: { kind: "team", name: "Acme" },
+    before: fields.before === undefined ? held : fields.before,
+    version: fields.version === undefined ? made : fields.version,
+    by: fields.by ?? byPerson("Ada"),
+    askedBy: fields.askedBy ?? byBot("Scout"),
+    mine: fields.mine ?? false,
+  };
+}
+
+/** One thing that happened to pull request `number` of `acme/skills`, as `activity` sends it. */
+export function pullRequestEvent(fields: {
+  readonly at: number;
+  readonly kind: "raised" | "merged" | "closed";
+  readonly number: number;
+  readonly skillId: string | null;
+  readonly name: string;
+  readonly by: Author;
+  readonly mine?: boolean;
+}): {
+  readonly mine?: boolean;
+  readonly at: number;
+  readonly kind: "raised" | "merged" | "closed";
+  readonly number: number;
+  readonly skillId: string | null;
+  readonly name: string;
+  readonly by: Author;
+  readonly repository: string;
+  readonly url: string;
+} {
+  return {
+    ...fields,
+    repository: "acme/skills",
+    url: `https://github.com/acme/skills/pull/${String(fields.number)}`,
   };
 }
 
@@ -569,7 +704,20 @@ export class SkillStoreShell {
   /** A list for one environment; an environment with none answers `skills`. */
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
+  /** The account's directory cannot be read, so nothing learns Personal's id. */
+  directoryUnreadable = false;
   newSkillsMode: NewSkillsMode = "self_evolving";
+  /** The followed repository new skills are raised in; null while they are made in Traycer. */
+  newSkillsIn: {
+    readonly sourceId: string;
+    readonly folder?: string | null;
+  } | null = null;
+  /** What `repository/list` answers. */
+  repositories: RepositoryRow[] = [];
+  followedSkillsPropose = false;
+  /** Off, the environment's agents have no skill tools. */
+  skillsOn = true;
+  laterTraycerSkillsOn = true;
   /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
   traycerSkills: TraycerSkill[] = [];
   /**
@@ -612,7 +760,11 @@ export class SkillStoreShell {
   onRepositoryImport: (body: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "imported", skills: [], skipped: [] });
   onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
-    answered({ outcome: "checked" });
+    answered({ failures: [] });
+  onRepositoryStop: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "stopped" });
+  onRepositoryFollow: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ added: 0, sourceId: "source-1" });
   /**
    * What `activity` answers for one environment. The default is that nothing
    * changed. A case replaces it to answer the period, or the read after the
@@ -625,6 +777,10 @@ export class SkillStoreShell {
     readonly readAt: number;
     readonly seenUpTo: number | null;
     readonly skills: readonly unknown[];
+    /** What happened to pull requests; a case that leaves it out has none. */
+    readonly pullRequests?: readonly unknown[];
+    /** What admins decided; a case that leaves it out has none. */
+    readonly decisions?: readonly unknown[];
   } = () => ({
     readAt: Date.now(),
     seenUpTo: null,
@@ -639,21 +795,6 @@ export class SkillStoreShell {
     this.held.set(route, released.promise);
     return () => {
       this.held.delete(route);
-      released.resolve();
-    };
-  }
-
-  private readonly heldPlaces = new Map<string, Promise<void>>();
-
-  /**
-   * Holds every search for one `kind` of row unanswered until the returned
-   * function is called, while the searches for the other kinds are answered.
-   */
-  holdPlaces(kind: SkillPlacesKind): () => void {
-    const released = Promise.withResolvers<void>();
-    this.heldPlaces.set(kind, released.promise);
-    return () => {
-      this.heldPlaces.delete(kind);
       released.resolve();
     };
   }
@@ -692,7 +833,6 @@ export class SkillStoreShell {
     }
     this.calls.push({ route, body: fields });
     await this.held.get(route);
-    if (route === "places") await this.heldPlaces.get(String(fields.kind));
     if (route === "version")
       await this.heldVersions.get(String(fields.version));
     const failing =
@@ -787,21 +927,50 @@ export class SkillStoreShell {
     }
     if (route === "repository/import") return this.onRepositoryImport(body);
     if (route === "repository/check") return this.onRepositoryCheck(body);
-    if (
-      route === "repository/list" ||
-      route === "repository/follow" ||
-      route === "repository/stop"
-    )
-      throw new Error(`No screen sends ${route}.`);
+    if (route === "repository/list")
+      return answered({
+        repositories: this.repositories.map((row) => ({
+          ...UNFOLLOWED_REPOSITORY,
+          ...row,
+        })),
+      });
+    if (route === "repository/follow") return this.onRepositoryFollow(body);
+    if (route === "repository/stop") return this.onRepositoryStop(body);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
-    if (route === "new-skills") {
-      this.newSkillsMode =
-        body.mode === "supervised" ? "supervised" : "self_evolving";
-      return answered({ mode: this.newSkillsMode });
+    if (route === "new-skills") return this.newSkillsAnswer(body);
+    if (route === "switch") {
+      this.skillsOn = body.on === true;
+      return answered({ on: this.skillsOn });
+    }
+    if (route === "later-traycer-skills") {
+      this.laterTraycerSkillsOn = body.enabled === true;
+      return answered({ enabled: this.laterTraycerSkillsOn });
     }
     if (route === "traycer-skill") return this.traycerSkillAnswer(body);
     return this.personReadAnswer(route, body);
+  }
+
+  /** The store takes only what changes, and answers all three. */
+  private newSkillsAnswer(body: Record<string, unknown>): ShellAnswer {
+    // Left out, a setting stays as it is.
+    if (body.mode === "supervised" || body.mode === "self_evolving")
+      this.newSkillsMode = body.mode;
+    if (body.createdIn === null) this.newSkillsIn = null;
+    else if (body.createdIn !== undefined) {
+      const { sourceId, folder } = recordOf(body.createdIn);
+      this.newSkillsIn = {
+        sourceId: String(sourceId),
+        folder: typeof folder === "string" ? folder : null,
+      };
+    }
+    if (typeof body.followedSkillsPropose === "boolean")
+      this.followedSkillsPropose = body.followedSkillsPropose;
+    return answered({
+      mode: this.newSkillsMode,
+      createdIn: this.newSkillsIn,
+      followedSkillsPropose: this.followedSkillsPropose,
+    });
   }
 
   /** A removal is recorded as the person signed in; a restore clears it. */
@@ -834,6 +1003,10 @@ export class SkillStoreShell {
             this.skills,
           reviewer: this.reviewer,
           newSkillsMode: this.newSkillsMode,
+          newSkillsIn: this.newSkillsIn,
+          followedSkillsPropose: this.followedSkillsPropose,
+          skillsOn: this.skillsOn,
+          laterTraycerSkillsOn: this.laterTraycerSkillsOn,
           traycerSkills: this.traycerSkills,
         });
       case "deleted":
@@ -903,6 +1076,7 @@ export function signInAsPerson(
  */
 function environmentListFor(
   teamRole: "owner" | "admin" | "editor" | "viewer",
+  teamName: string,
 ): EnvironmentListResponseV11 {
   return {
     environments: [
@@ -923,7 +1097,7 @@ function environmentListFor(
         ownerKind: "organization",
         ownerId: "team-a",
         roomId: "room-a",
-        label: ACME_PLACE.name,
+        label: teamName,
         effectiveRole: teamRole === "owner" ? "admin" : teamRole,
         kind: "team",
         hostCount: 1,
@@ -934,22 +1108,29 @@ function environmentListFor(
 }
 
 /** The account's directory, which the bell's reader reads to know which environments to read the lists of. */
-function listEnvironmentsAnswer(harness: TeamPageHarness): void {
-  harness.auth.listEnvironments = () =>
-    Promise.resolve({
+function listEnvironmentsAnswer(
+  harness: TeamPageHarness,
+  shell: SkillStoreShell,
+): void {
+  harness.auth.listEnvironments = () => {
+    if (shell.directoryUnreadable)
+      return Promise.resolve({ kind: "no_response" });
+    return Promise.resolve({
       kind: "ok",
       list: {
-        environments: environmentListFor("admin").environments.map(
-          (environment) => ({
-            environmentId: environment.environmentId,
-            ownerKind: environment.ownerKind,
-            ownerId: environment.ownerId,
-            roomId: environment.roomId,
-            label: environment.label,
-          }),
-        ),
+        environments: environmentListFor(
+          "admin",
+          ACME_PLACE.name,
+        ).environments.map((environment) => ({
+          environmentId: environment.environmentId,
+          ownerKind: environment.ownerKind,
+          ownerId: environment.ownerId,
+          roomId: environment.roomId,
+          label: environment.label,
+        })),
       },
     });
+  };
 }
 
 let windowAttended: MockInstance<typeof document.hasFocus> | null = null;
@@ -965,10 +1146,10 @@ function attendTheWindow(): void {
  */
 export function mountSidebarCount(shell: SkillStoreShell): TeamPageHarness {
   const harness = mountTeamPage(poolSource("admin"), {
-    "environment.list": () => environmentListFor("admin"),
+    "environment.list": () => environmentListFor("admin", ACME_PLACE.name),
   });
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1010,7 +1191,7 @@ export function mountSkillsPageWithHandlers(
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
-    "environment.list": () => environmentListFor(role),
+    "environment.list": () => environmentListFor(role, ACME_PLACE.name),
     ...handlers,
   });
   shell.environmentId = source.environmentId;
@@ -1019,9 +1200,6 @@ export function mountSkillsPageWithHandlers(
       environment === "team"
         ? { kind: "team", environmentId: ENVIRONMENT_ID }
         : { kind: "personal" },
-  });
-  useSkillsPickStore.setState({
-    pick: environment === "team" ? environmentPick(ACME_PLACE) : null,
   });
   signInAsPerson(harness, shell);
   render(
@@ -1036,8 +1214,9 @@ export function mountSkillsPageWithHandlers(
 }
 
 /**
- * Mounts the real Skills page opened on `pick` (an environment, task or bot),
- * with `handlers` answering the host reads (such as `environment.host.list`).
+ * Mounts the real Skills page in the environment `pick` names, the team under
+ * that name, with `handlers` answering the host reads (such as
+ * `environment.host.list`).
  */
 export function mountSkillsPageForPick(
   shell: SkillStoreShell,
@@ -1051,8 +1230,11 @@ export function mountSkillsPageForPick(
   if (source.kind !== "pool") {
     throw new Error("The skills page mount is a pool environment.");
   }
+  const teamName = pick.environment.personal
+    ? ACME_PLACE.name
+    : pick.environment.name;
   const harness = mountTeamPage(source, {
-    "environment.list": () => environmentListFor(role),
+    "environment.list": () => environmentListFor(role, teamName),
     ...handlers,
   });
   shell.environmentId = source.environmentId;
@@ -1061,7 +1243,6 @@ export function mountSkillsPageForPick(
       ? { kind: "personal" }
       : { kind: "team", environmentId: pick.environment.environmentId },
   });
-  useSkillsPickStore.setState({ pick });
   signInAsPerson(harness, shell);
   render(
     <harness.Wrapper>
@@ -1108,6 +1289,15 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
+/** The row of `name` on the Deleted tab, its Restore with it. */
+export function rowUnderDeleted(name: string): HTMLElement {
+  const row = within(screen.getByLabelText("Deleted skills"))
+    .getByText(name)
+    .closest("div.grid");
+  if (!(row instanceof HTMLElement)) throw new Error(`no row for ${name}`);
+  return row;
+}
+
 /** The ⋯ menu of an opened skill, opened with its button. */
 export async function openMoreMenu(
   user: UserEvent,
@@ -1148,7 +1338,7 @@ export function mountSkillsPageInApp(
   teamRole: "owner" | "admin" | "editor" | "viewer",
 ): MountedSkillsPage {
   const harness = mountTeamPage(poolSource(teamRole), {
-    "environment.list": () => environmentListFor(teamRole),
+    "environment.list": () => environmentListFor(teamRole, ACME_PLACE.name),
   });
   if (
     useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
@@ -1158,7 +1348,7 @@ export function mountSkillsPageInApp(
       .setDefaultPick(PERSONAL_PICK, null);
   }
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1182,7 +1372,7 @@ export function mountSkillsPageBesideChat(
   chat: ReactNode,
 ): MountedSkillsPage {
   const harness = mountTeamPage(poolSource(teamRole), {
-    "environment.list": () => environmentListFor(teamRole),
+    "environment.list": () => environmentListFor(teamRole, ACME_PLACE.name),
   });
   if (
     useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
@@ -1192,7 +1382,7 @@ export function mountSkillsPageBesideChat(
       .setDefaultPick(PERSONAL_PICK, null);
   }
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1251,6 +1441,14 @@ export async function findListRow(name: string): Promise<HTMLElement> {
 }
 
 /**
+ * `text` as a row draws it, not as it says it to a screen reader, where the
+ * two would otherwise both match.
+ */
+export function drawnIn(row: HTMLElement, text: string): HTMLElement {
+  return within(row).getByText(text, { selector: "[aria-hidden] *" });
+}
+
+/**
  * One of the page's tabs, pressed unless it is the one on screen already:
  * a press closes what is open over the page.
  */
@@ -1265,6 +1463,25 @@ export async function openPageTab(
 export async function openNeedsApproval(): Promise<HTMLElement> {
   await openPageTab("Needs approval");
   return screen.findByRole("region", { name: "Needs approval" });
+}
+
+/** The Settings tab, once it has drawn what the store holds. */
+export async function openSettingsTab(): Promise<void> {
+  await openPageTab("Settings");
+  await screen.findByRole("switch", { name: "Skills" });
+}
+
+/** What a select offers, top to bottom, closed again. */
+export async function optionsOf(
+  user: UserEvent,
+  select: HTMLElement,
+): Promise<string[]> {
+  await user.click(select);
+  const options = screen
+    .getAllByRole("option")
+    .map((option) => option.textContent);
+  await user.keyboard("{Escape}");
+  return options;
 }
 
 const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
@@ -1282,9 +1499,7 @@ export function needsApprovalRowButtons(
   return within(strip)
     .queryAllByRole("button", { hidden })
     .filter(
-      (button) =>
-        button.getAttribute("aria-label") !== "An admin decides." &&
-        !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
+      (button) => !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
     );
 }
 
@@ -1386,7 +1601,6 @@ export function unmountSkillsPage(): void {
     defaultPick: UNRESOLVED_PICK,
     defaultHostId: null,
   });
-  useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState(
     useSkillReviewRequestsStore.getInitialState(),
     true,
@@ -1406,54 +1620,9 @@ export function searchBoxText(): string {
   return box.value;
 }
 
-/** The picker's panel, opened from its button, which reads the current pick. */
-export async function openPicker(
-  user: UserEvent,
-  buttonName: string | RegExp,
-): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("button", { name: buttonName }));
-  return screen.findByRole("dialog", { name: "Show skills for" });
-}
-
-/**
- * The picker's button once its panel has closed: a pick closes the panel, and
- * until it has the panel's rows answer to the same names the button does.
- */
-export async function waitForTrigger(
-  name: string | RegExp,
-): Promise<HTMLElement> {
-  await waitFor(() => {
-    expect(
-      screen.queryByRole("dialog", { name: "Show skills for" }),
-    ).toBeNull();
-  });
-  return screen.findByRole("button", { name });
-}
-
-/** A row of the open picker, by the name it starts with. */
-export function pickerRow(panel: HTMLElement, name: string): HTMLElement {
-  return within(panel).getByRole("button", { name: new RegExp(`^${name}`) });
-}
-
 /** What a button or row says, with the spaces its separators are drawn with read as spaces. */
 export function said(element: HTMLElement): string {
   return element.textContent.replaceAll("\u00a0", " ");
-}
-
-/**
- * The open picker's rows by name, top to bottom. A row's name is the first
- * text it draws: a bot's sprite before it has none.
- */
-export function pickerRowNames(panel: HTMLElement): string[] {
-  return within(panel)
-    .getAllByRole("listitem")
-    .map(
-      (item) =>
-        [...item.querySelectorAll("span")].find(
-          (span) =>
-            span.children.length === 0 && span.textContent.trim() !== "",
-        )?.textContent ?? "",
-    );
 }
 
 /**
@@ -1467,31 +1636,6 @@ export function spriteIn(
   return within(root)
     .getByTestId(`bot-mascot-${chatId}`)
     .querySelector('svg[data-slot="bot-mascot"]')?.innerHTML;
-}
-
-/** Opens the picker from the button that reads `current` and picks the row `name`. */
-export async function pickInPicker(
-  user: UserEvent,
-  current: string | RegExp,
-  name: string,
-): Promise<void> {
-  const panel = await openPicker(user, current);
-  await user.click(
-    await within(panel).findByRole("button", {
-      name: new RegExp(`^${name}`),
-    }),
-  );
-}
-
-/** One person's places: Personal and Acme, a task and a bot in Acme, a task in Personal. */
-export function placesInTwoEnvironments(): PlaceRow[] {
-  return [
-    environmentRow(PERSONAL_PLACE),
-    environmentRow(ACME_PLACE),
-    taskRow("task-roadmap", "Roadmap", ACME_PLACE),
-    botRow("task-roadmap", "chat-scribe", "Scribe", ACME_PLACE),
-    taskRow("task-journal", "Journal", PERSONAL_PLACE),
-  ];
 }
 
 /** The opened skill's setting dropdown trigger (`Skill setting`). */
@@ -1518,7 +1662,7 @@ export function closeModeSelect(): void {
 }
 
 /** Opens the skill's setting dropdown and commits `mode` via keyboard. */
-export function chooseSkillMode(dialog: HTMLElement, mode: SkillMode): void {
+export function chooseSkillMode(dialog: HTMLElement, mode: SkillSetting): void {
   const listbox = openModeSelect(dialog);
   const option = within(listbox).getByTestId(`skill-mode-option-${mode}`);
   fireEvent.focus(option);

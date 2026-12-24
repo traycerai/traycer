@@ -24,6 +24,8 @@ import {
   needsApprovalRowButton,
   needsApprovalRowButtons,
   needsApprovalRowOf,
+  openPageTab,
+  pullRequestEvent,
   said,
   unmountSkillsPage,
   waitingChange,
@@ -88,9 +90,9 @@ describe("the Needs approval strip", () => {
 
     const strip = await openNeedsApproval();
 
-    expect(
-      within(strip).getByTestId("skills-needs-approval-count").textContent,
-    ).toBe("4 waiting");
+    // The tab carries the name and the number, so the panel says neither.
+    expect(within(strip).queryByText("Needs approval")).toBeNull();
+    expect(within(strip).queryByText(/^4( waiting)?$/)).toBeNull();
     const rows = needsApprovalRowButtons(strip, false).map(said);
     expect(rows).toHaveLength(4);
     expect(rows[0]).toMatch(/^Change.*beta.*Dana · 3h$/);
@@ -216,9 +218,6 @@ describe("the Needs approval strip", () => {
     const strip = await openNeedsApproval();
     const rows = needsApprovalRowButtons(strip, false);
     expect(rows).toHaveLength(1);
-    expect(
-      within(strip).getByTestId("skills-needs-approval-count").textContent,
-    ).toBe("1 waiting");
     expect(within(rows[0]).getByText("2 changes")).toBeTruthy();
     await user.click(rows[0]);
 
@@ -260,7 +259,7 @@ describe("the Needs approval strip", () => {
     expect(await within(review).findByText("first line")).toBeTruthy();
   });
 
-  it("gives an admin row checkboxes and header actions, reads only a never-shared skill as a new skill, and a repository's update as Update · <repository>", async () => {
+  it("gives an admin row checkboxes and header actions, reads only a never-shared skill as a new skill, a removed one's as a restore, and a repository's update as Update · <repository>", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       waitingOn("style-guide", {
@@ -302,7 +301,7 @@ describe("the Needs approval strip", () => {
       /^New skill.*brand-new.*Scribe · 10m$/,
     );
     expect(said(needsApprovalRowOf(strip, "restoring-one"))).toMatch(
-      /^Change.*restoring-one.*Scribe · 15m$/,
+      /^Restore.*restoring-one.*Scribe · 15m$/,
     );
     expect(said(needsApprovalRowOf(strip, "imported-one"))).toMatch(
       /^Update · acme\/skills.*imported-one.*acme\/skills · 2h$/,
@@ -329,12 +328,40 @@ describe("the Needs approval strip", () => {
     expect(
       within(strip).queryByRole("button", { name: "Review with an agent" }),
     ).toBeNull();
+    // A line where the admin's header is, above the rows.
+    expect(said(strip)).toMatch(/^An admin decides\./);
     expect(
-      within(strip).getByRole("button", { name: "An admin decides." }),
-    ).toBeTruthy();
+      within(strip).queryByRole("button", { name: "An admin decides." }),
+    ).toBeNull();
 
     await user.click(needsApprovalRowButton(strip, "style-guide", false));
     const review = await screen.findByRole("dialog", { name: "style-guide" });
     expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+  });
+
+  it("does not list a pull request a bot raised, which shows in Activity and on the skill", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillOn(TEAM_OWNER, "deploys", [WHOLE_ENVIRONMENT])];
+    shell.activityAnswer = () => ({
+      readAt: Date.now(),
+      seenUpTo: null,
+      skills: [],
+      pullRequests: [
+        pullRequestEvent({
+          at: minutesAgo(5),
+          kind: "raised",
+          number: 7,
+          skillId: "deploys",
+          name: "deploys",
+          by: byBot("Scribe"),
+        }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    await openPageTab("Needs approval");
+
+    expect(await screen.findByText("Nothing waits.")).toBeTruthy();
+    expect(screen.queryByText(/Pull request/)).toBeNull();
   });
 });

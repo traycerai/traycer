@@ -12,7 +12,6 @@ import {
   composerDraftRowIsForeign,
   readComposerDraftSnapshot,
   replaceForeignComposerDraft,
-  recordComposerAuthoredEdit,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -161,7 +160,6 @@ export const pendingTaskStores: TaskReservationStores = {
           reportFollowUpNotSaved,
           replace,
         );
-      recordComposerAuthoredEdit(address);
     } catch {
       // The task exists, so a storage error must not undo its placement. The
       // draft's row in memory is written before it is stored, so the box

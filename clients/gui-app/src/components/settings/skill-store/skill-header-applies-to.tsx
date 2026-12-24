@@ -17,7 +17,7 @@ import {
 import type { SkillInUse } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { AppliesToPopover } from "./applies-to-panel";
-import { UNAVAILABLE_WHILE_WAITING, narrowTitle } from "./skill-dialog-words";
+import { narrowTitle } from "./skill-dialog-words";
 
 /** The version and places shown when the person opened the panel. */
 interface Opened {
@@ -48,8 +48,8 @@ export function SkillHeaderAppliesTo(props: {
   readonly base: string | null;
   /** Drawn but off without a word: while a write is on its way, or the list cannot be acted on. */
   readonly disabled: boolean;
-  /** A change waits on the skill: drawn off, as Remove is, and saying so. */
-  readonly waiting: boolean;
+  /** Why it is drawn off, which it then says; null while it is offered. */
+  readonly unavailable: string | null;
   readonly pending: boolean;
   readonly onApply: (appliesTo: AppliesTo, opened: Opened) => void;
 }): ReactNode {
@@ -59,7 +59,7 @@ export function SkillHeaderAppliesTo(props: {
   // A change that cannot be made any more closes what the person was
   // answering for it.
   if (
-    (props.disabled || props.waiting) &&
+    (props.disabled || props.unavailable !== null) &&
     (opened !== null || narrowing !== null)
   ) {
     setOpened(null);
@@ -87,7 +87,7 @@ export function SkillHeaderAppliesTo(props: {
           setOpened(open ? { base: props.base, places: props.places } : null)
         }
         disabled={props.disabled}
-        unavailable={props.waiting ? UNAVAILABLE_WHILE_WAITING : null}
+        unavailable={props.unavailable}
         pending={props.pending}
         onApply={choose}
       />

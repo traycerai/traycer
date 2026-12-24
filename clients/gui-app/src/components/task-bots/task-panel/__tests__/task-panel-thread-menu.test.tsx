@@ -521,7 +521,6 @@ const THREAD_MENU = [
   "Rename",
   "Archive",
   "Share with task",
-  "Move thread…",
   "Make bot…",
   "Delete",
 ];
@@ -554,99 +553,6 @@ it("hides promotion if the host reconnects without branch support", async () => 
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(sends.placement).not.toHaveBeenCalled();
-});
-
-it("on touch, excludes descendants and moves to a thread of another bot", async () => {
-  pointer.coarse = true;
-  warmTaskWith([
-    thread("child", "Child", { originThreadId: LIVE }),
-    bot("other", "Engineering", {}),
-    thread("past", "Past", { threadOf: "other", archivedAt: 1 }),
-    thread("target", "Payments", { threadOf: "other", originThreadId: "past" }),
-  ]);
-  renderTab("bots", true);
-  openContext(LIVE);
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Move thread…" }),
-  );
-  const picker = await screen.findByRole("combobox", {
-    name: "Move thread to",
-  });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(within(picker).queryByRole("option", { name: /Child/ })).toBeNull();
-  expect(within(picker).queryByRole("option", { name: /Past/ })).toBeNull();
-  expect(
-    within(picker).getByRole("option", { name: "Bot · Engineering" }),
-  ).not.toBeNull();
-  setAside(["other"]);
-  expect(
-    within(picker).queryByRole("option", { name: "Engineering / Payments" }),
-  ).toBeNull();
-  expect(
-    within(picker).queryByRole("option", { name: "Bot · Engineering" }),
-  ).toBeNull();
-  setAside([]);
-  await userEvent.selectOptions(
-    picker,
-    within(picker).getByRole("option", { name: "Engineering / Payments" }),
-  );
-  expect(sends.placement).toHaveBeenCalledWith(
-    {
-      epicId: EPIC_ID,
-      chatId: LIVE,
-      hostId: HOST,
-      newParentId: "target",
-      threadAction: "move",
-    },
-    expect.anything(),
-  );
-});
-
-it("focuses the inline destination picker when moving by keyboard", async () => {
-  warmTaskWith([bot("other", "Engineering", {})]);
-  renderTab("bots", false);
-  const user = userEvent.setup();
-  screen.getByTestId(`epic-sidebar-more-${LIVE}`).focus();
-  await user.keyboard("{Enter}");
-  const move = await screen.findByRole("menuitem", { name: "Move thread…" });
-  move.focus();
-  await user.keyboard("{Enter}");
-  const picker = await screen.findByRole("combobox", {
-    name: "Move thread to",
-  });
-  expect(document.activeElement).toBe(picker);
-
-  await user.tab();
-  await user.keyboard("{Enter}");
-  expect(document.activeElement).toBe(
-    screen.getByTestId(`epic-sidebar-more-${LIVE}`),
-  );
-  expect(screen.queryByRole("combobox", { name: "Move thread to" })).toBeNull();
-  expect(sends.placement).not.toHaveBeenCalled();
-});
-
-it("moves an archived desktop row inline because it cannot drag", async () => {
-  showArchived(true);
-  renderTab("bots", false);
-  await openMore("t-old");
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Move thread…" }),
-  );
-  const picker = await screen.findByRole("combobox", {
-    name: "Move thread to",
-  });
-  expect(
-    within(picker).queryByRole("option", { name: /Retired bot/ }),
-  ).toBeNull();
-  await userEvent.selectOptions(picker, LIVE);
-  expect(sends.placement).toHaveBeenCalledWith(
-    expect.objectContaining({
-      chatId: "t-old",
-      newParentId: LIVE,
-      threadAction: "move",
-    }),
-    expect.anything(),
-  );
 });
 
 it("dismisses promotion when edit permission is lost", async () => {
@@ -697,7 +603,6 @@ describe.each<MenuKind>(["more", "context"])(
         "Rename",
         "Archive",
         "Make private",
-        "Move thread…",
         "Make bot…",
         "Delete",
       ]);
@@ -1008,6 +913,14 @@ describe("the thread's menu on a phone", () => {
       "Thread actions for Live thread",
     );
   });
+
+  it("lists no entry that moves the thread on touch, where rows drag after a hold", () => {
+    pointer.coarse = true;
+    renderTab("bots", true);
+    openContext(LIVE);
+
+    expect(entryLabels()).toEqual(THREAD_MENU);
+  });
 });
 
 describe('focus after closing what a thread\'s "…" opened', () => {
@@ -1098,7 +1011,6 @@ describe("Show archived in the Bots tab", () => {
       "Rename",
       "Unarchive",
       "Share with task",
-      "Move thread…",
       "Make bot…",
       "Delete",
     ]);
@@ -1527,7 +1439,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
         "Rename",
         "Unarchive",
         "Share with task",
-        "Move thread…",
         "Make bot…",
         "Delete",
       ]);
@@ -1573,7 +1484,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
       "Rename",
       "Unarchive",
       "Share with task",
-      "Move thread…",
       "Make bot…",
       "Delete",
     ]);

@@ -1,0 +1,772 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import {
+  ChatDiffTargetContext,
+  type ChatSnapshotDiffOpener,
+} from "@/components/chat/chat-diff-target";
+import type {
+  SandboxSetupProposalRead,
+  SandboxSetupVersion,
+} from "../sandbox-setup-account";
+import { SandboxSetupCardFooter } from "../sandbox-setup-card-footer";
+import { SandboxSetupVersionCard } from "../sandbox-setup-version-card";
+
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-environment", () => ({
+  useSandboxSetupEnvironment: () => ({ name: "Personal", openSetup: null }),
+}));
+
+/** What the read of the version a proposal was written against has answered. */
+const base = vi.hoisted<{
+  answer: SandboxSetupProposalRead | null | undefined;
+}>(() => ({ answer: undefined }));
+
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-reads", () => ({
+  useSandboxSetupVersion: (
+    _environmentId: string,
+    versionId: string | null,
+  ) => ({ data: versionId === null ? undefined : base.answer }),
+}));
+
+const api = { owner: "acme", repo: "api" };
+const web = { owner: "acme", repo: "web" };
+
+function versionFor(
+  repositories: SandboxSetupVersion["content"]["repositories"],
+  content: Partial<SandboxSetupVersion["content"]["card"]>,
+  repositoryVersions: SandboxSetupVersion["content"]["repositoryVersions"],
+): SandboxSetupVersion {
+  return {
+    versionId: "11111111-1111-4111-8111-111111111111",
+    os: "linux",
+    state: "ready",
+    current: true,
+    replaced: false,
+    sender: null,
+    approver: null,
+    discarder: null,
+    baseVersionId: null,
+    sourceHostId: null,
+    author: null,
+    proposalRepositories: repositories,
+    baseScript: "echo base\n",
+    content: {
+      script: "echo proposed\n",
+      needsSecrets: false,
+      repositories,
+      repositoryVersions,
+      card: {
+        summary: "Install tools",
+        installed: [],
+        checks: [],
+        toCommit: [],
+        updates: [],
+        downloadUrls: [],
+        ...content,
+      },
+    },
+  };
+}
+
+function version(
+  content: Partial<SandboxSetupVersion["content"]["card"]>,
+  repositoryVersions: SandboxSetupVersion["content"]["repositoryVersions"],
+) {
+  return versionFor([api, web], content, repositoryVersions);
+}
+
+function card(shown: SandboxSetupVersion) {
+  return (
+    <SandboxSetupVersionCard
+      environmentId="environment-1"
+      repositories={shown.proposalRepositories}
+      version={shown}
+      badge={null}
+      note={null}
+      footer={null}
+    />
+  );
+}
+
+type Card = SandboxSetupVersion["content"]["card"];
+
+/** A proposal written against a saved setup. */
+function proposal(content: Partial<Card>): SandboxSetupVersion {
+  return {
+    ...version(content, []),
+    baseVersionId: "22222222-2222-4222-8222-222222222222",
+  };
+}
+
+function saved(tools: readonly string[]): SandboxSetupProposalRead {
+  const installed = tools.map((tool) => ({ tool, version: "1" }));
+  return {
+    setup: { enabled: true, turnOnCount: 1 },
+    version: version({ installed }, []),
+  };
+}
+
+function open(row: "Installs" | "Checks"): HTMLElement {
+  const button = screen.getByRole("button", {
+    name: new RegExp(`^${row}`),
+  });
+  fireEvent.click(button);
+  return button;
+}
+
+function tableRows() {
+  return within(screen.getByRole("table"))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => [
+      within(row).getByRole("rowheader").textContent,
+      ...within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ]);
+}
+
+/** Opens the Installs row and reads each tool's line of its table. */
+function installedRows() {
+  open("Installs");
+  return tableRows();
+}
+
+beforeEach(() => {
+  base.answer = undefined;
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("sandbox setup version card", () => {
+  it("lists each tool with only the repositories that ask for that exact tool and version", () => {
+    render(
+      card(
+        version(
+          {
+            installed: [
+              { tool: "node", version: "22" },
+              { tool: "node", version: "20" },
+              { tool: "bun", version: "1.4" },
+            ],
+          },
+          [
+            { tool: "node", version: "22", repository: api },
+            { tool: "node", version: "20", repository: web },
+            { tool: "bun", version: "1.4", repository: api },
+            { tool: "bun", version: "1.4", repository: web },
+          ],
+        ),
+      ),
+    );
+
+    expect(installedRows()).toEqual([
+      ["node", "22", "api"],
+      ["node", "20", "web"],
+      ["bun", "1.4", "api, web"],
+    ]);
+  });
+
+  it("names a repository's owner where another in the setup shares its name", () => {
+    const aWeb = { owner: "a", repo: "web" };
+    const bWeb = { owner: "b", repo: "web" };
+    render(
+      card(
+        versionFor(
+          [aWeb, bWeb, api],
+          {
+            installed: [
+              { tool: "node", version: "22" },
+              { tool: "bun", version: "1.4" },
+            ],
+          },
+          [
+            { tool: "node", version: "22", repository: aWeb },
+            { tool: "bun", version: "1.4", repository: bWeb },
+            { tool: "bun", version: "1.4", repository: api },
+          ],
+        ),
+      ),
+    );
+
+    expect(installedRows()).toEqual([
+      ["node", "22", "a/web"],
+      ["bun", "1.4", "b/web, api"],
+    ]);
+  });
+
+  it("names the owner in the title where the setup has another repository of that name", () => {
+    const aWeb = { owner: "a", repo: "web" };
+    const bWeb = { owner: "b", repo: "web" };
+    render(
+      card({
+        ...versionFor([aWeb, bWeb, api], {}, []),
+        proposalRepositories: [bWeb],
+      }),
+    );
+
+    expect(
+      screen.getByRole("region", { name: "Setup for b/web" }),
+    ).toBeTruthy();
+  });
+
+  it("names both owners where a tool's repository outside the setup shares a name with one in it", () => {
+    const asked = { unpinned: false };
+    render(
+      card(
+        versionFor(
+          [{ owner: "a", repo: "web" }, api],
+          {
+            installed: [
+              {
+                ...asked,
+                tool: "node",
+                version: "22",
+                repositories: ["a/web"],
+              },
+              {
+                ...asked,
+                tool: "bun",
+                version: "1.4",
+                repositories: ["c/web"],
+              },
+              {
+                ...asked,
+                tool: "jq",
+                version: "1.7.1",
+                repositories: ["a/web", "c/web"],
+              },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    expect(installedRows()).toEqual([
+      ["node", "22 + new", "a/web"],
+      ["bun", "1.4 + new", "c/web"],
+      ["jq", "1.7.1 + new", "a/web, c/web"],
+    ]);
+  });
+
+  it("opens the checks by itself when one fails, with the failing one first", () => {
+    render(
+      card(
+        version(
+          {
+            checks: [
+              { name: "lint", outcome: "passed", detail: null },
+              { name: "unit", outcome: "failed", detail: "2 tests fail" },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    const row = screen.getByRole("button", {
+      name: /^Checks\s*1 passed\s*·\s*1 failing: unit/,
+    });
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual(["unit failed2 tests fail", "lint passed"]);
+  });
+
+  it("keeps the checks closed while none fails, and shows their detail once opened", () => {
+    render(
+      card(
+        version(
+          {
+            checks: [
+              { name: "lint", outcome: "passed", detail: "No warnings" },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    const row = screen.getByRole("button", { name: /^Checks\s*1 passed/ });
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("No warnings")).toBeNull();
+    expect(screen.getByText("1 passed").closest(".truncate")).toBeNull();
+    fireEvent.click(row);
+    expect(screen.getByText("No warnings")).toBeTruthy();
+  });
+
+  it("shows both of two checks that share a name, without a duplicate key", () => {
+    const errors = vi.spyOn(console, "error");
+    render(
+      card(
+        version(
+          {
+            checks: [
+              { name: "test", outcome: "passed", detail: "in api" },
+              { name: "test", outcome: "passed", detail: "in web" },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Checks/ }));
+
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual(["test passedin api", "test passedin web"]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("says what a proposal's tools change, where their versions come from and which OS packages it adds", () => {
+    const packages = ["curl", "git", "jq", "make", "unzip", "xz-utils", "zip"];
+    const asked = { repositories: ["acme/api"], unpinned: false };
+    base.answer = saved(["gh", "node"]);
+    render(
+      card(
+        proposal({
+          installed: [
+            { ...asked, tool: "gh", version: "2.60.0", onSandbox: "2.60.0" },
+            {
+              ...asked,
+              tool: "node",
+              version: "24.20.0",
+              onSandbox: "26.14.0",
+            },
+            // Replaces one on the sandbox, so never new though it is not saved.
+            { ...asked, tool: "go", version: "1.26.10", onSandbox: "1.25.3" },
+            {
+              ...asked,
+              tool: "jq",
+              version: "1.7.1",
+              onSandbox: null,
+              versionFrom: "mise.toml",
+            },
+            {
+              ...asked,
+              tool: "sops",
+              version: "3.9.0",
+              unpinned: true,
+              versionFrom: "latest release",
+            },
+          ],
+          systemPackages: packages,
+        }),
+      ),
+    );
+
+    expect(open("Installs").textContent).toBe(
+      "Installs5 tools: 2 new, node 26 → 24, go 1.25 → 1.26, 1 unpinned · 7 OS packages",
+    );
+    expect(tableRows()).toEqual([
+      ["gh", "2.60.0", "", "api"],
+      ["node", "26.14.0 → 24.20.0 changed", "", "api"],
+      ["go", "1.25.3 → 1.26.10 changed", "", "api"],
+      ["jq", "1.7.1 + new", "mise.toml", "api"],
+      [
+        "sops",
+        "3.9.0 + new",
+        "Unpinned: the newest release at each build",
+        "api",
+      ],
+    ]);
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual(packages);
+    expect(
+      screen.getByText(
+        "This sandbox already has them: they were installed here while the proposal was checked, and Discard does not remove them.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    { read: "no answer yet", answer: undefined },
+    { read: "null", answer: null },
+    {
+      read: "a status without content",
+      answer: {
+        setup: { enabled: true, turnOnCount: 1 },
+        version: {
+          versionId: "22222222-2222-4222-8222-222222222222",
+          os: "linux" as const,
+          state: "approved" as const,
+          current: true,
+          replaced: false,
+          sender: null,
+          approver: null,
+          discarder: null,
+        },
+      },
+    },
+    { read: "no tools listed", answer: saved([]) },
+  ])("marks no tool new on $read for the saved setup", ({ answer }) => {
+    base.answer = answer;
+    render(
+      card(
+        proposal({
+          installed: [
+            {
+              tool: "node",
+              version: "24.20.0",
+              onSandbox: "26.14.0",
+              unpinned: false,
+            },
+            { tool: "jq", version: "1.7.1", unpinned: false },
+          ],
+        }),
+      ),
+    );
+
+    expect(open("Installs").textContent).toBe("Installs2 tools: node 26 → 24");
+    expect(screen.queryByText("+ new")).toBeNull();
+  });
+
+  it("marks every tool of a first setup new, and says nothing about no packages", () => {
+    render(
+      card(
+        version(
+          {
+            installed: [
+              { tool: "node", version: "22", unpinned: false },
+              { tool: "jq", version: "1.7.1", unpinned: false },
+            ],
+            systemPackages: [],
+          },
+          [],
+        ),
+      ),
+    );
+
+    expect(open("Installs").textContent).toBe("Installs2 tools: 2 new");
+    expect(screen.getAllByText("+ new")).toHaveLength(2);
+    expect(screen.queryByText(/OS packages/)).toBeNull();
+  });
+
+  it("does not call the sandbox a proposal was sent from this one", () => {
+    render(card({ ...version({ systemPackages: ["jq"] }, []), state: "sent" }));
+
+    open("Installs");
+
+    expect(
+      screen.getByText(/^The sandbox it was proposed on already has them/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/This sandbox/)).toBeNull();
+  });
+
+  it("says who ran the checks, tags the host's and keeps a fixed failure in view", () => {
+    render(
+      card(
+        version(
+          {
+            checks: [
+              {
+                name: "unit",
+                outcome: "passed",
+                detail: null,
+                ranBy: "agent",
+                command: "bun test",
+                output: "12 passed",
+                earlierFailure: "A port was taken; freed it.",
+              },
+              {
+                name: "lint",
+                outcome: "passed",
+                detail: null,
+                ranBy: "agent",
+              },
+              {
+                name: "Tools install",
+                outcome: "passed",
+                detail: null,
+                ranBy: "host",
+                command: "bash setup.sh install",
+              },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    expect(open("Checks").textContent).toBe(
+      "Checks3 passed (1 after a fix) · 2 run by the bot, 1 by the host",
+    );
+    expect(
+      screen.getByText(
+        'The bot ran these and reported the results. The host ran the ones tagged "host".',
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([
+      "unit passedFailed, then passed after a fix. A port was taken; freed it.",
+      "lint passed",
+      "Tools install passedhost",
+    ]);
+    // A check with neither a command nor output opens to nothing.
+    expect(screen.queryByRole("button", { name: /^lint/ })).toBeNull();
+    expect(screen.queryByText("bun test")).toBeNull();
+    expect(screen.queryByText("12 passed")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^unit/ }));
+    expect(screen.getByText("bun test")).toBeTruthy();
+    expect(screen.getByText("12 passed")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      who: "only the bot",
+      ranBy: "agent",
+      summary: "Checks2 passed · run by the bot",
+      line: "The bot ran these and reported the results. Each opens to its command and output.",
+    },
+    {
+      who: "an unnamed runner",
+      ranBy: undefined,
+      summary: "Checks2 passed",
+      line: null,
+    },
+  ])(
+    "claims no more than it knows of checks run by $who",
+    ({ ranBy, summary, line }) => {
+      const ran = { outcome: "passed", detail: null, command: "make" };
+      render(
+        card(
+          version(
+            {
+              checks: [
+                { ...ran, name: "unit", ranBy: "agent" },
+                { ...ran, name: "lint", ranBy },
+              ],
+            },
+            [],
+          ),
+        ),
+      );
+
+      expect(open("Checks").textContent).toBe(summary);
+      expect(screen.queryByText(/ran these/)?.textContent ?? null).toBe(line);
+    },
+  );
+
+  it.each([
+    { ranBy: "agent", summary: "Checks1 passed · 1 not run: e2e, no browser" },
+    { ranBy: undefined, summary: "Checks1 passed · 1 skipped" },
+  ])(
+    "reads a skipped check run by $ranBy as $summary",
+    ({ ranBy, summary }) => {
+      render(
+        card(
+          version(
+            {
+              checks: [
+                { name: "unit", outcome: "passed", detail: null, ranBy },
+                {
+                  name: "e2e",
+                  outcome: "skipped",
+                  detail: "no browser",
+                  ranBy,
+                },
+              ],
+            },
+            [],
+          ),
+        ),
+      );
+
+      expect(screen.getByRole("button", { name: /^Checks/ }).textContent).toBe(
+        summary,
+      );
+    },
+  );
+
+  it("keeps a long reason to one line while closed, and gives it in full once opened", () => {
+    const detail =
+      "No browser is installed on this sandbox, and installing one needs a system package the bot may not add.\nRun it on a computer.";
+    render(
+      card(
+        version(
+          {
+            checks: [
+              { name: "e2e", outcome: "skipped", detail, ranBy: "agent" },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    expect(
+      screen.getByText(/^1 not run: e2e, /).classList.contains("truncate"),
+    ).toBe(true);
+    open("Checks");
+    expect(screen.getByRole("listitem").textContent).toBe(
+      `e2e skipped${detail}`,
+    );
+  });
+
+  const passed = { outcome: "passed", detail: null };
+  const notRun = { name: "e2e", outcome: "skipped", detail: null };
+
+  it.each([
+    {
+      ran: "no check",
+      checks: [{ ...notRun, ranBy: "agent" }],
+      line: null,
+      items: ["e2e skipped"],
+    },
+    {
+      ran: "two of the host's three",
+      checks: [
+        { ...passed, name: "unit", ranBy: "host" },
+        { ...passed, name: "lint", ranBy: "host" },
+        { ...notRun, ranBy: "host" },
+      ],
+      line: "The host ran the rest.",
+      items: ["e2e skipped", "unit passedhost", "lint passedhost"],
+    },
+    {
+      ran: "one of the bot's two",
+      checks: [
+        { ...passed, name: "unit", ranBy: "agent" },
+        { ...notRun, ranBy: "agent" },
+      ],
+      line: "The bot ran the rest and reported the results.",
+      items: ["e2e skipped", "unit passed"],
+    },
+  ])(
+    "says who ran the checks only of those that ran: $ran",
+    ({ checks, line, items }) => {
+      render(card(version({ checks }, [])));
+
+      open("Checks");
+
+      expect(
+        screen.queryByText(/ ran (these|the rest)/)?.textContent ?? null,
+      ).toBe(line);
+      expect(
+        screen.getAllByRole("listitem").map((item) => item.textContent),
+      ).toEqual(items);
+    },
+  );
+
+  it("opens the full diff of both scripts from beside the Script row", () => {
+    const onClick = vi.fn();
+    const target = () => ({ onClick, onDoubleClick: vi.fn(), dragData: null });
+    const text = vi.fn(target);
+    const opener: ChatSnapshotDiffOpener = {
+      segment: target,
+      cumulative: target,
+      cumulativeBundle: target,
+      hash: target,
+      text,
+    };
+    render(
+      <ChatDiffTargetContext.Provider value={opener}>
+        {card(version({}, []))}
+      </ChatDiffTargetContext.Provider>,
+    );
+
+    const row = screen.getByRole("button", { name: /^Script/ });
+    const fullDiff = screen.getByRole("button", {
+      name: "Full diff: Setup script",
+    });
+    expect(row.contains(fullDiff)).toBe(false);
+    expect(fullDiff.classList).toContain("@max-md:min-h-11");
+    fireEvent.click(fullDiff);
+
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(text).toHaveBeenLastCalledWith({
+      textId: "setup-script:11111111-1111-4111-8111-111111111111",
+      filePath: "setup.sh",
+      beforeContent: "echo base\n",
+      afterContent: "echo proposed\n",
+      title: "Setup script",
+    });
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("offers no full diff where nothing can open one", () => {
+    render(card(version({}, [])));
+
+    expect(screen.getByRole("button", { name: /^Script/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Full diff/ })).toBeNull();
+  });
+
+  it("pins the footer while the card is taller than the view, rows closed, and lets go once it fits", () => {
+    const resizes: Array<() => void> = [];
+    class StubResizeObserver implements ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizes.push(() => callback([], this));
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal("ResizeObserver", StubResizeObserver);
+    const shown = version({}, []);
+    const view = render(
+      <div style={{ overflowY: "auto" }}>
+        <SandboxSetupVersionCard
+          environmentId="environment-1"
+          repositories={shown.proposalRepositories}
+          version={shown}
+          badge={null}
+          note={null}
+          footer={
+            <SandboxSetupCardFooter
+              actions={{
+                primary: {
+                  label: "Save",
+                  onPress: () => undefined,
+                  working: false,
+                  disabled: false,
+                },
+                secondary: null,
+                discard: null,
+              }}
+              message={null}
+            />
+          }
+        />
+      </div>,
+    );
+    const footer = screen.getByRole("button", { name: "Save" }).parentElement
+      ?.parentElement;
+    // What overlays the foot of the view, as tall as the footer measures it.
+    const covered = footer?.firstElementChild?.firstElementChild;
+    const scroller = view.container.firstElementChild;
+    if (!footer || !covered || !scroller)
+      throw new Error("Expected the card's footer in its scroller");
+    let cardHeight = 500;
+    Object.defineProperty(screen.getByRole("region"), "offsetHeight", {
+      get: () => cardHeight,
+    });
+    Object.defineProperty(scroller, "clientHeight", { get: () => 600 });
+    Object.defineProperty(covered, "offsetHeight", { get: () => 150 });
+    const resize = () =>
+      act(() => {
+        for (const report of resizes) report();
+      });
+
+    // Shorter than the scroller, but not than the part of it a person sees.
+    resize();
+    expect(footer.classList.contains("sticky")).toBe(true);
+
+    cardHeight = 400;
+    resize();
+    expect(footer.classList.contains("sticky")).toBe(false);
+  });
+});

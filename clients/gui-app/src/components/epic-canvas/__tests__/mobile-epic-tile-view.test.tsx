@@ -14,6 +14,7 @@ import {
   type ChatMigrationSlice,
 } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { tileSavedWithMark } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
@@ -342,10 +343,12 @@ const epicHandleMock = vi.hoisted(() => {
     artifacts: { allIds: never[]; byId: Record<string, never> };
     deletedArtifacts: { allIds: never[]; byId: Record<string, never> };
     readonly chatMigration: ChatMigrationSlice;
+    readonly chatRetractions: Record<string, never>;
   } = {
     chats: { allIds: [], byId: {} },
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
+    chatRetractions: {},
     get chatMigration() {
       return EMPTY_CHAT_MIGRATION_SLICE;
     },
@@ -959,6 +962,23 @@ describe("<MobileEpicTileView />", () => {
     ];
 
     function showLastOpenChat(chatId: string, working: boolean): HTMLElement {
+      return showLastOpenTile(
+        {
+          id: chatId,
+          instanceId: `${chatId}-inst`,
+          type: "chat",
+          name: chatId,
+          hostId: "host-A",
+        },
+        working,
+      );
+    }
+
+    function showLastOpenTile(
+      lastChat: EpicCanvasTileRef,
+      working: boolean,
+    ): HTMLElement {
+      const chatId = lastChat.id;
       const chats = [
         chatProjection("bot-1", { chatKind: "bot", hostId: "host-A" }),
         chatProjection("thread-1", {
@@ -983,13 +1003,6 @@ describe("<MobileEpicTileView />", () => {
           "connected",
         );
       }
-      const lastChat: EpicCanvasTileRef = {
-        id: chatId,
-        instanceId: `${chatId}-inst`,
-        type: "chat",
-        name: chatId,
-        hostId: "host-A",
-      };
       seed({
         root: {
           kind: "group",
@@ -1022,6 +1035,24 @@ describe("<MobileEpicTileView />", () => {
         ).not.toBeNull();
       },
     );
+
+    it("marks the last open row with the remembered mark of a chat the task has not listed", () => {
+      const tile = tileSavedWithMark(
+        {
+          id: "unlisted-1",
+          instanceId: "unlisted-1-inst",
+          type: "chat",
+          name: "unlisted-1",
+          hostId: "host-A",
+        },
+        { kind: "thread" },
+      );
+      expect(
+        showLastOpenTile(tile, false).querySelector(
+          '[data-testid="thread-mark"]',
+        ),
+      ).not.toBeNull();
+    });
 
     it.each(LAST_OPEN_KINDS)(
       "shows the status spinner, not the mark, on the working last open row of %s",

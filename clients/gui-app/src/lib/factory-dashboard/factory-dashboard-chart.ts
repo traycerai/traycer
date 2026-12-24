@@ -1,14 +1,17 @@
 import {
-  formatCount,
-  formatPercent,
   groupLabel,
   groupTotals,
-  isRatioMetric,
   METRIC_TITLES,
   originInTraffic,
+  ratioTitle,
   type FactoryMetricsOkResult,
   type FactoryWorkWidget,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
+import {
+  formatMetricFigure,
+  isRatioQuery,
+  metricValue,
+} from "@/lib/factory-dashboard/factory-metric-value";
 import type {
   FactoryTraffic,
   HostFactoryMetricsResponse,
@@ -41,7 +44,7 @@ export function factoryWindowDays(
 export interface FactoryChart {
   readonly columns: readonly UsageChartColumn[];
   readonly scale: UsageSeriesScale;
-  /** A rate: a day with no deliveries is a gap, not a zero. */
+  /** A ratio: a day with nothing to divide by is a gap, not a zero. */
   readonly ratio: boolean;
   readonly formatValue: (value: number) => string;
 }
@@ -52,9 +55,9 @@ interface DayCell {
 }
 
 /**
- * Day columns for a work timeseries, one series per group. A rate is drawn as
- * one series whatever its grouping: stacked rates would add percentages of
- * different cohorts.
+ * Day columns for a work timeseries, one series per group, each day in the
+ * unit its figure is read in. A ratio is drawn as one series whatever its
+ * grouping: stacked rates would add percentages of different cohorts.
  */
 export function buildFactoryChart(input: {
   readonly widget: FactoryWorkWidget;
@@ -63,9 +66,9 @@ export function buildFactoryChart(input: {
   readonly traffic: FactoryTraffic;
 }): FactoryChart {
   const { widget, result, days, traffic } = input;
-  const { metric } = widget.query;
-  const ratio = isRatioMetric(metric);
-  const groupBy = ratio ? null : widget.query.groupBy;
+  const { query } = widget;
+  const ratio = isRatioQuery(query);
+  const groupBy = ratio ? null : query.groupBy;
   const keys =
     groupBy === null
       ? [TOTAL_SERIES_KEY]
@@ -90,10 +93,9 @@ export function buildFactoryChart(input: {
   const columns = days.map((day) => {
     const cells = byDay.get(day);
     const segments = keys.flatMap((seriesKey) => {
-      const cell = cells?.get(seriesKey);
-      if (!ratio) return [{ seriesKey, value: cell?.count ?? 0 }];
-      if (cell === undefined || cell.denominator === 0) return [];
-      return [{ seriesKey, value: cell.count / cell.denominator }];
+      const cell = cells?.get(seriesKey) ?? { count: 0, denominator: 0 };
+      const value = metricValue(query, cell);
+      return value === null ? [] : [{ seriesKey, value }];
     });
     return {
       day,
@@ -109,10 +111,12 @@ export function buildFactoryChart(input: {
       ...base,
       labelFor: (seriesKey) => {
         if (seriesKey === USAGE_SERIES_OTHER_KEY) return "Other";
-        if (groupBy === null) return METRIC_TITLES[metric];
-        return groupLabel(groupBy, seriesKey);
+        if (groupBy !== null) return groupLabel(groupBy, seriesKey);
+        return query.per === null
+          ? METRIC_TITLES[query.metric]
+          : ratioTitle(query.metric, query.per, traffic);
       },
     },
-    formatValue: ratio ? formatPercent : formatCount,
+    formatValue: (value) => formatMetricFigure(query, value),
   };
 }

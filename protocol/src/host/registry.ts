@@ -832,10 +832,12 @@ import {
   hostUsageSummaryUpgradeV10ToV20,
   hostUsageSummaryUpgradeV20ToV30,
   hostUsageSummaryUpgradeV30ToV40,
-  hostUsageSummaryDowngradeV40ToV10,
-  hostUsageSummaryDowngradeV40ToV20,
-  hostUsageSummaryDowngradeV40ToV30,
+  hostUsageSummaryUpgradeV40ToV41,
+  hostUsageSummaryDowngradeV41ToV10,
+  hostUsageSummaryDowngradeV41ToV20,
+  hostUsageSummaryDowngradeV41ToV30,
   hostUsageSummaryV40,
+  hostUsageSummaryV41,
   hostUsageSummaryV10,
   hostUsageSummaryV20,
   hostUsageSummaryV30,
@@ -940,8 +942,10 @@ import {
   epicCreateCommentThreadV11,
   epicCreateCommentThreadV12,
   epicCreateCommentThreadV13,
+  epicCreateCommentThreadV14,
   epicCreateCommentThreadUpgradeV11ToV12,
   epicCreateCommentThreadUpgradeV12ToV13,
+  epicCreateCommentThreadUpgradeV13ToV14,
   epicCreateCommentThreadUpgradeV10ToV11,
   epicCreateV10,
   epicCreateV11,
@@ -8680,17 +8684,21 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
     },
     4: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostUsageSummaryV40,
           upgradeFromPreviousVersion: hostUsageSummaryUpgradeV30ToV40,
         },
+        1: {
+          contract: hostUsageSummaryV41,
+          upgradeFromPreviousVersion: hostUsageSummaryUpgradeV40ToV41,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostUsageSummaryDowngradeV40ToV10,
-        2: hostUsageSummaryDowngradeV40ToV20,
-        3: hostUsageSummaryDowngradeV40ToV30,
+        1: hostUsageSummaryDowngradeV41ToV10,
+        2: hostUsageSummaryDowngradeV41ToV20,
+        3: hostUsageSummaryDowngradeV41ToV30,
       },
     },
   },
@@ -10907,7 +10915,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicCreateCommentThreadV10,
@@ -10927,6 +10935,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         3: {
           contract: epicCreateCommentThreadV13,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV12ToV13,
+        },
+        // 1.4 adds the caller's ids and the element id insert. An older host
+        // drops `ids` and mints its own. It drops `insert` but keeps
+        // `anchor.elementId` (1.2 and 1.3; below that the whole anchor goes),
+        // so it saves a comment on an id it never wrote to the page.
+        4: {
+          contract: epicCreateCommentThreadV14,
+          upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},

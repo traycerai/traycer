@@ -1,7 +1,18 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  readHostDirectoryEntry,
+  subscribeAnyHostRowChanged,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  MINIMUM_HOST_VERSION,
+  hostDirectoryEntryNeedsUpdate,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   hostLabelAtSentenceStart,
   hostNameFromLabel,
@@ -59,12 +70,64 @@ export function useHostRunsOlderTraycer(hostId: string): boolean {
   );
 }
 
-/** Which of `hostIds` run an older Traycer, as their handshakes change it. */
+/**
+ * Whether nothing can be started on `hostId` from here until its Traycer is
+ * updated: {@link hostRunsOlderTraycer}, or {@link hostIsTooOldToConnect}. A
+ * sandbox that is not awake never needs it, whatever its last handshake
+ * showed: waking it updates it.
+ */
+export function hostNeedsUpdateToStart(hostId: string): boolean {
+  const entry = readHostDirectoryEntry(hostId);
+  if (entry !== null && isSandboxNotAwake(entry)) return false;
+  return hostRunsOlderTraycer(hostId) || hostIsTooOldToConnect(hostId);
+}
+
+/**
+ * Whether `hostId`, with no complete handshake, last reported a version this
+ * app no longer connects to. Such a computer is refused before any handshake,
+ * so the handshake alone never speaks for it, and nothing can be read from it.
+ * A complete handshake wins over the report, which can lag an update.
+ */
+function hostIsTooOldToConnect(hostId: string): boolean {
+  if (hostId === POOL_HOST_ID) return false;
+  if (getNegotiatedHostMethods(hostId)?.has(FULL_HANDSHAKE_METHOD) === true)
+    return false;
+  const entry = readHostDirectoryEntry(hostId);
+  return (
+    entry !== null &&
+    !isSandboxNotAwake(entry) &&
+    hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
+  );
+}
+
+/** A sandbox that is not awake updates once it is woken, as starting there does. */
+function isSandboxNotAwake(entry: HostDirectoryEntry): boolean {
+  return (
+    isRemoteHostDirectoryEntry(entry) &&
+    entry.sandbox !== null &&
+    entry.sandbox.state !== "awake"
+  );
+}
+
+function subscribeNeedsUpdate(listener: () => void): () => void {
+  const unsubscribeManifests = subscribeNegotiatedManifests(listener);
+  const unsubscribeRows = subscribeAnyHostRowChanged(listener);
+  return () => {
+    unsubscribeManifests();
+    unsubscribeRows();
+  };
+}
+
+/**
+ * Which of `hostIds` need an update before anything can be started there
+ * ({@link hostNeedsUpdateToStart}), as their handshakes and the computers list
+ * change it.
+ */
 export function useOlderTraycerHostIds(
   hostIds: ReadonlyArray<string>,
 ): ReadonlySet<string> {
-  const older = useSyncExternalStore(subscribeNegotiatedManifests, () =>
-    hostIds.filter((hostId) => hostRunsOlderTraycer(hostId)).join("\n"),
+  const older = useSyncExternalStore(subscribeNeedsUpdate, () =>
+    hostIds.filter((hostId) => hostNeedsUpdateToStart(hostId)).join("\n"),
   );
   return useMemo(
     () => new Set(older.length === 0 ? [] : older.split("\n")),
@@ -99,9 +162,40 @@ export function olderComputerCreateRefusal(
   if (!hostRunsOlderTraycer(hostId)) return null;
   if (epicId !== null && getEpicSessionHostId(epicId) === hostId)
     return OLDER_TASK_COMPUTER_NOTICE;
+  return createNoticeNaming(hostId);
+}
+
+function createNoticeNaming(hostId: string): string {
   const label = readHostDirectoryEntry(hostId)?.label ?? null;
   return olderComputerCreateNotice(
     hostLabelAtSentenceStart(hostNameFromLabel(label, hostId)),
+  );
+}
+
+/**
+ * What a surface that lets the person choose the computer says while the one
+ * chosen, `hostId`, needs an update ({@link hostNeedsUpdateToStart}), else
+ * `null`. It names the computer even when it is the task's own, since another
+ * one can be chosen.
+ */
+export function useNeedsUpdateToStartNotice(
+  hostId: string | null,
+): string | null {
+  return useSyncExternalStore(subscribeNeedsUpdate, () =>
+    hostId !== null && hostNeedsUpdateToStart(hostId)
+      ? createNoticeNaming(hostId)
+      : null,
+  );
+}
+
+/**
+ * What the model picker says in place of the models of a computer it can read
+ * none from ({@link hostIsTooOldToConnect}), else `null`. An older computer
+ * that is connected still answers for its models, so the picker keeps them.
+ */
+export function useTooOldToConnectNotice(hostId: string): string | null {
+  return useSyncExternalStore(subscribeNeedsUpdate, () =>
+    hostIsTooOldToConnect(hostId) ? createNoticeNaming(hostId) : null,
   );
 }
 

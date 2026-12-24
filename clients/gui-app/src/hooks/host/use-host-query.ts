@@ -251,7 +251,7 @@ export type UseHostQueryOptions<
   "mapResponse" | "poolDraftsScopeId"
 >;
 
-function runHostQueryPreflight(
+export function runHostQueryPreflight(
   preflight: (() => void) | undefined,
   signal: AbortSignal,
   cancelCurrentFetch: () => void,
@@ -280,7 +280,7 @@ function runHostQueryPreflight(
  * time: a second derivation agrees until this one moves, and then it silently
  * names a different entry with every type still checking.
  */
-function useHostQueryEntry<
+export function useHostQueryEntry<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
 >(

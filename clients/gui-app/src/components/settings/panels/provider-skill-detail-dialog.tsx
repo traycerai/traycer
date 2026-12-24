@@ -629,6 +629,7 @@ function EditableSkillDetail(props: {
                     <MarkdownEditPreview
                       value={field.state.value}
                       onChange={field.handleChange}
+                      language="markdown"
                       readOnly={!editing || props.editPending}
                       placeholder={undefined}
                       ariaLabel="Instructions"

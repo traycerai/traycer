@@ -259,8 +259,11 @@ function HostPageFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
+  // Skills shows Personal's from the cloud there, which needs nothing of that
+  // computer, not even a current version.
   const computerPage =
     props.section !== "environments" &&
+    props.section !== "skills" &&
     SETTINGS_SECTIONS.some(
       (section) => section.id === props.section && section.group === "personal",
     );
