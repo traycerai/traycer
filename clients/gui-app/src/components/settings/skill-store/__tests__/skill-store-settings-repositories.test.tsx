@@ -180,6 +180,23 @@ describe("the Repositories block", () => {
     expect(document.body.textContent).not.toMatch(/environment/i);
   });
 
+  it("says No skills yet of a repository that holds none, and 0 skills of one whose skills did not come", async () => {
+    const empty = { ...writableRepository(), skills: [] };
+    const shell = shellWith([
+      { ...empty, skillsHeld: 0 },
+      { ...empty, sourceId: "repo-taken", repo: "taken", skillsHeld: 2 },
+    ]);
+
+    await openSettings(shell, "admin");
+
+    expect(lineOf("acme/skills").textContent).toBe(
+      "main·Followed·No skills yet·Checked 12m ago",
+    );
+    expect(lineOf("acme/taken").textContent).toBe(
+      "main·Followed·0 skills·Checked 12m ago",
+    );
+  });
+
   it.each([
     {
       repository: "a followed one Traycer may write to",
@@ -569,6 +586,27 @@ describe("Stop following", () => {
     expect(
       shell.callsTo("repository/stop").map(({ body }) => body.sourceId),
     ).toEqual(["repo-next"]);
+  });
+
+  it("asks nothing about skills before it stops following a repository with none", async () => {
+    const shell = shellWith([
+      { ...writableRepository(), skills: [], skillsHeld: 0 },
+    ]);
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+
+    const dialog = await askToStop(user, "acme/skills");
+
+    expect(within(dialog).getByText("It has no skills here.")).toBeTruthy();
+    expect(within(dialog).queryByRole("radio")).toBeNull();
+    await user.click(confirmStop(dialog));
+    await findNotice("Stopped following acme/skills.");
+    expect(shell.callsTo("repository/stop").map(({ body }) => body)).toEqual([
+      {
+        caller: { as: "person", environmentId: ENVIRONMENT_ID },
+        sourceId: "repo-writable",
+      },
+    ]);
   });
 
   it.each([

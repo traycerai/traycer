@@ -1,5 +1,6 @@
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -7,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
@@ -14,9 +16,15 @@ import { useSandboxSetupBuildActions } from "@/hooks/sandbox-setup/use-sandbox-s
 import {
   isSandboxSetupOn,
   useSandboxSetupIdentity,
+  useSandboxSetupSettings,
   useSandboxSetupVersion,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
+import {
+  isSandboxSetupReviewAnchor,
+  sandboxSetupReviewAnchor,
+} from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type {
   SandboxSetupSettings,
   SandboxSetupOs,
@@ -46,19 +54,91 @@ interface SetupSettingsProps {
 }
 
 type SettingsReviewEntry = SandboxSetupSettings["waiting"][number];
+type SettingsReviewSelection = SetupSelection & {
+  readonly entry: SettingsReviewEntry;
+};
 
-export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
-  if (props.setup.platforms.length === 0)
-    return <SetupReadError setup={props.setup} />;
-  return <SetupSettingsBody {...props} />;
+/** A version whose review Settings was opened for, until it is found or gone. */
+interface ReviewRequest {
+  readonly anchor: string;
+  readonly requestedAt: number;
 }
 
-function SetupSettingsBody(props: SetupSettingsProps) {
-  const { environmentId, setup } = props;
+export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
+  const reviewRequest = useReviewRequest();
+  return (
+    <>
+      {reviewRequest === null ? null : (
+        <SettingsReviewRequest
+          environmentId={props.environmentId}
+          request={reviewRequest}
+        />
+      )}
+      {props.setup.platforms.length === 0 ? (
+        <SetupReadError setup={props.setup} />
+      ) : (
+        <SetupSettingsBody {...props} reviewRequest={reviewRequest} />
+      )}
+    </>
+  );
+}
+
+/** The pending reveal, when what it asks for is a version's review. */
+function useReviewRequest(): ReviewRequest | null {
+  const reveal = useSettingsSearchStore((state) => state.pendingReveal);
+  if (reveal === null || reveal.anchor === null) return null;
+  return isSandboxSetupReviewAnchor(reveal.anchor)
+    ? { anchor: reveal.anchor, requestedAt: reveal.requestedAt }
+    : null;
+}
+
+/**
+ * Reads the setup again for a review request, since a held answer can be older
+ * than the send. An answer without the version ends the request: it no longer
+ * waits for this person, and they stay on its setup. With no answer the
+ * reveal's own deadline ends it.
+ */
+function SettingsReviewRequest(props: {
+  readonly environmentId: string;
+  readonly request: ReviewRequest;
+}) {
+  const { environmentId } = props;
+  const { anchor, requestedAt } = props.request;
+  const { userId } = useSandboxSetupIdentity();
+  const queryClient = useQueryClient();
+  const linux = useSandboxSetupSettings({ environmentId, os: "linux" });
+  const windows = useSandboxSetupSettings({ environmentId, os: "windows" });
+  useEffect(() => {
+    void queryClient.invalidateQueries({
+      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+    });
+  }, [environmentId, queryClient, requestedAt, userId]);
+  const gone = [linux, windows].every(
+    ({ data, dataUpdatedAt }) =>
+      data !== undefined &&
+      dataUpdatedAt >= requestedAt &&
+      !(
+        data !== null &&
+        data.canEdit &&
+        data.waiting.some(
+          ({ versionId }) => sandboxSetupReviewAnchor(versionId) === anchor,
+        )
+      ),
+  );
+  useEffect(() => {
+    if (gone) useSettingsSearchStore.getState().clearReveal();
+  }, [gone]);
+  return null;
+}
+
+function SetupSettingsBody(
+  props: SetupSettingsProps & { readonly reviewRequest: ReviewRequest | null },
+) {
+  const { environmentId, setup, reviewRequest } = props;
   const { platforms } = setup;
-  const [review, setReview] = useState<
-    (SetupSelection & { readonly entry: SettingsReviewEntry }) | null
-  >(null);
+  const [review, setReview] = useState<SettingsReviewSelection | null>(null);
+  const [openedRequestAt, setOpenedRequestAt] = useState<number | null>(null);
+  const waiting = waitingReviews(platforms);
   const { rebuild, useBuild } = useSandboxSetupBuildActions(environmentId);
   // The open log and the fix are held here, not in a row: the row they were
   // pressed in can change or go. The log stays open, and the fix's task still
@@ -71,6 +151,17 @@ function SetupSettingsBody(props: SetupSettingsProps) {
   const now = useNowMs(30_000, true);
   const reviewedPlatform = editableSetup(platforms, review);
   if (review !== null && reviewedPlatform === undefined) setReview(null);
+  // Once per request, during render, so a review the person closes stays closed.
+  if (reviewRequest !== null && reviewRequest.requestedAt !== openedRequestAt) {
+    const requested = waiting.find(
+      ({ entry }) =>
+        sandboxSetupReviewAnchor(entry.versionId) === reviewRequest.anchor,
+    );
+    if (requested !== undefined) {
+      setOpenedRequestAt(reviewRequest.requestedAt);
+      setReview(requested);
+    }
+  }
   return (
     <section
       aria-label="Setup"
@@ -80,7 +171,11 @@ function SetupSettingsBody(props: SetupSettingsProps) {
         canEdit={platforms.some(({ settings }) => settings.canEdit)}
       />
       <SetupReadError setup={setup} />
-      <SettingsWaiting platforms={platforms} onReview={setReview} />
+      <SettingsWaiting
+        environmentId={environmentId}
+        waiting={waiting}
+        onReview={setReview}
+      />
       <SandboxSetupScriptBox
         setup={setup}
         now={now}
@@ -193,31 +288,36 @@ function editableSetup(
   );
 }
 
-function SettingsWaiting(props: {
-  readonly platforms: readonly PlatformSetupSettings[];
-  readonly onReview: (
-    review: SetupSelection & { readonly entry: SettingsReviewEntry },
-  ) => void;
-}) {
-  const rows = props.platforms.flatMap(({ target, settings }) =>
+/** The versions waiting for the viewer to save them, on every platform. */
+function waitingReviews(
+  platforms: readonly PlatformSetupSettings[],
+): readonly SettingsReviewSelection[] {
+  return platforms.flatMap(({ target, settings }) =>
     settings.canEdit
       ? settings.waiting.map((entry) => ({
           entry,
-          target,
+          os: target.os,
           turnOnCount: settings.setup.turnOnCount,
         }))
       : [],
   );
-  if (rows.length === 0) return null;
+}
+
+function SettingsWaiting(props: {
+  readonly environmentId: string;
+  readonly waiting: readonly SettingsReviewSelection[];
+  readonly onReview: (review: SettingsReviewSelection) => void;
+}) {
+  if (props.waiting.length === 0) return null;
   return (
     <SandboxSetupRows title="Waiting for you" columns={null}>
-      {rows.map(({ entry, target, turnOnCount }) => (
+      {props.waiting.map((review) => (
         <SettingsWaitingRow
-          key={entry.versionId}
-          entry={entry}
-          environmentId={target.environmentId}
-          turnOnCount={turnOnCount}
-          onReview={() => props.onReview({ entry, os: target.os, turnOnCount })}
+          key={review.entry.versionId}
+          entry={review.entry}
+          environmentId={props.environmentId}
+          turnOnCount={review.turnOnCount}
+          onReview={() => props.onReview(review)}
         />
       ))}
     </SandboxSetupRows>
@@ -264,7 +364,10 @@ function SettingsWaitingRow(props: {
   const authorName = entry.author?.displayName ?? null;
   const discards = useRowDiscards(environmentId, entry);
   return (
-    <li className="flex min-h-12 flex-wrap items-center gap-2 py-2 ps-4 pe-2.5">
+    <li
+      className="flex min-h-12 flex-wrap items-center gap-2 py-2 ps-4 pe-2.5"
+      data-settings-anchor={sandboxSetupReviewAnchor(entry.versionId)}
+    >
       <span className="me-auto">
         Add{" "}
         {entry.repositories

@@ -30,8 +30,19 @@ const reads = vi.hoisted(
   (): {
     configurations: SandboxPageConfiguration[];
     complete: boolean;
-  } => ({ configurations: [], complete: false }),
+    personal: {
+      readonly environmentId: string | null;
+      readonly resolved: boolean;
+    };
+  } => ({
+    configurations: [],
+    complete: false,
+    personal: { environmentId: "env-me", resolved: true },
+  }),
 );
+vi.mock("@/hooks/environment/use-addressed-environment", () => ({
+  usePersonalEnvironment: () => reads.personal,
+}));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-configurations",
   async (importOriginal) => ({
@@ -70,6 +81,7 @@ afterEach(() => {
   cleanup();
   reads.configurations = [];
   reads.complete = false;
+  reads.personal = { environmentId: "env-me", resolved: true };
   resetSandboxesPage();
   clearSandboxPageRequest();
   useSettingsSearchStore.getState().clearReveal();
@@ -91,6 +103,87 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
       kind: "team",
       environmentId: "env-a",
     });
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  const ANCHOR = "sandbox-setup-build-windows";
+
+  function requestSetup(environmentId: string): void {
+    act(() => {
+      requestSandboxesPageConfiguration({
+        kind: "setup",
+        environmentId,
+        anchor: ANCHOR,
+      });
+    });
+  }
+
+  it.each([
+    [
+      "a team's",
+      "env-b",
+      { kind: "team", environmentId: "env-b" },
+      "team:team-b",
+    ],
+    ["the person's own", "env-me", PERSONAL_PICK, "personal"],
+  ])(
+    "moves the pick to %s setup, opens its Setup tab and asks for its anchor",
+    (_, environmentId, pick, key) => {
+      reads.configurations = [{ kind: "personal" }, TEAM, OTHER_TEAM];
+      reads.complete = true;
+      renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+      requestSetup(environmentId);
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(pick);
+      expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+        section: "sandboxes",
+        anchor: ANCHOR,
+      });
+      expect(useSandboxesPageStore.getState().views.get(key)?.tab).toBe(
+        "setup",
+      );
+      expect(
+        useSandboxesPageStore.getState().requestedConfiguration,
+      ).toBeNull();
+    },
+  );
+
+  it("leaves the pick alone for a setup that is none of theirs", () => {
+    reads.configurations = [TEAM];
+    reads.complete = true;
+    const pick = { kind: "team", environmentId: "env-a" } as const;
+    useSettingsEnvironmentPickStore.getState().setPick(pick);
+    selectSandboxesTab("team:team-a", "setup");
+    renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    requestSetup("env-gone");
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(pick);
+    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+    expect(useSandboxesPageStore.getState().views.get("team:team-a")?.tab).toBe(
+      "list",
+    );
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  it("waits for Personal before deciding a setup that is no team's", () => {
+    reads.configurations = [TEAM];
+    reads.complete = true;
+    reads.personal = { environmentId: null, resolved: false };
+    const view = renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    requestSetup("env-me");
+    expect(
+      useSandboxesPageStore.getState().requestedConfiguration,
+    ).not.toBeNull();
+
+    reads.personal = { environmentId: "env-me", resolved: true };
+    view.rerender();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
   });
 

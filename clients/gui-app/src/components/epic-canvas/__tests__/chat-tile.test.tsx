@@ -1450,7 +1450,10 @@ import {
   legacyProfile,
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderCliState,
+  ProviderManagedInstallState,
+} from "@traycer/protocol/host/provider-schemas";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import {
@@ -1592,6 +1595,7 @@ import {
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
@@ -4211,6 +4215,14 @@ function getButtonContainingText(text: string): HTMLButtonElement {
     throw new Error(`Expected ${text} to be inside a button`);
   }
   return button;
+}
+
+function toastTexts(): string[] {
+  return toast
+    .getToasts()
+    .flatMap((entry) =>
+      "title" in entry && typeof entry.title === "string" ? [entry.title] : [],
+    );
 }
 
 /**
@@ -14104,16 +14116,6 @@ describe("<ChatTile />", () => {
       expect(screen.getByTestId("chat-tile")).toBe(tile);
     });
 
-    function toastTexts(): string[] {
-      return toast
-        .getToasts()
-        .flatMap((entry) =>
-          "title" in entry && typeof entry.title === "string"
-            ? [entry.title]
-            : [],
-        );
-    }
-
     it.each([
       ["a next-step suggestion", "/implementation-validation all"],
       ["Implement", "Implement"],
@@ -15121,6 +15123,91 @@ describe("<ChatTile />", () => {
         },
       ],
     });
+  });
+
+  /** What the tab's computer says about installing the chat's Claude Code. */
+  function publishClaudeInstall(pack: ProviderManagedInstallState): void {
+    act(() =>
+      composerProvidersTestState.publish([providerRow("claude-code", pack)]),
+    );
+  }
+
+  it.each([
+    ["a next-step suggestion", "/implementation-validation all"],
+    ["Implement", "Implement"],
+  ] as const)(
+    "holds %s until the chat's agent is installed",
+    async (_name, label) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      publishClaudeInstall({ status: "downloading", percent: 40 });
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [
+            hostUserMessage(),
+            label === "Implement"
+              ? planAssistantMessage()
+              : nextStepsAssistantMessage(),
+          ],
+          activeTurn: null,
+        });
+      });
+      const button = (): HTMLButtonElement =>
+        label === "Implement"
+          ? screen.getByRole<HTMLButtonElement>("button", { name: "Implement" })
+          : getButtonContainingText(label);
+
+      expect(button().disabled).toBe(true);
+      fireEvent.click(button());
+      expect(chatHarness.sent).toHaveLength(0);
+
+      publishClaudeInstall({ status: "installed" });
+
+      expect(button().disabled).toBe(false);
+      fireEvent.click(button());
+      expect(chatHarness.sent).toHaveLength(1);
+    },
+  );
+
+  it("sends nothing from a folder dialog once the chat's agent starts installing, and says why", async () => {
+    stageChatWorktreeDraft("/wt/a");
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({ status: "installed" });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+        managedCommands: [runningShellOnProject()],
+      });
+    });
+    fireEvent.click(getButtonContainingText("/implementation-validation all"));
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const toastsBefore = toastTexts().length;
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(toastTexts().slice(toastsBefore)).toContain(
+      "Preparing Claude Code… 40%",
+    );
+
+    publishClaudeInstall({ status: "installed" });
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
   });
 
   it("sends the file a step carries after its prompt", async () => {

@@ -15,7 +15,7 @@ import {
   hostNotificationsSubscribeClientFrameSchemaV15,
   hostNotificationsSubscribeClientFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV111,
-  type HostNotificationCloudEntryV213,
+  type HostNotificationCloudEntryV214,
   type HostNotificationsCloudLanePresenceV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
@@ -69,7 +69,7 @@ export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
  * negotiated version drops back, and every older minor's frames are strict
  * subsets of this union and still parse.
  */
-export type HostNotificationFeedEntry = HostNotificationCloudEntryV213;
+export type HostNotificationFeedEntry = HostNotificationCloudEntryV214;
 
 export type HostNotificationsFeedFrame = Extract<
   HostNotificationsSubscribeServerFrameV111,

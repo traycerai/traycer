@@ -1411,6 +1411,58 @@ describe("Settings › Sandboxes with a long list", () => {
       ]);
     });
 
+    it("says no refusal while a Suspend asked about its open terminal goes through", async () => {
+      const w = world(0);
+      const open = {
+        ...ONE_TERMINAL,
+        busyBreakdown: {
+          workingAgents: 0,
+          activeTerminalAgents: 0,
+          busyTerminals: 1,
+          shells: 0,
+          scheduledWakes: 0,
+        },
+      };
+      w.state.hostStatus = () => open;
+      const { runSandboxVerb } = w.binding.auth;
+      runSandboxVerb.mockResolvedValueOnce({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await mountPanel(w);
+      await advanceUntil(() => stateOf(0) === "1 session running");
+      pressRow(0);
+      openSuspend(0);
+      const status = Promise.withResolvers<unknown>();
+      w.state.hostStatus = () => status.promise;
+      const asked = readsOf(w, "host.status", hostOf(0));
+
+      click(screen.getByRole("button", { name: "Suspend anyway" }));
+      await advanceUntil(() => readsOf(w, "host.status", hostOf(0)) > asked);
+      const said = [openFoldOutOf(0).textContent];
+
+      const settle = holdSuspend(w);
+      await act(async () => {
+        status.resolve(open);
+        await status.promise;
+      });
+      await advanceUntil(() => runSandboxVerb.mock.calls.length === 2);
+      said.push(openFoldOutOf(0).textContent);
+      expect(stateOf(0)).toBe("Suspending…");
+
+      listRowAs(w, 0, "suspended");
+      await settle();
+      await readList(w);
+      said.push(openFoldOutOf(0).textContent);
+
+      expect(stateOf(0)).toBe("Suspended");
+      expect(said).toEqual([
+        "build-shellMore in Hosts",
+        "build-shellMore in Hosts",
+        "More in Hosts",
+      ]);
+    });
+
     it("says a Suspend was refused because the sandbox is in use", async () => {
       const w = world(0);
       w.binding.auth.runSandboxVerb.mockResolvedValue(

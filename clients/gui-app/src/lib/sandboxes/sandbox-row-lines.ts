@@ -1103,6 +1103,8 @@ export type SandboxSessionReport =
       readonly count: number;
       readonly busy: boolean;
       readonly kinds: SandboxSessionKinds;
+      /** Agents' background shells, which `sessions` leaves out; `null` when unknown. */
+      readonly shells: number | null;
       readonly sessions: HostStatusSessions;
     }
   | { readonly kind: "stale"; readonly count: number; readonly at: number }

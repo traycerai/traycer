@@ -20,6 +20,8 @@ export const FOLLOWED_ALREADY =
 export const COULD_NOT_SET_NEW_SKILLS =
   "Couldn't set where new skills go. Set it in Settings.";
 export const TICK = "New skills become pull requests here";
+export const NO_SKILLS_YET =
+  "No skills here yet. They come by themselves once the repository has some.";
 
 export function scanned(
   name: string,
@@ -57,6 +59,40 @@ export async function findAcmeSkills(user: UserEvent): Promise<HTMLElement> {
   const dialog = await openAddSkillDialog(user);
   await submitRepoInput(user, dialog, "acme/skills");
   await within(dialog).findByRole("radiogroup", { name: "Follow or import" });
+  return dialog;
+}
+
+/**
+ * A shell whose scan finds acme/skills holding no skill: private, and one
+ * Traycer may propose in, unless `scan` says other.
+ */
+export function shellFindingNone(scan: {
+  readonly mayPropose?: boolean;
+  readonly isPublic?: boolean | null;
+  readonly unreadable?: readonly {
+    readonly file: string;
+    readonly message: string;
+  }[];
+}): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.onRepositoryScan = () =>
+    answered({
+      outcome: "empty",
+      source: BRANCH_SCAN_SOURCE,
+      mayPropose: true,
+      isPublic: false,
+      ...scan,
+    });
+  return shell;
+}
+
+/** Add skill on the team's page, with acme/skills found holding no skill. */
+export async function findAcmeWithoutSkills(
+  user: UserEvent,
+): Promise<HTMLElement> {
+  const dialog = await openAddSkillDialog(user);
+  await submitRepoInput(user, dialog, "acme/skills");
+  await within(dialog).findByRole("button", { name: "Follow" });
   return dialog;
 }
 

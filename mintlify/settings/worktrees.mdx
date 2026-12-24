@@ -23,6 +23,7 @@ To clean up worktrees for particular Tasks, open [Sweep](/concepts/sweep) from t
 | **Refresh** | Reloads the list. The "Updated" time next to it says how old the list is. |
 | Search | Finds worktrees by repo, branch, path, PR number, or Task title ("Search repo, branch, path, PR, or Task"). |
 | Status filter | Shows only the [statuses](#worktree-rows) you check; check several to see all of them. **All** clears the filter. Only statuses present in the list are offered. |
+| Last active filter | Shows only worktrees that have been inactive for at least the number of days you choose. Pick **7**, **14**, **30**, **60**, or **90 days**, or enter a whole number from **1 to 365**. **Any time** clears it. |
 | Sort | **Newest** or **Oldest**, by when the worktree was created, within each repository. |
 
 If the selected host is offline, worktrees can only be managed after that host is reachable again.
@@ -59,6 +60,8 @@ Each row's **⋯** menu has:
 | **Delete worktree** | Deletes this worktree after a confirmation. |
 
 ## Delete Worktrees
+
+To clear out old worktrees, set the last active filter, click **Select all**, then **Delete N worktrees**. Only the worktrees the filters show are selected.
 
 Delete one worktree from its **⋯** menu, or check several rows and click **Delete N worktrees** in the bar that appears (**Clear** empties the selection). Any row can be deleted once its status check has finished. The confirmation gets stronger when work could be lost:
 
@@ -103,7 +106,7 @@ The setting doesn't affect worktrees you create yourself, or agents started on a
 
 ## Automatic Cleanup
 
-Automatic cleanup removes inactive, proven-safe Traycer-managed worktrees on the selected host without asking you to confirm each deletion. It is **off by default**, with a default inactivity threshold of **30 days**.
+Automatic cleanup removes inactive Traycer-managed worktrees on the selected host without asking you to confirm each deletion. It is **off by default**, with a default inactivity threshold of **30 days**. Once on, it removes only proven-safe worktrees unless you [widen it](#remove-old-worktrees-that-havent-landed).
 
 The setting applies across that host's managed worktrees, not just the current Task. Configure each host separately. Cleanup runs on the host, so it does not require an open desktop window or Task.
 
@@ -120,7 +123,7 @@ If another window changes the setting while you edit, Traycer shows the current 
 
 ### Which Worktrees Qualify?
 
-**Age alone never makes a worktree safe to delete.** It must pass both the inactivity threshold and current safety checks.
+By default, **age alone never makes a worktree safe to delete.** It must pass both the inactivity threshold and current safety checks.
 
 | Eligible status | Required evidence |
 |---|---|
@@ -128,15 +131,26 @@ If another window changes the setting while you edit, Traycer shows the current 
 | **At base commit** | No committed work has been added beyond the starting point, with no uncommitted changes or unproven owned-submodule work. |
 | **Unreferenced** | The checkout is clean, fully pushed, and referenced by no Task or agent. Automatic cleanup also requires a successful check that no PR exists, or proof that a merged PR covers the current commit. |
 
-Automatic cleanup leaves worktrees alone when they have uncommitted changes, unproven work, a detached HEAD, unreadable Git data, or orphaned metadata. It also skips worktrees with active agents, tasks, shells, terminals, or sessions holding them. It does not stop that activity to make a worktree eligible.
+By default, automatic cleanup leaves worktrees alone when they have uncommitted changes, unproven work, or a detached HEAD. It always skips worktrees with unreadable Git data or orphaned metadata, and worktrees that active agents, tasks, shells, terminals, or sessions hold. It does not stop that activity to make a worktree eligible.
 
 Missing activity information or an inconclusive required PR check also prevents deletion. A green status in the list is therefore not, by itself, a promise that automatic cleanup will remove the worktree.
 
 Inactivity is measured from the most recent available creation time, Git reflog activity, and activity recorded by Traycer. Missing required activity records do not count as inactivity. A worktree can qualify while an idle Task still references it; the Task, conversations, and artifacts remain, but its saved worktree location becomes missing and must be replaced through the run-location picker.
 
+### Remove Old Worktrees That Haven't Landed
+
+Two switches in the **Cleanup** popover let age decide instead. Both are off by default.
+
+| Switch | What it adds |
+|---|---|
+| **Include worktrees not proven landed** | Inactive worktrees with unmerged or unpushed commits, or an open or closed pull request. Their branches and commits stay in the repository. |
+| **Even if work is lost** | Also inactive worktrees with uncommitted changes, a detached HEAD, or commits that exist only in a submodule. That work is deleted with the worktree. |
+
+Cleanup still skips worktrees that are in use, orphaned, or unreadable by Git. If the switches are missing, update the host.
+
 ### When Cleanup Runs
 
-While enabled and ready, the host normally checks every **24–26 hours**. Enabling cleanup or changing its threshold schedules a check about **30 seconds** later; the threshold measures existing inactivity, not time since you enabled the setting. Large inventories may take several passes, with history showing **more to do next pass**.
+While enabled and ready, the host normally checks every **24–26 hours**. Enabling cleanup or changing its settings schedules a check about **30 seconds** later; the threshold measures existing inactivity, not time since you enabled the setting. Large inventories may take several passes, with history showing **more to do next pass**.
 
 If the host is stopped or asleep, cleanup resumes when it runs again. Cleanup pauses when host credentials need attention, the signed-in account does not match the account that authorized the setting, or startup and activity checks cannot establish that worktrees are unused. The popover explains the pause. The host resumes checks when the condition clears.
 

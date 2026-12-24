@@ -769,9 +769,6 @@ export function sandboxAgentUnavailableLine(
 export function readyButNotSentLine(name: string): string {
   return `${name} is ready, but nothing was sent.`;
 }
-export function openProvidersLabel(configuration: string): string {
-  return `Open ${configuration}'s Providers`;
-}
 
 export const RETRY = "Retry";
 export const CHOOSE_ANOTHER_HOST = "Choose another host";

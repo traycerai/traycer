@@ -21,6 +21,8 @@ import {
   rowFromCloudFeedRow,
   rowFromHostEntry,
 } from "@/stores/notifications/merged-notifications";
+import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
+import { setupImageFailedRow } from "@/lib/notifications/__tests__/setup-notification-rows";
 import type {
   NotificationPayload,
   TerminalNotificationPayload,
@@ -907,6 +909,41 @@ function reviewDecisionPayload(
 }
 
 describe("chat notifications with a durable host", () => {
+  it("opens a failed setup image's chat on the computer the row names", () => {
+    const row = setupImageFailedRow(
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-B", surface: "chat" },
+      "Ship the build",
+    );
+    expect(row).toMatchObject({
+      title: "Ship the build",
+      body: "Setup v4 is saved, but its image did not build. Nothing has changed on any sandbox.",
+      severity: "failure",
+    });
+    expect(classifyNotificationLifecycle(row)).toEqual({
+      section: "attention",
+      tier: "failure",
+    });
+    if (row.payload === null) throw new Error("expected a routable payload");
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+
+    const routed = routeNotificationForHost(vi.fn(), row.payload, 1_000, {
+      originHostId: row.originHostId,
+      effectiveHostId: "host-A",
+    });
+
+    expect(routed).toBe(true);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const activeTileId = requirePane(tabId).activeTabId;
+    if (canvas === undefined || activeTileId === null) {
+      throw new Error("expected the opened chat tile");
+    }
+    expect(canvas.tilesByInstanceId[activeTileId]).toMatchObject({
+      id: "chat-1",
+      type: "chat",
+      hostId: "host-B",
+    });
+  });
+
   it("opens a team review decision's chat on the host its payload names", () => {
     const payload = reviewDecisionPayload("chat");
     const store = useEpicCanvasStore.getState();

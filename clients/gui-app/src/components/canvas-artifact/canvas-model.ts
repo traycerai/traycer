@@ -291,6 +291,16 @@ export function isInkNote(note: CanvasNote): boolean {
     note.type === "pen"
   );
 }
+/**
+ * The colour a note shows: its own, or else the ink of a mark or a Text and
+ * the fill of a Note, which is also what a note of no type is.
+ */
+export function shownNoteColor(note: CanvasNote): string {
+  if (note.color !== undefined) return note.color;
+  return isInkNote(note) || note.type === "title"
+    ? "var(--foreground)"
+    : "var(--card)";
+}
 /** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */
 export function boardName(path: string): string {
   return (path.split("/").at(-1) ?? path).replace(/\.html?$/i, "");

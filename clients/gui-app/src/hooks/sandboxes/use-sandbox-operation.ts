@@ -322,11 +322,20 @@ export function sandboxRetryConfirmation(
 }
 
 function displayVerb(value: unknown): unknown {
-  return value === "force-suspend" ? "suspend" : value;
+  return value === "force-suspend" || isAskedSuspend(value) ? "suspend" : value;
+}
+
+function isAskedSuspend(value: unknown): boolean {
+  return (
+    typeof value === "object" && value !== null && "askedSessions" in value
+  );
 }
 
 function confirmedSuspendOffered(action: unknown, error: Error): boolean {
-  if (action !== "suspend" || !(error instanceof SandboxOperationError))
+  if (
+    (action !== "suspend" && !isAskedSuspend(action)) ||
+    !(error instanceof SandboxOperationError)
+  )
     return false;
   const { failure } = error;
   return (

@@ -1099,21 +1099,25 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. Every tab stays mounted, so a row's result and an unsaved edit
-survive a look at another tab; picking another configuration or leaving the page
-drops them. The tab, the segment, the filter, the search, the open row and the
-ticked rows are kept for the session, each configuration's its own
+**Setup**. A notification about a setup with no chat to open opens **Setup**, at
+the newest build of the system that failed or at the proposal's **Review**, and
+one about a setup the person no longer has opens the list
+(`hooks/sandboxes/use-apply-requested-sandboxes-configuration.ts`). Every tab
+stays mounted, so a row's result and an unsaved edit survive a look at another
+tab; picking another configuration or leaving the page drops them. The tab, the
+segment, the filter, the search, the open row and the ticked rows are kept for
+the session, each configuration's its own
 (`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
 longer reaches it: the last page then takes its place for good. **Nothing
 running** can therefore reopen on page 1, since its rows match only once their
 hosts have answered; until then the open row and the ticks wait. A row left open
 takes the person to the page it is on now, or is folded in where it no longer
-matches. A host picker's **Manage sandboxes
-in Settings** opens the list whichever tab was last used, with the rest kept. A
-dot on **Setup** says a script there is unsaved. On **Defaults**, editors see the
-**Size**, **Suspend when idle for** and **Destroy when asleep for** rows with
-**Save defaults**; viewers see the same rows read-only. Viewers see the named
-editors and admins, with loading, failure and retry states, plus **Members**.
+matches. A host picker's **Manage sandboxes in Settings** opens the list
+whichever tab was last used, with the rest kept. A dot on **Setup** says a
+script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
+when idle for** and **Destroy when asleep for** rows with **Save defaults**;
+viewers see the same rows read-only. Viewers see the named editors and admins,
+with loading, failure and retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
@@ -5979,7 +5983,8 @@ aria-live="polite"` carrying the equivalent text for
       bare `Agent worktrees` until the read lands.
   - **Automatic cleanup** (`worktree-auto-cleanup-chip.tsx`) — ONE chip in the
     inventory toolbar's leading slot, opening a popover that holds the opt-in
-    letting this host delete proven-safe, long-idle worktrees unattended.
+    letting this host delete long-idle worktrees unattended, proven-safe ones
+    only unless the scope is widened.
     **Default off**, per HOST identity (not per signed-in user), and backed
     entirely by the host: `worktree.getAutoCleanupPolicy` /
     `setAutoCleanupPolicy` through `useHostQuery` / `useHostMutation`. Nothing
@@ -6028,7 +6033,8 @@ aria-live="polite"` carrying the equivalent text for
       into the read query's slot and no second round trip is needed.
     - **The popover** (Radix `Popover`, `align="start"`, `w-[min(88vw,20rem)]`)
       is: the title + the switch on one row (plus the pending-write spinner);
-      then, enabled only, the safety sentence, the threshold, and a footer
+      then, enabled only, the scope sentence, the threshold, the scope
+      switches, and a footer
       carrying the schedule and a **History** link. Switched off it collapses
       to one muted line, "Nothing is deleted automatically." — a policy that
       deletes nothing has nothing to configure, so the threshold and the
@@ -6042,7 +6048,14 @@ aria-live="polite"` carrying the equivalent text for
       own `bounds` (`autoCleanupDaysError`), never a constant here — a host
       that moves its bounds needs no client release, and the control can never
       offer a value the host is about to refuse. The presets wrap to two rows
-      inside the popover; that is the intended shape, not an overflow.
+      inside the popover; that is the intended shape, not an overflow. The
+      field is `InactiveDaysField`, shared with the inventory's last
+      active filter.
+    - **Scope** — two switches over one `scope` value: "Include worktrees not
+      proven landed" (`unproven`) and, only once that is on, "Even if work is
+      lost" (`everything`). Turning the first off returns to `proven`. A host
+      below `setAutoCleanupPolicy@1.1` would drop the value from a write, so
+      it is not offered them.
     - **Arriving from a Sweep.** The per-Task **Sweep worktrees** dialog
       (`components/epics/sweep-worktrees-dialog.tsx`) shows one muted line in
       its Choose state — "Proven-safe worktrees can be removed automatically."

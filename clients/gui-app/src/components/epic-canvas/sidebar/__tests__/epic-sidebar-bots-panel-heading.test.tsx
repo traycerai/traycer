@@ -95,11 +95,7 @@ vi.mock(
     return {
       ...actual,
       useTeammateTaskBots: () =>
-        teammateTaskBots(
-          teammateRows.value,
-          { heldParentKind: () => null },
-          new Set(),
-        ),
+        teammateTaskBots(teammateRows.value, new Set()),
     };
   },
 );
