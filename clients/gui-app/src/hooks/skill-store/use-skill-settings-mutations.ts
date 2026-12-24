@@ -39,7 +39,8 @@ type SkillSettings = Pick<
 /**
  * Changes one of the environment's settings for its skills, which the store
  * lets only its reviewer do. The change stays pending until the list is read
- * again, so a control shows what the store holds and not what was pressed.
+ * again. Till then its control shows what was pressed, so that a second press
+ * can take the first one back, and from then on what the store holds.
  */
 function useSkillSettingWrite<Change>(
   environmentId: string,

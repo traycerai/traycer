@@ -1,12 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { notifyManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   SkillsRequestResult,
@@ -15,6 +10,7 @@ import type {
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import {
+  BRANCH_GONE,
   folderRepository,
   importedRepository,
   readOnlyRepository,
@@ -40,6 +36,7 @@ import {
   traycerSkill,
   unmountSkillsPage,
   waitingChange,
+  type MountedSkillsPage,
   type RepositoryRow,
 } from "./skill-store-test-support";
 
@@ -50,6 +47,10 @@ const SKILLS_ARE_OFF = "Skills are off. Agents get only Traycer's skills.";
 const ADMINS_ONLY = "Only admins change this.";
 const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
 const NO_ANSWER: SkillsRequestResult = { kind: "no_response" };
+/** The two options of "From a followed repository", each with its line. */
+const AUTO_UPDATE_OPTION = "Auto-updateAgents can't change it here.";
+const PROPOSING_OPTION =
+  "Auto-update, agents proposeAn agent's change becomes a pull request.";
 
 /** Calls that change nothing about a skill or a setting: the reads, and the seen moment. */
 const READS: ReadonlySet<SkillsRoute> = new Set<SkillsRoute>([
@@ -115,39 +116,43 @@ function newSkillsBlock(): HTMLElement {
 async function openSettings(
   shell: SkillStoreShell,
   role: "admin" | "editor",
-): Promise<void> {
-  mountSkillsPage(shell, "team", role);
+): Promise<MountedSkillsPage> {
+  const page = mountSkillsPage(shell, "team", role);
   await openSettingsTab();
+  return page;
 }
 
-/** Presses the switch, and waits until it reads `on` and may be pressed again. */
+/** Presses the switch, and waits until it reads `on`. */
 async function pressSwitch(user: UserEvent, on: boolean): Promise<void> {
   await user.click(skillsSwitch());
   await waitFor(() => {
     expect(isOn(skillsSwitch())).toBe(on);
-    expect(isDisabled(skillsSwitch())).toBe(false);
   });
 }
 
-/** Picks `option` once no other change holds the select. */
 async function choose(
   user: UserEvent,
   setting: Setting,
   option: string,
 ): Promise<void> {
-  await waitFor(() => {
-    expect(isDisabled(select(setting))).toBe(false);
-  });
   await user.click(select(setting));
   await user.click(await screen.findByRole("option", { name: option }));
 }
 
-/** Presses a button once no other change holds it. */
-async function press(user: UserEvent, name: string): Promise<void> {
-  await waitFor(() => {
-    expect(isDisabled(button(name))).toBe(false);
-  });
-  await user.click(button(name));
+/** What each change of the settings for new skills asked of the store, in order. */
+function newSkillsSent(shell: SkillStoreShell) {
+  return shell.callsTo("new-skills").map(({ body }) => ({
+    mode: body.mode,
+    createdIn: body.createdIn,
+    followedSkillsPropose: body.followedSkillsPropose,
+  }));
+}
+
+/** Lets the page draw what the last read brought, which may look no different. */
+async function drawn(): Promise<void> {
+  await act(
+    () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
+  );
 }
 
 /** What hovering a control that is off says. */
@@ -166,7 +171,7 @@ function shellRaisingIn(folder: string | null): SkillStoreShell {
 }
 
 async function openFolderField(user: UserEvent): Promise<HTMLInputElement> {
-  await press(user, "Change the folder");
+  await user.click(button("Change the folder"));
   const field = screen.getByRole("textbox", { name: "Folder" });
   if (!(field instanceof HTMLInputElement)) throw new Error("Not a field.");
   return field;
@@ -225,9 +230,6 @@ describe("the Skills switch", () => {
     );
 
     // The switch itself turns them on too.
-    await waitFor(() => {
-      expect(isDisabled(skillsSwitch())).toBe(false);
-    });
     await pressSwitch(user, false);
     await pressSwitch(user, true);
     expect(changesAsked(shell)).toEqual([
@@ -397,6 +399,12 @@ describe("how new skills start", () => {
       readOnlyRepository(),
       { ...importedRepository(), mayPropose: true },
       unreadableRepository(),
+      {
+        ...writableRepository(),
+        sourceId: "repo-gone",
+        repo: "gone",
+        failure: BRANCH_GONE,
+      },
     ];
     await openSettings(shell, "admin");
     const user = userEvent.setup();
@@ -410,12 +418,12 @@ describe("how new skills start", () => {
       "Pull request in acme/monorepo/teams/billing",
     ]);
     expect(await optionsOf(user, select("From a followed repository"))).toEqual(
-      ["Auto-update", "Auto-update, agents propose"],
+      [AUTO_UPDATE_OPTION, PROPOSING_OPTION],
     );
     expect(queryChangeFolder()).toBeNull();
   });
 
-  it("changes only the settings for what comes later, and writes no skill that is here", async () => {
+  it("sends only what was picked of the settings for what comes later, and writes no skill that is here", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "notes" })];
     shell.traycerSkills = [traycerSkill({ name: "plan" })];
@@ -442,11 +450,7 @@ describe("how new skills start", () => {
     expect(queryChangeFolder()).toBeNull();
 
     // There is a second line whatever the first is set to.
-    await choose(
-      user,
-      "From a followed repository",
-      "Auto-update, agents propose",
-    );
+    await choose(user, "From a followed repository", PROPOSING_OPTION);
     await findNotice("New skills: Auto-update, agents propose");
     expect(held()).toEqual({
       mode: "supervised",
@@ -465,7 +469,7 @@ describe("how new skills start", () => {
     expect(within(newSkillsBlock()).getByText("skills/")).toBeTruthy();
     expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
 
-    await choose(user, "From a followed repository", "Auto-update");
+    await choose(user, "From a followed repository", AUTO_UPDATE_OPTION);
     await findNotice("New skills: Auto-update");
     expect(held()).toEqual({
       mode: "supervised",
@@ -479,12 +483,12 @@ describe("how new skills start", () => {
     await findNotice("New skills: team/skills/");
     expect(held().createdIn).toEqual({ ...raised, folder: "team/skills" });
 
-    await press(user, "Leave it off");
+    await user.click(button("Leave it off"));
     await waitFor(() => {
       expect(button("Leave it off").getAttribute("aria-pressed")).toBe("true");
     });
     expect(shell.laterTraycerSkillsOn).toBe(false);
-    await press(user, "Turn it on");
+    await user.click(button("Turn it on"));
     await waitFor(() => {
       expect(button("Turn it on").getAttribute("aria-pressed")).toBe("true");
     });
@@ -510,6 +514,14 @@ describe("how new skills start", () => {
       "later-traycer-skills",
       "new-skills",
     ]);
+    expect(newSkillsSent(shell)).toEqual([
+      { mode: "supervised", createdIn: null },
+      { followedSkillsPropose: true },
+      { createdIn: raised },
+      { followedSkillsPropose: false },
+      { createdIn: { ...raised, folder: "team/skills" } },
+      { mode: "self_evolving", createdIn: null },
+    ]);
   });
 
   it.each([
@@ -528,6 +540,14 @@ describe("how new skills start", () => {
         isPublic: true,
         mayPropose: false,
         failure: unreadableRepository().failure,
+      }),
+    },
+    {
+      lost: "finds its branch gone",
+      repository: (): RepositoryRow => ({
+        ...writableRepository(),
+        isPublic: true,
+        failure: BRANCH_GONE,
       }),
     },
   ])(
@@ -554,7 +574,6 @@ describe("how new skills start", () => {
 
       await waitFor(() => {
         expect(querySelect("From a followed repository")).toBeNull();
-        expect(isDisabled(select("Made here"))).toBe(false);
       });
       expect(queryChangeFolder()).toBeNull();
       expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
@@ -633,68 +652,29 @@ describe("how new skills start", () => {
     }
   });
 
-  it("holds what sends the list's mode along while the list cannot be read again", async () => {
-    const shell = shellRaisingIn(null);
-    await openSettings(shell, "admin");
+  it("sends two quick picks one after the other, in order, and the last one holds", async () => {
+    const shell = new SkillStoreShell();
+    shell.repositories = [writableRepository()];
+    const release = shell.hold("new-skills");
+    const { harness } = await openSettings(shell, "admin");
     const user = userEvent.setup();
-    const sendingTheMode = (): HTMLElement[] => [
-      select("Made here"),
-      button("Change the folder"),
-      select("From a followed repository"),
-    ];
 
-    shell.failing.set("list", NO_ANSWER);
-    // Back at the window, the page reads again.
-    fireEvent(window, new Event("focus"));
-    await screen.findByText("Couldn't read Acme's skills.");
+    await choose(user, "Made here", "Wait for approval");
+    await choose(user, "Made here", "Pull request in acme/skills");
+    // The second waits for the first.
+    expect(newSkillsSent(shell)).toEqual([
+      { mode: "supervised", createdIn: null },
+    ]);
 
-    expect(sendingTheMode().filter((control) => !isDisabled(control))).toEqual(
-      [],
-    );
-    // Each of these sends only what it sets.
-    expect([skillsSwitch(), button("Leave it off")].filter(isDisabled)).toEqual(
-      [],
-    );
-
-    shell.failing.delete("list");
-    await user.click(button("Retry"));
+    release();
     await waitFor(() => {
-      expect(sendingTheMode().filter(isDisabled)).toEqual([]);
+      expect(harness.queryClient.isMutating()).toBe(0);
     });
-  });
-
-  it("holds every setting while one of them is on its way", async () => {
-    const shell = shellRaisingIn(null);
-    shell.skillsOn = false;
-    const releaseSwitch = shell.hold("switch");
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const turnOn = await screen.findByRole("button", { name: "Turn on" });
-    const settings = (): HTMLElement[] => [
-      skillsSwitch(),
-      select("Made here"),
-      button("Change the folder"),
-      select("From a followed repository"),
-      button("Leave it off"),
-    ];
-
-    await user.click(turnOn);
-    await waitFor(() => {
-      expect(isDisabled(turnOn)).toBe(true);
-    });
-    await openSettingsTab();
-    expect(settings().filter((control) => !isDisabled(control))).toEqual([]);
-
-    releaseSwitch();
-    await waitFor(() => {
-      expect(settings().filter(isDisabled)).toEqual([]);
-    });
-    const releaseLater = shell.hold("later-traycer-skills");
-    await user.click(button("Leave it off"));
-    await waitFor(() => {
-      expect(settings().filter((control) => !isDisabled(control))).toEqual([]);
-    });
-    releaseLater();
+    expect(newSkillsSent(shell)).toEqual([
+      { mode: "supervised", createdIn: null },
+      { createdIn: { sourceId: "repo-writable", folder: null } },
+    ]);
+    expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
   });
 
   it.each([
@@ -777,53 +757,153 @@ describe("how new skills start", () => {
     },
   );
 
-  it.each(["list", "repository/list"] as const)(
-    "draws no setting while the %s read fails, and draws what is set once Retry reads it",
-    async (route) => {
-      const shell = shellRaisingIn(null);
-      shell.failing.set(route, NO_ANSWER);
-      mountSkillsPage(shell, "team", "admin");
-      await openPageTab("Settings");
-      const user = userEvent.setup();
+  it("draws no setting while the list cannot be read, and draws what is set once Retry reads it", async () => {
+    const shell = shellRaisingIn(null);
+    shell.failing.set("list", NO_ANSWER);
+    mountSkillsPage(shell, "team", "admin");
+    await openPageTab("Settings");
+    const user = userEvent.setup();
 
-      expect(
-        await screen.findByText("Couldn't read Acme's skills."),
-      ).toBeTruthy();
-      expect(screen.queryByRole("switch", { name: "Skills" })).toBeNull();
-      expect(querySelect("Made here")).toBeNull();
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("switch", { name: "Skills" })).toBeNull();
+    expect(querySelect("Made here")).toBeNull();
 
-      shell.failing.delete(route);
-      await user.click(button("Retry"));
+    shell.failing.delete("list");
+    await user.click(button("Retry"));
 
-      await waitFor(() => {
-        expect(modeValue(select("Made here"))).toBe(
-          "Pull request in acme/skills",
-        );
-      });
-    },
-  );
+    await waitFor(() => {
+      expect(modeValue(select("Made here"))).toBe(
+        "Pull request in acme/skills",
+      );
+    });
+  });
+
+  it("keeps the switch and Traycer's skills while only the repositories cannot be read", async () => {
+    const shell = shellRaisingIn(null);
+    shell.failing.set("repository/list", NO_ANSWER);
+    mountSkillsPage(shell, "team", "admin");
+    await openPageTab("Settings");
+    const user = userEvent.setup();
+
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(skillsSwitch()).toBeTruthy();
+    expect(button("Leave it off")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "New skills" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
+    // Both work without them.
+    await pressSwitch(user, false);
+    await pressSwitch(user, true);
+    await user.click(button("Leave it off"));
+    await waitFor(() => {
+      expect(shell.laterTraycerSkillsOn).toBe(false);
+    });
+
+    shell.failing.delete("repository/list");
+    const release = shell.hold("repository/list");
+    const reads = shell.callsTo("repository/list").length;
+    await user.click(button("Retry"));
+
+    // The switch stays while they are read again.
+    await waitFor(() => {
+      expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
+    });
+    await drawn();
+    expect(skillsSwitch()).toBeTruthy();
+    release();
+
+    await waitFor(() => {
+      expect(modeValue(select("Made here"))).toBe(
+        "Pull request in acme/skills",
+      );
+    });
+    expect(screen.getByRole("heading", { name: "New skills" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+  });
 });
 
-describe("Needs approval while new skills go to a repository", () => {
-  it("does not explain that new ones wait there, as they become pull requests", async () => {
+describe("the keyboard on the Settings tab", () => {
+  it.each([
+    {
+      control: "the switch",
+      route: "switch" as const,
+      use: (user: UserEvent) => user.click(skillsSwitch()),
+      at: skillsSwitch,
+    },
+    {
+      control: "what happens when Traycer adds a skill",
+      route: "later-traycer-skills" as const,
+      use: (user: UserEvent) => user.click(button("Leave it off")),
+      at: () => button("Leave it off"),
+    },
+    {
+      control: "Made here",
+      route: "new-skills" as const,
+      use: (user: UserEvent) => choose(user, "Made here", "Wait for approval"),
+      at: () => select("Made here"),
+    },
+    {
+      control: "From a followed repository",
+      route: "new-skills" as const,
+      use: (user: UserEvent) =>
+        choose(user, "From a followed repository", PROPOSING_OPTION),
+      at: () => select("From a followed repository"),
+    },
+  ])(
+    "stays on $control while it saves and after, with no setting off meanwhile",
+    async ({ route, use, at }) => {
+      const shell = new SkillStoreShell();
+      shell.repositories = [writableRepository()];
+      const release = shell.hold(route);
+      const { harness } = await openSettings(shell, "admin");
+      const user = userEvent.setup();
+
+      await use(user);
+
+      await waitFor(() => {
+        expect(shell.callsTo(route)).toHaveLength(1);
+        expect(document.activeElement).toBe(at());
+      });
+      expect(
+        [
+          skillsSwitch(),
+          select("Made here"),
+          select("From a followed repository"),
+          button("Turn it on"),
+          button("Leave it off"),
+        ].filter(isDisabled),
+      ).toEqual([]);
+
+      release();
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      await drawn();
+      expect(document.activeElement).toBe(at());
+    },
+  );
+
+  it("stays in the folder field while it saves, then goes back to Change", async () => {
     const shell = shellRaisingIn(null);
-    shell.newSkillsMode = "supervised";
-    shell.skills = [
-      listedSkill({
-        skillId: "fresh",
-        mode: "supervised",
-        shared: null,
-        inUse: null,
-        waiting: [waitingChange({ version: "w-new", name: "fresh" })],
-      }),
-    ];
-    mountSkillsPage(shell, "team", "admin");
+    const release = shell.hold("new-skills");
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    const field = await openFolderField(user);
+    await typeFolder(user, "ops");
 
-    const strip = await openNeedsApproval();
+    await user.keyboard("{Enter}");
 
-    expect(needsApprovalRowButton(strip, "fresh", false)).toBeTruthy();
-    expect(within(strip).queryByText(/^New skills in Acme/)).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
+    await waitFor(() => {
+      expect(shell.callsTo("new-skills")).toHaveLength(1);
+    });
+    expect(document.activeElement).toBe(field);
+    release();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(button("Change the folder"));
+    });
   });
 });
 
@@ -910,6 +990,23 @@ describe("the folder new skills go to", () => {
     expect(screen.getByRole("textbox", { name: "Folder" })).toBe(field);
     expect(document.activeElement).toBe(field);
     expect(changesAsked(shell)).toEqual([]);
+  });
+
+  it("goes back to where most of the skills lie once the pull request is picked anew", async () => {
+    const shell = shellRaisingIn("team/skills");
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+
+    await choose(user, "Made here", "Wait for approval");
+    await findNotice("New skills: Wait for approval");
+    await choose(user, "Made here", "Pull request in acme/skills");
+
+    await findNotice("New skills: Pull request in acme/skills");
+    expect(shell.newSkillsIn).toEqual({
+      sourceId: "repo-writable",
+      folder: null,
+    });
+    expect(within(newSkillsBlock()).getByText("skills/")).toBeTruthy();
   });
 
   it("sends nothing for a folder left as it was, which stays beside the skills already there", async () => {

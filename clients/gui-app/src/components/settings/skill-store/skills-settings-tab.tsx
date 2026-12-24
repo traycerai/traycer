@@ -161,7 +161,7 @@ function SkillsSwitch(props: {
         <Switch
           aria-label={SKILLS.definitions.skillsOn.label}
           aria-describedby={describedById}
-          checked={props.on}
+          checked={turn.isPending ? turn.variables : props.on}
           disabled={!props.reviewer}
           onCheckedChange={(on) => turn.mutate(on)}
         />
@@ -203,12 +203,13 @@ function LaterTraycerSkills(props: {
   readonly on: boolean;
 }): ReactNode {
   const change = useLaterTraycerSkillsChange(props.environmentId);
+  const on = change.isPending ? change.variables : props.on;
   return (
     <span className="inline-flex items-center gap-2">
       {change.isPending ? <MutedAgentSpinner /> : null}
       <AdminOnly reviewer={props.reviewer}>
         <SettingsSegmentedControl
-          value={props.on ? "on" : "off"}
+          value={on ? "on" : "off"}
           options={LATER_TRAYCER_SKILLS}
           ariaLabel={SKILLS.definitions.laterTraycerSkills.label}
           disabled={!props.reviewer}
