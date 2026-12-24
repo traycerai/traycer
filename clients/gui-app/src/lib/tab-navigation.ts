@@ -775,7 +775,7 @@ function applyRetiredSectionHint(location: TabNavigationLocation): void {
     revealSandboxesSetup();
   if (pathname !== "/settings/host") return;
   const tab = state.retiredHostTab;
-  if (tab !== "diagnostics" && tab !== "worktrees") return;
+  if (tab !== "diagnostics") return;
   const hosts = useHostsPageStore.getState();
   hosts.selectTab(tab);
   if (isMobileViewport()) hosts.openMobileDetail();

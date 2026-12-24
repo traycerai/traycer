@@ -18,17 +18,10 @@ import {
 } from "./skill-list-view";
 import { COLUMN_NAMES } from "./skill-table-model";
 
-const GROUPINGS: readonly {
-  readonly value: string;
-  readonly column: ValueColumn | null;
-}[] = [
-  { value: "none", column: null },
-  { value: "who", column: "who" },
-  { value: "source", column: "source" },
-];
-
-/** "Group by" and its value; with headings on the list, also folds or opens them all. */
+/** "Group by" and its value; with headings on the table, also folds or opens them all. */
 export function SkillGroupByMenu(props: {
+  /** The columns the table can be grouped by. */
+  readonly columns: readonly ValueColumn[];
   readonly groupBy: ValueColumn | null;
   readonly onGroupBy: (column: ValueColumn | null) => void;
   readonly onFold: (folding: Folding) => void;
@@ -52,12 +45,13 @@ export function SkillGroupByMenu(props: {
         <DropdownMenuRadioGroup
           value={groupBy ?? "none"}
           onValueChange={(picked) => {
-            const grouping = GROUPINGS.find(({ value }) => value === picked);
-            if (grouping !== undefined) props.onGroupBy(grouping.column);
+            props.onGroupBy(
+              props.columns.find((column) => column === picked) ?? null,
+            );
           }}
         >
-          {GROUPINGS.map(({ value, column }) => (
-            <DropdownMenuRadioItem key={value} value={value}>
+          {[null, ...props.columns].map((column) => (
+            <DropdownMenuRadioItem key={column} value={column ?? "none"}>
               {groupingName(column)}
             </DropdownMenuRadioItem>
           ))}

@@ -1,0 +1,302 @@
+import "../../../../../__tests__/test-browser-apis";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
+import {
+  PERSONAL_OWNER,
+  TEAM_OWNER,
+  WHOLE_ENVIRONMENT,
+  skillOn,
+  skillWithCopy,
+} from "./skill-list-world";
+import {
+  ENVIRONMENT_ID,
+  PERSONAL_ENVIRONMENT_ID,
+  PERSONAL_PLACE,
+  findListRow,
+  searchBoxText,
+  tooltipOf,
+  unmountSkillsPage,
+} from "./skill-store-test-support";
+import {
+  box,
+  columnHead,
+  funnel,
+  groupBy,
+  heading,
+  openFilter,
+  releaseBot,
+  searchBox,
+  showsRows,
+  showsRowsInOrder,
+  sortOf,
+  table,
+  world,
+} from "./skill-store-list-test-support";
+import {
+  browseReleaseBot,
+  mountBesideReleaseBot,
+  releaseBotRow,
+  shellWithReleaseBot,
+  wholeListLink,
+} from "./skill-bot-table-test-support";
+
+afterEach(() => {
+  unmountSkillsPage();
+  resetSettingsOpenIntentForTests();
+});
+
+function checkboxes(filter: HTMLElement): readonly string[] {
+  return within(filter)
+    .getAllByRole("checkbox")
+    .map((checkbox) => checkbox.textContent);
+}
+
+/**
+ * Makes what the page is drawn in the Settings pane it scrolls in, left
+ * scrolled down. jsdom's scrollTop holds no value, so this one does.
+ */
+function paneScrolledDown(): HTMLElement {
+  const pane = screen
+    .getByRole("tab", { name: "Skills" })
+    .closest<HTMLElement>("body > div");
+  if (pane === null) throw new Error("the page is drawn in nothing");
+  pane.setAttribute("data-settings-panel-pane", "");
+  let offset = 400;
+  Object.defineProperty(pane, "scrollTop", {
+    configurable: true,
+    get: () => offset,
+    set: (value: number) => {
+      offset = value;
+    },
+  });
+  return pane;
+}
+
+describe("a bot's table", () => {
+  it("opens at the top of the Settings pane each time, though the list was left scrolled down", async () => {
+    const shell = shellWithReleaseBot();
+    shell.skills = world();
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("epsilon");
+    const pane = paneScrolledDown();
+
+    await browseReleaseBot(user, "Acme");
+
+    await waitFor(() => expect(pane.scrollTop).toBe(0));
+    pane.scrollTop = 250;
+    await browseReleaseBot(user, "Acme");
+
+    await waitFor(() => expect(pane.scrollTop).toBe(0));
+  });
+
+  it("stands in place of the list with what reaches the bot, nearest first, each row saying where it comes from", async () => {
+    // The world has one skill of another task's bot besides these four.
+    const shell = shellWithReleaseBot();
+    shell.skills = world();
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("epsilon");
+
+    await browseReleaseBot(user, "Acme");
+
+    await showsRowsInOrder("delta", "alpha", "gamma", "beta");
+    expect(wholeListLink("Acme")?.parentElement?.textContent).toBe(
+      "Skills in AcmeRelease bot",
+    );
+    expect(
+      within(table())
+        .getAllByRole("columnheader")
+        .map((head) => head.textContent),
+    ).toEqual(["Name", "Inherited from", "Source", "Last changed"]);
+    expect(sortOf("Inherited from")).toBe("ascending");
+    expect(screen.getByText("4 skills")).toBeTruthy();
+
+    // A row says where it comes from twice: what shows, then what the tooltip
+    // and a screen reader say. The bot's own shows nothing.
+    const own = await findListRow("delta");
+    expect(within(own).getByText("Own").className).toContain("sr-only");
+    expect(own.textContent).not.toContain("Release bot");
+    expect((await findListRow("alpha")).textContent).toContain(
+      "Release 2.1Task · Release 2.1",
+    );
+    const environments = await findListRow("gamma");
+    expect(environments.textContent).toContain("AcmeAll of Acme");
+    expect((await findListRow("beta")).textContent).toContain(
+      "EverywhereEverywhere",
+    );
+    expect(await tooltipOf(within(environments).getByText("Acme"))).toBe(
+      "All of Acme",
+    );
+
+    await user.click(columnHead("Inherited from"));
+    await showsRowsInOrder("beta", "gamma", "alpha", "delta");
+    expect(sortOf("Inherited from")).toBe("descending");
+  });
+
+  it("filters and groups by where each comes from, with the environment and Everywhere folded unless ticked", async () => {
+    const shell = shellWithReleaseBot();
+    shell.skills = world();
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("epsilon");
+    await browseReleaseBot(user, "Acme");
+
+    expect(checkboxes(await openFilter(user, "Inherited from"))).toEqual([
+      "Own1",
+      "Release 2.11",
+      "Acme1",
+      "Everywhere1",
+    ]);
+    await user.keyboard("{Escape}");
+
+    await groupBy(user, "Inherited from");
+
+    await showsRows("delta", "alpha");
+    expect(
+      ["Own", "Release 2.1", "Acme", "Everywhere"].map((label) =>
+        heading(label).getAttribute("aria-expanded"),
+      ),
+    ).toEqual(["true", "true", "false", "false"]);
+    // Under its heading a row's cell shows nothing, the task's too.
+    expect((await findListRow("alpha")).textContent).not.toContain(
+      "Release 2.1Task",
+    );
+
+    await user.click(
+      box(await openFilter(user, "Inherited from"), "Everywhere"),
+    );
+    await user.keyboard("{Escape}");
+
+    await showsRows("beta");
+    expect(heading("Everywhere").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("1 of 4")).toBeTruthy();
+
+    await user.type(searchBox(), "nothing like it");
+    const nothing = await screen.findByText("No skills match.");
+    await user.click(
+      within(nothing.parentElement ?? nothing).getByRole("button", {
+        name: "Clear",
+      }),
+    );
+
+    await screen.findByText("4 skills");
+    expect(wholeListLink("Acme")).toBeTruthy();
+  });
+
+  it("leaves the whole list as it was for the way back, keeps its own through a visit to Activity, and opens clean the next time", async () => {
+    const shell = shellWithReleaseBot();
+    shell.skills = world();
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("epsilon");
+    await user.type(searchBox(), "eps");
+    await groupBy(user, "Source");
+    await user.click(box(await openFilter(user, "Source"), "Made here"));
+    await user.keyboard("{Escape}");
+
+    await browseReleaseBot(user, "Acme");
+
+    expect(searchBoxText()).toBe("");
+    expect(funnel("Source").textContent).toBe("");
+    await showsRows("delta", "alpha", "gamma", "beta");
+    await user.type(searchBox(), "delta");
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    await user.click(screen.getByRole("tab", { name: "Skills" }));
+    expect(wholeListLink("Acme")).toBeTruthy();
+    expect(searchBoxText()).toBe("delta");
+
+    await user.click(screen.getByRole("button", { name: "Skills in Acme" }));
+
+    expect(wholeListLink("Acme")).toBeNull();
+    expect(searchBoxText()).toBe("eps");
+    expect(funnel("Who gets it")).toBeTruthy();
+    expect(funnel("Source").textContent).toBe("1");
+    expect(heading("Made here")).toBeTruthy();
+
+    await browseReleaseBot(user, "Acme");
+
+    expect(searchBoxText()).toBe("");
+    await showsRows("delta", "alpha", "gamma", "beta");
+    expect(
+      within(table()).queryByRole("button", { name: /^Made here/ }),
+    ).toBeNull();
+  });
+
+  it("marks a skill the bot does not use, having a nearer one of its name, and counts it", async () => {
+    const shell = shellWithReleaseBot();
+    shell.skills = [
+      skillWithCopy(TEAM_OWNER, "gamma", {
+        places: [releaseBot],
+        name: "review",
+      }),
+      skillWithCopy(TEAM_OWNER, "beta", {
+        places: [WHOLE_ENVIRONMENT],
+        name: "review",
+      }),
+    ];
+    const user = mountBesideReleaseBot(shell, "admin");
+    await screen.findAllByRole("button", { name: /^review/ });
+    expect(screen.queryByText("not in use")).toBeNull();
+
+    await browseReleaseBot(user, "Acme");
+
+    const marked = await screen.findByText("not in use");
+    expect(marked.closest("button")?.textContent).toContain("All of Acme");
+    expect(await tooltipOf(marked)).toBe(
+      "Another skill with this name is used instead.",
+    );
+    expect(screen.getByText("2 skills")).toBeTruthy();
+  });
+
+  it("opens on Personal's page for a bot there, and names Personal's own Personal", async () => {
+    const shell = shellWithReleaseBot();
+    shell.places = [releaseBotRow(PERSONAL_PLACE)];
+    shell.skills = world();
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+      skillOn(PERSONAL_OWNER, "gamma", [WHOLE_ENVIRONMENT]),
+    ]);
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("epsilon");
+
+    await browseReleaseBot(user, "Personal");
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+    const row = await findListRow("gamma");
+    expect(row.textContent).toContain("PersonalAll of Personal");
+    expect(await tooltipOf(within(row).getByText("Personal"))).toBe(
+      "All of Personal",
+    );
+    expect(checkboxes(await openFilter(user, "Inherited from"))).toEqual([
+      "Personal1",
+    ]);
+  });
+
+  it("gives way to the whole list of an environment picked in the sidebar, and does not come back with the first one", async () => {
+    const shell = shellWithReleaseBot();
+    shell.skills = world();
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+      skillOn(PERSONAL_OWNER, "personal-one", [WHOLE_ENVIRONMENT]),
+    ]);
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("epsilon");
+    await browseReleaseBot(user, "Acme");
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
+
+    await findListRow("personal-one");
+    expect(wholeListLink("Personal")).toBeNull();
+    expect(funnel("Who gets it")).toBeTruthy();
+
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+
+    await findListRow("epsilon");
+    expect(wholeListLink("Acme")).toBeNull();
+  });
+});

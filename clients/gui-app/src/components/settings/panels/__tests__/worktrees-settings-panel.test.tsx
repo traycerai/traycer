@@ -6347,6 +6347,72 @@ describe("WorktreesList PR-number search", () => {
     expect(screen.queryByText("No worktrees match your search.")).toBeNull();
   });
 
+  it.each([
+    {
+      searchText: "",
+      tierFilters: ["review"],
+      inactiveDays: null,
+      button: "Clear filters",
+    },
+    // A row whose last activity is unknown is hidden while this filter is on.
+    {
+      searchText: "",
+      tierFilters: [],
+      inactiveDays: 30,
+      button: "Clear filters",
+    },
+    {
+      searchText: "zzz",
+      tierFilters: [],
+      inactiveDays: null,
+      button: "Clear search",
+    },
+    {
+      searchText: "zzz",
+      tierFilters: ["review"],
+      inactiveDays: 30,
+      button: "Clear search and filters",
+    },
+  ] as const)(
+    "brings the rows back with $button for tiers $tierFilters and inactive days $inactiveDays",
+    ({ searchText, tierFilters, inactiveDays, button }) => {
+      const landed = entry({
+        worktreePath: "/wt/landed",
+        branch: "feat-landed",
+        branchStatus: { ahead: 0, behind: 0, mergedIntoDefault: true },
+      });
+      useWorktreesSettingsViewStore.setState({
+        searchText,
+        tierFilters,
+        inactiveDays,
+      });
+      renderList({
+        hostId: "host-a",
+        queryClient: new QueryClient(),
+        worktrees: [landed],
+        enrichedByPath: undefined,
+        erroredPaths: undefined,
+        seededPaths: undefined,
+        onVisiblePathsChange: undefined,
+        taskTitlesByEpicId: undefined,
+      });
+      expect(visibleBranches()).toEqual([]);
+      const clear = screen.getByTestId("worktrees-clear-narrowing");
+      expect(clear.textContent).toBe(button);
+
+      fireEvent.click(clear);
+
+      expect(screen.getByText("feat-landed")).toBeTruthy();
+      expect(screen.queryByTestId("worktrees-clear-narrowing")).toBeNull();
+      // Cleared in the remembered view too, so the next visit is not empty.
+      expect(useWorktreesSettingsViewStore.getState()).toMatchObject({
+        searchText: "",
+        tierFilters: [],
+        inactiveDays: null,
+      });
+    },
+  );
+
   it("does not hold the 'still checking' notice open for an errored row", () => {
     // An errored row is un-enriched too, but its probe SETTLED - it will never
     // learn its PR number. Counting it would pin the spinner on forever, so the

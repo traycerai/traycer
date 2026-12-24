@@ -32,6 +32,12 @@ interface SettingsPanelShellProps {
    */
   fillHeight?: boolean;
   /**
+   * With `fillHeight`, never shorter than the body's own content: in a window
+   * too short for it the settings scroll container scrolls the whole page. For
+   * a body whose inner scroll keeps a least height of its own.
+   */
+  growWithContent?: boolean;
+  /**
    * Widen the column past the standard `max-w-5xl` to `WIDE_PANEL_MAX_WIDTH`,
    * for a two-pane page whose detail beside a list needs the room. Relaxed
    * density only: the compact modal keeps the standard column.
@@ -50,7 +56,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     headerAction,
     tabs,
     fillHeight,
-    wide,
+    growWithContent,
     bodyClassName,
     children,
   } = props;
@@ -103,6 +109,8 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         className={cn(
           "overflow-hidden rounded-xl border border-border/60 bg-card/40",
           fillHeight && "min-h-0 flex-1",
+          // A zero basis would hide the content's height from `min-h-fit`.
+          growWithContent && "flex-auto",
           bodyClassName,
         )}
       >
@@ -113,15 +121,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
   return (
     <section
       data-settings-panel-shell
-      className={cn(
-        "mx-auto w-full",
-        wide === true && !compact ? WIDE_PANEL_MAX_WIDTH : "max-w-5xl",
-        // Phone gutters are tighter than the desktop panel's; the compact
-        // (modal) density has its own, narrower pair.
-        compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
-        fillHeight && "flex h-full flex-col",
-        hasTabs && "@container/settings-page",
-      )}
+      className={shellClassName(props, compact)}
     >
       {hasTabs ? (
         <TabbedPage fillHeight={fillHeight === true} compact={compact}>
@@ -131,6 +131,22 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         content
       )}
     </section>
+  );
+}
+
+function shellClassName(
+  props: SettingsPanelShellProps,
+  compact: boolean,
+): string {
+  return cn(
+    "mx-auto w-full",
+    props.wide === true && !compact ? WIDE_PANEL_MAX_WIDTH : "max-w-5xl",
+    // Phone gutters are tighter than the desktop panel's; the compact
+    // (modal) density has its own, narrower pair.
+    compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
+    props.fillHeight && "flex h-full flex-col",
+    props.growWithContent && "min-h-fit",
+    props.tabs !== undefined && "@container/settings-page",
   );
 }
 

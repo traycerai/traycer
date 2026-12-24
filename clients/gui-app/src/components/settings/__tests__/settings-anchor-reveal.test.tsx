@@ -553,6 +553,21 @@ describe("useSettingsAnchorReveal", () => {
       expect(pending()).toBeNull();
     });
 
+    it("hands the time it held a request on to the surface that takes it over", () => {
+      const view = render(covered(true));
+      armReveal(ANCHOR);
+      flushFrames(300);
+      act(() => {
+        useSettingsSearchStore.getState().beginRevealHandoff();
+      });
+      view.unmount();
+
+      render(covered(false));
+      flushFrame();
+
+      expect(flashedElement()).not.toBeNull();
+    });
+
     it("runs the deadline of a missing row only while the pane is on screen", () => {
       const missing = (isCovered: boolean): ReactNode => (
         <CoveredSurface
@@ -691,6 +706,40 @@ function rect(top: number, height: number): DOMRect {
     toJSON: () => ({}),
   };
 }
+
+/**
+ * Controls that cannot take the focus, before the one that can: a file input
+ * its button opens (the wallpaper row), and a button in a picture of the app
+ * (a theme tile).
+ */
+function UnfocusableFirstHarness() {
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal("general", paneRef);
+  return (
+    <div ref={paneRef}>
+      <div data-settings-anchor={ANCHOR}>
+        <input type="file" hidden />
+        <div inert>
+          <button type="button">Pictured</button>
+        </div>
+        <button type="button">Choose image…</button>
+      </div>
+    </div>
+  );
+}
+
+describe("a landing that finds the focus on nothing", () => {
+  it("focuses the row's first control that can take it, past hidden and inert ones", () => {
+    render(<UnfocusableFirstHarness />);
+    expect(document.activeElement).toBe(document.body);
+    armReveal(ANCHOR);
+    flushFrame();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Choose image…" }),
+    );
+  });
+});
 
 describe("a target taller than its pane", () => {
   it("lands with its top at the pane's top", () => {

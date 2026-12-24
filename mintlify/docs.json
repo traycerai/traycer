@@ -219,7 +219,7 @@
   "redirects": [
     {
       "source": "/settings/layout",
-      "destination": "/settings/appearance"
+      "destination": "/settings/appearance#layout"
     },
     {
       "source": "/concepts/terminal-agents-vs-terminals",

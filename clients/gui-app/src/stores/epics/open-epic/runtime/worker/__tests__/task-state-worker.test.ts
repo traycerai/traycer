@@ -100,7 +100,7 @@ describe("a task-selected worker's state subscription", () => {
 
   it("holds an indexed pair back until the computer serves the index, in either order", async () => {
     const { worker, support } = await openTaskWorker();
-    support.set(INDEX, "unsupported");
+    support.set(INDEX, "unknown");
     attest(worker, EPOCH, "state2Index1");
     await worker.settle();
     expect(worker.sessions(RECORDS)).toHaveLength(0);
@@ -174,15 +174,42 @@ describe("a task-selected worker's state subscription", () => {
     });
   });
 
-  it("drops the open stream when the attested pair no longer matches, and reopens only on the new attestation", async () => {
+  it("follows a published task to state@2 only when its status attests a new authority epoch", async () => {
     const { worker } = await openTaskWorker();
     attest(worker, EPOCH, "state1");
     await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
-    const first = worker.latest(RECORDS);
+    const unpaged = worker.latest(RECORDS);
+    openOn(unpaged, 1, 7);
+    unpaged.emitFrame(
+      { ...stateSnapshot(EPOCH, "Unpublished task"), ...LEGACY_ROWS },
+      null,
+    );
+    await worker.settle();
+    expect(worker.view()).toMatchObject({
+      artifactRecordMode: { pair: "state1", authorityEpoch: EPOCH },
+      artifacts: { allIds: ["artifact"] },
+    });
+
+    worker.status.emitStatus("reconnecting", null);
+    openOn(worker.status, 1, 4);
+    attest(worker, EPOCH, "state2Index1");
+    await worker.settle();
+    expect(unpaged.closeCount()).toBe(1);
+    expect(worker.sessions(RECORDS)).toHaveLength(1);
+    expect(worker.view().artifactRecordMode).toBeNull();
 
     attest(worker, OTHER, "state2Index1");
-    await vi.waitFor(() => expect(first.closeCount()).toBeGreaterThan(0));
-    expect(worker.view().artifactRecordMode ?? null).toBeNull();
+    await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(2));
+    const paged = worker.latest(RECORDS);
+    expect(paged.requiredVersion).toEqual({ major: 2, minor: 0 });
+    expect(worker.view().artifactRecordMode).toBeNull();
+    openOn(paged, 2, 0);
+    paged.emitFrame(stateSnapshot(OTHER, "Published task"), null);
+    await worker.settle();
+    expect(worker.view()).toMatchObject({
+      artifactRecordMode: { pair: "state2Index1", authorityEpoch: OTHER },
+      artifacts: { allIds: [] },
+    });
   });
 
   it("follows a kept task to state@1 only when its status attests a new authority epoch", async () => {
@@ -271,11 +298,6 @@ function sendDelta(session: RecordedSession, seq: number, title: string): void {
   );
 }
 
-/** A bounded wait for something that must NOT happen: the elapsed time is the assertion. */
-function quiet(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 50));
-}
-
 describe("a task-selected worker through a held connection and a refused line", () => {
   it("applies an in-flight same-epoch delta and the next contiguous one across a held then continued status and records, on the same session, and returns the mode", async () => {
     const { worker } = await openTaskWorker();
@@ -342,15 +364,19 @@ describe("a task-selected worker through a held connection and a refused line", 
   });
 
   it.each([
-    ["a computer", null],
-    ["a pool", POOL_HOST_ID],
-  ])(
-    "on %s, does not retry a refused state@1 line on the same status cycle, and recovers through a valid v1 lead after a fresh same-epoch status",
-    async (_host, hostId) => {
+    { hostId: null, pair: "state1", major: 1 },
+    { hostId: null, pair: "state2Index1", major: 2 },
+    { hostId: POOL_HOST_ID, pair: "state1", major: 1 },
+    { hostId: POOL_HOST_ID, pair: "state2Index1", major: 2 },
+  ] as const)(
+    "ends the open when $hostId cannot offer the attested state major $major",
+    async ({ hostId, pair, major }) => {
       const { worker } = await openTaskWorkerOn(hostId);
-      attest(worker, EPOCH, "state1");
+      attest(worker, EPOCH, pair);
       await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
-      worker.latest(RECORDS).emitStatus("closed", {
+      const records = worker.latest(RECORDS);
+      expect(records.requiredVersion).toEqual({ major, minor: 0 });
+      records.emitStatus("closed", {
         kind: "fatalError",
         signInVerdict: null,
         details: {
@@ -362,30 +388,19 @@ describe("a task-selected worker through a held connection and a refused line", 
         },
       });
       await worker.settle();
-      attest(worker, EPOCH, "state1");
+
+      expect(worker.status.closeCount()).toBe(1);
+      expect(worker.view().artifactRecordMode).toBeNull();
+      if (hostId === POOL_HOST_ID) {
+        expect(worker.view().poolTaskStatus).toBe("unserved");
+      } else {
+        expect(worker.view().snapshotFetchError?.code).toBe(
+          STATE_STREAM_VERSION_UNAVAILABLE,
+        );
+      }
+      attest(worker, OTHER, pair);
       await worker.settle();
-      await quiet();
       expect(worker.sessions(RECORDS)).toHaveLength(1);
-
-      worker.status.emitStatus("reconnecting", null);
-      openOn(worker.status, 1, 4);
-      attest(worker, EPOCH, "state1");
-      await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(2));
-      const retried = worker.latest(RECORDS);
-      expect(retried.requiredVersion).toEqual({ major: 1, minor: 0 });
-
-      openOn(retried, 1, 7);
-      retried.emitFrame(
-        { ...stateSnapshot(EPOCH, "Recovered"), ...LEGACY_ROWS },
-        null,
-      );
-      await worker.settle();
-      expect(worker.view().artifactRecordMode).toMatchObject({
-        pair: "state1",
-        authorityEpoch: EPOCH,
-      });
-      expect(worker.view().snapshotFetchError).toBeNull();
-      expect(worker.view().epic?.title).toBe("Recovered");
     },
   );
 
@@ -412,65 +427,6 @@ describe("a task-selected worker through a held connection and a refused line", 
     expect(refused).toMatchObject({ artifactRecordMode: null });
     expect(worker.view().epic?.title).toBe("Held title");
     expect(records.closeCount()).toBe(1);
-  });
-
-  it("opens state@2 for a new authorized epoch after a state@1 line was refused at the old one, on the same status session", async () => {
-    const { worker } = await openTaskWorker();
-    attest(worker, EPOCH, "state1");
-    await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
-    worker.latest(RECORDS).emitStatus("closed", {
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        code: STATE_STREAM_VERSION_UNAVAILABLE,
-        reason: "The task's line is not available",
-        retryable: false,
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-    await worker.settle();
-
-    attest(worker, OTHER, "state2Index1");
-    await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(2));
-
-    expect(worker.latest(RECORDS).requiredVersion).toEqual({
-      major: 2,
-      minor: 0,
-    });
-  });
-
-  it("does not retry an unavailable line on equivalent snapshots of the same status cycle, and retries after a fresh status cycle re-attests", async () => {
-    const { worker } = await openTaskWorker();
-    attest(worker, EPOCH, "state2Index1");
-    await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
-    worker.latest(RECORDS).emitStatus("closed", {
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        code: STATE_STREAM_VERSION_UNAVAILABLE,
-        reason: "The task's line is not available",
-        retryable: false,
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-    await worker.settle();
-
-    attest(worker, EPOCH, "state2Index1");
-    attest(worker, EPOCH, "state2Index1");
-    await worker.settle();
-    await quiet();
-    expect(worker.sessions(RECORDS)).toHaveLength(1);
-
-    worker.status.emitStatus("reconnecting", null);
-    openOn(worker.status, 1, 4);
-    attest(worker, EPOCH, "state2Index1");
-    await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(2));
-    expect(worker.latest(RECORDS).requiredVersion).toEqual({
-      major: 2,
-      minor: 0,
-    });
   });
 });
 
