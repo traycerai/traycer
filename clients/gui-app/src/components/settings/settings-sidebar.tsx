@@ -95,13 +95,15 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     <aside
       data-settings-sidebar
       className={cn(
-        "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background p-4 [scrollbar-gutter:stable]",
+        "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background px-4 pt-4 [scrollbar-gutter:stable]",
         props.variant === "rail"
           ? // The search is held over the top edge and the environment switcher
             // over the bottom one, so a row that takes the keyboard stops
-            // between them.
-            "w-[clamp(13rem,20vw,17rem)] scroll-pt-16 scroll-pb-36 border-r border-border/60"
-          : "w-full",
+            // between them. The space under the last row is an element, not
+            // padding: a held switcher stops at padding, and rows would show
+            // in it.
+            "w-[clamp(13rem,20vw,17rem)] scroll-pt-16 scroll-pb-36 border-r border-border/60 after:h-3 after:shrink-0 after:content-['']"
+          : "w-full pb-4",
       )}
     >
       <SidebarArtwork />
@@ -120,7 +122,11 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
         ? null
         : groups.map((group, groupIndex) => (
             <Fragment key={group.id}>
-              {groupIndex === 0 ? null : <SettingsSidebarGroupRule />}
+              {groupIndex === 0 ||
+              // The rail's switcher draws its own, to keep it while held.
+              (group.id === "personal" && props.variant === "rail") ? null : (
+                <SettingsSidebarGroupRule />
+              )}
               {renderSidebarGroupHeader(
                 group,
                 globalScope,

@@ -477,7 +477,16 @@ function SessionImportEmptyState(props: {
         <p>{message}</p>
       )}
       {state.scanWindow !== null && state.phase !== "failed" ? (
-        <Button variant="outline" size="xs" onClick={props.onSearchAllTime}>
+        <Button
+          variant="outline"
+          size="xs"
+          // 8 px under whichever is above: the no-match state ends in padding.
+          className={cn(
+            "mx-auto flex w-fit",
+            message === null ? "-mt-2" : "mt-2",
+          )}
+          onClick={props.onSearchAllTime}
+        >
           Search all time
         </Button>
       ) : null}
