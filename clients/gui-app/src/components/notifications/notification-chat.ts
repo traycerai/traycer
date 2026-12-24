@@ -65,6 +65,7 @@ function notificationChatTargetOf(
     case "terminal":
     case "a2aReviewQueue":
     case "taskMoveRequest":
+    case "sandboxSetup":
       return null;
   }
 }

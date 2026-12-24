@@ -116,8 +116,8 @@ import {
 } from "@/lib/notifications";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
-  HostNotificationCloudEntryV213,
-  HostNotificationsCloudFeedRowV113,
+  HostNotificationCloudEntryV214,
+  HostNotificationsCloudFeedRowV114,
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -582,7 +582,7 @@ function NotificationsSessionBody(
   const recordCompletions = useCallback(
     (
       inputs: ReadonlyArray<{
-        readonly entry: HostNotificationCloudEntryV213;
+        readonly entry: HostNotificationCloudEntryV214;
         readonly originHostId: string;
         readonly semanticId: string;
       }>,
@@ -1840,7 +1840,7 @@ const EMPTY_RESOLVED_REQUEST_TARGET: ResolvedRequestToastTarget = {
 };
 
 function resolvedRequestTargetFromEntries(
-  entries: ReadonlyArray<HostNotificationCloudEntryV213>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV214>,
   originHostId: string | null,
 ): ResolvedRequestToastTarget {
   const requestIds: string[] = [];
@@ -1872,7 +1872,7 @@ function requestIdsFromHostById(
 }
 
 function cloudRowRequestToastIdentity(
-  row: HostNotificationsCloudFeedRowV113,
+  row: HostNotificationsCloudFeedRowV114,
 ): CloudRequestToastIdentity | null {
   if (row.entry.kind !== "request.opened") return null;
   // Track the unique occurrence id (`row.entryId`), never `row.coalesceKey`
@@ -1896,7 +1896,7 @@ function appendCloudIdentity(
 }
 
 function appendResolvedHostDeltaEntries(
-  entries: ReadonlyArray<HostNotificationCloudEntryV213>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV214>,
   originHostId: string | null,
   unresolvedDeltaRequestIds: Set<string>,
   target: {
@@ -2045,7 +2045,7 @@ function resolvedRequestTargetFromHostFeedFrame(
 }
 
 function reconcileCloudResolvedRequests(
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV113>,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV114>,
   previousUnresolved: ReadonlyMap<string, CloudRequestToastIdentity>,
 ): {
   readonly resolvedTarget: ResolvedRequestToastTarget;

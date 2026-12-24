@@ -569,32 +569,35 @@ describe("seeded protocol registries", () => {
       return epic({}, { "artifact-1": { ...tombstone, status } });
     }
 
+    /** A complete artifact whose markdown head's scalars name `claimed`. */
+    function headed(
+      kind: "ticket" | "story",
+      status: number,
+      claimed: { readonly assignee?: string },
+    ) {
+      return {
+        ...ticket(2),
+        kind,
+        head: {
+          files: {
+            "revision.json": {
+              sha256: "a".repeat(64),
+              byteLength: 12,
+              mediaType: "application/json",
+              status: "published",
+              seq: 1,
+              scalars: { kind, title: "Ticket", ...claimed, status },
+            },
+          },
+          capturedAt: 1,
+        },
+      };
+    }
+
     /** A complete ticket whose markdown head's scalars say `status`. */
     function epicWithHeadScalars(status: number) {
       return epic(
-        {
-          "artifact-1": {
-            ...ticket(2),
-            head: {
-              files: {
-                "revision.json": {
-                  sha256: "a".repeat(64),
-                  byteLength: 12,
-                  mediaType: "application/json",
-                  status: "published",
-                  seq: 1,
-                  scalars: {
-                    kind: "ticket",
-                    title: "Ticket",
-                    assignee: "",
-                    status,
-                  },
-                },
-              },
-              capturedAt: 1,
-            },
-          },
-        },
+        { "artifact-1": headed("ticket", status, { assignee: "" }) },
         {},
       );
     }
@@ -637,6 +640,88 @@ describe("seeded protocol registries", () => {
             ok: true,
           });
         }
+      },
+    );
+
+    it.each([4, 3, 2] as const)(
+      "gives a ticket and a story without an assignee an empty one in %i.0, and keeps one that is there",
+      (target) => {
+        const { assignee: _assignee, ...unassigned } = ticket(2);
+
+        const result = downgradeFromV500(
+          target,
+          epic(
+            {
+              "artifact-1": unassigned,
+              "artifact-2": {
+                ...unassigned,
+                id: "artifact-2",
+                kind: "story",
+              },
+              "artifact-3": {
+                ...ticket(2),
+                id: "artifact-3",
+                assignee: "user-1",
+              },
+            },
+            {},
+          ),
+        );
+
+        expect(result).toMatchObject({
+          ok: true,
+          value: {
+            artifacts: {
+              "artifact-1": { assignee: "" },
+              "artifact-2": { assignee: "" },
+              "artifact-3": { assignee: "user-1" },
+            },
+          },
+        });
+      },
+    );
+
+    it.each(["ticket", "story"] as const)(
+      "gives a %s without an assignee an empty one in 4.0, in the row and in its head's scalars, also in the head of a row that is a spec by now, and keeps one that is there",
+      (kind) => {
+        const { assignee: _none, ...unassigned } = headed(kind, 2, {});
+        const { status: _status, assignee: _assignee, ...row } = ticket(2);
+        const named = headed(kind, 2, { assignee: "user-1" });
+
+        const result = downgradeFromV500(
+          4,
+          epic(
+            {
+              "artifact-1": unassigned,
+              // The row's kind can change before a version with it is saved.
+              "artifact-2": {
+                ...row,
+                id: "artifact-2",
+                kind: "spec",
+                head: unassigned.head,
+              },
+              "artifact-3": { ...named, id: "artifact-3" },
+            },
+            {},
+          ),
+        );
+
+        const withEmpty = headed(kind, 2, { assignee: "" }).head;
+        const artifacts = {
+          "artifact-1": { assignee: "", head: withEmpty },
+          "artifact-2": { head: withEmpty },
+          "artifact-3": { assignee: "", head: named.head },
+        };
+        expect(result).toMatchObject({ ok: true, value: { artifacts } });
+        if (!result.ok) throw new Error(result.error.code);
+        // The filled record is a valid 4.0 one, and coming back up it still
+        // names the same revision: hash, byte length and sequence.
+        expect(
+          loadRecord(persistenceRecordRegistry, "epic", result.value, {
+            major: 4,
+            minor: 0,
+          }),
+        ).toMatchObject({ artifacts });
       },
     );
 

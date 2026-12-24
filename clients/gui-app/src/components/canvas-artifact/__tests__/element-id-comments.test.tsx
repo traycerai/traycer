@@ -38,6 +38,7 @@ import {
   type SentCreate,
 } from "@/lib/comments/__tests__/pending-comment-test-support";
 import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
+import { queryClient } from "@/lib/query-client";
 import {
   composerEditorAt,
   createDeferred,
@@ -74,11 +75,36 @@ vi.mock("@/lib/sandbox/artifact-serving", async (importOriginal) => {
   return spiedArtifactServing(await importOriginal());
 });
 
+// Every text the app parses, in the order it parses them.
+const parser = vi.hoisted(() => ({ texts: new Array<string>() }));
+vi.mock(
+  "../../../../../../packages/html-source/src/source-tree",
+  async (importOriginal) => {
+    const real =
+      await importOriginal<
+        typeof import("../../../../../../packages/html-source/src/source-tree")
+      >();
+    return {
+      ...real,
+      readHtml: (text: string, keptAttribute: string) => {
+        parser.texts.push(text);
+        return real.readHtml(text, keptAttribute);
+      },
+      // Its own call of `readHtml` stays inside the module.
+      parseHtmlSource: (text: string) => {
+        parser.texts.push(text);
+        return real.parseHtmlSource(text);
+      },
+    };
+  },
+);
+
 installServedPageHooks();
 
 let session: CommentSession;
 
 beforeEach(() => {
+  parser.texts = [];
   session = openCommentSession();
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useAnchorPositionsStore.setState({ mapByKey: {} });
@@ -1126,5 +1152,194 @@ describe("a refused first save", () => {
     expect(
       useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selectAgain,
     ).toBe(true);
+  });
+});
+
+describe("a comment after the board's reader changed", () => {
+  /** Loads the board again through a new fenced reader, from the same file. */
+  async function readThroughNewReader(boards: LiveBoards): Promise<void> {
+    boards.files.readThroughNewFencedReader();
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+  }
+
+  /**
+   * A first comment, made under a fenced reader, inserts an id and keeps the
+   * file's text with it. The board is then shown again, through a new fenced
+   * reader or through the same one. Every read of its text from here is held
+   * until the returned `resolve`, and none of the documents read so far is
+   * left cached, so the next comment's text is either the kept one or read.
+   */
+  async function afterFirstComment(
+    boards: LiveBoards,
+    newReader: boolean,
+  ): Promise<Deferred<void>> {
+    await readThroughNewReader(boards);
+    await boards.comment(BOARD, 1, "first");
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+    await boards.show(BOARD);
+    if (newReader) await readThroughNewReader(boards);
+    const read = createDeferred<void>();
+    boards.files.beforeRead = () => read.promise;
+    queryClient.removeQueries({ queryKey: ["canvas.source"] });
+    return read;
+  }
+
+  it("reads the board through the new reader before it saves, not the text the first comment kept under the old one", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const read = await afterFirstComment(boards, true);
+
+    await boards.comment(BOARD, 0, "second");
+    await boards.settle();
+    expect(session.sends).toHaveLength(1);
+
+    read.resolve();
+    await boards.until(() => expect(session.sends).toHaveLength(2));
+  });
+
+  it("saves from the text the first comment kept while the board is read through the same reader", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    await afterFirstComment(boards, false);
+
+    await boards.comment(BOARD, 0, "second");
+
+    await boards.until(() => expect(session.sends).toHaveLength(2));
+  });
+});
+
+describe("parsing a board that has comments", () => {
+  const FOUR =
+    "<main><p>One</p><p>Two</p><p>Three</p><p>Four</p></main>" as const;
+  const OTHER = "boards/other.html";
+  const OTHER_HTML = "<main><p>Elsewhere</p></main>";
+
+  const pinCount = (): number => pinNames().length;
+
+  /** The computer parses too, on its own side: those parses are not counted. */
+  function countOnlyTheApp(boards: LiveBoards): void {
+    session.answer = (request) => {
+      const parsed = parser.texts.length;
+      const answer = boards.files.save(request);
+      parser.texts.length = parsed;
+      return answer;
+    };
+  }
+
+  /** Comments, then lets the file with the new id become the board's head. */
+  async function commentAndSave(
+    boards: LiveBoards,
+    path: string,
+    index: number,
+  ): Promise<string> {
+    const before = boards.files.text(path);
+    await boards.comment(path, index, `comment ${index}`);
+    await boards.until(() => expect(boards.files.text(path)).not.toBe(before));
+    await boards.settle();
+    await boards.show(path);
+    return boards.files.text(path);
+  }
+
+  it("parses each version once, however many comments are saved", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: FOUR });
+    countOnlyTheApp(boards);
+    const versions: string[] = [FOUR];
+
+    for (const index of [0, 1, 2, 3])
+      versions.push(await commentAndSave(boards, BOARD, index));
+
+    await boards.until(() => expect(pinCount()).toBe(4));
+    expect(parser.texts).toEqual(versions);
+  });
+
+  it("parses no version again for the pins of saved comments", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: FOUR });
+    countOnlyTheApp(boards);
+    const versions: string[] = [FOUR];
+    for (const index of [0, 1])
+      versions.push(await commentAndSave(boards, BOARD, index));
+    await boards.until(() => expect(pinCount()).toBe(2));
+    const pending = usePendingCommentStore.getState().byEpicId[EPIC_ID];
+    const threads = Object.values(pending ?? {}).map(({ thread }) => thread);
+    expect(threads).toHaveLength(2);
+
+    session.list = () => ({ threads });
+    // Time passes with the page answering, as a measurement expects.
+    for (let passed = 0; passed < 11_000; passed += 100) {
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      await boards.settle();
+    }
+
+    expect(usePendingCommentStore.getState().byEpicId).toEqual({});
+    expect(pinCount()).toBe(2);
+    expect(parser.texts).toEqual(versions);
+  });
+
+  it("does not parse the first board again for a comment on a second", async () => {
+    const boards = await openLiveBoards(session, {
+      [BOARD]: FOUR,
+      [OTHER]: OTHER_HTML,
+    });
+    countOnlyTheApp(boards);
+    const first = [FOUR, await commentAndSave(boards, BOARD, 0)];
+    first.push(await commentAndSave(boards, BOARD, 1));
+    expect(parser.texts).toEqual(first);
+
+    const second = await commentAndSave(boards, OTHER, 0);
+
+    await boards.until(() => expect(pinCount()).toBe(3));
+    expect(parser.texts).toEqual([...first, OTHER_HTML, second]);
+  });
+
+  it("parses each version once for two comments sent at once", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: FOUR });
+    countOnlyTheApp(boards);
+    const versions: string[] = [FOUR];
+    const save = session.answer;
+    const held: Array<() => void> = [];
+    session.answer = (request) => {
+      const answer = createDeferred<CreateCommentThreadResponse>();
+      held.push(() => {
+        void Promise.resolve(save(request)).then((saved) => {
+          versions.push(boards.files.text(BOARD));
+          answer.resolve(saved);
+        });
+      });
+      return answer.promise;
+    };
+    // Neither id is worked out until the text is here.
+    const read = createDeferred<void>();
+    boards.files.beforeRead = () => read.promise;
+
+    await boards.comment(BOARD, 0, "first words");
+    await boards.comment(BOARD, 1, "second words");
+    read.resolve();
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+    held[0]();
+    await boards.until(() => expect(session.sends).toHaveLength(2));
+    held[1]();
+    await boards.settle();
+
+    expect(versions).toHaveLength(3);
+    expect(parser.texts).toEqual(versions);
+  });
+
+  it("parses only the new text, once, after someone else's edit", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: FOUR });
+    countOnlyTheApp(boards);
+    for (const index of [0, 1, 2, 3])
+      await commentAndSave(boards, BOARD, index);
+    await boards.until(() => expect(pinCount()).toBe(4));
+    parser.texts = [];
+
+    const edited = boards.files
+      .text(BOARD)
+      .replace("<main>", "<main><h1>Title</h1>");
+    boards.files.write(BOARD, edited);
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+
+    await boards.until(() => expect(parser.texts).toContain(edited));
+    await boards.settle();
+    expect(parser.texts).toEqual([edited]);
   });
 });

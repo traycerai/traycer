@@ -63,7 +63,7 @@ function openSkillsPage(environment: SkillsPickEnvironment): void {
   navigateToSettingsSection("skills");
 }
 
-/** Opens the list of the bot's environment on what reaches the bot, as its settings' Browse does. */
+/** Opens the Skills page of the bot's environment on the bot's own skills. */
 export function openBotSkills(bot: BotPick): void {
   openSkillsPage(bot.environment);
   armSkillPageOpenIntent({

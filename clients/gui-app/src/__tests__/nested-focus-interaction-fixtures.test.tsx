@@ -120,6 +120,7 @@ function ReferenceChip(props: {
     epicId: props.epicId,
     nodeId: props.nodeId,
     requiresNode: true,
+    nodeIsArtifact: true,
   });
   return (
     <button type="button" onClick={(event) => onOpen?.(event)}>

@@ -4,6 +4,7 @@ import {
   type TaskChatRoleCaseParent,
   type TaskChatRoleCaseRole,
 } from "@traycer/protocol/host/epic/__fixtures__/task-chat-role-cases";
+import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
 import {
   botsForPane,
   censusOf,
@@ -24,12 +25,6 @@ const DELETED_ARTIFACT = "artifact-deleted";
 
 const OPEN_TASK = censusOf({
   chatIds: [PARENT_CHAT],
-  artifactIds: [LIVE_ARTIFACT, DELETED_ARTIFACT],
-  uncheckedChatIds: [],
-});
-const CLOSED_TASK = censusOf({
-  chatIds: [PARENT_CHAT],
-  artifactIds: null,
   uncheckedChatIds: [],
 });
 
@@ -50,6 +45,14 @@ const PARENT_ID: Record<TaskChatRoleCaseParent, string | null> = {
   "task-terminal-agent": PARENT_TUI,
   artifact: LIVE_ARTIFACT,
   "not-shown": FOREIGN,
+};
+
+const PARENT_KIND: Record<TaskChatRoleCaseParent, ChatParentKind> = {
+  none: "none",
+  "task-chat": "chat",
+  "task-terminal-agent": "chat",
+  artifact: "artifact",
+  "not-shown": "none",
 };
 
 const READING: Record<
@@ -81,6 +84,7 @@ describe("classifyTaskChat", () => {
   it.each(TASK_CHAT_ROLE_CASES)("$name", (shared) => {
     const record = chat({
       parentId: PARENT_ID[shared.parent],
+      parentKind: PARENT_KIND[shared.parent],
       threadOf: shared.isThread ? PARENT_CHAT : null,
       chatKind: shared.chatKind,
     });
@@ -90,36 +94,56 @@ describe("classifyTaskChat", () => {
   });
 
   it("reads a chat on a deleted artifact as the artifact's", () => {
-    const record = chat({ chatKind: null, parentId: DELETED_ARTIFACT });
+    const record = chat({
+      chatKind: null,
+      parentId: DELETED_ARTIFACT,
+      parentKind: "deleted-artifact",
+    });
     expect(classifyTaskChat(record, OPEN_TASK)).toBe("artifact-chat");
   });
 
-  it("with the artifacts known, reads an unlabelled chat's parent among them as an artifact even where a chat shares its id", () => {
+  it("reads an unlabelled chat by the stated kind of its parent, not by an id a chat shares", () => {
     const shared = censusOf({
       chatIds: [PARENT_CHAT, LIVE_ARTIFACT],
-      artifactIds: [LIVE_ARTIFACT],
       uncheckedChatIds: [],
     });
-    const record = chat({ chatKind: null, parentId: LIVE_ARTIFACT });
-    expect(classifyTaskChat(record, shared)).toBe("artifact-chat");
-    expect(
-      classifyTaskChat(record, { ...shared, artifactIds: null }),
-      "the closed card, which knows no artifacts, reads by the chats",
-    ).toBe("agent");
+    const under = (parentKind: ChatParentKind) =>
+      chat({ chatKind: null, parentId: LIVE_ARTIFACT, parentKind });
+    expect(classifyTaskChat(under("artifact"), shared)).toBe("artifact-chat");
+    expect(classifyTaskChat(under("chat"), shared)).toBe("agent");
   });
 
-  it.each([
-    { name: "an unlabelled chat", chatKind: null, role: "artifact-chat" },
-    { name: "a stated bot", chatKind: "bot", role: "bot" },
-    { name: "a stated agent", chatKind: "agent", role: "agent" },
-  ] as const)(
-    "with the artifacts unknown, a parent that is no chat of the task: $name",
-    ({ chatKind, role }) => {
-      expect(
-        classifyTaskChat(chat({ chatKind, parentId: FOREIGN }), CLOSED_TASK),
-      ).toBe(role);
-    },
-  );
+  it("holds an unlabelled chat whose parent kind is unconfirmed as an unsettled bot", () => {
+    const record = chat({
+      chatKind: null,
+      parentId: PARENT_CHAT,
+      parentKind: "unconfirmed",
+    });
+    expect(classifyTaskChat(record, OPEN_TASK)).toBe("bot");
+    expect(settledTaskChatRole(record, OPEN_TASK)).toBeNull();
+    expect(botsForPane([record], OPEN_TASK)).toEqual([]);
+  });
+
+  it("reads a chat with no stated parent kind as unconfirmed", () => {
+    expect(
+      classifiableChat({
+        id: "chat",
+        parentId: PARENT_CHAT,
+        createdAt: 1,
+        updatedAt: 1,
+        archivedAt: null,
+      }).parentKind,
+    ).toBe("unconfirmed");
+  });
+
+  it("reads a parent stated an artifact as an artifact chat whatever the census holds", () => {
+    expect(
+      classifyTaskChat(
+        chat({ chatKind: null, parentId: FOREIGN, parentKind: "artifact" }),
+        censusOf({ chatIds: [], uncheckedChatIds: [] }),
+      ),
+    ).toBe("artifact-chat");
+  });
 });
 
 describe("bot panes", () => {
@@ -140,6 +164,7 @@ describe("bot panes", () => {
     id: "unresolved",
     chatKind: null,
     parentId: FOREIGN,
+    parentKind: "none",
     createdAt: 1,
     updatedAt: 2,
   });

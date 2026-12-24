@@ -7,6 +7,7 @@ import type {
 import type { Node } from "@xyflow/react";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 export interface CanvasNodeData extends Record<string, unknown> {
   readonly path: string;
   readonly board: CanvasBoard | null;
@@ -48,6 +49,7 @@ export interface CanvasNodeActions {
     frame: { x: number; y: number; width: number; height: number },
   ) => void;
   readonly setNoteText: (id: string, text: string) => void;
+  readonly removeNote: (id: string) => void;
   /** Patches note fields (text, size, colour) through one layout transaction. */
   readonly updateNote: (id: string, patch: CanvasNote) => void;
   /** Auto-grows note height around text without surfacing over-cap refusals. */
@@ -58,6 +60,11 @@ export interface CanvasNodeActions {
   /** Writes a measured height for a board whose layout entry has none yet. */
   readonly fitBoardHeight: (path: string, height: number) => void;
   readonly fullscreen: (path: string) => void;
+  /** Where a retyped text of a board becomes a step to undo. */
+  readonly textHistory: Pick<
+    CanvasLayoutStorePort,
+    "recordText" | "settleText"
+  >;
 }
 export const CanvasNodeContext = createContext<CanvasNodeActions | null>(null);
 export function useCanvasNodeActions(): CanvasNodeActions {

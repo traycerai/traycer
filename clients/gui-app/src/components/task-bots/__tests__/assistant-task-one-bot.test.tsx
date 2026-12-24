@@ -221,6 +221,7 @@ function botMenuDelete(epicId: string): boolean {
             {},
           ),
           offersThread: false,
+          openSkills: () => undefined,
           opener: () => null,
           holdAnchor: null,
           privacy: null,

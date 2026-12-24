@@ -671,13 +671,7 @@ export function registerBrowserViewIpc(
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) {
         return { release: () => undefined };
       }
-      const held = holdBackgroundRendering(window.webContents);
-      return {
-        // A closed window's WebContents throws on any call.
-        release: () => {
-          if (!window.isDestroyed()) held.release();
-        },
-      };
+      return holdBackgroundRendering(window.webContents);
     },
     nativeCaptureDrawSignal,
     // Electron's own box for a page dialog, with its buttons, so a relayed

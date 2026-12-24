@@ -86,6 +86,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
+import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -278,12 +279,12 @@ export function ChatDraftTile(props: TileProps) {
   const { id } = props.node;
   const draft = useChatDrafts((s) => s.get(id));
   const showsSent = useInitialChatHandoffStore((s) => s.sentDrafts.has(id));
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<"missing" | "unreadable" | null>(null);
   const load = useCallback(() => {
     if (!userId) return;
     void readChatDraft(userId, id)
-      .then((value) => setFailed(!value))
-      .catch(() => setFailed(true));
+      .then((value) => setProblem(value ? null : "missing"))
+      .catch(() => setProblem("unreadable"));
   }, [id, userId]);
   useEffect(load, [load]);
   if (
@@ -294,14 +295,7 @@ export function ChatDraftTile(props: TileProps) {
   ) {
     return (
       <div className="p-4">
-        {failed || !userId ? (
-          <>
-            This local draft isn't available for this account.{" "}
-            <Button onClick={load}>Retry</Button>
-          </>
-        ) : (
-          "Opening draft…"
-        )}
+        <UnopenedDraft problem={problem} retry={load} />
       </div>
     );
   }
@@ -319,6 +313,24 @@ export function ChatDraftTile(props: TileProps) {
     );
   }
   return <ConfirmedDraft draft={draft} chatId={destination} />;
+}
+
+function UnopenedDraft({
+  problem,
+  retry,
+}: {
+  problem: "missing" | "unreadable" | null;
+  retry: () => void;
+}) {
+  if (problem === "missing")
+    return "This draft is no longer saved on this device. Close this tab.";
+  if (problem === "unreadable")
+    return (
+      <>
+        Couldn't open this draft. <Button onClick={retry}>Retry</Button>
+      </>
+    );
+  return "Opening draft…";
 }
 
 /** Turns a sent draft's tab into its chat, or stops drawing it as sent when it cannot. */
@@ -1898,10 +1910,12 @@ function useDraftToolbar(input: {
     toolbarStore.setState({
       onExplicitPick: (pick: Partial<ChatRunSettings>) => {
         pickSettings(pick);
+        // The person's own pick, never the agent shown in its place.
+        const toolbar = toolbarStore.getState();
         void recordDraftPick(
           initial,
           pick,
-          buildChatRunSettings(toolbarStore.getState()),
+          withoutDefaultAccount(buildChatRunSettings(toolbar), toolbar),
         ).catch(saveFailed);
       },
     });
@@ -2128,6 +2142,11 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
   });
   const selection = useStore(toolbarStore, (s) => s.selection);
   const picking = useStore(toolbarStore, (s) => s.pendingSettingsEmit);
+  const packGate = useProviderPackGateForClient(
+    hostClient,
+    settingsPending ? null : selection.harnessId,
+    active,
+  );
   useComposerPickerItems({
     pickerStore,
     hostClient,
@@ -2181,7 +2200,6 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     [expanded, setExpanded],
   );
   useSentBox(draft.id, sent, editorRef, local);
-  const canSubmit = readyToSend(draft, local.content, held || pending, problem);
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
     !picking,
@@ -2189,11 +2207,19 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     !poolUnavailable,
     workspaceCanStart,
   ].every(Boolean);
-  const canSendOpening =
-    canSubmit &&
-    launchReady &&
-    draft.submission === null &&
-    !(place.away && settingsPending);
+  const mayLaunch = [
+    launchReady,
+    !packGate.blocked,
+    !(place.away && settingsPending),
+  ].every(Boolean);
+  const canSubmit = readyToSend({
+    draft,
+    content: local.content,
+    held: held || pending,
+    problem,
+    mayLaunch,
+  });
+  const canSendOpening = canSubmit && draft.submission === null;
   const prestart = useChatDraftPrestart({
     draft,
     hostId: activeHostId,
@@ -2408,6 +2434,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       draft={draft}
       problem={problem}
       retry={submit}
+      canRetry={canSubmit}
       pending={pending}
       retryMove={draft.transfer !== null ? transferRecovery.move : null}
       moving={transferRecovery.holder !== null}
@@ -2447,7 +2474,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         settingsPending={settingsPending}
         editorReadOnly={false}
         attachmentPending={held}
-        workspaceDisabledHint={workspaceDisabledHint}
+        workspaceDisabledHint={workspaceDisabledHint ?? packGate.hint}
         placeholder={placeholder}
         turnStarting={sent}
         // A retry sends the first press's message again, as it was set then.
@@ -2681,13 +2708,24 @@ function BotFoldersNotice(props: { readonly retry: (() => void) | null }) {
   );
 }
 
-function readyToSend(
-  draft: ChatDraft,
-  content: JsonContent,
-  held: boolean,
-  problem: string | null,
-): boolean {
+/** Whether the message may go out, from Send or from Retry. */
+function readyToSend({
+  draft,
+  content,
+  held,
+  problem,
+  mayLaunch,
+}: {
+  draft: ChatDraft;
+  content: JsonContent;
+  held: boolean;
+  problem: string | null;
+  mayLaunch: boolean;
+}): boolean {
   if (held || problem) return false;
+  // One that already went out is sent again as it was, so what the box would
+  // start a chat with doesn't hold it.
+  if (draft.submission === null && !mayLaunch) return false;
   if (draft.issue) return draft.issue.retryable;
   return contentIsSubmittable(content) || draft.browserAnnotations.length > 0;
 }
@@ -2754,6 +2792,7 @@ function DraftNotice({
   draft,
   problem,
   retry,
+  canRetry,
   pending,
   retrySave,
   retryMove,
@@ -2762,6 +2801,7 @@ function DraftNotice({
   draft: ChatDraft;
   problem: string | null;
   retry: () => void;
+  canRetry: boolean;
   pending: boolean;
   retrySave: () => void;
   retryMove: (() => void) | null;
@@ -2778,7 +2818,9 @@ function DraftNotice({
   let issueAction = null;
   if (issue) {
     issueAction = issue.retryable ? (
-      <Button onClick={retry}>Retry</Button>
+      <Button disabled={!canRetry} onClick={retry}>
+        Retry
+      </Button>
     ) : (
       <Button
         onClick={() =>

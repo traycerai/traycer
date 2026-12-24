@@ -1,5 +1,12 @@
-import type { ServedMajorsByMethod } from "@traycer/protocol/framework/capability-manifest";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  offeredStreamVersion,
+  type ServedMajorsByMethod,
+} from "@traycer/protocol/framework/capability-manifest";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import {
+  hostStreamRpcRegistry,
+  type HostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
 
 /**
  * The stream majors THIS CLIENT can actually serve, per method.
@@ -28,6 +35,12 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  */
 export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
   /**
+   * `@1` only until the app reads the artifact index from
+   * `epic.index.subscribe`: `@2` carries no artifact rows, and the app still
+   * builds its artifact tree from `@1`'s.
+   */
+  "epic.state.subscribe": [1],
+  /**
    * `@2` only: this client has no `@1` half. The registry still installs `@1`
    * because the host keeps serving it, so without these an endpoint that
    * offered only `@1` would negotiate it and be sent `@2`'s scope-shaped open
@@ -43,3 +56,11 @@ export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
 } satisfies Partial<
   Readonly<Record<keyof HostStreamRpcRegistry, readonly number[]>>
 >;
+
+const stateStreamOffer = buildStreamManifest(
+  hostStreamRpcRegistry,
+  CLIENT_SERVED_STREAM_MAJORS,
+)["epic.state.subscribe"];
+
+export const TASK_STATE_SELECTION_SUPPORTED =
+  offeredStreamVersion(stateStreamOffer, 2) !== null;

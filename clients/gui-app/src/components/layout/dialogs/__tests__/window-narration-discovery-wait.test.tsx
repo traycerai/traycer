@@ -62,12 +62,6 @@ vi.mock("sonner", () => ({
   }),
 }));
 
-// Narration DETAIL, and mounting its query would put a host round-trip between
-// these fixtures and the one thing they are about.
-vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
-  useHostProvisioningProgress: () => null,
-}));
-
 // The narrator's previous-account read resolves a requester for the window's
 // host; one with no serving computer never reaches a ready state, so that read
 // stays idle and these cases see only the discovery wait.
@@ -109,8 +103,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
         : { directory: mocks.directory, hostClient: NEVER_READY_HOST_CLIENT },
   };
 });
-
-const REMOTE_HOST_ID = "remote-host";
 
 /**
  * The directory as this hook uses it: a concluded attempt, and the change
@@ -433,30 +425,6 @@ describe("the narrator across the launch, on a shell with no local host", () => 
     // The RECOVERY, not just the words: a failed read owes the user an
     // action, and re-reading the registry is it.
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  });
-
-  it("does not wait once the authority has named a host, whatever the directory has said", async () => {
-    // The fleet answered the AUTHORITY first (on the phone the two are separate
-    // reads). A window that has been given a host is not waiting for anything,
-    // so the cold-start story is the narrator's to tell.
-    applySnapshot({
-      attached: true,
-      effectiveHostId: REMOTE_HOST_ID,
-      targetHostId: REMOTE_HOST_ID,
-      leases: [
-        {
-          hostId: REMOTE_HOST_ID,
-          status: "connecting",
-          dead: null,
-        },
-      ],
-    });
-    renderNarrator(makeShell(), () => undefined, LAUNCH_CONTROLLER);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    expect(screen.queryByText("No host is available")).toBeNull();
   });
 });
 

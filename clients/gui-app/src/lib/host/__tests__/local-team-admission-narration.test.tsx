@@ -27,6 +27,7 @@ function narrationInput(
     targetHostId: null,
     leases: [],
     hasBeenServed: false,
+    servedByComputer: false,
     localHostExpected: true,
     discoveryConcluded: false,
     discoveryFailed: false,
@@ -50,14 +51,12 @@ function modalProps(
   return {
     cause: "no-usable-host",
     variant,
-    progress: null,
-    bootBody: null,
+    failureBody: null,
     onRetry: null,
     retryPending: false,
     onOpenSettings: () => undefined,
     showReportIssue: false,
     settingsEmphasis: "button",
-    settingsOnly: false,
     ...(overrides ?? {}),
   };
 }

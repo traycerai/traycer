@@ -1961,7 +1961,7 @@ function HistoryQueryHarness(props: {
       <button
         type="button"
         onClick={() => {
-          void result.refetchTasks();
+          void result.refetchTasks(0);
         }}
       >
         Refresh tasks

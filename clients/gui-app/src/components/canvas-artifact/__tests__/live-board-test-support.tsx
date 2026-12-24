@@ -18,6 +18,8 @@ import type {
   CreateCommentThreadResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
+import { fenceArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
   pageIn,
@@ -37,6 +39,7 @@ import {
   HOST_ID,
   type CommentSession,
 } from "@/lib/comments/__tests__/pending-comment-test-support";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { queryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
@@ -46,9 +49,11 @@ import {
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import type { CanvasFrameEvents } from "../canvas-frame";
+import type { CanvasLayoutStorePort } from "../canvas-layout-store";
 import type { CanvasSelection } from "../canvas-selection-store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { canvasElement } from "./canvas-edit-test-support";
+import { answerTextEdit } from "./canvas-host-edit-test-support";
 import {
   EditProbe,
   LiveBoardStage,
@@ -67,6 +72,7 @@ export function sha256(text: string): string {
 export class BoardFiles {
   private readonly texts = new Map<string, string>();
   private readonly served = new Map<string, Uint8Array>();
+  private stylesheet: string | null = null;
   /** Answers a read of a board's bytes, so a test can hold or fail one. */
   beforeRead: () => Promise<void> = () => Promise.resolve();
 
@@ -86,6 +92,31 @@ export class BoardFiles {
     };
   };
 
+  /** The reader every head is served through: the unfenced one until replaced. */
+  private reader: ArtifactReadSpan = this.readSpan;
+
+  /**
+   * Serves every head through a new fenced reader (an authority of its own)
+   * from the next `source`.
+   */
+  readThroughNewFencedReader(): void {
+    this.reader = fenceArtifactReadSpan(
+      (hash, offset, length, signal) =>
+        this.readSpan(hash, offset, length, signal),
+      () => true,
+    );
+  }
+
+  /** Serves every head through the unfenced reader again, from the next `source`. */
+  readThroughUnfencedReader(): void {
+    this.reader = this.readSpan;
+  }
+
+  /** What the board's file, as it is now, is read under (`canvasSourceAuthority`). */
+  authorityOf(path: string): number | null {
+    return canvasSourceAuthority(this.source(path, sha256(this.text(path))));
+  }
+
   write(path: string, text: string): string {
     this.texts.set(path, text);
     const hash = sha256(text);
@@ -97,6 +128,11 @@ export class BoardFiles {
     const text = this.texts.get(path);
     if (text === undefined) throw new Error(`no file ${path}`);
     return text;
+  }
+
+  /** A file every board can read changes, as an agent's write of one does. */
+  changeStylesheet(): void {
+    this.stylesheet = sha256(`${this.stylesheet ?? ""} `);
   }
 
   /** The manifest head with this revision of the board. */
@@ -117,9 +153,19 @@ export class BoardFiles {
             mediaType: "text/html",
             status: "published",
           },
+          ...(this.stylesheet === null
+            ? {}
+            : {
+                "style.css": {
+                  sha256: this.stylesheet,
+                  byteLength: 1,
+                  mediaType: "text/css",
+                  status: "published",
+                },
+              }),
         },
       },
-      readSpan: this.readSpan,
+      readSpan: this.reader,
       resolveOutsideReference: () => null,
     };
   }
@@ -129,9 +175,11 @@ export class BoardFiles {
   /** What the computer does with an element edit. */
   readonly edit = (
     request: EpicEditArtboardRequest,
-  ): EpicEditArtboardResponse => {
+  ): EpicEditArtboardResponse | Promise<EpicEditArtboardResponse> => {
     const { boardPath, servedSha256, locator, edit } = request;
     const text = this.text(boardPath);
+    if (edit.kind === "set-text-node")
+      return this.editText(request, { text, sha256: sha256(text) });
     if (locator.kind === "position" && sha256(text) !== servedSha256)
       return { ok: false, reason: "stale", detail: "The artboard changed." };
     const tid = crypto.randomUUID();
@@ -152,6 +200,19 @@ export class BoardFiles {
       splices: result.splices,
     };
   };
+
+  private async editText(
+    request: EpicEditArtboardRequest,
+    before: { readonly text: string; readonly sha256: string },
+  ): Promise<EpicEditArtboardResponse> {
+    const { board, response } = await answerTextEdit(
+      before,
+      request,
+      crypto.randomUUID(),
+    );
+    this.write(request.boardPath, board.text);
+    return response;
+  }
 
   /** Writes the anchor's id into its board, as strictly as the computer. */
   private insert(
@@ -209,6 +270,8 @@ interface PageElement {
   marker: number;
   tid: string | null;
   readonly tagName: string;
+  /** The element's own first text. */
+  text: string;
 }
 
 /** A board's page: the elements of the file it was served, and their markers. */
@@ -221,15 +284,16 @@ export class LivePage {
   private handled: number;
 
   constructor(
-    private readonly served: ServedPage,
+    readonly served: ServedPage,
     html: string,
   ) {
     this.elements = Array.from(
-      html.matchAll(/<(p|b|h1)(?: data-tid="([^"]*)")?(?: [^>]*)?>/g),
+      html.matchAll(/<(p|b|h1)(?: data-tid="([^"]*)")?(?: [^>]*)?>([^<]*)/g),
       (match) => ({
         marker: match.index,
         tid: match.at(2) ?? null,
         tagName: match[1],
+        text: match[3],
       }),
     );
     this.handled = served.requests.length;
@@ -258,12 +322,25 @@ export class LivePage {
     return found.length === 1 ? found[0] : undefined;
   }
 
+  /** The reader's double-click on an element, outside comment mode. */
+  doubleClick(index: number): void {
+    this.served.notify("traycer/canvas/double-click", {
+      element: this.describe(this.elements[index]),
+    });
+  }
+
   private describe(element: PageElement | undefined) {
     if (element === undefined) return null;
     return canvasElement({
       marker: element.marker,
       tid: element.tid,
       tagName: element.tagName,
+      textPreview: element.text,
+      textSnapshot: {
+        content: element.text,
+        nodes: [element.text],
+        textOnly: true,
+      },
       box: this.box(element),
     });
   }
@@ -296,15 +373,33 @@ export class LivePage {
           if (element.tid === params.tid) element.tid = null;
         return { unstamped: true };
       }
-      case "traycer/canvas/shift-markers": {
-        for (const element of this.elements)
-          if (element.marker > Number(params.at))
-            element.marker += Number(params.delta);
+      case "traycer/canvas/shift-markers":
+        this.shiftMarkers(params);
         return { shifted: true };
-      }
+      case "traycer/canvas/set-text":
+        return { changed: this.setText(params) };
       default:
         return {};
     }
+  }
+
+  private shiftMarkers(shift: Record<string, unknown>): void {
+    for (const element of this.elements)
+      if (element.marker > Number(shift.at))
+        element.marker += Number(shift.delta);
+  }
+
+  private setText(params: Record<string, unknown>): boolean {
+    const element = this.find(
+      params.marker === null ? { tid: params.tid } : params,
+    );
+    if (element === undefined || element.text !== params.before) return false;
+    element.text = String(params.after);
+    element.tid = String(params.tid);
+    if (Array.isArray(params.shifts))
+      for (const shift of params.shifts.filter(isRecord))
+        this.shiftMarkers(shift);
+    return true;
   }
 
   private answer({ id, method, params }: PageRequest): void {
@@ -336,8 +431,18 @@ export interface LiveBoards {
   readonly pointAt: (path: string, index: number) => void;
   /** Picks the element, writes the comment and presses Comment. */
   readonly press: (path: string, index: number, text: string) => Promise<void>;
-  /** Serves the page loading to replace the board's, from its file. */
+  /**
+   * Serves the page loading to replace the board's, from its file, and lets the
+   * app decide whether it takes the screen.
+   */
   readonly serveReplacement: (path: string) => Promise<void>;
+  /**
+   * Whether the canvas is in comment mode, as it is when opened. From the first
+   * call on, the boards can be edited.
+   */
+  readonly setCommenting: (commenting: boolean) => void;
+  /** Where the board's play has taken its page; null once play stops. */
+  readonly play: (path: string, hash: string | null) => Promise<void>;
   /** A press the box closes on: the comment is pending. */
   readonly comment: (
     path: string,
@@ -358,7 +463,17 @@ export async function openLiveBoards(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
 ): Promise<LiveBoards> {
-  const [only] = await openSurfaces(session, boards, ["tile-1"]);
+  const [only] = await openSurfaces(session, boards, ["tile-1"], null);
+  return only;
+}
+
+/** The same, on a canvas whose undo history is `store`'s. */
+export async function openLiveBoardsWithHistory(
+  session: CommentSession,
+  boards: Readonly<Record<string, string>>,
+  store: CanvasLayoutStorePort,
+): Promise<LiveBoards> {
+  const [only] = await openSurfaces(session, boards, ["tile-1"], store);
   return only;
 }
 
@@ -367,10 +482,12 @@ export async function openTwoSurfaces(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
 ): Promise<readonly [LiveBoards, LiveBoards]> {
-  const [first, second] = await openSurfaces(session, boards, [
-    "tile-1",
-    "tile-2",
-  ]);
+  const [first, second] = await openSurfaces(
+    session,
+    boards,
+    ["tile-1", "tile-2"],
+    null,
+  );
   return [first, second];
 }
 
@@ -378,6 +495,7 @@ async function openSurfaces(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
   tiles: readonly string[],
+  store: CanvasLayoutStorePort | null,
 ): Promise<LiveBoards[]> {
   // Without layout every box is zero-sized and no pin is placed.
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -400,11 +518,21 @@ async function openSurfaces(
   // The sender reads lists again in the app's own client.
   onTestFinished(() => queryClient.clear());
   const events = new Map<string, CanvasFrameEvents>();
+  const savedTextChecks: Array<Promise<boolean>> = [];
   const onEvents = new Map(
     tiles.map((tile) => [
       tile,
       (next: CanvasFrameEvents): void => {
         events.set(tile, next);
+        const check = next.isBehindSavedText;
+        if (check === undefined) return;
+        vi.spyOn(next, "isBehindSavedText").mockImplementation(
+          (path, source) => {
+            const behind = check(path, source);
+            savedTextChecks.push(behind);
+            return behind;
+          },
+        );
       },
     ]),
   );
@@ -436,7 +564,10 @@ async function openSurfaces(
                     sourceOf={(path) =>
                       files.source(path, heads.get(path) ?? "")
                     }
+                    navigationOf={(path) => navigations.get(path) ?? null}
                     onEvents={onEvents.get(tile) ?? (() => undefined)}
+                    editing={editing}
+                    store={store}
                   />
                 </CanvasSelectionProvider>
               </div>
@@ -460,6 +591,11 @@ async function openSurfaces(
       </RunnerHostContext.Provider>
     </QueryClientProvider>
   );
+  const navigations = new Map<
+    string,
+    { readonly search: string; readonly hash: string; readonly visit: number }
+  >();
+  let editing = false;
   const settle = async (): Promise<void> => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -504,13 +640,13 @@ async function openSurfaces(
     if (found === undefined) throw new Error("no frame events");
     return found;
   };
-  for (const tile of tiles)
+  const setCommenting = (tile: string, commenting: boolean): void => {
     act(() => {
       eventsOf(tile).onCanvasView?.({
-        tool: "comment",
+        tool: commenting ? "comment" : "select",
         play: false,
         playedBoard: null,
-        commenting: true,
+        commenting,
         setCommenting: () => undefined,
         order: paths,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
@@ -519,6 +655,8 @@ async function openSurfaces(
         clearNodeSelection: () => undefined,
       });
     });
+  };
+  for (const tile of tiles) setCommenting(tile, true);
   const surface = (tile: string): LiveBoards => {
     const page = (path: string): LivePage => {
       const found = pages.get(pageKey(tile, path));
@@ -545,20 +683,42 @@ async function openSurfaces(
       );
     };
     const serveReplacement = async (path: string): Promise<void> => {
-      const waiting = Array.from(
-        boardOf(tile, path).querySelectorAll("iframe"),
-      ).find((frame) => !frame.hasAttribute("title"));
+      const waiting = Array.from(boardOf(tile, path).querySelectorAll("iframe"))
+        .filter((frame) => !frame.hasAttribute("title"))
+        .at(-1);
       if (waiting === undefined)
         throw new Error(`${path} is not being replaced`);
       const served = pageIn(waiting);
+      const checked = savedTextChecks.length;
       await served.serve();
-      pages.set(pageKey(tile, path), new LivePage(served, files.text(path)));
+      const loaded = new LivePage(served, files.text(path));
+      await until(() =>
+        expect(savedTextChecks.length).toBeGreaterThan(checked),
+      );
+      await act(() => savedTextChecks.at(-1));
+      // What a page that may take the screen is asked before it does.
+      for (let asked = served.answer(); asked.length > 0;) {
+        await settle();
+        asked = served.answer();
+      }
       await settle();
+      if (waiting.hasAttribute("title")) pages.set(pageKey(tile, path), loaded);
     };
     return {
       pointAt,
       press,
       serveReplacement,
+      setCommenting: (commenting) => {
+        editing = true;
+        view.rerender(tree(shown));
+        setCommenting(tile, commenting);
+      },
+      play: async (path, hash) => {
+        if (hash === null) navigations.delete(path);
+        else navigations.set(path, { search: "", hash, visit: 1 });
+        view.rerender(tree(shown));
+        await settle();
+      },
       files,
       page,
       settle,

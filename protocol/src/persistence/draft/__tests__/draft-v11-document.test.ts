@@ -206,6 +206,17 @@ describe("draft-head v1.1 canonical fixture", () => {
     expect(record.requestSha256).toBe(REQUEST_HASH);
   });
 
+  it("keeps hostLocal.supersedes on a composer head", () => {
+    const head: DraftHeadDocumentV11 = {
+      ...V11_HEAD,
+      hostLocal: { ...V11_HEAD.hostLocal, supersedes: "draft-ancestor" },
+    };
+    const bytes = serializeDraftHeadDocumentV11(head);
+    const record = requireOk(decodeDraftHeadDocumentV11(bytes));
+    expect(record).toEqual(head);
+    expect(serializeDraftHeadDocumentV11(record)).toBe(bytes);
+  });
+
   it.each([
     {
       name: "Ultracode enabled",

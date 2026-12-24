@@ -155,6 +155,11 @@ vi.mock("@/lib/registries/epic-session-registry", async () => {
         : null,
   };
 });
+// Whole-module and empty: the real module builds the app's session controller
+// at import, subscribed to the registry mocked above. Nothing this file
+// renders calls the controller, so a call would fail on vitest's missing
+// export rather than run over the fake registry.
+vi.mock("@/lib/registries/epic-session-controller", () => ({}));
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: reportableErrorToastSpy,
 }));

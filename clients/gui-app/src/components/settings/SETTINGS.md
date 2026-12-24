@@ -1047,7 +1047,7 @@ Account; the rest is the app itself.
   available and uses the same fallback as **Open settings** otherwise.
   **Manage** opens the full **Environments** directory for previews, invitations
   and moves. On a phone the card opens that directory directly. Hosts comes
-  first under the card, followed by Providers, Connectors (id `mcp-servers`),
+  first under the card, followed by Worktrees, Providers, Connectors (id `mcp-servers`),
   Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
@@ -1072,11 +1072,22 @@ Account; the rest is the app itself.
   detail: a Local row, or a configuration with one host and no still-local
   computers, opens that host full width; otherwise a virtualized list sits
   beside the selected host (on a phone, list then detail). Selecting a row
-  does not wake a suspended sandbox and does not dial a host. `worktrees` and
-  `diagnostics` stay in `SETTINGS_SECTIONS` so a remembered path resolves, and
-  both are in `RETIRED_SETTINGS_SECTION_IDS`. `/settings/worktrees` and
-  `/settings/diagnostics` arm `{ section: "host", tab }` and redirect to
-  `/settings/host` (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
+  does not wake a suspended sandbox and does not dial a host. `diagnostics`
+  stays in `SETTINGS_SECTIONS` so a remembered path resolves, and is in
+  `RETIRED_SETTINGS_SECTION_IDS`: `/settings/diagnostics` opens Hosts on its
+  Diagnostics tab (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
+- **Worktrees** (section id `worktrees`, route `/settings/worktrees`) sits
+  directly under Hosts, for every pick. It shows one host's worktrees and
+  names that host in its description, and on a phone in the scope line too.
+  Its header holds a host picker (`host-scope/worktrees-host-picker.tsx`) over
+  the picked environment's hosts, agent sandboxes included. The choice is the
+  same host scope Hosts uses (`useHostScope`), so each page opens on the host
+  the other showed. Picking a sandbox does not wake it. With no other host to
+  choose the picker is absent, unless a host list failed to load beside the
+  host shown. **Manage hosts…** ends its list and opens Hosts. Nothing of
+  the page mounts until a host is known. The list, and the cleanup history in
+  its place, scroll on their own and keep at least 40% of the window's height;
+  in a window too short for that the page scrolls.
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
@@ -1093,19 +1104,22 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. Every tab stays mounted, so a row's result and an unsaved edit
-survive a look at another tab; picking another configuration or leaving the page
-drops them. The tab, the segment, the filter and the search are kept for the
-session, each configuration's its own
-(`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
-longer reaches it: the last page then takes its place for good. **Nothing
-running** can therefore reopen on page 1, since its rows match only once their
-hosts have answered. A host picker's **Manage sandboxes in Settings** opens the
-list whichever tab was last used, with the rest kept. A dot on **Setup** says a
-script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
-when idle for** and **Destroy when asleep for** rows with **Save defaults**;
-viewers see the same rows read-only. Viewers see the named editors and admins,
-with loading, failure and retry states, plus **Members**.
+**Setup**. A notification about a setup with no chat to open opens **Setup**,
+at the newest build of the system that failed or at the proposal's **Review**,
+and one about a setup the person no longer has opens the list
+(`hooks/sandboxes/use-apply-requested-sandboxes-configuration.ts`). Every tab
+stays mounted, so a row's result and an unsaved edit survive a look at another
+tab; picking another configuration or leaving the page drops them. The tab, the
+segment, the filter and the search are kept for the session, each
+configuration's its own (`stores/sandboxes/sandboxes-page-store.ts`). So is the
+page, until the list no longer reaches it: the last page then takes its place
+for good. **Nothing running** can therefore reopen on page 1, since its rows
+match only once their hosts have answered. A host picker's **Manage sandboxes in
+Settings** opens the list whichever tab was last used, with the rest kept. A dot
+on **Setup** says a script there is unsaved. On **Defaults**, editors see the
+**Size**, **Suspend when idle for** and **Destroy when asleep for** rows with
+**Save defaults**; viewers see the same rows read-only. Viewers see the named
+editors and admins, with loading, failure and retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
@@ -1244,7 +1258,8 @@ off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
 viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
 Microsoft Teams, beside Connect until the row is connected. After that press
 the page rereads the services on each return to the app until Teams is
-connected.
+connected. It does the same while a GitHub account is suspended, but a Connect
+view doesn't.
 Disconnect ends the sign-in; for a pasted credential, or a server that needs
 none, it asks first and then removes the server, or disconnects the whole
 service where its events are connected. A connector added by hand shows
@@ -1273,11 +1288,14 @@ page holds what the person set on the list (`skill-list-view.ts`), so a visit
 to another tab keeps it, and what Add skill is open on. From elsewhere on the
 page, `showList` opens the list with given ticks, `openAddSkill` opens Add
 skill on a repository, and `moveToTab` shows another tab with the keyboard on
-its button. A bot's **Browse** (`task-bots/bot-skills-field.tsx`) opens the
-list of the bot's environment with "Who gets it" ticked to what reaches the
-bot. The page follows the environment picked in the sidebar and reads its lists
-again every three minutes while it is on screen, when the window gets the
-focus, and when a skill is opened.
+its button. A bot's **Browse** in its settings and **Skills** in its row's menu
+(`hooks/skill-store/use-open-bot-skills.ts`) open the bot's own table in place
+of the list: the same table with only what reaches the bot, "Inherited from"
+for "Who gets it", and the way back to the whole list above it, which is then
+as the person left it (`useSkillTables`). Add skill pressed there starts on the
+bot and comes back to its table. The page follows the environment picked in the
+sidebar and reads its lists again every three minutes while it is on screen,
+when the window gets the focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
@@ -5791,9 +5809,9 @@ aria-live="polite"` carrying the equivalent text for
     (`envOverrideSet` new → `envOverrideDelete` old) with an inline unique-key +
     `/^[A-Za-z_][A-Za-z0-9_]*$/` guard.
 
-- `Worktrees` is the Worktrees tab of Hosts, not its own sidebar section.
-  `/settings/worktrees` arms the worktrees-tab intent and redirects to
-  `/settings/host`. The tab body is still two stacked cards, no section
+- `Worktrees` is its own page under Hosts (see Scope above), re-providing the
+  chosen host's binding to everything below its header. The page is two
+  stacked cards, no section
   headings: a compact **branch-
   prefix strip** (client-wide creation default) directly under the page
   header, then the **worktree inventory** (the pre-existing host-scoped
@@ -5913,7 +5931,8 @@ aria-live="polite"` carrying the equivalent text for
       bare `Agent worktrees` until the read lands.
   - **Automatic cleanup** (`worktree-auto-cleanup-chip.tsx`) — ONE chip in the
     inventory toolbar's leading slot, opening a popover that holds the opt-in
-    letting this host delete proven-safe, long-idle worktrees unattended.
+    letting this host delete long-idle worktrees unattended, proven-safe ones
+    only unless the scope is widened.
     **Default off**, per HOST identity (not per signed-in user), and backed
     entirely by the host: `worktree.getAutoCleanupPolicy` /
     `setAutoCleanupPolicy` through `useHostQuery` / `useHostMutation`. Nothing
@@ -5962,7 +5981,8 @@ aria-live="polite"` carrying the equivalent text for
       into the read query's slot and no second round trip is needed.
     - **The popover** (Radix `Popover`, `align="start"`, `w-[min(88vw,20rem)]`)
       is: the title + the switch on one row (plus the pending-write spinner);
-      then, enabled only, the safety sentence, the threshold, and a footer
+      then, enabled only, the scope sentence, the threshold, the scope
+      switches, and a footer
       carrying the schedule and a **History** link. Switched off it collapses
       to one muted line, "Nothing is deleted automatically." — a policy that
       deletes nothing has nothing to configure, so the threshold and the
@@ -5976,7 +5996,14 @@ aria-live="polite"` carrying the equivalent text for
       own `bounds` (`autoCleanupDaysError`), never a constant here — a host
       that moves its bounds needs no client release, and the control can never
       offer a value the host is about to refuse. The presets wrap to two rows
-      inside the popover; that is the intended shape, not an overflow.
+      inside the popover; that is the intended shape, not an overflow. The
+      field is `InactiveDaysField`, shared with the inventory's last
+      active filter.
+    - **Scope** — two switches over one `scope` value: "Include worktrees not
+      proven landed" (`unproven`) and, only once that is on, "Even if work is
+      lost" (`everything`). Turning the first off returns to `proven`. A host
+      below `setAutoCleanupPolicy@1.1` would drop the value from a write, so
+      it is not offered them.
     - **Arriving from a Sweep.** The per-Task **Sweep worktrees** dialog
       (`components/epics/sweep-worktrees-dialog.tsx`) shows one muted line in
       its Choose state — "Proven-safe worktrees can be removed automatically."
@@ -6068,8 +6095,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Worktree inventory.** Host-wide management of the git worktrees Traycer
     creates under `~/.traycer/worktrees/`, presented as a calm
     inspection-and-cleanup list, not a delete console - own bordered card,
-    no heading above it. The sidebar switcher scopes it - the toolbar holds no
-    host control and no host readout - and the SCOPE's verdict outranks
+    no heading above it. When a search or a filter leaves no rows, the
+    empty message carries a button that clears it (**Clear filters**, **Clear
+    search**, or **Clear search and filters**): both are remembered, so the
+    page can open on an empty list. The page's host picker scopes it - the
+    toolbar holds no host control and no host readout - and the SCOPE's verdict outranks
     `useHostReachability`, which is the tab-binding check and can call a host
     reachable that this scope cannot dial. A disk-truth list -
     so orphaned worktrees whose owning agent was deleted still appear -
@@ -6230,14 +6260,15 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  The seven host tools are Overview, Updates, Worktrees, Ports, Simulators,
-  Data and Diagnostics. Overview opens first. Updates lives in its own tab
+  The six host tools are Overview, Updates, Ports, Simulators, Data and
+  Diagnostics. Overview opens first. Updates lives in its own tab
   outside Overview (holding the answer card, update row, auto-update toggle,
   and Install a different version picker). A sandbox's secrets and costs and a
   connected computer's inventory appear inside Overview.
 
-  For hosts bound to an environment, **Settings for {host}** links to
-  Providers and Variables & shells with that host selected. Opening either
+  **Settings for {host}** links to that host's Worktrees page, on every host.
+  For hosts bound to an environment it also links to Providers and
+  Variables & shells with that host selected. Opening either
   page from the sidebar starts with **Environment**. **Choose host** opens
   one computer's editor, and **Environment** returns to the shared values.
   The selected provider follows the switch. An unavailable host shows no
@@ -6245,11 +6276,31 @@ set-state-in-effect` forbids the effect form, and an effect would also
   keep their own editors. Direct field links and filtered comparisons can
   still open a host editor in place for Save and next.
 
-  A sandbox host's Overview opens with a titled **Sandbox** group (size, region
-  when known, the other rate — awake rate while resting, storage rate
-  otherwise — idle policy including what a suspend keeps, last active,
-  and, on a team sandbox, created by, plus the team pod's
-  room line). On a sandbox, Secrets keeps grants, readiness and network
+  A sandbox host's Overview opens with a titled **Sandbox** group: created for
+  (with **Open task**, and no row when the server does not name the task to
+  this viewer), started by, kept by, size, region when known, the other rate
+  (awake rate while resting, storage rate otherwise), when idle including what
+  a suspend keeps, when asleep unless it is out of credits, the day it is
+  destroyed once one is set, last active, settings, support reference with
+  **Copy**, and the team pod's room line. **Change** beside when idle and when
+  asleep opens the one Idle settings dialog. Settings is how many of its steps
+  the sandbox applied, counting those still arriving, and which, read from its
+  own host only while it is awake.
+  Then **Running N**, on any host that reports its sessions, a computer
+  included: the ones named to this viewer, three at first. It reads the page's
+  own `host.status`. Then a sandbox's **Activity**: its last operation if that
+  failed, with its support reference, and its history, newest first, four at
+  first. While the account's host list shows a sandbox offline, as it does once
+  suspended, its Overview reads only the cloud and sends its host nothing. The
+  page asks no other host the account lists as offline for a previous account's
+  settings either, so that notice waits until the list shows the host reachable.
+  Neither holds for a host this app is connected to, expects back from a restart
+  (**Restarting…**) or finds too old (**Update required**): it can still be asked.
+  A host the account lists as reachable is asked even when this app cannot reach
+  it, and this computer is always asked. A sandbox's More menu adds **Keep this
+  sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
+  sandbox waiting for capacity included.
+  On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts
   with the page rather than on a Secrets tab. Only a registry-confirmed
@@ -6283,8 +6334,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
 
   - **Frame.** The header, notices, settings source, tab bar and active body
     share one surface. On desktop only the active tab body scrolls, and it is
-    as tall as its content up to the pane; Worktrees fills the pane, so its
-    list uses the height the header and toolbar leave. No wrapper
+    as tall as its content up to the pane. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
     select follows the header. Visited tabs retain their drafts until the host
     changes or the page closes; unvisited bodies do not mount.

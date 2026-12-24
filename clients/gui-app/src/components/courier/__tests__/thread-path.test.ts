@@ -37,6 +37,7 @@ function row(
     id,
     title: id,
     parentId: isBot ? null : "bot",
+    parentKind: isBot ? "none" : "chat",
     threadOf: isBot ? null : "bot",
     chatKind: isBot ? "bot" : "thread",
     appearance: undefined,
@@ -66,7 +67,6 @@ function path(
     rows,
     census: censusOf({
       chatIds: rows.map(({ id }) => id),
-      artifactIds: [],
       uncheckedChatIds: [],
     }),
     botId: "bot",

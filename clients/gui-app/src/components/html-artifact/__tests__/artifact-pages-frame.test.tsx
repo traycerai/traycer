@@ -94,7 +94,9 @@ interface PagesOptions {
   /** What the frame reports as the page comments go on. */
   readonly onCommentPage: ((page: ProvenPage | null) => void) | null;
   /** What the surface around the frame provides to open a page's link; `null` provides none. */
-  readonly openArtifactLink: ((link: SandboxArtifactLink) => void) | null;
+  readonly openArtifactLink:
+    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+    | null;
 }
 
 const FILLING_ONE_PAGE: PagesOptions = {
@@ -994,19 +996,22 @@ describe("a link on a page that leads out of the artifact", () => {
     pagePath: "site/index.html",
     pageUrl: "traycer-artifact://artifact-a1--m1/site/index.html",
   };
+  const DOCUMENT = new AbortController();
   function clickLink(): void {
     const onArtifactLink = frames.latest?.onArtifactLink;
     if (onArtifactLink === undefined) throw new Error("expected a link hook");
-    act(() => onArtifactLink(LINK));
+    act(() => onArtifactLink(LINK, DOCUMENT.signal));
   }
 
   it("reaches the opener the surface around the frame provides", () => {
-    const open = vi.fn<(link: SandboxArtifactLink) => void>();
+    const open =
+      vi.fn<(link: SandboxArtifactLink, documentSignal: AbortSignal) => void>();
     renderPages({ openArtifactLink: open });
 
     clickLink();
 
-    expect(open).toHaveBeenCalledExactlyOnceWith(LINK);
+    // The frame's own document signal reaches the opener with the link.
+    expect(open).toHaveBeenCalledExactlyOnceWith(LINK, DOCUMENT.signal);
     expect(frames.toast).not.toHaveBeenCalled();
   });
 

@@ -50,6 +50,8 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { CanvasArtifactSurface } from "../canvas-artifact-surface";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { useCanvasEditAction } from "../use-canvas-edit-action";
+import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { LiveBoardRevisions } from "../live-board-revisions";
 import {
   forgetInsertedId,
   joinBoardOrder,
@@ -480,10 +482,10 @@ describe("an element edit while a comment is being saved into its board", () => 
   const FILE = { artifactId: ARTIFACT_ID, boardPath: HOME };
   /** The id a comment writes above the headline, on the served revision. */
   const INSERTED = {
-    at: 20,
-    length: 17,
+    shifts: [{ at: 20, length: 17 }],
     sha256After: "c".repeat(64),
     textAfter: "",
+    authority: null,
   };
   let leave: (changed: boolean) => void;
 
@@ -503,7 +505,9 @@ describe("an element edit while a comment is being saved into its board", () => 
 
   function editor() {
     const queryClient = new QueryClient();
-    return renderHook(() => useCanvasEditAction(ARTIFACT_ID), {
+    // No board has a page here, so a saved text has nowhere to show.
+    const revisions = new LiveBoardRevisions(new CanvasFrameRegistry());
+    return renderHook(() => useCanvasEditAction(ARTIFACT_ID, revisions), {
       wrapper: ({ children }: { readonly children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
           {children}
@@ -542,7 +546,7 @@ describe("an element edit while a comment is being saved into its board", () => 
       element: canvasElement({ tid: null, marker: H1_MARKER, tagName: "h1" }),
       locator: {
         kind: "position",
-        startTagOffset: H1_MARKER + INSERTED.length,
+        startTagOffset: H1_MARKER + INSERTED.shifts[0].length,
         tagName: "h1",
       },
       servedSha256: INSERTED.sha256After,

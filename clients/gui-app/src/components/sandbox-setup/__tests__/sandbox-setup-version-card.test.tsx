@@ -18,6 +18,16 @@ import type {
 import { SandboxSetupCardFooter } from "../sandbox-setup-card-footer";
 import { SandboxSetupVersionCard } from "../sandbox-setup-version-card";
 
+vi.mock("@/components/diff/diff-content-primitive", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/diff/diff-content-primitive")
+  >()),
+  DiffContentPrimitive: (props: {
+    readonly cacheScope: string;
+    readonly patch: string;
+  }) => <pre data-testid={props.cacheScope}>{props.patch}</pre>,
+}));
+
 vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-environment", () => ({
   useSandboxSetupEnvironment: () => ({ name: "Personal", openSetup: null }),
 }));
@@ -87,8 +97,12 @@ function card(shown: SandboxSetupVersion) {
       environmentId="environment-1"
       repositories={shown.proposalRepositories}
       version={shown}
+      versionNumber={shown.versionNumber}
       badge={null}
       note={null}
+      message={null}
+      lastRow={null}
+      past={false}
       footer={null}
     />
   );
@@ -662,6 +676,210 @@ describe("sandbox setup version card", () => {
     },
   );
 
+  const previousId = "33333333-3333-4333-8333-333333333333";
+  const numbered = { versionId: previousId, versionNumber: 3 };
+  const unnumbered = { versionId: previousId };
+
+  it.each([
+    {
+      has: "both numbers and a change summary",
+      versionNumber: 4,
+      previousVersion: numbered,
+      changeSummary: "adds gcloud.",
+      about: "Personal · Since v3: adds gcloud.",
+      pill: "v4",
+    },
+    {
+      has: "no change summary",
+      versionNumber: 4,
+      previousVersion: numbered,
+      changeSummary: undefined,
+      about: "Personal · Install tools",
+      pill: "v4",
+    },
+    {
+      has: "no numbers",
+      versionNumber: undefined,
+      previousVersion: unnumbered,
+      changeSummary: "adds gcloud.",
+      about: "Personal · Install tools",
+      pill: null,
+    },
+  ])(
+    "says what a proposal with $has is and adds",
+    ({ versionNumber, previousVersion, changeSummary, about, pill }) => {
+      render(
+        card({
+          ...version({ changeSummary }, []),
+          versionNumber,
+          previousVersion,
+        }),
+      );
+
+      expect(screen.getByText(/^Personal/).textContent).toBe(about);
+      expect(screen.queryByText(/^v\d+$/)?.textContent ?? null).toBe(pill);
+    },
+  );
+
+  it("switches the script between the saved setup and the previous version", () => {
+    const onClick = vi.fn();
+    const target = () => ({ onClick, onDoubleClick: vi.fn(), dragData: null });
+    const text = vi.fn(target);
+    const opener: ChatSnapshotDiffOpener = {
+      segment: target,
+      cumulative: target,
+      cumulativeBundle: target,
+      hash: target,
+      text,
+    };
+    const previousScript = "echo proposed\necho extra\necho more\n";
+    const { versionId } = version({}, []);
+    render(
+      <ChatDiffTargetContext.Provider value={opener}>
+        {card({
+          ...version({}, []),
+          previousVersion: numbered,
+          previousScript,
+        })}
+      </ChatDiffTargetContext.Provider>,
+    );
+    const row = screen.getByRole("button", { name: /^Script/ });
+    fireEvent.click(row);
+    const choices = within(screen.getByRole("group", { name: "Compare with" }));
+    const saved = choices.getByRole("button", { name: "Since saved setup" });
+    const previous = choices.getByRole("button", { name: "Since v3" });
+    expect(saved.getAttribute("aria-pressed")).toBe("true");
+    expect(row.textContent).toBe("ScriptSetup script+1−1");
+
+    fireEvent.click(previous);
+
+    expect(previous.getAttribute("aria-pressed")).toBe("true");
+    expect(row.textContent).toBe("ScriptSetup script−2");
+    expect(
+      screen.getByTestId(`setup-script:${versionId}:previous`).textContent,
+    ).toContain("-echo extra");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Full diff: Setup script" }),
+    );
+    expect(text).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        textId: `setup-script:${versionId}:previous`,
+        beforeContent: previousScript,
+      }),
+    );
+  });
+
+  it.each([
+    {
+      against: "a saved version",
+      state: "approved" as const,
+      baseScript: "echo base\n",
+      previousVersion: numbered,
+      previousScript: "echo earlier\n",
+      labels: ["Since previous setup", "Since v3"],
+    },
+    {
+      against: "no saved setup",
+      state: "ready" as const,
+      baseScript: null,
+      previousVersion: numbered,
+      previousScript: "echo earlier\n",
+      labels: ["Whole script", "Since v3"],
+    },
+    {
+      against: "an unnumbered previous version",
+      state: "ready" as const,
+      baseScript: "echo base\n",
+      previousVersion: unnumbered,
+      previousScript: "echo earlier\n",
+      labels: ["Since saved setup", "Since previous version"],
+    },
+    {
+      against: "a proposal with no previous script",
+      state: "ready" as const,
+      baseScript: "echo base\n",
+      previousVersion: numbered,
+      previousScript: undefined,
+      labels: null,
+    },
+  ])(
+    "labels the script comparisons of $against",
+    ({ state, baseScript, previousVersion, previousScript, labels }) => {
+      render(
+        card({
+          ...version({}, []),
+          state,
+          baseScript,
+          previousVersion,
+          previousScript,
+        }),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /^Script/ }));
+
+      const group = screen.queryByRole("group", { name: "Compare with" });
+      expect(
+        group === null
+          ? null
+          : within(group)
+              .getAllByRole("button")
+              .map((button) => button.textContent),
+      ).toEqual(labels);
+    },
+  );
+
+  it("keeps the switch on a script the previous version already had, so the reader can get back", () => {
+    render(
+      card({
+        ...version({}, []),
+        previousVersion: numbered,
+        previousScript: "echo proposed\n",
+      }),
+    );
+    const row = screen.getByRole("button", { name: /^Script/ });
+    fireEvent.click(row);
+
+    fireEvent.click(screen.getByRole("button", { name: "Since v3" }));
+    expect(row.textContent).toBe("ScriptSetup scriptNo changes");
+
+    fireEvent.click(screen.getByRole("button", { name: "Since saved setup" }));
+    expect(row.textContent).toBe("ScriptSetup script+1−1");
+  });
+
+  it("counts a past version's checks without alarm, closed although one failed", () => {
+    const shown = version(
+      {
+        checks: [
+          { name: "lint", outcome: "passed", detail: null },
+          { name: "unit", outcome: "failed", detail: "2 tests fail" },
+        ],
+      },
+      [],
+    );
+    render(
+      <SandboxSetupVersionCard
+        environmentId="environment-1"
+        repositories={shown.proposalRepositories}
+        version={shown}
+        versionNumber={undefined}
+        badge={null}
+        note={null}
+        message={null}
+        lastRow={null}
+        past
+        footer={null}
+      />,
+    );
+
+    const row = screen.getByRole("button", { name: /^Checks/ });
+    expect(row.textContent).toBe("Checks1 passed · 1 failed");
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(row);
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    for (const part of [row, screen.getByRole("list")])
+      expect(part.querySelector(".text-destructive")).toBeNull();
+  });
+
   it("opens the full diff of both scripts from beside the Script row", () => {
     const onClick = vi.fn();
     const target = () => ({ onClick, onDoubleClick: vi.fn(), dragData: null });
@@ -723,8 +941,12 @@ describe("sandbox setup version card", () => {
           environmentId="environment-1"
           repositories={shown.proposalRepositories}
           version={shown}
+          versionNumber={undefined}
           badge={null}
           note={null}
+          message={null}
+          lastRow={null}
+          past={false}
           footer={
             <SandboxSetupCardFooter
               actions={{
@@ -733,11 +955,18 @@ describe("sandbox setup version card", () => {
                   onPress: () => undefined,
                   working: false,
                   disabled: false,
+                  opens: null,
                 },
                 secondary: null,
+                openChat: null,
                 discard: null,
               }}
+              to={null}
+              closedForm={null}
+              onFocusReturned={() => undefined}
+              form={null}
               message={null}
+              onSave={null}
             />
           }
         />

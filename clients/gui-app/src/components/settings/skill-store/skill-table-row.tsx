@@ -19,14 +19,20 @@ import {
   skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
+import type { BotPlace } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
 import { LastChanged } from "./changed-by";
-import { whoKeys, type ListRow } from "./skill-list-model";
+import { placeKey, whoKeys, type ListRow } from "./skill-list-model";
 import type { ValueColumn } from "./skill-list-view";
-import { placeValue, sourceValue, type PlaceValue } from "./skill-table-model";
+import {
+  fromValue,
+  placeValue,
+  sourceValue,
+  type PlaceValue,
+} from "./skill-table-model";
 import { TableRowButton, type TableColumns } from "./skill-table-parts";
 import { SkillValueMark } from "./skill-value-mark";
 import { SkillWaitingDot } from "./skill-waiting-dot";
@@ -40,12 +46,14 @@ export interface SkillRowOverrides {
 /**
  * One skill. Its row opens it; "Differs on …" is a link of its own under the
  * row, so every row's columns line up. Under 36rem the name keeps the row's
- * width beside when it changed, and who gets it stands with its source on a
- * line under them.
+ * width beside when it changed, and who gets it, or where a bot has it from,
+ * stands with its source on a line under them.
  */
 export function SkillTableRow(props: {
   readonly columns: TableColumns;
   readonly environment: SkillsPickEnvironment;
+  /** Whose table the row is in; null in the whole list. */
+  readonly bot: BotPlace | null;
   readonly row: ListRow;
   /** Which of the table's rows it is; its heads are the first. */
   readonly rowIndex: number;
@@ -56,7 +64,7 @@ export function SkillTableRow(props: {
   readonly overrides: SkillRowOverrides;
   readonly onOpen: () => void;
 }): ReactNode {
-  const { row, under, added } = props;
+  const { row, bot, under, added } = props;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (added) element.current?.scrollIntoView({ block: "nearest" });
@@ -82,15 +90,23 @@ export function SkillTableRow(props: {
         >
           <NameCell row={row} />
           <span className="col-span-2 row-start-2 flex min-w-0 items-center justify-between gap-4 @xl/skills:contents">
-            <WhoCell
-              environment={props.environment}
-              places={row.places}
-              // The heading says it all only where it is the row's one place.
-              said={
-                under?.column === "who" &&
-                whoKeys(row).every((key) => key === under.key)
-              }
-            />
+            {bot === null ? (
+              <WhoCell
+                environment={props.environment}
+                places={row.places}
+                // The heading says it all only where it is the row's one place.
+                said={
+                  under?.column === "who" &&
+                  whoKeys(row).every((key) => key === under.key)
+                }
+              />
+            ) : (
+              <FromCell
+                bot={bot}
+                from={fromValue(props.environment, bot, row)}
+                said={under?.column === "from"}
+              />
+            )}
             <SourceCell
               environment={props.environment}
               row={row}
@@ -236,6 +252,33 @@ function PlaceName({ place }: { readonly place: PlaceValue }): ReactNode {
     <span className="flex min-w-0 items-center gap-1">
       {place.mark === null ? null : <SkillValueMark mark={place.mark} />}
       <span className="min-w-0 truncate">{place.label}</span>
+    </span>
+  );
+}
+
+/** Where the bot has the skill from. The cell stays empty for its own ones, which a screen reader is told. */
+function FromCell(props: {
+  readonly bot: BotPlace;
+  readonly from: PlaceValue;
+  /** The heading over the row says it already. */
+  readonly said: boolean;
+}): ReactNode {
+  const { from } = props;
+  return (
+    <span className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-2 @xl/skills:row-start-1">
+      {props.said || from.key === placeKey(props.bot) ? null : (
+        <TooltipWrapper
+          label={from.title}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <span aria-hidden className="flex min-w-0">
+            <PlaceName place={from} />
+          </span>
+        </TooltipWrapper>
+      )}
+      <span className="sr-only">{from.title}</span>
     </span>
   );
 }

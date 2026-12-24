@@ -130,20 +130,16 @@ function normalizeRepoSource(
 }
 
 /**
- * The agent whose tool call made something: the task and chat it works in,
- * whether it is a bot (or a bot's thread) or a bot's worker, the bot above it
- * (a thread's or a worker's; null for a bot itself), the block in that chat
- * where the call sits, and the names of the agent, the bot above it and the
- * task, each null when this person cannot open it.
+ * The agent whose tool call made something, a bot or a bot's thread or worker:
+ * the task and chat it works in, the block in that chat where the call sits,
+ * and the names of the agent and the task, each null when this person cannot
+ * open it. The bot it belongs to is the author's `bot`.
  */
 const savedByAgentSchema = z.object({
   taskId: z.string(),
   chatId: z.string(),
-  kind: z.enum(["bot", "worker", "agent"]),
-  botChatId: z.string().nullable(),
   blockId: z.string(),
   name: z.string().nullable().default(null),
-  botName: z.string().nullable().default(null),
   taskName: z.string().nullable().default(null),
 });
 export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
@@ -846,17 +842,22 @@ const unreadableSkillsSchema = z
   .default([]);
 export type UnreadableSkill = z.infer<typeof unreadableSkillsSchema>[number];
 
+/** A repository that could be read, whether or not it holds a skill. */
+const scannedRepositoryFields = {
+  source: skillRepositorySourceSchema,
+  /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
+  mayPropose: z.boolean().default(false),
+  /** Null while it is not known. */
+  isPublic: z.boolean().nullable().default(null),
+  unreadable: unreadableSkillsSchema,
+};
+
 export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("ok"),
-    source: skillRepositorySourceSchema,
+    ...scannedRepositoryFields,
     skills: z.array(scannedRepositorySkillSchema),
     truncated: z.boolean(),
-    /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
-    mayPropose: z.boolean().default(false),
-    /** Null while it is not known. */
-    isPublic: z.boolean().nullable().default(null),
-    unreadable: unreadableSkillsSchema,
   }),
   z.object({
     outcome: z.literal("unreadable"),
@@ -868,8 +869,7 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("invalid_input") }),
   z.object({
     outcome: z.literal("empty"),
-    source: skillRepositorySourceSchema,
-    unreadable: unreadableSkillsSchema,
+    ...scannedRepositoryFields,
   }),
 ]);
 export type SkillRepositoryScanAnswer = z.infer<
@@ -879,6 +879,11 @@ export type SkillRepositoryScanAnswer = z.infer<
 export type SkillRepositoryFound = Extract<
   SkillRepositoryScanAnswer,
   { readonly outcome: "ok" }
+>;
+/** A repository found that holds no skill, or none that can be read. */
+export type SkillRepositoryEmpty = Extract<
+  SkillRepositoryScanAnswer,
+  { readonly outcome: "empty" }
 >;
 
 /** Why a repository could not be read, in the server's own words for the person. */

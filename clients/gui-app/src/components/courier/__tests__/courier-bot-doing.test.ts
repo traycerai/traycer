@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import {
   courierBotDoing,
   courierWorkingLineState,
@@ -485,6 +487,63 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
     ];
 
     expect(courierBotDoing(messages, TURN, receiverIsAWorker)).toBe("stopping");
+  });
+});
+
+describe("courierBotDoing: a worktree being set up", () => {
+  it("names a worktree being created, before any assistant row", () => {
+    const doing = courierBotDoing(
+      [setupRow(true, ["creating"])],
+      null,
+      receiverIsAWorker,
+    );
+
+    expect(doing).toBe("creatingWorktree");
+    expect(courierWorkingLineText({ kind: "bot", doing })).toBe(
+      "Creating worktree",
+    );
+  });
+
+  it.each<
+    readonly [
+      string,
+      boolean,
+      ReadonlyArray<SetupWorkspaceState>,
+      CourierBotDoing,
+    ]
+  >([
+    ["a live setup script", true, ["setting-up"], "settingUpWorktree"],
+    [
+      "one repository failed and one still setting up",
+      true,
+      ["failed", "setting-up"],
+      "settingUpWorktree",
+    ],
+    [
+      "one repository setting up and one still being created",
+      true,
+      ["setting-up", "creating"],
+      "creatingWorktree",
+    ],
+    ["a closed window stranded mid-setup", false, ["setting-up"], "working"],
+    ["a finished setup", true, ["ready"], "working"],
+  ])("reads %s", (_name, isActive, states, expected) => {
+    expect(
+      courierBotDoing([setupRow(isActive, states)], null, receiverIsAWorker),
+    ).toBe(expected);
+  });
+
+  it.each([
+    ["the turn's step in flight", [command(true)], "runningCommand"],
+    ["the setup when the turn has no step", [], "settingUpWorktree"],
+  ] as const)("names %s", (_name, segments, expected) => {
+    expect(
+      courierBotDoing(
+        [setupRow(true, ["setting-up"]), running(segments)],
+        null,
+        receiverIsAWorker,
+      ),
+    ).toBe(expected);
   });
 });
 

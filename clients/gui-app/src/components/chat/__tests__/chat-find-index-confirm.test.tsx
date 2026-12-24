@@ -453,9 +453,11 @@ function renderFind(input: {
     const find = useChatFindController({
       splitLongTurns: true,
       drawnReplyQuote: null,
+      isBotConversationRow: () => false,
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
+      transcriptRef: messagesRef,
       backgroundToolBlockIds: EMPTY_PROMOTED,
       backgroundToolBlockIdsRef,
       getFindCoverageMessage,
@@ -478,6 +480,7 @@ function renderFind(input: {
       hostId: mockLocalHostEntry.hostId,
       epicId: EPIC_ID,
       chatId: CHAT_ID,
+      corpus: "transcript",
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
       onAnswer: find.setIndexAnswer,
@@ -547,6 +550,7 @@ function mountRow(
     queuePauseReasonProtocolSupported: support,
     splitLongTurns: true,
     drawnReplyQuote: null,
+    isBotConversationRow: () => false,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -1450,6 +1454,91 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     // one loaded match.
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
   });
+
+  function twoOlderHits() {
+    const host = hostFixture(
+      fakeFind([
+        { messageId: "u-near", createdAt: 20, text: "near needle" },
+        { messageId: "u-far", createdAt: 10, text: "far needle" },
+      ]),
+    );
+    return renderFind({
+      initial: transcriptOf(
+        [
+          userSpec("u-far", 10, "far needle", false),
+          userSpec("u-near", 20, "near needle", false),
+          userSpec("u-new", 100, "nothing here", true),
+        ],
+        null,
+      ),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+      support: null,
+    });
+  }
+
+  it("with no loaded match, a search reads the newest older hit by itself and walks back", async () => {
+    const find = twoOlderHits();
+    const adapter = find.getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+    });
+    await waitFor(() => {
+      expect(requestIndexRead).toHaveBeenLastCalledWith({
+        messageId: "u-near",
+        target: "u-near",
+      });
+    });
+    expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
+
+    act(() => {
+      find.getController().onIndexReadFailed("u-near");
+    });
+    expect(requestIndexRead).toHaveBeenLastCalledWith({
+      messageId: "u-far",
+      target: "u-far",
+    });
+  });
+
+  it.each(["next", "previous"] as const)(
+    "once the reader moved, a search follows no older hit, and %s starts at the newest",
+    async (key) => {
+      const find = twoOlderHits();
+      const adapter = find.getAdapter();
+
+      act(() => {
+        void adapter.search({
+          requestId: 1,
+          query: "needle",
+          matchCase: false,
+        });
+        find.navigateAway();
+      });
+      await waitFor(() => {
+        expect(adapter.getSnapshot().coverageMessage).toBe(
+          CAVEAT_MAY_MATCH_MANY(2),
+        );
+      });
+      expect(requestIndexRead).not.toHaveBeenCalled();
+
+      act(() => {
+        void adapter[key]();
+      });
+      expect(requestIndexRead).toHaveBeenLastCalledWith({
+        messageId: "u-near",
+        target: "u-near",
+      });
+      // The same key again waits for that read rather than starting another.
+      act(() => {
+        void adapter[key]();
+      });
+      expect(requestIndexRead).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("F14-13: a fresh search re-treats a previously-failed candidate as an unread candidate again", async () => {
     const host = hostFixture(
@@ -2451,6 +2540,7 @@ describe("chat find: census of text the host reads that the transcript does not 
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
+        isBotConversationRow: () => false,
       },
     ).flatMap((projectedRow) => projectedRow.units);
     expect(
@@ -2479,6 +2569,7 @@ describe("chat find: census of text the host reads that the transcript does not 
           queuePauseReasonProtocolSupported: null,
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isBotConversationRow: () => false,
         },
       ).flatMap((projectedRow) => projectedRow.units);
       const anyUnitMatches = hydratedUnits.some(

@@ -93,6 +93,7 @@ function mountSubmit(args: {
         hasPendingApprovals: false,
         sendDisabled: false,
         sendDisabledHint: null,
+        sendNoticeRef: null,
         workspaceBlocked: false,
         imagesUnsupported: false,
         attachmentPreparationPending: false,

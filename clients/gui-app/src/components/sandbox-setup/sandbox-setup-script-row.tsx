@@ -6,17 +6,24 @@ import {
   DiffContentPrimitive,
 } from "@/components/diff/diff-content-primitive";
 import { MaterialFileIcon } from "@/components/material-file-icon";
+import { Button } from "@/components/ui/button";
 import { useDiffViewerPreferences } from "@/hooks/ui/use-diff-viewer-preferences";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import { buildSnapshotUnifiedPatch } from "@/lib/diff/snapshot-diff-patch";
 import { diffLineCountsFromContents } from "@/lib/file-change-diff-hunks";
 import type { SandboxSetupVersion } from "./sandbox-setup-account";
-import { sandboxSetupScriptFile } from "./sandbox-setup-card-model";
+import {
+  sandboxSetupScriptFile,
+  sandboxSetupVersionName,
+} from "./sandbox-setup-card-model";
 import { SandboxSetupCardRow } from "./sandbox-setup-card-row";
 
 const scriptTitle = "Setup script";
 
-/** The script against the one it was written from, uncut. */
+/**
+ * The script, uncut, against the one it was written from or against the
+ * previous version's.
+ */
 export function SandboxSetupScriptRow(props: {
   readonly version: SandboxSetupVersion;
 }) {
@@ -24,7 +31,13 @@ export function SandboxSetupScriptRow(props: {
   const [open, setOpen] = useState(false);
   const { ignoreWhitespace } = useDiffViewerPreferences();
   const filePath = sandboxSetupScriptFile(version.os);
-  const before = version.baseScript ?? "";
+  const [chosen, setChosen] = useState<ScriptComparison>("saved");
+  const { previousScript } = version;
+  const against = previousScript === undefined ? "saved" : chosen;
+  const before =
+    (against === "saved" ? version.baseScript : previousScript) ?? "";
+  // Each comparison is a diff of its own to the viewer and to its tab.
+  const diffId = `setup-script:${version.versionId}${against === "saved" ? "" : ":previous"}`;
   const after = version.content.script;
   const changed = before !== after;
   return (
@@ -57,7 +70,7 @@ export function SandboxSetupScriptRow(props: {
       action={
         changed ? (
           <OpenFullTextDiffControl
-            textId={`setup-script:${version.versionId}`}
+            textId={diffId}
             filePath={filePath}
             beforeContent={before}
             afterContent={after}
@@ -66,13 +79,24 @@ export function SandboxSetupScriptRow(props: {
         ) : null
       }
       body={
-        changed ? (
-          <ScriptDiff
-            versionId={version.versionId}
-            filePath={filePath}
-            before={before}
-            after={after}
-          />
+        changed || previousScript !== undefined ? (
+          <>
+            {previousScript === undefined ? null : (
+              <ScriptComparisonSwitch
+                version={version}
+                value={against}
+                onChange={setChosen}
+              />
+            )}
+            {changed ? (
+              <ScriptDiff
+                diffId={diffId}
+                filePath={filePath}
+                before={before}
+                after={after}
+              />
+            ) : null}
+          </>
         ) : null
       }
       open={open}
@@ -82,8 +106,49 @@ export function SandboxSetupScriptRow(props: {
   );
 }
 
+type ScriptComparison = "saved" | "previous";
+
+function ScriptComparisonSwitch(props: {
+  readonly version: SandboxSetupVersion;
+  readonly value: ScriptComparison;
+  readonly onChange: (value: ScriptComparison) => void;
+}) {
+  const { version, value, onChange } = props;
+  const previous = sandboxSetupVersionName(
+    version.previousVersion?.versionNumber,
+  );
+  let saved = "Since saved setup";
+  if (version.baseScript === null) saved = "Whole script";
+  else if (version.state === "approved") saved = "Since previous setup";
+  const choices = [
+    { choice: "saved", label: saved },
+    { choice: "previous", label: `Since ${previous ?? "previous version"}` },
+  ] as const;
+  return (
+    <div
+      role="group"
+      aria-label="Compare with"
+      className="flex flex-wrap items-center gap-1 pb-1.5"
+    >
+      {choices.map(({ choice, label }) => (
+        <Button
+          key={choice}
+          type="button"
+          size="xs"
+          variant={choice === value ? "secondary" : "ghost"}
+          className="@max-md:min-h-11"
+          aria-pressed={choice === value}
+          onClick={() => onChange(choice)}
+        >
+          {label}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 function ScriptDiff(props: {
-  readonly versionId: string;
+  readonly diffId: string;
   readonly filePath: string;
   readonly before: string;
   readonly after: string;
@@ -114,7 +179,7 @@ function ScriptDiff(props: {
       >
         <DiffContentPrimitive
           patch={patch}
-          cacheScope={`setup-script:${props.versionId}`}
+          cacheScope={props.diffId}
           mode="unified"
           wordWrap={false}
           backgrounds={preferences.backgrounds}

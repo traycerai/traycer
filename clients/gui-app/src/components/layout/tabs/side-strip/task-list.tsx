@@ -73,7 +73,7 @@ import { TaskListSectionHeading } from "./task-list-section-heading";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
-import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
+import { useAnyEpicWorking } from "@/stores/agent-activity-store";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -132,6 +132,7 @@ import {
   shownInPanel,
   useOpenTaskAncestries,
   useTaskNeedsYouCounts,
+  type TaskAncestries,
 } from "./task-needs-you-counts";
 import { useTaskListEnvironmentsRead } from "./use-task-list-environments";
 import {
@@ -158,7 +159,8 @@ interface RowContext {
   readonly handlers: SideStripHandlers;
   readonly groupBy: TaskListGroupBy;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
-  readonly workingById: ReadonlyMap<string, number>;
+  readonly openEpicIds: ReadonlyArray<string>;
+  readonly ancestries: TaskAncestries;
   /** Tabs drawn before each item, for its Alt-digit badge. */
   readonly memberOffsets: ReadonlyMap<string, number>;
   /** The computer the list was read from, which serves a task it opens. */
@@ -334,16 +336,6 @@ export function TaskList(props: {
   const activeEpicId = useActiveEpicId();
   const ancestries = useOpenTaskAncestries(openEpicIds);
   const needsYouByEpic = useTaskNeedsYouCounts(ancestries);
-  const workingCounts = useEpicsWorkingCounts(openEpicIds, (epicId, agentId) =>
-    shownInPanel(agentId, ancestries.get(epicId)),
-  );
-  const workingById = useMemo(() => {
-    const map = new Map<string, number>();
-    openEpicIds.forEach((id, index) => {
-      map.set(id, workingCounts[index] ?? 0);
-    });
-    return map;
-  }, [openEpicIds, workingCounts]);
   const drawn = useMemo(
     () => drawnSections(model.sections, foldedSectionKeys),
     [foldedSectionKeys, model.sections],
@@ -482,7 +474,8 @@ export function TaskList(props: {
     handlers,
     groupBy,
     needsYouByEpic,
-    workingById,
+    openEpicIds,
+    ancestries,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
     pinnedPeerId,
@@ -1026,6 +1019,9 @@ function visiblePinLaneRect(container: HTMLElement): PinLaneBounds | null {
   return { left, right, top, bottom };
 }
 
+// Held here: options made in a render give every row below new drag context.
+const PIN_DRAG_SENSOR_OPTIONS = { activationConstraint: { distance: 4 } };
+
 /**
  * Pinned entries at the top of a single section. Mounts an isolated `@dnd-kit`
  * `DndContext` only when `>= 2` confirmed cloud pins exist in this section,
@@ -1044,9 +1040,7 @@ function SectionPinnedSlice(props: {
   const [anyDragging, setAnyDragging] = useState(false);
   const sortableContainerRef = useRef<HTMLDivElement | null>(null);
   const dragSnapshotRef = useRef<PinDragSnapshot | null>(null);
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-  );
+  const sensors = useSensors(useSensor(PointerSensor, PIN_DRAG_SENSOR_OPTIONS));
   const sortableEntries = entries.filter((entry) => entry.draggable);
   const fixedEntries = entries.filter((entry) => !entry.draggable);
   const sortableIds = useMemo(
@@ -1826,8 +1820,11 @@ function TaskListSectionHeader(props: {
   const needsYou = section.hidden.some(
     (row) => (context.needsYouByEpic.get(row.id) ?? 0) > 0,
   );
-  const working = section.hidden.some(
-    (row) => (context.workingById.get(row.id) ?? 0) > 0,
+  const working = useAnyEpicWorking(
+    section.hidden
+      .map((row) => row.id)
+      .filter((id) => context.openEpicIds.includes(id)),
+    (epicId, agentId) => shownInPanel(agentId, context.ancestries.get(epicId)),
   );
   const markId = useId();
   const marked = needsYou || working;

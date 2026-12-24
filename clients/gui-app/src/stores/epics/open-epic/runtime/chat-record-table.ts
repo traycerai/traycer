@@ -430,6 +430,9 @@ function preserveEqualRevisionCreatorOwnership(
       : {}),
     firstMessageAt: mergeFirstMessageAt(candidate, held),
     docResident: held.docResident ?? candidate.docResident,
+    parentKind: restatesParentKind(candidate, held)
+      ? candidate.parentKind
+      : held.parentKind,
     chatKind:
       held.chatKind ??
       (external !== null &&
@@ -528,6 +531,72 @@ function fillsMissingKind(
     held.chatKind === undefined &&
     candidate.chatKind !== undefined
   );
+}
+
+/**
+ * Whether `candidate` restates its parent's kind at the same revision. The
+ * kind is a fact about the parent, which the serving computer states again
+ * with no write to the chat (`chatParentKindSchema`), so a row from the same
+ * computer naming the same parent at an equal revision carries the newer kind;
+ * `unconfirmed` claims nothing and never replaces a stated one. Ordering is the record table's
+ * request-time fence: an answer issued before a newer row landed is held back
+ * before this test, for a list read and a stream frame alike.
+ */
+function restatesParentKind(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    candidate.originHostId === held.originHostId &&
+    candidate.parentChatId === held.parentChatId &&
+    candidate.parentKind !== undefined &&
+    candidate.parentKind !== "unconfirmed" &&
+    candidate.parentKind !== held.parentKind
+  );
+}
+
+function statesParentKind(row: HeldChatRecordRow): boolean {
+  return row.parentKind !== undefined && row.parentKind !== "unconfirmed";
+}
+
+/**
+ * The parent kind a list read or stream frame lands with when it replaces a
+ * held row. The kind belongs to the parent the row names: a row from another
+ * computer, or naming another parent, lands with its own kind, `unconfirmed`
+ * included. For the same parent, a newer revision lands with its own kind; at
+ * the same revision, a row that states no kind (`unconfirmed`, or a peer below
+ * the field) keeps the stated one held, and a row that states one restates it.
+ */
+function landedParentKind(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): HeldChatRecordRow["parentKind"] {
+  if (
+    candidate.originHostId !== held.originHostId ||
+    candidate.parentChatId !== held.parentChatId ||
+    !statesParentKind(held)
+  )
+    return candidate.parentKind;
+  if (candidate.revision !== held.revision) return candidate.parentKind;
+  return statesParentKind(candidate) ? candidate.parentKind : held.parentKind;
+}
+
+/**
+ * The parent kind a mutation's own point read lands with, over a held row or
+ * as a new one. The read is fenced against neither the list nor the stream, so
+ * it contributes no kind at any revision: for the same parent the held kind
+ * stays, stated or not, and a read naming any other parent, or seeding a row
+ * nothing holds, lands `unconfirmed` until the list or the stream states that
+ * parent's kind. A row with no parent has no kind to wait for.
+ */
+function pointReadParentKind(
+  read: HeldChatRecordRow,
+  held: HeldChatRecordRow | null,
+): HeldChatRecordRow["parentKind"] {
+  if (held !== null && read.parentChatId === held.parentChatId)
+    return held.parentKind;
+  return read.parentChatId === null ? read.parentKind : "unconfirmed";
 }
 
 /** A missing or null external fact can be filled at the same revision. */
@@ -631,6 +700,9 @@ function fillLandedChatFacts(
     ...held,
     docResident: statesRegistryHome ? false : held.docResident,
     firstMessageAt,
+    parentKind: restatesParentKind(candidate, held)
+      ? candidate.parentKind
+      : held.parentKind,
     chatKind:
       held.chatKind ??
       ((held.external || heldThreadOrigin) && candidate.chatKind !== "thread"
@@ -655,6 +727,7 @@ function landedChatRow(
   }
   return {
     ...candidate,
+    parentKind: landedParentKind(candidate, held),
     firstMessageAt: mergeFirstMessageAt(candidate, held),
     chatKind:
       (held.chatKind === "thread" &&
@@ -816,6 +889,7 @@ export function createChatRecordTable(
     refinesHomeOrOrigin(candidate, held) ||
     refinesThreadOrigin(candidate, held) ||
     refinesRemoteArchive(candidate, held) ||
+    restatesParentKind(candidate, held) ||
     (candidate.revision === held.revision &&
       mergeFirstMessageAt(candidate, held) !== held.firstMessageAt);
   const stampIfUnanswered = (): void => {
@@ -1389,14 +1463,16 @@ export function createChatRecordTable(
           expirePendingCreationForRecord(record);
           return published(table.republish());
         }
+        const read = preserveEqualRevisionCreatorPointRead(
+          holdChatRecord(record),
+          held,
+          answeredForViewer === getCurrentUserId(),
+        );
         return published(
-          table.applyPointRead(
-            preserveEqualRevisionCreatorPointRead(
-              holdChatRecord(record),
-              held,
-              answeredForViewer === getCurrentUserId(),
-            ),
-          ),
+          table.applyPointRead({
+            ...read,
+            parentKind: pointReadParentKind(read, held),
+          }),
         );
       }
       if (mutation.kind === "remote-archive") {

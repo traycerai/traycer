@@ -50,7 +50,10 @@ import {
 } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { renderOpeningRows } from "@/stores/chats/rendered-messages";
+import {
+  renderOpeningRows,
+  type OpeningRows,
+} from "@/stores/chats/rendered-messages";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 
 const NO_LABELS = new Map<string, never>();
@@ -70,9 +73,11 @@ export function OpeningChatTranscript(props: {
   readonly liveDrawn: boolean;
 }): ReactNode {
   const owner = use(RestoredComposerContext);
+  const opening = useChatTileOpening(props.chat, true);
   return (
     <OpeningTranscript
       {...props}
+      opening={opening?.rows ?? null}
       dock={owner?.dock ?? null}
       dockRows={owner?.dockRows ?? null}
     />
@@ -91,18 +96,19 @@ export function OpeningChatTranscript(props: {
  */
 export function OpeningTranscript(props: {
   readonly chat: OpeningChat;
+  /** What to draw of the chat, or `null` to draw nothing. */
+  readonly opening: OpeningRows | null;
   readonly liveDrawn: boolean;
   /** The box's dock, whose height the list keeps clear under its last row. */
   readonly dock: HTMLDivElement | null;
   /** Where in the dock the working line stands on the box. */
   readonly dockRows: HTMLDivElement | null;
 }): ReactNode {
-  const { chat, liveDrawn, dock, dockRows } = props;
-  const opening = useChatTileOpening(chat, true);
+  const { chat, opening, liveDrawn, dock, dockRows } = props;
   const courierSkin = useCourierChatSkin(chat.chatId);
   // The follow-ups the chat's queue lists are drawn in the dock, not here.
   const queued = useMemo(
-    () => openingQueueItems(opening?.rows.followUps ?? [], courierSkin),
+    () => openingQueueItems(opening?.followUps ?? [], courierSkin),
     [courierSkin, opening],
   );
   const profile = useAuthStore((state) => state.profile);
@@ -131,8 +137,8 @@ export function OpeningTranscript(props: {
             ? []
             : renderOpeningRows(
                 {
-                  message: opening.rows.message,
-                  followUps: opening.rows.followUps.filter((row) =>
+                  message: opening.message,
+                  followUps: opening.followUps.filter((row) =>
                     queued.every((item) => item.messageId !== row.messageId),
                   ),
                 },

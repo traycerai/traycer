@@ -345,6 +345,15 @@ const SERVER_CALLS: ReadonlyArray<{
       }),
   },
   {
+    name: "cancelSandboxSetupBuild",
+    call: (h) =>
+      h.cancelSandboxSetupBuild(BEARER, ID, {
+        os: "linux",
+        turnOnCount: 1,
+        approvalNumber: 1,
+      }),
+  },
+  {
     name: "useSandboxSetupBuild",
     call: (h) => h.useSandboxSetupBuild(BEARER, ID, ID, 1),
   },

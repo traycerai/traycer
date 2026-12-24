@@ -26,12 +26,15 @@ import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import { hotDocHolderId } from "@/stores/replica-memory/hot-doc-budget";
 import {
+  epicArtifactIndexHolderId,
   epicColdRoomHolderId,
   epicCommandOverlayHolderId,
   epicReplicaBookKey,
   epicReplicaDataHolderId,
   epicMainProjectionHolderId,
   epicRootHolderId,
+  type ArtifactIndexBudgetSource,
+  type ArtifactIndexMemorySource,
 } from "@/stores/replica-memory/epic-replica-budget";
 import type {
   EpicRuntimeAccountingIdentity,
@@ -39,6 +42,7 @@ import type {
   EpicRuntimeAccountingSource,
 } from "./epic-runtime-accounting-port";
 import type { HotDocEvictionOutcome } from "./epic-runtime-accounting-port";
+import type { ArtifactIndexMemory } from "@/stores/epics/artifact-index/artifact-index-memory";
 
 /**
  * The eviction answer for a runtime that has not registered its books.
@@ -56,9 +60,29 @@ const NOTHING_TO_EVICT: HotDocEvictionOutcome = {
   protectedBytesByKind: [],
 };
 
+/** A task's artifact index store, charged to its book until released. */
+export interface ArtifactIndexCharge {
+  /** Charge what the store holds now. */
+  settle(): void;
+  release(): void;
+}
+
+/**
+ * Where a task's artifact index store is charged: the task's own book, under
+ * its runtime's identity, so the runtime's release covers it. Main-only: the
+ * store lives on the main thread, never in the worker.
+ */
+export interface ArtifactIndexAccount {
+  charge(source: ArtifactIndexMemorySource): ArtifactIndexCharge;
+}
+
+export interface ProcessBackedAccountingPort extends EpicRuntimeAccountingPort {
+  readonly artifactIndex: ArtifactIndexAccount;
+}
+
 export function createProcessBackedAccountingPort(
   identity: EpicRuntimeAccountingIdentity,
-): EpicRuntimeAccountingPort {
+): ProcessBackedAccountingPort {
   const { hostId, epicId, environment } = identity;
   const memory = ensureProcessMemoryRuntime(environment);
   const runtimeToken = memory.nextRuntimeToken();
@@ -262,6 +286,67 @@ export function createProcessBackedAccountingPort(
     noteHotDocEvictionDeferred(): void {
       if (isRetired()) return;
       memory.accountant.noteEvictionDeferred(BUDGET_PLANE_IDS.hotDocs);
+    },
+
+    artifactIndex: {
+      charge(source): ArtifactIndexCharge {
+        const holderId = epicArtifactIndexHolderId(
+          hostId,
+          epicId,
+          runtimeToken,
+        );
+        let released = false;
+        let last: ArtifactIndexMemory | null = null;
+        // What the plane's eviction reaches: a shed is settled before it
+        // returns, so the accountant sees what it freed before it decides
+        // whether the plane is still over.
+        const shedding: ArtifactIndexBudgetSource = {
+          memory: () => source.memory(),
+          settle,
+          shedCache: (bytes) => {
+            const freed = source.shedCache(bytes);
+            settle();
+            return freed;
+          },
+        };
+        function settle(): void {
+          if (released || isRetired()) return;
+          const current = source.memory();
+          const previous = last;
+          last = current;
+          // The plane holds this figure already. It needs settling again only
+          // when more of it became cache: a plane that found nothing more to
+          // take back looks again only after a settle.
+          if (
+            previous !== null &&
+            current.heapBytes === previous.heapBytes &&
+            current.cacheBytes <= previous.cacheBytes
+          ) {
+            return;
+          }
+          memory.epicReplicas.settleArtifactIndex(memory.accountant, {
+            bookKey,
+            holderId,
+            source: shedding,
+            estimatedHeapBytes: current.heapBytes,
+          });
+          if (isRetired()) return;
+          memory.accountant.reconcile(BUDGET_PLANE_IDS.epicReplicas);
+        }
+        return {
+          settle,
+          release(): void {
+            if (released) return;
+            released = true;
+            // A retired runtime's release already let the holder go.
+            if (isRetired()) return;
+            memory.epicReplicas.releaseArtifactIndex(
+              memory.accountant,
+              bookKey,
+            );
+          },
+        };
+      },
     },
   };
 }

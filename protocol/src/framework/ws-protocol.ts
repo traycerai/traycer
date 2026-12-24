@@ -40,7 +40,8 @@ import { lazySchema } from "./lazy-schema";
  *
  * Each side advertises, per known method, its canonical (highest installed)
  * `{ major, minor }` plus every installed major. An omitted `supportedMajors`
- * is reserved for legacy peers that predate this additive field.
+ * names only the canonical major. A dual-major epic.state.subscribe offer also
+ * describes the maximum minor it can serve on the other line.
  */
 export type ConnectionManifest = Readonly<Record<string, ManifestMethodEntry>>;
 
@@ -182,6 +183,16 @@ export const CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1 =
  * answer it got before pools gave reasons.
  */
 export const CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1 = "epic.taskUnavailable/1";
+
+/**
+ * Client-to-host capability: this client also reads the `needs-newer-app`
+ * {@link FatalErrorDetails.taskUnavailable}, and shows such a task as one a
+ * newer app opens. It implies {@link CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1}. A
+ * server sends that reason only to an open that lists this name
+ * ({@link taskUnavailableForClient}); any other caller gets the refusal with
+ * no reason.
+ */
+export const CLIENT_CAPABILITY_TASK_UNAVAILABLE_V2 = "epic.taskUnavailable/2";
 
 /**
  * The socket-level keepalive a session's client sends and the peer answers,
@@ -331,9 +342,43 @@ export type FatalErrorDetails = {
 /**
  * Why Traycer cloud could not open a task. `not-in-cloud` and `old-format`
  * are served only by the task's computer; `capacity` is the cloud's memory
- * being full, which clears by itself.
+ * being full, which clears by itself. `needs-newer-app` is a task the cloud
+ * can serve, but only through the artifact index this app does not read
+ * (`host/epic/artifact-pair.ts`); a newer app opens it.
  */
-export type TaskUnavailableReason = "not-in-cloud" | "old-format" | "capacity";
+export type TaskUnavailableReason =
+  | "not-in-cloud"
+  | "old-format"
+  | "capacity"
+  | "needs-newer-app";
+
+/**
+ * The `taskUnavailable` a server may send to a client that listed
+ * `capabilities` on its open, for `reason`: the reason itself when the client
+ * reads it, else `undefined`, the refusal it got before pools gave reasons.
+ *
+ * A client's schema for the field is a closed enum, so a value it does not
+ * know would fail its whole fatal frame. `needs-newer-app` therefore needs
+ * {@link CLIENT_CAPABILITY_TASK_UNAVAILABLE_V2}, and the first three need
+ * {@link CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1} or the second.
+ *
+ * This gates only the optional field. The rest of the refusal is the same for
+ * every client, and is the reason's own: for `needs-newer-app` it is the
+ * existing `EPIC_NOT_FOUND` with `retryable` false, on which a released app
+ * fences the task (`host/epic/artifact-pair.ts`). `capacity` keeps its
+ * retryable refusal.
+ */
+export function taskUnavailableForClient(
+  reason: TaskUnavailableReason,
+  capabilities: readonly string[],
+): TaskUnavailableReason | undefined {
+  if (capabilities.includes(CLIENT_CAPABILITY_TASK_UNAVAILABLE_V2))
+    return reason;
+  if (reason === "needs-newer-app") return undefined;
+  return capabilities.includes(CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1)
+    ? reason
+    : undefined;
+}
 
 /**
  * First frame sent by the client: bearer token plus the client's per-method
@@ -514,6 +559,11 @@ export const schemaVersionSchema = z.object({
  */
 export const manifestMethodEntrySchema = schemaVersionSchema.extend({
   supportedMajors: z.array(z.number().int().nonnegative()).min(1).optional(),
+  // Invalid alternate evidence cannot take the canonical line offline.
+  nonCanonicalVersions: z
+    .array(schemaVersionSchema)
+    .optional()
+    .catch(undefined),
 });
 
 export type ManifestMethodEntry = z.infer<typeof manifestMethodEntrySchema>;
@@ -599,7 +649,7 @@ export const fatalErrorDetailsSchema = z.object({
   // open a task on an `EPIC_NOT_FOUND`. An older pool omits it and an older
   // client strips it, and both read as today's refusal.
   taskUnavailable: z
-    .enum(["not-in-cloud", "old-format", "capacity"])
+    .enum(["not-in-cloud", "old-format", "capacity", "needs-newer-app"])
     .optional(),
 });
 

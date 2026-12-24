@@ -8,9 +8,13 @@ import {
   sandboxSupportReference,
   type SandboxKind,
   type SandboxLifecycleVerb,
-  type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxSettingsEvidence,
+  sandboxSettingsSteps,
+  type SandboxSettingsSteps,
+} from "@traycer/protocol/host/sandbox-settings";
 import {
   sandboxImageVerificationStoppedMessage,
   sandboxWakeRefusalMessage,
@@ -26,17 +30,20 @@ import {
   type SandboxIdleKind,
   sandboxFailedToStart,
   sandboxFrozenClock,
+  sandboxKeepOffered,
   sandboxPeriodLabel,
   sandboxRestingUnreported,
   sandboxRetentionIsWithdrawn,
   sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  KEPT_UNTIL_YOU_DESTROY_IT,
   NODE_DELETED_STOPPED_LINE,
   PROVIDER_LOST_STOPPED_LINE,
   SANDBOX_NODE_DELETED_CODE,
   SETUP_BUILD_REMOVAL_LINE,
   sandboxStoppedUnexpectedly,
+  sentenceCase,
   teamPossessive,
 } from "@/lib/sandboxes/sandbox-strings";
 
@@ -199,20 +206,6 @@ export function sandboxWithdrawalLine(
     : `This sandbox stops running and ${rebuilt}`;
 }
 
-/**
- * Who made a team sandbox, as the words that follow "Created by", or `null`
- * when the server does not say (a personal sandbox, or a server before the
- * field).
- */
-export function sandboxCreatorName(
-  summary: SandboxSummary,
-  viewerUserId: string | null,
-): string | null {
-  const creator = summary.createdBy;
-  if (creator === null) return null;
-  return memberWords(creator, viewerUserId, CREATOR_WORDS);
-}
-
 /** A frozen team sandbox: the team's bundle ran out, whoever woke it last. */
 export function sandboxTeamFrozenLine(teamName: string): string {
   return `${HOST_FROZEN_WORD}: ${teamPossessive(teamName)} bundle is out.`;
@@ -241,32 +234,6 @@ export function sandboxPodRoomLine(
  */
 export function sandboxCardShowsCostView(teamOwned: boolean): boolean {
   return !teamOwned;
-}
-
-/** How a line names a member: the viewer, a named member, an unnamed one. */
-interface MemberWords {
-  readonly viewer: string;
-  readonly named: (displayName: string) => string;
-  readonly unnamed: string;
-}
-
-const CREATOR_WORDS: MemberWords = {
-  viewer: "you",
-  named: (displayName) => displayName,
-  unnamed: "a team member",
-};
-
-function memberWords(
-  member: SandboxMember,
-  viewerUserId: string | null,
-  words: MemberWords,
-): string {
-  if (viewerUserId !== null && member.userId === viewerUserId) {
-    return words.viewer;
-  }
-  return member.displayName === null
-    ? words.unnamed
-    : words.named(member.displayName);
 }
 
 /** The control plane's code for a host that refused a newer `chat.db`. */
@@ -367,37 +334,69 @@ export function sandboxCardIdleKind(
   );
 }
 
-export function sandboxCardRestingRetentionLine(
+/**
+ * How long the sandbox is kept once suspended or stopped, as a rule. `null`
+ * where something else decides: an Automations row is never suspended, a failed
+ * agent's sandbox and a setup build's end by their idle rule, a withdrawn one on
+ * its announced day and one out of credits on its credit deadline; and where the
+ * server does not report the rule.
+ */
+export function sandboxAsleepLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
   frozen: boolean,
-  summaryStale: boolean,
 ): string | null {
-  // After a failed refresh the cached deadline may belong to an earlier rest.
-  if (summaryStale || frozen || summary.frozen) return null;
-  const effectiveState = state ?? summary.state;
-  if (effectiveState !== "suspended" && effectiveState !== "stopped")
-    return null;
   if (
+    frozen ||
+    summary.frozen ||
     summary.kind === "automation" ||
     sandboxCardIdleKind(summary, state) !== "suspends" ||
-    sandboxRetentionIsWithdrawn(summary)
+    sandboxRetentionIsWithdrawn(summary) ||
+    sandboxRestingUnreported(summary)
   )
     return null;
-  if (summary.destroyAt !== null) {
-    return `Will be removed on ${formatSandboxDate(summary.destroyAt, true)}`;
-  }
-  if (sandboxRestingUnreported(summary)) return null;
   const period = summary.destroyAfterRestingMinutes;
-  if (period === null || period === 0) return "Kept until you destroy it";
-  return `Destroyed after ${sandboxPeriodLabel(period)} suspended or stopped`;
+  // `0` is never, as the server spells it.
+  return period === null || period === 0
+    ? sentenceCase(KEPT_UNTIL_YOU_DESTROY_IT)
+    : `Destroyed after ${sandboxPeriodLabel(period)}`;
+}
+
+/** Whether the idle settings can be changed: on a sandbox that suspends when idle, once it is awake or at rest. */
+export function sandboxCardIdleSettingsOffered(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): boolean {
+  return (
+    summary.kind !== "automation" &&
+    !frozen &&
+    sandboxCardIdleKind(summary, state) === "suspends" &&
+    (state === "awake" || state === "suspended" || state === "stopped")
+  );
+}
+
+/** Keep claims an agent's sandbox that can still be used, so not one out of credits, failed or ending. */
+export function sandboxCardKeepOffered(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): boolean {
+  return (
+    sandboxKeepOffered(summary) &&
+    !frozen &&
+    state !== null &&
+    state !== "failed" &&
+    state !== "destroying" &&
+    state !== "destroyed"
+  );
 }
 
 /**
- * The idle rule as the card states it. A sandbox suspends once idle for its
- * period; a failed agent's sandbox is destroyed instead, and a setup build's
- * is removed when its build ends. The Automations
- * row is released, its files kept, once no shell has run for its period.
+ * What a sandbox does when idle, as the words after "When idle". It suspends
+ * once idle for its period; a failed agent's sandbox is destroyed instead, and a
+ * setup build's is removed when its build ends. The Automations row is
+ * released, its files kept, once no shell has run for its period.
  * Once released, the state line already says the files are kept and the next
  * shell starts it, so the rule keeps only its period.
  */
@@ -408,16 +407,16 @@ export function sandboxIdleLine(
   const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
   if (summary.kind === "automation") {
     return state === "released"
-      ? `Stops after ${formatMinutes(minutes)} idle`
-      : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
+      ? `Stops after ${formatMinutes(minutes)}`
+      : `Stops after ${formatMinutes(minutes)} · files kept · the next shell starts it`;
   }
   switch (sandboxCardIdleKind(summary, state)) {
     case "destroys":
-      return `Destroyed after ${formatMinutes(minutes)} idle`;
+      return `Destroyed after ${formatMinutes(minutes)}`;
     case "setup-build":
       return SETUP_BUILD_REMOVAL_LINE;
     case "suspends":
-      return `Suspends after ${formatMinutes(minutes)} idle`;
+      return `Suspends after ${formatMinutes(minutes)}`;
   }
 }
 
@@ -439,6 +438,28 @@ export function sandboxSuspendKeepsLine(
     default:
       return null;
   }
+}
+
+/**
+ * The settings steps that landed, and how many there are with those still
+ * arriving. A step of several settings has not applied while one is arriving.
+ */
+export function sandboxSettingsProgress(
+  items: readonly { readonly kind: string; readonly status: string }[],
+  guestConfigured: boolean | null,
+): { readonly steps: SandboxSettingsSteps; readonly total: number } {
+  // The shared step names, read by naming every arriving setting as landed.
+  const arriving = sandboxSettingsSteps(
+    items
+      .filter(({ status }) => status === "pending" || status === "received")
+      .map(({ kind }) => ({ kind, status: "applied" })),
+  ).applied;
+  const landed = sandboxSettingsEvidence(items, guestConfigured);
+  const applied = landed.applied.filter((step) => !arriving.includes(step));
+  return {
+    steps: { applied, notApplied: landed.notApplied },
+    total: new Set([...applied, ...landed.notApplied, ...arriving]).size,
+  };
 }
 
 /** The translated setup failure, absent once settings apply or before a report. */

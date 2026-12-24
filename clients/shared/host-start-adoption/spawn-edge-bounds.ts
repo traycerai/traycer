@@ -392,11 +392,13 @@ const LAUNCHER_CLI_COLD_START_MS = 10_000;
 
 /**
  * CLI cold starts between the OS manager launching the service launcher and
- * the supervisor consuming its grant, on the nonce-bearing path every launcher
- * takes (`buildHostStartLauncherScript`, Desktop's
- * `inject-host-launch-agent.cjs`, the Windows VBS): `host capabilities --has
- * service-label`, `host capabilities --has host-start-adoption-v2`, `host
- * adoption-nonce`, and `host start` itself.
+ * the supervisor consuming its grant. Desktop's `inject-host-launch-agent.cjs`
+ * and the Windows VBS take four: `host capabilities --has service-label`,
+ * `host capabilities --has host-start-adoption-v2`, `host adoption-nonce`, and
+ * `host start` itself. `buildHostStartLauncherScript` takes two with a current
+ * CLI, and five when its definition meets an older one: its first question
+ * gets a no before those four. The bound stays at four, because a cold start
+ * already counts for far more than a packaged CLI needs.
  */
 const LAUNCHER_CLI_COLD_STARTS = 4;
 

@@ -15,6 +15,10 @@ import {
   type VersionedRpcRegistry,
 } from "../../../framework/index";
 import { buildStreamManifest } from "../../../framework/stream-compat";
+import type { ConnectionManifest } from "../../../framework/ws-protocol";
+import { hostStreamRpcRegistry } from "../../../host/registry";
+import type { SchemaVersion } from "../../../framework/versioned-stream-rpc";
+import { STATE_STREAM_VERSION_UNAVAILABLE } from "../stream-codec";
 import {
   SOCKET_KEEPALIVE_PING,
   SOCKET_KEEPALIVE_PONG,
@@ -56,6 +60,7 @@ import {
   INBOUND_TRANSFER_TRACE_MIN_BYTES,
   InboundTransferTraces,
 } from "../inbound-transfer-trace";
+import type { IStreamSession } from "../../stream-session";
 import { RemoteSession } from "../session";
 
 /**
@@ -181,6 +186,8 @@ class PlainSocket implements StreamWebSocketLike {
 class PoolPeer {
   socket: PlainSocket | null = null;
   readonly subscribeIds: number[] = [];
+  /** The stream half of the OPEN_ACK; `null` offers the fixture's own stream method. */
+  streamManifest: ConnectionManifest | null = null;
   private readonly seq = new Map<number, number>();
 
   readonly factory: IStreamWebSocketFactory = {
@@ -210,7 +217,9 @@ class PoolPeer {
     const frame = decodeMuxFrame(data);
     if (frame.type === MuxFrameType.OPEN) {
       queueMicrotask(() => {
-        this.deliver(this.encodeOne(openAck()));
+        this.deliver(
+          this.encodeOne(openAck(this.streamManifest ?? HOST_MANIFEST.stream)),
+        );
       });
       return;
     }
@@ -259,12 +268,12 @@ interface EncodedBody {
   readonly plaintextBytes: number;
 }
 
-function openAck(): OutboundMessage {
+function openAck(stream: ConnectionManifest): OutboundMessage {
   return {
     type: MuxFrameType.OPEN_ACK,
     streamId: SESSION_CONTROL_STREAM_ID,
     qos: QosClass.INTERACTIVE,
-    json: { manifest: HOST_MANIFEST, capabilities: [] },
+    json: { manifest: { ...HOST_MANIFEST, stream }, capabilities: [] },
     binary: null,
   };
 }
@@ -865,6 +874,90 @@ describe("inbound transfer summaries", () => {
     expect(stalled.line.startsWith("[remote-session] inbound transfer ")).toBe(
       true,
     );
+  });
+
+  describe("the pool's stream floor on epic.state.subscribe", () => {
+    const STATE = "epic.state.subscribe";
+    const stateRegistry: VersionedStreamRpcRegistry =
+      defineVersionedStreamRpcRegistry({
+        [STATE]: hostStreamRpcRegistry[STATE],
+      });
+
+    /** A dual-major pool whose lower line reaches only 1.3. */
+    async function openState(floor: SchemaVersion): Promise<{
+      session: Session;
+      peer: PoolPeer;
+      stream: IStreamSession;
+      code: { value: string | null };
+    }> {
+      const peer = new PoolPeer();
+      peer.streamManifest = {
+        [STATE]: {
+          ...buildStreamManifest(stateRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
+            STATE
+          ],
+          nonCanonicalVersions: [{ major: 1, minor: 3 }],
+        },
+      };
+      let nextRequestId = 0;
+      const session: Session = new RemoteSession({
+        hostId: HOST_ID,
+        showsNobodySignedIn: false,
+        poolUrl: POOL_URL,
+        auth: poolAuth(),
+        minimumStreamVersions: new Map([[STATE, floor]]),
+        clock: null,
+        rpcRegistry,
+        streamRegistry: stateRegistry,
+        webSocketFactory: peer.factory,
+        requestId: () => `req-${(nextRequestId += 1)}`,
+        evidence: null,
+        onNegotiatedMethods: null,
+        servedStreamMajors: SERVES_EVERY_INSTALLED_MAJOR,
+        unaryResponseMs: 30_000,
+        clientIdentity: {
+          kind: "desktop",
+          compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+          appVersion: "1.0.0-test",
+        },
+        livenessProbe: null,
+      });
+      sessions.push(session);
+      const code: { value: string | null } = { value: null };
+      const stream = session.subscribeWithParamsProviderAtVersion(
+        STATE,
+        { major: 1, minor: 0 },
+        () => ({ epicId: "task-a", resume: null }),
+      );
+      stream.onStatusChange((status, reason) => {
+        if (status === "closed" && reason?.kind === "fatalError") {
+          code.value = reason.details.code;
+        }
+      });
+      await until(
+        () => peer.subscribeIds.length === 1 || code.value !== null,
+        "pool state stream neither subscribed nor was refused",
+      );
+      return { session, peer, stream, code };
+    }
+
+    it("refuses with no SUBSCRIBE when the host's line meets the minimum but not the pool floor", async () => {
+      const { peer, code } = await openState({ major: 1, minor: 5 });
+
+      expect(code.value).toBe(STATE_STREAM_VERSION_UNAVAILABLE);
+      expect(peer.subscribeIds).toEqual([]);
+    });
+
+    it("subscribes when the same offer meets the pool floor", async () => {
+      const { peer, stream, code } = await openState({ major: 1, minor: 3 });
+
+      expect(code.value).toBeNull();
+      expect(peer.subscribeIds).toHaveLength(1);
+      expect(stream.getNegotiatedSchemaVersion()).toEqual({
+        major: 1,
+        minor: 3,
+      });
+    });
   });
 });
 

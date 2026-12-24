@@ -282,19 +282,27 @@ async function writeCurrentCliStub(
   leadingArgs: readonly string[],
 ): Promise<string> {
   const path = join(work, "current-cli.sh");
-  const guard = [
-    ...leadingArgs,
-    "host",
-    "capabilities",
-    "--has",
-    "service-label",
-  ]
+  const prefixGuards = [...leadingArgs, "host", "capabilities"]
     .map((arg, index) => `[ "$${index + 1}" = ${JSON.stringify(arg)} ]`)
     .join(" && ");
+  const shiftCount = leadingArgs.length + 2;
   await writeFile(
     path,
     `#!/bin/sh
-if ${guard}; then exit 0; fi
+if ${prefixGuards}; then
+  shift ${shiftCount}
+  last=""
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--has" ] && [ "$#" -ge 2 ]; then
+      last="$2"
+      shift 2
+    else
+      shift
+    fi
+  done
+  [ "$last" = "service-label" ] || [ "$last" = "host-start-adoption-v2" ] || [ "$last" = "host-start-finds-adoption" ]
+  exit $?
+fi
 printf '%s\\n' "$@" > ${JSON.stringify(recordTo)}
 `,
     "utf8",
@@ -348,7 +356,7 @@ describe("systemd unit ExecStart — executed, not grepped", () => {
 
     expect(await readFile(legacyArgs, "utf8")).toBe("host\nstart\n");
     expect(await readFile(currentArgs, "utf8")).toBe(
-      "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.dev\n",
+      "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.dev\n--find-adoption-nonce\n",
     );
   });
 
@@ -389,7 +397,7 @@ describe("systemd unit ExecStart — executed, not grepped", () => {
     await execFileAsync("/bin/sh", ["-c", script, currentCli]);
 
     expect(await readFile(currentArgs, "utf8")).toBe(
-      "host\nstart\n--service-label\nai.traycer.host.ab'cd\n",
+      "host\nstart\n--service-label\nai.traycer.host.ab'cd\n--find-adoption-nonce\n",
     );
   });
 

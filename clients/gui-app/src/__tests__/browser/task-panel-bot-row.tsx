@@ -158,6 +158,7 @@ function threadRow(
     id,
     title,
     parentId: threadOf,
+    parentKind: threadOf === null ? "none" : "chat",
     threadOf,
     chatKind: null,
     appearance:
@@ -535,7 +536,6 @@ const TEAMMATE_BOTS =
             60,
           ),
         ],
-        { artifactIds: [] },
         new Set(),
       )
     : [];

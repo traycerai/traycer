@@ -729,6 +729,7 @@ export function registerSweepHarness(shell: WindowShell): void {
       "worktree.getAutoCleanupPolicy": () => ({
         enabled: true,
         inactivityDays: 14,
+        scope: "proven",
         revision: 1,
         updatedAt: null,
         updatedByUserId: null,

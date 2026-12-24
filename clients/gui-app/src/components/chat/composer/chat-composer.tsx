@@ -25,6 +25,7 @@ import {
   type ComponentProps,
   type DragEvent,
   type HTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -128,10 +129,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import {
-  useRestingSandboxAgentGate,
-  useSandboxAgentGate,
-} from "@/hooks/sandboxes/use-sandbox-agent-gate";
+import { useRestingSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-remedies";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
@@ -155,6 +153,10 @@ import {
 } from "./composer-startup-text-context";
 import { takeStartupKeys } from "@/lib/composer/startup-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ComposerSendNoticeContext,
+  type ComposerSendNotice,
+} from "@/components/home/composer/composer-send-notice-context";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import {
@@ -249,6 +251,11 @@ export interface ChatComposerProps {
    * `sendDisabled` is false or the caller has no reason to give.
    */
   readonly sendDisabledHint: string | null | undefined;
+  /**
+   * Where a send refused from the box, by Enter, says `sendDisabledHint`: in a
+   * toast, or on Send's own tooltip, which a tap on Send then opens too.
+   */
+  readonly sendDisabledNotice: "toast" | "tooltip";
   /** The confirmed host-bound dock is inert while the task changes hosts. */
   readonly inertForHostChange?: boolean;
   readonly restoredDraft?: RestoredChatDraft | undefined;
@@ -438,18 +445,12 @@ function ProfileDisabledRecovery(props: {
  * shape as the reauth gate: block send and say why, so a doomed turn can't
  * start. The host resolver still refuses independently; this is the UX half.
  *
- * A sandbox keeps the agent picked even when it cannot run there; the send
- * is refused instead, never moved to another agent. Ranked with the pack
- * gate: both say the agent cannot run here yet. `refusal` is the sandbox's
- * notice, while no pack hint outranks it.
- *
  * A resting sandbox's chat reads no host: `hostClient` is `null` for it (see
  * `runHostClient`), and what the client last read of that sandbox's own
- * switch and the catalogue decide.
+ * switch decides. `refusal` is that notice, while no pack hint outranks it.
  */
 function useAgentRunGate(input: {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly hostId: string | null;
   readonly harnessId: GuiHarnessId | null;
   readonly focused: boolean;
   readonly restingSandbox: RestingChatSandbox | null;
@@ -459,28 +460,19 @@ function useAgentRunGate(input: {
   readonly blocked: boolean;
   readonly refusal: ComposerHostNoticeState | null;
 } {
-  const { hostClient, hostId, harnessId, focused, remedies } = input;
+  const { hostClient, harnessId, focused, remedies } = input;
   const restingHostId = input.restingSandbox?.sandbox.hostId ?? null;
-  const resting = restingHostId !== null;
   const packGate = useProviderPackGateForClient(hostClient, harnessId, focused);
-  const liveAgentGate = useSandboxAgentGate({
-    ...remedies,
-    hostId: resting ? null : hostId,
-    client: hostClient,
-    harnessId,
-    active: focused,
-  });
   const restingAgentGate = useRestingSandboxAgentGate({
     ...remedies,
-    resting,
+    resting: restingHostId !== null,
     hostId: restingHostId,
     harnessId,
   });
-  const sandboxAgentGate = resting ? restingAgentGate : liveAgentGate;
   return {
-    hint: packGate.hint ?? sandboxAgentGate.hint,
-    blocked: packGate.blocked || sandboxAgentGate.blocked,
-    refusal: packGate.hint === null ? sandboxAgentGate.notice : null,
+    hint: packGate.hint ?? restingAgentGate.hint,
+    blocked: packGate.blocked || restingAgentGate.blocked,
+    refusal: packGate.hint === null ? restingAgentGate.notice : null,
   };
 }
 
@@ -517,7 +509,6 @@ function useChatComposerProviderGates(input: {
   );
   const agentRunGate = useAgentRunGate({
     hostClient: client,
-    hostId,
     harnessId: settingsPending ? null : harnessId,
     focused: active,
     restingSandbox,
@@ -740,6 +731,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     isActive,
     sendDisabled,
     sendDisabledHint,
+    sendDisabledNotice,
     restoredDraft,
     mentionRoots,
     runWorkingDirectory,
@@ -1309,6 +1301,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
+  const { sendNotice, noteKey, repeatsRefusal } =
+    useSendNotice(sendDisabledNotice);
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
@@ -1328,6 +1322,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       hasPendingApprovals,
       sendDisabled: dispatchBlocked,
       sendDisabledHint: sendBlockedHint,
+      sendNoticeRef: sendNotice,
       workspaceBlocked,
       imagesUnsupported,
       attachmentPreparationPending: pastePending,
@@ -1412,10 +1407,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // refuses outright leaves the draft where the user is looking at it.
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
+      if (repeatsRefusal()) return;
       submitDraft(source);
       if (maySubmit) setComposerExpanded(false);
     },
-    [maySubmit, setComposerExpanded, submitDraft],
+    [maySubmit, repeatsRefusal, setComposerExpanded, submitDraft],
   );
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
@@ -1535,7 +1531,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
             cancelledMessages={cancelledMessages}
           />
           {topSlot}
-          <div data-composer-stack="" className="relative flex flex-col gap-3">
+          <div
+            data-composer-stack=""
+            className="relative flex flex-col gap-3"
+            onKeyDownCapture={noteKey}
+          >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
                 viewTabId={viewTabId}
@@ -1600,28 +1600,30 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     </ComposerStartupTextContext>
                   }
                   toolbar={
-                    <ChatComposerToolbarSlot
-                      store={toolbarStore}
-                      onAttachImages={attachImageFiles}
-                      onAttachFiles={attachFiles}
-                      canSubmit={canSubmit}
-                      attachmentPending={attachmentPending}
-                      onSubmit={handleSubmitFromButton}
-                      activeTurnStatus={activeTurnStatus}
-                      stopDisabled={stopDisabled}
-                      onStopTurn={onStopTurn}
-                      composerDisabledHint={sendBlockedHint}
-                      dictation={dictationControl}
-                      dictationPreparing={dictationPreparing}
-                      settingsLocked={false}
-                      settingsPending={settingsPending}
-                      createProfileHostId={tabHostId}
-                      runTargetHostId={tabHostId}
-                      terminalLoginSurface={terminalLoginSurface}
-                      autoPermissionModeProtocolSupported={
-                        autoPermissionModeProtocolSupported
-                      }
-                    />
+                    <ComposerSendNoticeContext value={sendNotice}>
+                      <ChatComposerToolbarSlot
+                        store={toolbarStore}
+                        onAttachImages={attachImageFiles}
+                        onAttachFiles={attachFiles}
+                        canSubmit={canSubmit}
+                        attachmentPending={attachmentPending}
+                        onSubmit={handleSubmitFromButton}
+                        activeTurnStatus={activeTurnStatus}
+                        stopDisabled={stopDisabled}
+                        onStopTurn={onStopTurn}
+                        composerDisabledHint={sendBlockedHint}
+                        dictation={dictationControl}
+                        dictationPreparing={dictationPreparing}
+                        settingsLocked={false}
+                        settingsPending={settingsPending}
+                        createProfileHostId={tabHostId}
+                        runTargetHostId={tabHostId}
+                        terminalLoginSurface={terminalLoginSurface}
+                        autoPermissionModeProtocolSupported={
+                          autoPermissionModeProtocolSupported
+                        }
+                      />
+                    </ComposerSendNoticeContext>
                   }
                 />
               </ComposerAttachmentDropZone>
@@ -1663,11 +1665,39 @@ function ChatComposerImpl(props: ChatComposerProps) {
 }
 
 /**
+ * Send's tooltip as `sendDisabledNotice` uses it: what a Send that is off
+ * joins, and whether the submit under way only repeats a refusal it has said.
+ * A held Enter does: it asked at its first press, and its repeats would keep
+ * the tooltip open and speak it over and over.
+ */
+function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
+  readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
+  /** Hears each key before the editor does. */
+  readonly noteKey: (event: ReactKeyboardEvent) => void;
+  readonly repeatsRefusal: () => boolean;
+} {
+  const tooltip = useRef<ComposerSendNotice | null>(null);
+  const keyRepeats = useRef(false);
+  const noteKey = useCallback((event: ReactKeyboardEvent): void => {
+    keyRepeats.current = event.repeat;
+  }, []);
+  const repeatsRefusal = useCallback(
+    (): boolean => keyRepeats.current && tooltip.current !== null,
+    [],
+  );
+  return {
+    sendNotice: where === "tooltip" ? tooltip : null,
+    noteKey,
+    repeatsRefusal,
+  };
+}
+
+/**
  * The box's part of `TextOnlyBoxGate`: while it takes text only, nothing in
- * it responds but its editor and the button that queues a follow-up
- * (`useTextOnlyAllowList`), the editor holds lines of plain text and nothing
- * else (`text-only-guard-extension.ts`), a paste inserts its plain text,
- * nothing is dropped on it, and its dictation hotkey is off.
+ * it responds but its editor and the button that queues a follow-up or says
+ * why Send is off (`useTextOnlyAllowList`), the editor holds lines of plain
+ * text and nothing else (`text-only-guard-extension.ts`), a paste inserts its
+ * plain text, nothing is dropped on it, and its dictation hotkey is off.
  */
 function useTextOnlyBox(
   pickerStore: ComposerPickerStore,

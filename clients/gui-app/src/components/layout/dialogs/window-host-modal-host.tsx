@@ -20,10 +20,7 @@ import { LocalBootstrapAttempts } from "@/components/host/local-bootstrap-attemp
 import {
   BootstrapLogDisclosure,
   LocalHostBodyShell,
-  LocalHostLoadingContent,
 } from "@/components/local-host-loading";
-import { BootOpenSettingsButton } from "@/components/host/host-boot-surface";
-import { useHostProvisioningProgress } from "@/hooks/host/use-host-provisioning-progress";
 import { useWindowNarration } from "@/hooks/host/use-window-narration";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
@@ -33,7 +30,6 @@ import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signe
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { isMobileApp } from "@/lib/mobile-app";
 import { appLogger } from "@/lib/logger";
-import type { HostProgressView } from "@/lib/host/host-progress-copy";
 import {
   offersDoorRetry,
   type WindowNarrationState,
@@ -72,9 +68,8 @@ import {
  *     and the "where the install died" stage precisely when a wait resolves.
  *
  * So the lifecycle stays mounted above the router and this stays its reader.
- * Progress does not come through the presentation at all: see
- * `useHostProvisioningProgress`, which reads the mutation lane so a first
- * launch driven by the desktop's own reconciler still narrates here.
+ * A download or install in progress is not narrated here: it runs in the
+ * background, and Settings ▸ Host shows it.
  */
 export function WindowHostModalHost(props: {
   /**
@@ -163,23 +158,18 @@ function NarratingWindowHostModal(props: {
   const hostBinding = useHostBinding();
   const queryClient = useQueryClient();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
-  const progress = useHostProvisioningProgress();
   const controller = useHostReadinessController();
   const shellAdmission = useShellLocalPlaneAdmission();
   const { hostTokens } = useRunnerHost();
   const presentation = controller.defaultHostPresentation;
   const localLifecycle = presentsLocalHostLifecycle(presentation);
-  const settled = hasSettledFailure(
-    narration,
-    presentation,
-    gateLatch(controller).startPageAwaitingHost,
-  );
+  const failed = hasSettledFailure(narration, presentation);
   const retry = resolveRetry({
     variant: narration.variant,
     hostTokens,
     presentation,
     localLifecycle,
-    settled,
+    failed,
   });
   // ONE NARRATOR PER SCOPE, enforced from this side too.
   //
@@ -227,52 +217,33 @@ function NarratingWindowHostModal(props: {
   const gateDrawn = gateCardReadiness(predicateInput);
   // WHICH PRESENTATION: the same predicate the gate itself renders from, so
   // the two can never disagree about whether an app exists behind this
-  // surface. The authority's no-peer wait and its no-usable-host verdict also
-  // use the startup card over a mounted app, without a pointer trap: a modal
-  // there takes the caret from a document that is still editable, and the
-  // keys typed after it go nowhere.
+  // surface. The authority's no-usable-host verdict also uses the startup card
+  // over a mounted app, without a pointer trap: a modal there takes the caret
+  // from a document that is still editable, and the keys typed after it go
+  // nowhere.
   const showStartupCard = showsStartupCard({
     gateBlocks: gateBlocksApp(predicateInput),
-    startPageAwaitingHost: predicateInput.startPageAwaitingHost,
+    openedBeforeHost: predicateInput.openedBeforeHost,
+    failed,
     narration,
-    settled,
   });
   // `gateCardReadiness` rather than the boolean wrapper: the log's whole value
   // is naming WHICH card won, and re-deriving that from the readiness here
   // would be the second copy this suppression exists to avoid.
   useSuppressionLog(gateDrawn?.kind ?? null, narration);
-  const drawnDoorCoverHostId = drawsNarration(
-    gateDrawn !== null,
-    signOutQuestionOpen,
-    showStartupCard,
-    narration,
-  )
-    ? props.doorCoverHostId
-    : null;
+  // A cold start with nothing to answer draws nothing: before the app opens
+  // the gate shows the launch mark, and after it the app's own surfaces say
+  // what is still connecting.
+  const drawn =
+    gateDrawn === null &&
+    !signOutQuestionOpen &&
+    (showStartupCard || narration.cause !== "cold-start");
+  const drawnDoorCoverHostId = drawn ? props.doorCoverHostId : null;
   useMarkDrawnDoorCover(drawnDoorCoverHostId);
   // The window holds the computer it draws, which can be the target after
   // that computer lost effectiveness, where the app-wide stream no longer is.
   useHoldNobodySignedInSession(drawnDoorCoverHostId);
-  if (gateDrawn !== null || signOutQuestionOpen) {
-    return null;
-  }
-  // WHETHER `Open settings` IS THE ONLY ACTION. Computed once, read twice - by
-  // the body (which hosts it inline on the footer row) and by the card (which
-  // then draws no action row of its own). Two derivations of this would let a
-  // card render the settings link in both places or in neither.
-  //
-  // It is true exactly on the healthy startup card - `offline`, nothing to
-  // retry, nothing to update, nothing failed - and that is also exactly when
-  // `buildBootBody` draws the boot body, so the link always has its footer row
-  // to sit on. This gate used to ask a fourth question, "is the target this
-  // machine", because the body was withheld for any other target; the answer
-  // was a card that drew nothing but the `Open settings` link. The body no
-  // longer depends on the target (see `buildBootBody`), so neither does this.
-  const settingsOnly =
-    showStartupCard &&
-    narration.variant.kind === "offline" &&
-    retry.onRetry === null &&
-    !settled.failed;
+  if (!drawn) return null;
   const narrationProps: WindowHostModalProps = {
     onSwitchAccount:
       hostBinding === null
@@ -284,19 +255,11 @@ function NarratingWindowHostModal(props: {
           },
     cause: narration.cause,
     variant: narration.variant,
-    progress,
-    settingsOnly,
-    bootBody: buildBootBody({
+    failureBody: buildFailureBody({
       variant: narration.variant,
       presentation,
       localLifecycle,
-      progress,
-      settingsOnly,
-      // The same `settled.failed` the action row reads, deliberately: the body
-      // and the actions must agree about whether this attempt is over. Two
-      // derivations of that is how the modal ended up offering Retry beside a
-      // spinner claiming a start.
-      settledFailure: settled.failed,
+      settledFailure: failed,
     }),
     onRetry: retry.onRetry,
     retryPending: retry.pending,
@@ -304,34 +267,14 @@ function NarratingWindowHostModal(props: {
     // Report issue is offered only once something has actually failed. It is
     // the affordance that converts a false impression of breakage into
     // support load, and on a healthy first launch there is no failure for a
-    // report to be about. Not folded into `onRetry`'s gate: Retry is also
-    // right on the slow arm, where nothing has failed yet but the wait has
-    // outrun the healthy band, and a report there would still describe a
-    // start that is merely taking its time. And only on the states in
-    // `REPORTED_VARIANTS`.
-    showReportIssue: showsReportIssue(narration.variant, settled),
-    // With no Retry and no Report issue on a healthy start, `Open settings`
-    // is the only control on screen - and as an equal-weight button it still
-    // reads as "something is wrong, pick one". Quiet link while nothing has
-    // failed, button once something has. It is never REMOVED from the dialog:
-    // it is the measured escape hatch for a host that cannot start, and
-    // gating it behind the failure it exists to fix is the lockout this
-    // surface exists to prevent. (The startup card additionally drops its
-    // whole action row while nothing is actionable - Settings stays reachable
-    // there through the gate frame's own header and "Configure shell…".)
-    settingsEmphasis: settled.failed || settled.slow ? "button" : "link",
+    // report to be about. And only on the states in `REPORTED_VARIANTS`.
+    showReportIssue: failed && REPORTED_VARIANTS.has(narration.variant.kind),
+    // Quiet link while nothing has failed, button once something has. It is
+    // never removed: it is the escape hatch for a host that cannot start.
+    settingsEmphasis: failed ? "button" : "link",
   };
   if (showStartupCard) {
     return <WindowHostStartupCard {...narrationProps} />;
-  }
-  if (narration.cause === "cold-start") {
-    // Post-latch cold start, including a healthy start under a Start page that
-    // opened before the host: the app is mounted and interactive, and its own
-    // surfaces (tiles' bounded loading, the chip) tell the connecting story.
-    // A dialog here was a modal FLASH at the tail of every warm launch -
-    // gate open, first session still a beat away - blocking an app that was
-    // about to answer.
-    return null;
   }
   if (isMobileApp()) {
     // THE MOBILE APP NEVER GETS THE DIALOG OVER A MOUNTED SHELL, whatever the
@@ -365,142 +308,60 @@ function NarratingWindowHostModal(props: {
 }
 
 /**
- * Whether a Start page still waiting for this machine's host
- * (`HostReadinessController.startPageAwaitingHost`) draws nothing over this
- * narration.
- *
- * Only a healthy wait is quiet: a start still running (`cold-start`), or the
- * authority still connecting (`keepConnectingCard`, which narrates as one),
- * in the `offline` variant, with nothing failed and nothing slow. The page is
- * that wait's progress, and the person is typing into its composer. Anything
- * else - a slow or failed start, a version a fix is waiting on, a window
- * nothing can serve - gets the startup card the blocked window would have
- * shown, never the dialog, which would take focus from the composer.
- */
-function quietUnderStartPage(
-  startPageAwaitingHost: boolean,
-  narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
-  settled: SettledFailure,
-): boolean {
-  return (
-    startPageAwaitingHost &&
-    narration.cause === "cold-start" &&
-    narration.variant.kind === "offline" &&
-    !settled.failed &&
-    !settled.slow
-  );
-}
-
-/**
  * Whether the narration is drawn as the startup card rather than the dialog.
- * A Start page waiting for its host draws nothing over a healthy wait and the
- * card - never the dialog - over anything else.
+ *
+ * A start still running (`cold-start` in the `offline` variant) never has it,
+ * however slow. One that failed does: on a first install the authority has no
+ * host to give a verdict about, so nothing else would report it.
+ *
+ * The card, never the dialog, is what a window that has not had a ready host
+ * yet gets for a cover that needs an answer: a dialog would take focus from the
+ * composer.
  */
 function showsStartupCard(args: {
   readonly gateBlocks: boolean;
-  readonly startPageAwaitingHost: boolean;
+  readonly openedBeforeHost: boolean;
+  readonly failed: boolean;
   readonly narration: Extract<
     WindowNarrationState,
     { readonly kind: "narrating" }
   >;
-  readonly settled: SettledFailure;
 }): boolean {
-  if (
-    quietUnderStartPage(
-      args.startPageAwaitingHost,
-      args.narration,
-      args.settled,
-    )
-  ) {
-    return false;
-  }
-  return usesStartupCard(
-    args.gateBlocks || args.startPageAwaitingHost,
-    args.narration,
-  );
-}
-
-/**
- * The toast stays quiet for a door refusal only while its cover is drawn, so this must match the
- * branches of `NarratingWindowHostModal` that return one.
- */
-function usesStartupCard(
-  gateBlocks: boolean,
-  narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
-): boolean {
+  const { cause, variant } = args.narration;
+  if (cause === "cold-start" && variant.kind === "offline") return args.failed;
   return (
-    gateBlocks ||
-    narration.keepConnectingCard === true ||
-    narration.cause === "local-record-stalled" ||
-    narration.cause === "no-usable-host"
+    args.gateBlocks ||
+    args.openedBeforeHost ||
+    cause === "local-record-stalled" ||
+    cause === "no-usable-host"
   );
 }
 
-function drawsNarration(
-  gateCardDrawn: boolean,
-  signOutQuestionOpen: boolean,
-  showStartupCard: boolean,
-  narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
-): boolean {
-  if (gateCardDrawn || signOutQuestionOpen) return false;
-  return showStartupCard || narration.cause !== "cold-start";
-}
-
 /**
- * Whether this wait has produced anything a recovery action could be about.
+ * Whether the narration reports a failure a recovery action could be about,
+ * rather than a start in progress or a door's answer.
  *
- * `failed` is a settled failure of the attempt being narrated; `slow` is the
- * 10-second promotion `LOCAL_HOST_SLOW_START_THRESHOLD_MS` already computes and
- * whose own doc promises a healthy bundled-host boot "never flashes the Retry
- * UI" - a promise that had no reader left on this surface.
- *
- * Only the cold-start cause gets the healthy grace period. `no-usable-host`
- * means nothing can serve this window right now, which IS the settled failure -
- * there is no in-progress start to protect there, and withholding recovery on
- * that arm would be the mirror defect. A door response and the authority's
- * no-peer wait do not use the local startup attempt's diagnostics - except
- * the no-peer wait under a Start page that opened before this machine's host
- * (`localStartUnderPage`), where that local start is what is being waited on
- * and its slow or failed attempt is what the card must say.
+ * `provisioningError` outlives the attempt that produced it, so it is read only
+ * under `cold-start`, where nothing has served this window yet. The authority's
+ * no-peer wait has its own deadline and verdict, so a failed local start does
+ * not end it.
  */
-interface SettledFailure {
-  readonly failed: boolean;
-  readonly slow: boolean;
-}
-
 function hasSettledFailure(
   narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
   presentation: DefaultHostReadinessPresentation,
-  localStartUnderPage: boolean,
-): SettledFailure {
+): boolean {
   if (
     narration.cause === "no-usable-host" ||
     narration.cause === "local-record-stalled"
-  )
-    return { failed: true, slow: false };
-  if (
-    narration.cause === "door-state" ||
-    (narration.keepConnectingCard === true && !localStartUnderPage)
-  )
-    return { failed: false, slow: false };
-  return {
-    // `provisioningError` is read ONLY under this cause. Its own contract warns
-    // it outlives the attempt that produced it - a host that failed to install
-    // and then came up by another route leaves it set - so it may not be
-    // treated as ambient host state. Under `cold-start` the modal is on screen
-    // precisely because nothing has served this window yet, which is the scope
-    // that error still explains.
-    //
-    // `ensureFailure` settles it too, and has none of that staleness: it is
-    // main's record of the last ensure, launch ones included, which main
-    // clears on the next success - and it is withheld while one is in flight.
-    // Without it a launch ensure that failed left this card on "Starting
-    // Traycer…" with no failure to show and nothing to retry.
-    failed:
-      presentation.provisioningError !== null ||
-      presentation.ensureFailure !== null,
-    slow: presentation.stage === "slow",
-  };
+  ) {
+    return true;
+  }
+  return (
+    narration.cause === "cold-start" &&
+    narration.noPeerWait !== true &&
+    (presentation.provisioningError !== null ||
+      presentation.ensureFailure !== null)
+  );
 }
 
 interface ResolvedRetry {
@@ -526,9 +387,9 @@ function resolveRetry(args: {
   readonly hostTokens: HostTokenSource;
   readonly presentation: DefaultHostReadinessPresentation;
   readonly localLifecycle: boolean;
-  readonly settled: SettledFailure;
+  readonly failed: boolean;
 }): ResolvedRetry {
-  const { variant, hostTokens, presentation, localLifecycle, settled } = args;
+  const { variant, hostTokens, presentation, localLifecycle, failed } = args;
   // A failed read of the host list: re-reading it is the recovery, and it is
   // always a failure, so there is no healthy start to keep Retry off for.
   if (variant.kind === "host-list-unavailable") {
@@ -551,13 +412,8 @@ function resolveRetry(args: {
   if (variant.kind !== "offline" && variant.kind !== "unrecognised-refusal") {
     return { onRetry: null, pending: false };
   }
-  // A healthy start in progress has nothing to retry. Before this gate every
-  // local boot rendered Retry from its first frame, with no failure of any kind - the
-  // reported defect. Retry is live there too, so the impression of breakage
-  // produced a real second converge.
-  if (!settled.failed && !settled.slow) {
-    return { onRetry: null, pending: false };
-  }
+  // A start in progress has nothing to retry.
+  if (!failed) return { onRetry: null, pending: false };
   if (localLifecycle && presentation.canManageHost) {
     return {
       onRetry: presentation.retryProvisioning,
@@ -572,147 +428,41 @@ const REPORTED_VARIANTS: ReadonlySet<WindowNarrationVariant["kind"]> = new Set<
   WindowNarrationVariant["kind"]
 >(["offline", "unrecognised-refusal", "update-client"]);
 
-function showsReportIssue(
-  variant: WindowNarrationVariant,
-  settled: SettledFailure,
-): boolean {
-  return settled.failed && REPORTED_VARIANTS.has(variant.kind);
-}
-
 /**
- * The boot body, or null when this state has none.
+ * The failed attempt's diagnostics, or null when this state has none.
  *
- * Only the `offline` variant gets one: a version mismatch is
- * about a host that is up and answering, so a bootstrap log and a
- * "Configure shell…" button would be diagnostics for a failure that did not
- * happen.
- *
- * TWO ARMS, gated on different things, and the difference is the point:
- *
- *  - A start that has NOT settled gets the loading body WHATEVER the target's
- *    kind. It is the shared boot headline (the lane's heading when this
- *    machine's controller is doing something, the idle "Starting Traycer…"
- *    when it is not), the current stage's bar when it reports a percentage,
- *    and the Show details / Open settings footer - the same card the two boot
- *    surfaces before it drew.
- *    This arm used to be withheld unless the target was this machine, on the
- *    argument that the bootstrap log describes this computer. It does - and
- *    that is TRUE information under a remote-target start too: on a desktop
- *    the main process starts this machine's host whichever host is effective
- *    (`armLocalHostBootOnSignIn` and `runLaunchHostConvergeReconcile` in
- *    `clients/desktop/src/electron-main/startup/host-launch-converge.ts`
- *    consult sign-in and removal, never the selection), so the tail behind
- *    `Show details` is the log of a start that is happening right now on
- *    this computer, not a stale one. The two surfaces before this card offer
- *    that same disclosure without knowing the target at all - they mount
- *    before it is known - and gating only this phase on it re-creates the
- *    mid-launch shape change this family exists to remove. The disclosure's
- *    one gate is the one every phase can see: the shell has a CLI
- *    (`BootstrapLogDisclosure` self-hides on `traycerCli === null`). What
- *    the target DOES gate is what it should: no local action ARMS for a
- *    remote target (`local-boot-intent.test.tsx` pins `convergeReady` /
- *    `removalState` at zero with this body drawn), and the settled
- *    diagnostics below stay target-gated. What withholding the body actually
- *    produced was the reported launch: a fresh install on an account with
- *    remote hosts derives a remote as effective until the local host
- *    registers, and for that whole window the card was either empty but for
- *    the `Open settings` link or the boxed lane line - a third shape, in a
- *    launch that must have one.
- *
- *  - A start that HAS settled in failure gets this machine's diagnostics
- *    (the attempt panel and the log disclosure) only when the failure is this
- *    machine's. On a fleet this machine is not part of, the title and the
- *    description are the whole story; a crash report about a local install
- *    under "No host is available" blames the wrong computer.
- *
- * `LocalHostLoadingContent` has ONE face, and this is why. It used to take a
- * `stage` and grow a second one on `"slow"`: its own Retry, and the
- * failed-attempt diagnostics. The Retry was a second place for this modal to
- * state an action it already states in one row, and the diagnostics belong on
- * the settled arm where they are TRUE, not under a healthy heading. That the
- * bootstrap.log path survives all of this is the whole point - it is the one
- * thing that lets a user take a stuck startup somewhere else, and it has been
- * orphaned by a surface move once already.
+ * Only the `offline` variant gets them: a version mismatch is about a host that
+ * is up and answering. And only when the failure is this machine's: under "No
+ * host is available" on a fleet this machine is not part of, a crash report
+ * about a local install blames the wrong computer.
  */
-function buildBootBody(args: {
+function buildFailureBody(args: {
   readonly variant: WindowNarrationVariant;
   readonly presentation: DefaultHostReadinessPresentation;
   readonly localLifecycle: boolean;
-  readonly progress: HostProgressView | null;
-  /**
-   * Whether the attempt being narrated has settled in failure - the SAME bit the
-   * action row gates Retry and Report issue on, not a second derivation of it.
-   *
-   * This used to be the `cause`, and that was the bug. See below.
-   */
   readonly settledFailure: boolean;
-  /** Whether `Open settings` is the only action, so the body hosts it inline. */
-  readonly settingsOnly: boolean;
 }): ReactNode | null {
-  if (args.variant.kind !== "offline") return null;
-  // NOTHING IS STARTING, so nothing may claim to be. The stage line is gated
-  // on the settled FAILURE rather than placed beside it:
-  // `LocalHostLoadingContent`'s stage line falls back to
-  // `HOST_PROGRESS_IDLE_HEADING` exactly when no lane is running, which is
-  // precisely this state. "Starting Traycer…" over a crash report tells a user
-  // to wait for a start that is not happening, and they report a hang instead
-  // of a crash.
-  //
-  // GATED ON THE FAILURE, NOT THE CAUSE - and it was the cause until this was
-  // caught. `cause === "no-usable-host"` covers only the arm where nothing can
-  // serve the window at all. A cold start whose install has ALREADY FAILED
-  // (`provisioningError` set, so the action row is offering Retry and Report
-  // issue) still reached the loading body and drew a live spinner claiming a
-  // start. That is the user's original complaint inverted: they objected to
-  // recovery actions on a start with no error, and this was a modal that HAD
-  // errored still insisting it was starting.
-  //
-  // One rule, two arms: ∅ is settled-by-definition (nothing can serve this
-  // window IS the failure), and cold-start settles when the install reports one.
-  if (args.settledFailure) {
-    if (!args.localLifecycle) return null;
-    // The attempt panel comes first because it is what explains the state; the
-    // toggle is a footnote to it. Wrapped in the same shell as the loading
-    // body, not a fragment: a body returned as a fragment hands its children
-    // straight to the dialog's own column, where each one carries its own
-    // alignment or none. One contract, both arms.
-    return (
-      <LocalHostBodyShell>
-        {/* The failed ensure's own words first: they say why, where the
-            attempt panel says what was tried. */}
-        {args.presentation.ensureFailure === null ? null : (
-          <HostEnsureFailureMessage
-            message={args.presentation.ensureFailure.message}
-            code={args.presentation.ensureFailure.code}
-          />
-        )}
-        <LocalBootstrapAttempts />
-        {/* No trailing peer: this arm HAS a real action row (Retry, Report
-            issue, Open settings), so the toggle keeps its own line rather
-            than borrowing a control that already appears below it. */}
-        <BootstrapLogDisclosure
-          onConfigureShell={args.presentation.configureShell}
-          trailing={null}
-        />
-      </LocalHostBodyShell>
-    );
+  if (
+    args.variant.kind !== "offline" ||
+    !args.settledFailure ||
+    !args.localLifecycle
+  ) {
+    return null;
   }
   return (
-    <LocalHostLoadingContent
-      progress={args.progress}
-      // THE HEALTHY START's whole footer, inline with the toggle: this is the
-      // one arm where `Open settings` is the only action, and giving it a row
-      // of its own is what made the card a four-line column of stray links.
-      // It also makes this phase identical to the two boot surfaces before it,
-      // which compose exactly the same pair (`HostBootSurface`).
-      footerTrailing={
-        args.settingsOnly ? (
-          <BootOpenSettingsButton
-            onOpenSettings={args.presentation.openSettings}
-          />
-        ) : null
-      }
-      onConfigureShell={args.presentation.configureShell}
-    />
+    <LocalHostBodyShell>
+      {/* The failed ensure's own words first: they say why, where the
+          attempt panel says what was tried. */}
+      {args.presentation.ensureFailure === null ? null : (
+        <HostEnsureFailureMessage
+          message={args.presentation.ensureFailure.message}
+          code={args.presentation.ensureFailure.code}
+        />
+      )}
+      <LocalBootstrapAttempts />
+      <BootstrapLogDisclosure
+        onConfigureShell={args.presentation.configureShell}
+      />
+    </LocalHostBodyShell>
   );
 }

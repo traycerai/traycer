@@ -84,6 +84,8 @@ export interface LogicalStreamInit {
    * the local one, never passes `null`.
    */
   readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  readonly claimDeclaration?: (() => boolean) | undefined;
+  readonly declarationStillAuthorized?: (() => boolean) | undefined;
   /** On-wire negotiated subscribe version (recomputed at open against the host). */
   readonly schemaVersion: SchemaVersion;
   /** Exact client version that must be served, or null for normal negotiation. */
@@ -102,6 +104,8 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   readonly method: string;
   readonly qos: QosClassValue;
   private readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  private readonly claimDeclaration: (() => boolean) | undefined;
+  readonly declarationStillAuthorized: (() => boolean) | undefined;
   private schemaVersion: SchemaVersion;
   readonly requiredSchemaVersion: SchemaVersion | null;
   /**
@@ -140,6 +144,8 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     this.currentStreamId = init.streamId;
     this.method = init.method;
     this.paramsProvider = init.paramsProvider;
+    this.claimDeclaration = init.claimDeclaration;
+    this.declarationStillAuthorized = init.declarationStillAuthorized;
     this.schemaVersion = init.schemaVersion;
     this.requiredSchemaVersion = init.requiredSchemaVersion;
     this.qos = init.qos;
@@ -149,6 +155,10 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   /** Reads the latest params at the wire subscribe boundary. */
   readParams(onWireVersion: SchemaVersion): unknown {
     return this.paramsProvider(onWireVersion);
+  }
+
+  mayDeclare(): boolean {
+    return this.claimDeclaration?.() ?? true;
   }
 
   get streamId(): number {
