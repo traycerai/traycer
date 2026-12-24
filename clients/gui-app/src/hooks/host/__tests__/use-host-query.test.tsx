@@ -1506,7 +1506,7 @@ describe("a reader switched off and on with its surface", () => {
     );
     const client = fixture.client.createRequester(mockLocalHostEntry);
     /** `busySessionCount` as each render saw it. */
-    const drawn: (number | undefined)[] = [];
+    const drawn: (number | null | undefined)[] = [];
     const rendered = renderHook(
       (props: { readonly shown: boolean }) => {
         const status = useHostQuery({
@@ -1615,13 +1615,16 @@ describe("a reader switched off and on with its surface", () => {
       }
       return reads;
     };
-    expect(await readsWithin(6_000)).toEqual([0, 800, 2_400, 5_600]);
+    expect(fixture.requestCount.value).toBe(1);
+    expect(await readsWithin(6_000)).toEqual([800, 2_400, 5_600]);
 
     rerender({ shown: false });
     expect(await readsWithin(60_000)).toEqual([]);
 
     rerender({ shown: true });
-    expect(await readsWithin(12_000)).toEqual([800, 1_600, 3_200, 6_400, 11_400]);
+    expect(await readsWithin(12_000)).toEqual([
+      800, 1_600, 3_200, 6_400, 11_400,
+    ]);
   });
 });
 

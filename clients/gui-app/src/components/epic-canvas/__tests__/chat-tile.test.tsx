@@ -1,5 +1,6 @@
 import { HIDDEN_FLUSH_INTERVAL_MS } from "@/stores/chats/stream-flush-coordinator";
 import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
 import { REVEAL_PAINT_HOLD_CAP_MS } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import * as courierChatModule from "@/components/courier/use-courier-chat";
@@ -4959,6 +4960,7 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    resetReadingPositionServiceForTests();
     resetPendingHydrationRestoreForTesting();
     __resetChatOpenExpectationsForTests();
     reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
