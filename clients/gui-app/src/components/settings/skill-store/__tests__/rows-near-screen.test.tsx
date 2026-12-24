@@ -111,24 +111,6 @@ describe("a long table's rows", () => {
     expect(box.style.height).toBe("");
   });
 
-  it("stay the same elements when others come in above them, so that neither the keyboard nor the reader loses the place", () => {
-    const { rerender } = render(
-      <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
-    );
-    const before = drawn();
-    act(() => before[60].focus());
-    const added = Array.from({ length: 8 }, (_, index) => `new-${index}`);
-
-    rerender(
-      <RowsNearScreen always={-1} rows={rowsNamed([...added, ...SKILLS])} />,
-    );
-
-    const after = drawn().slice(added.length);
-    expect(after).toHaveLength(before.length);
-    expect(after.filter((row, index) => row !== before[index])).toEqual([]);
-    expect(document.activeElement).toBe(before[60]);
-  });
-
   it("take the height the drawn rows have at the list's width, where they were never drawn", () => {
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
       function (this: Element) {

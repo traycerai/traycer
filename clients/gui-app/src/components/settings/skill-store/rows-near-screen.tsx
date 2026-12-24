@@ -32,20 +32,16 @@ export function RowsNearScreen(props: {
 }): ReactNode {
   const { rows, always } = props;
   const [listHeight, setListHeight] = useState(NOT_MEASURED);
-  // Counted from the end, because rows come in on top: those below stay in
-  // their blocks. Counted from the top, each new row would push the last one of
-  // every block into the next, which makes it anew: the keyboard on it is lost,
-  // and the list moves under the reader.
-  const blocks = Math.ceil(rows.length / ROWS_IN_BLOCK);
-  return Array.from({ length: blocks }, (_, position) => {
-    const blocksBelow = blocks - position - 1;
-    const end = rows.length - blocksBelow * ROWS_IN_BLOCK;
-    const start = Math.max(0, end - ROWS_IN_BLOCK);
+  const starts = rows.flatMap((_, index) =>
+    index % ROWS_IN_BLOCK === 0 ? [index] : [],
+  );
+  return starts.map((start) => {
+    const block = rows.slice(start, start + ROWS_IN_BLOCK);
     return (
       <RowBlock
-        key={blocksBelow}
-        rows={rows.slice(start, end)}
-        always={always >= start && always < end}
+        key={start}
+        rows={block}
+        always={always >= start && always < start + block.length}
         listHeight={listHeight}
         onListHeight={setListHeight}
       />
