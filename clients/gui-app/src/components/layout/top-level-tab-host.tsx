@@ -77,6 +77,7 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
+import { tabSurfaceActivity } from "./tab-surface-activity-context";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
   TopLevelSurfaceOwnActivationContext,
@@ -200,8 +201,8 @@ export function TopLevelTabHost() {
     () => ({
       tab: homeHeaderTab(),
       owner: homeHeaderTab(),
-      placement: homeIsActive ? { kind: "single" } : { kind: "hidden" },
-      activity: { visible: homeIsActive, focused: homeIsActive },
+      placement: homeIsActive ? { kind: "single" } : HIDDEN_PLACEMENT,
+      activity: tabSurfaceActivity(homeIsActive, homeIsActive),
     }),
     [homeIsActive],
   );
@@ -222,10 +223,10 @@ export function TopLevelTabHost() {
     const tab = tabsByRefKey.get(key);
     if (tab === undefined) return [];
     const placement = placementForRef(renderedActiveItem, tab);
-    const activity = {
-      visible: placement.kind !== "hidden",
-      focused: refIsFocused(activeItem, tab),
-    };
+    const activity = tabSurfaceActivity(
+      placement.kind !== "hidden",
+      refIsFocused(activeItem, tab),
+    );
     const task = tab.kind === "draft" ? pendingTaskTabs.get(tab.id) : undefined;
     if (task === undefined) return [{ tab, owner: tab, placement, activity }];
     // From its Send until its create is answered, a draft's slot shows the
@@ -236,8 +237,8 @@ export function TopLevelTabHost() {
       {
         tab,
         owner: tab,
-        placement: { kind: "hidden" },
-        activity: { visible: false, focused: false },
+        placement: HIDDEN_PLACEMENT,
+        activity: tabSurfaceActivity(false, false),
       },
       { tab: task, owner: tab, placement, activity },
     ];
@@ -710,7 +711,7 @@ function FillableSplitSlot(props: {
       }}
     >
       <TabSurfaceActivityProvider
-        activity={{ visible: true, focused: props.focused }}
+        activity={tabSurfaceActivity(true, props.focused)}
       >
         <SurfacePresentationBoundary visible focused={props.focused}>
           <SplitSlotChooser
@@ -797,15 +798,19 @@ function EpicTabSurface(props: {
   return tabSurfaceDescriptor("epic").render(props.tab);
 }
 
+// One object, so a surface that stays hidden is described the same way on every
+// render of the tab host and its kept tree is skipped.
+const HIDDEN_PLACEMENT: SurfacePlacement = { kind: "hidden" };
+
 function placementForRef(
   activeItem: StripItem | null,
   tab: HeaderTab,
 ): SurfacePlacement {
-  if (activeItem === null) return { kind: "hidden" };
+  if (activeItem === null) return HIDDEN_PLACEMENT;
   if (activeItem.kind === "tab") {
     return refsMatch(activeItem.ref, tab)
       ? { kind: "single" }
-      : { kind: "hidden" };
+      : HIDDEN_PLACEMENT;
   }
   if (refsMatch(activeItem.left, tab)) {
     return splitSidePlacement(activeItem, "left");
@@ -813,7 +818,7 @@ function placementForRef(
   if (refsMatch(activeItem.right, tab)) {
     return splitSidePlacement(activeItem, "right");
   }
-  return { kind: "hidden" };
+  return HIDDEN_PLACEMENT;
 }
 
 function splitSidePlacement(
