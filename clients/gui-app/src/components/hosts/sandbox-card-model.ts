@@ -11,6 +11,11 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  sandboxSettingsEvidence,
+  sandboxSettingsSteps,
+  type SandboxSettingsSteps,
+} from "@traycer/protocol/host/sandbox-settings";
+import {
   sandboxImageVerificationStoppedMessage,
   sandboxWakeRefusalMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -333,13 +338,17 @@ export function sandboxCardIdleKind(
  * How long the sandbox is kept once suspended or stopped, as a rule. `null`
  * where something else decides: an Automations row is never suspended, a failed
  * agent's sandbox and a setup build's end by their idle rule, a withdrawn one on
- * its announced day; and where the server does not report the rule.
+ * its announced day and one out of credits on its credit deadline; and where the
+ * server does not report the rule.
  */
 export function sandboxAsleepLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
+  frozen: boolean,
 ): string | null {
   if (
+    frozen ||
+    summary.frozen ||
     summary.kind === "automation" ||
     sandboxCardIdleKind(summary, state) !== "suspends" ||
     sandboxRetentionIsWithdrawn(summary) ||
@@ -384,10 +393,10 @@ export function sandboxCardKeepOffered(
 }
 
 /**
- * The idle rule as the card states it. A sandbox suspends once idle for its
- * period; a failed agent's sandbox is destroyed instead, and a setup build's
- * is removed when its build ends. The Automations
- * row is released, its files kept, once no shell has run for its period.
+ * What a sandbox does when idle, as the words after "When idle". It suspends
+ * once idle for its period; a failed agent's sandbox is destroyed instead, and a
+ * setup build's is removed when its build ends. The Automations row is
+ * released, its files kept, once no shell has run for its period.
  * Once released, the state line already says the files are kept and the next
  * shell starts it, so the rule keeps only its period.
  */
@@ -398,16 +407,16 @@ export function sandboxIdleLine(
   const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
   if (summary.kind === "automation") {
     return state === "released"
-      ? `Stops after ${formatMinutes(minutes)} idle`
-      : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
+      ? `Stops after ${formatMinutes(minutes)}`
+      : `Stops after ${formatMinutes(minutes)} · files kept · the next shell starts it`;
   }
   switch (sandboxCardIdleKind(summary, state)) {
     case "destroys":
-      return `Destroyed after ${formatMinutes(minutes)} idle`;
+      return `Destroyed after ${formatMinutes(minutes)}`;
     case "setup-build":
       return SETUP_BUILD_REMOVAL_LINE;
     case "suspends":
-      return `Suspends after ${formatMinutes(minutes)} idle`;
+      return `Suspends after ${formatMinutes(minutes)}`;
   }
 }
 
@@ -429,6 +438,28 @@ export function sandboxSuspendKeepsLine(
     default:
       return null;
   }
+}
+
+/**
+ * The settings steps that landed, and how many there are with those still
+ * arriving. A step of several settings has not applied while one is arriving.
+ */
+export function sandboxSettingsProgress(
+  items: readonly { readonly kind: string; readonly status: string }[],
+  guestConfigured: boolean | null,
+): { readonly steps: SandboxSettingsSteps; readonly total: number } {
+  // The shared step names, read by naming every arriving setting as landed.
+  const arriving = sandboxSettingsSteps(
+    items
+      .filter(({ status }) => status === "pending" || status === "received")
+      .map(({ kind }) => ({ kind, status: "applied" })),
+  ).applied;
+  const landed = sandboxSettingsEvidence(items, guestConfigured);
+  const applied = landed.applied.filter((step) => !arriving.includes(step));
+  return {
+    steps: { applied, notApplied: landed.notApplied },
+    total: new Set([...applied, ...landed.notApplied, ...arriving]).size,
+  };
 }
 
 /** The translated setup failure, absent once settings apply or before a report. */

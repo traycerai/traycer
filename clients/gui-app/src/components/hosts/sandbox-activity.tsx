@@ -5,7 +5,6 @@ import { SettingsGroup } from "@/components/settings/settings-group";
 import { Button } from "@/components/ui/button";
 import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
-import { SHOW_LESS } from "@/lib/sandboxes/sandbox-strings";
 
 const EVENTS_SHOWN = 4;
 
@@ -52,15 +51,14 @@ export function SandboxActivityGroup(props: {
             </li>
           ))}
         </ol>
-        {earlier <= 0 ? null : (
+        {showsAll || earlier <= 0 ? null : (
           <Button
             type="button"
-            variant="muted"
-            size="xs"
-            aria-expanded={showsAll}
-            onClick={() => setShowsAll(!showsAll)}
+            variant="link"
+            size="inline-xs"
+            onClick={() => setShowsAll(true)}
           >
-            {showsAll ? SHOW_LESS : `Show ${earlier} earlier`}
+            {`Show ${earlier} earlier`}
           </Button>
         )}
       </div>

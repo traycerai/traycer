@@ -12,7 +12,6 @@ import {
   type NamedHostSession,
 } from "@/lib/host/named-host-sessions";
 import type { SandboxSessionPill } from "@/lib/sandboxes/sandbox-row-lines";
-import { SHOW_LESS } from "@/lib/sandboxes/sandbox-strings";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
@@ -82,16 +81,15 @@ export function HostSessionsPreview(props: {
           />
         ))}
       </ul>
-      {named.length <= SESSIONS_SHOWN ? null : (
+      {showsAll || named.length <= SESSIONS_SHOWN ? null : (
         <Button
           type="button"
-          variant="muted"
-          size="xs"
+          variant="link"
+          size="inline-xs"
           className="self-start"
-          aria-expanded={showsAll}
-          onClick={() => setShowsAll(!showsAll)}
+          onClick={() => setShowsAll(true)}
         >
-          {showsAll ? SHOW_LESS : `Show all ${named.length}`}
+          {`Show all ${named.length}`}
         </Button>
       )}
     </>

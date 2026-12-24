@@ -19,7 +19,6 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
-  sandboxSettingsEvidence,
   sandboxSettingsFailed,
   sandboxSettingsStepsLine,
 } from "@traycer/protocol/host/sandbox-settings";
@@ -49,6 +48,7 @@ import {
   sandboxAsleepLine,
   sandboxCardIdleSettingsOffered,
   sandboxCardKeepOffered,
+  sandboxSettingsProgress,
   sandboxIdleLine,
   sandboxCardIdleKind,
   sandboxOperationalLine,
@@ -84,6 +84,7 @@ import {
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { displayTitle } from "@/lib/display-title";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
   sandboxDestroyedOn,
@@ -600,7 +601,7 @@ function SandboxIdleFacts(props: {
     sandboxCardIdleKind(summary, state) !== "suspends"
       ? null
       : sandboxSuspendKeepsLine(provider.suspendFidelity);
-  const asleep = sandboxAsleepLine(summary, state);
+  const asleep = sandboxAsleepLine(summary, state, props.frozen);
   // After a failed refresh the cached day may belong to an earlier rest.
   const destroyedOn = props.summaryStale ? null : sandboxDestroyedOn(summary);
   const change = (when: string): ReactNode =>
@@ -678,9 +679,11 @@ function SandboxSettingsFact(props: {
     ) : null;
   }
   const items = status?.items ?? [];
-  const steps = sandboxSettingsEvidence(items, summary.guestConfigured);
-  const count = steps.applied.length + steps.notApplied.length;
-  if (count === 0) return null;
+  const { steps, total } = sandboxSettingsProgress(
+    items,
+    summary.guestConfigured,
+  );
+  if (total === 0) return null;
   // The support reference below names a code only for a mapped failure; a
   // settings failure without one is SBX-0520.
   const unnamedFailure =
@@ -688,7 +691,7 @@ function SandboxSettingsFact(props: {
     sandboxSupportReference(summary.failureCode) === null;
   return (
     <SandboxFact label="Settings" testId="sandbox-card-settings" action={null}>
-      {`${steps.applied.length} of ${count} applied`}
+      {`${steps.applied.length} of ${total} applied`}
       <span className="block text-muted-foreground">
         {sandboxSettingsStepsLine(steps)}
         {unnamedFailure ? " Support reference: SBX-0520" : null}
@@ -769,18 +772,15 @@ function SandboxProvenance(props: {
   const { createdByTaskId, createdByTaskTitle, createdBy, keptBy } = summary;
   return (
     <>
-      {createdByTaskId === null ? null : (
+      {/* The server names the task only to someone who may open it, and an
+          older one names it to nobody. */}
+      {createdByTaskId === null || createdByTaskTitle === null ? null : (
         <SandboxFact
           label="Created for"
           testId="sandbox-card-created-for"
-          action={
-            // The server names the task only to someone who may open it.
-            createdByTaskTitle === null ? null : (
-              <OpenTaskAction taskId={createdByTaskId} />
-            )
-          }
+          action={<OpenTaskAction taskId={createdByTaskId} />}
         >
-          {createdByTaskTitle ?? "A task you can't open"}
+          {displayTitle(createdByTaskTitle, "epic")}
         </SandboxFact>
       )}
       {startedBy === null ? null : (
@@ -1558,9 +1558,16 @@ export function SandboxHeaderActions(props: {
   if (summary === null) return props.renderActions?.(null, null) ?? null;
   if (sandboxCapacityWait(summary) !== null) {
     const wait = <SandboxCapacityWait summary={summary} />;
-    return props.renderActions === null
-      ? wait
-      : props.renderActions(wait, null);
+    const menuItems = <SandboxCopyDiagnosticsItem summary={summary} />;
+    return props.renderActions === null ? (
+      <SandboxOwnActions
+        hostName={props.hostName}
+        primary={wait}
+        menuItems={menuItems}
+      />
+    ) : (
+      props.renderActions(wait, menuItems)
+    );
   }
   return (
     <SandboxHeaderActionSet
@@ -1571,6 +1578,34 @@ export function SandboxHeaderActions(props: {
       renderActions={props.renderActions}
       hostName={props.hostName}
     />
+  );
+}
+
+/** The actions with a menu of their own, where the host offers none to share. */
+function SandboxOwnActions(props: {
+  readonly hostName: string;
+  readonly primary: ReactNode;
+  readonly menuItems: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex max-w-full flex-wrap items-center gap-2">
+      {props.primary}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            aria-label={`More actions for ${props.hostName}`}
+          >
+            <MoreHorizontal className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-max">
+          {props.menuItems}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
@@ -1797,22 +1832,11 @@ function SandboxHeaderActionSet(props: {
   return (
     <>
       {props.renderActions === null ? (
-        <div className="flex max-w-full flex-wrap items-center gap-2">
-          {primaryControl}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                aria-label={`More actions for ${props.hostName}`}
-              >
-                <MoreHorizontal className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">{menuItems}</DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+        <SandboxOwnActions
+          hostName={props.hostName}
+          primary={primaryControl}
+          menuItems={menuItems}
+        />
       ) : (
         props.renderActions(primaryControl, menuItems)
       )}

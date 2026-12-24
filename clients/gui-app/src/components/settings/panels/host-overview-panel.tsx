@@ -186,7 +186,10 @@ import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import type { HostRestartRequestResult } from "@traycer-clients/shared/platform/runner-host";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
+import {
+  hostListedOffline,
+  isHostScopeUsable,
+} from "@/components/settings/host-scope/host-scope-status";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
   isUnenrolledSandboxOption,
@@ -291,13 +294,17 @@ export function HostOverviewPanel(props: {
   const focusKey = useHostsPageStore((state) => state.focusKey);
   const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
-  // Another host the list shows offline is not asked for its held plan: the read
-  // needs only an address, which an offline host keeps, so it would dial it.
-  const listedOffline =
-    host !== null && !host.isLocalMachine && host.health.state === "offline";
+  // Another host the account lists as offline is not asked for its held plan: the
+  // read needs only an address, which an offline host keeps, so it would dial it.
+  // This app failing to reach a host is not enough: one that holds a plan refuses
+  // ordinary sessions, and its owner needs the notice to remove it.
+  const accountListsOffline =
+    host !== null &&
+    hostListedOffline(host) &&
+    host.item?.status.connectivity === "offline";
   // Only the owner or a team Admin or Editor can read a held plan.
   const previousAccount = useHostPreviousAccount(
-    listedOffline ? null : scope.hostId,
+    accountListsOffline ? null : scope.hostId,
   );
   const localDoor = useHostDoorState(
     host?.isLocalMachine || host?.entry?.kind === "local" ? host.hostId : null,

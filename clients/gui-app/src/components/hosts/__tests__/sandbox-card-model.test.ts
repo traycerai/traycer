@@ -449,7 +449,7 @@ describe("sandboxIdleLine", () => {
         summaryOf({ kind: "automation", idleMinutes: 30 }),
         "awake",
       ),
-    ).toBe("Stops after 30 min idle · files kept · the next shell starts it");
+    ).toBe("Stops after 30 min · files kept · the next shell starts it");
   });
 
   it("keeps only the period for a released Automations row, whose state line says the rest", () => {
@@ -458,34 +458,34 @@ describe("sandboxIdleLine", () => {
         summaryOf({ kind: "automation", idleMinutes: 30 }),
         "released",
       ),
-    ).toBe("Stops after 30 min idle");
+    ).toBe("Stops after 30 min");
   });
 
   it("says Suspends for a normal row and an agent's, and Destroyed for a failed agent's", () => {
     expect(
       sandboxIdleLine(summaryOf({ burst: false, idleMinutes: 30 }), "awake"),
-    ).toBe("Suspends after 30 min idle");
+    ).toBe("Suspends after 30 min");
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "awake"),
-    ).toBe("Suspends after 30 min idle");
+    ).toBe("Suspends after 30 min");
     expect(
       sandboxIdleLine(
         summaryOf({ burst: true, idleMinutes: 30, state: "failed" }),
         "failed",
       ),
-    ).toBe("Destroyed after 30 min idle");
+    ).toBe("Destroyed after 30 min");
   });
 
   it("takes the 10-minute default when the row sets no idle period", () => {
     expect(sandboxIdleLine(summaryOf({ idleMinutes: null }), "awake")).toBe(
-      "Suspends after 10 min idle",
+      "Suspends after 10 min",
     );
     expect(
       sandboxIdleLine(
         summaryOf({ burst: true, idleMinutes: null, state: "failed" }),
         "failed",
       ),
-    ).toBe("Destroyed after 10 min idle");
+    ).toBe("Destroyed after 10 min");
   });
 
   it("words an hour boundary, a whole number of hours and a fractional one", () => {

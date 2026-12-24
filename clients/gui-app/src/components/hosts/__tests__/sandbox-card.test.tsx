@@ -630,7 +630,7 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-region")).toBeNull();
     expect(screen.getByText("$0.12 an hour")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Suspends after 2 h idle",
+      "Suspends after 2 h",
     );
     expect(screen.getByTestId("sandbox-card-started-by").textContent).toBe(
       "An agent",
@@ -641,7 +641,7 @@ describe("per state", () => {
     // No `createdBy`, and the teams are not read: it may be a team's.
     expect(screen.queryByTestId("sandbox-card-started-by")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Suspends after 10 min idle",
+      "Suspends after 10 min",
     );
   });
 
@@ -681,7 +681,7 @@ describe("per state", () => {
         }),
       );
       expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-        "Destroyed after 10 min idle",
+        "Destroyed after 10 min",
       );
     },
   );
@@ -715,6 +715,22 @@ describe("per state", () => {
   });
 
   it.each([
+    { rowFrozen: true, summaryFrozen: false },
+    { rowFrozen: false, summaryFrozen: true },
+  ])(
+    "says nothing about sleep out of credits (row $rowFrozen, summary $summaryFrozen)",
+    ({ rowFrozen, summaryFrozen }) => {
+      renderCard(
+        sandboxOf("stopped", rowFrozen, {
+          frozen: summaryFrozen,
+          destroyAfterRestingMinutes: 10_080,
+        }),
+      );
+      expect(screen.queryByTestId("sandbox-card-asleep")).toBeNull();
+    },
+  );
+
+  it.each([
     [false, `${removalDay} unless used`],
     [true, removalDay],
   ])("names the day it is destroyed (frozen: %s)", (frozen, line) => {
@@ -744,7 +760,7 @@ describe("per state", () => {
     };
     renderCard(sandboxOf("awake", false, { burst: true }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Suspends after 10 min idle",
+      "Suspends after 10 min",
     );
   });
 
@@ -910,7 +926,7 @@ describe("per state", () => {
     // A failed agent's sandbox is destroyed once idle, never suspended.
     renderCard(sandboxOf("failed", false, { burst: true }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Destroyed after 10 min idle",
+      "Destroyed after 10 min",
     );
     cleanup();
     // An Automations row is released, never suspended.
@@ -918,7 +934,7 @@ describe("per state", () => {
       sandboxOf("released", false, { burst: false, kind: "automation" }),
     );
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Stops after 10 min idle",
+      "Stops after 10 min",
     );
   });
 
@@ -1181,14 +1197,14 @@ describe("facts as the scope resolves them", () => {
       listed: { state: "failed", frozen: false },
       summaryState: "creating",
       setupBuild: false,
-      expectedIdle: "Destroyed after 12 min idle",
+      expectedIdle: "Destroyed after 12 min",
     },
     {
       label: "registry awake over a cached failed burst",
       listed: { state: "awake", frozen: false },
       summaryState: "failed",
       setupBuild: false,
-      expectedIdle: "Suspends after 12 min idle · keeps memory",
+      expectedIdle: "Suspends after 12 min · keeps memory",
     },
     {
       label: "failed setup build before ordinary burst policy",
@@ -1729,7 +1745,7 @@ describe("Automations row", () => {
     );
     expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Stops after 10 min idle · files kept · the next shell starts it",
+      "Stops after 10 min · files kept · the next shell starts it",
     );
     expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
   });

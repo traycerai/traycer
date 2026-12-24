@@ -77,7 +77,11 @@ import type {
   CliInstallManifestSnapshot,
   IHostManagement,
 } from "@traycer-clients/shared/platform/runner-host";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  hostLeaseFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { buildHostScopeOptions } from "@/components/settings/host-scope/host-scope-model";
 import {
   deriveHostScopeStatus,
@@ -86,8 +90,10 @@ import {
 } from "@/components/settings/host-scope/host-scope-status";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
+  agentSessionFixture,
   sandboxHostListItemFixture,
   sandboxSummaryFixture,
+  terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -100,7 +106,9 @@ import { formatSettingsDate } from "@/lib/settings/settings-date";
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
+  hostUpdateAttempt,
   overviewHostDirectoryFixture,
+  parkedHostStatus,
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -695,7 +703,7 @@ describe("Overview ▸ Installation — account facts", () => {
     ).toBe("under $0.01 an hour");
     expect(
       within(facts).getByTestId("sandbox-card-idle").textContent,
-    ).toContain("Suspends after 10 min idle");
+    ).toContain("Suspends after 10 min");
     expect(
       within(facts).getByTestId("sandbox-card-last-active").textContent,
     ).toBe("No activity reported yet");
@@ -721,6 +729,38 @@ describe("Overview ▸ Installation — account facts", () => {
     expect(screen.getByTestId("host-overview-about")).toBeTruthy();
     expect(screen.queryByTestId("host-overview-install-record")).toBeNull();
     expect(screen.queryByText("from this host now")).toBeNull();
+  });
+});
+
+describe("Overview ▸ Running", () => {
+  it("lists the sessions the host's status names", async () => {
+    const fixture = fixtureFor(
+      false,
+      {
+        "host.status": () => ({
+          ...parkedHostStatus(hostUpdateAttempt({}), false, 0),
+          updateOperation: null,
+          updateTransaction: null,
+          sessions: {
+            agents: [agentSessionFixture({ name: "Planner" })],
+            terminals: [terminalSessionFixture({ name: "make watch" })],
+          },
+        }),
+      },
+      undefined,
+    );
+    setReadyScope({
+      isLocalMachine: false,
+      item: registryItem({}),
+      fixture,
+      methods: OVERVIEW_METHODS,
+    });
+    mount(null);
+    await selectHostOverviewTab("overview");
+
+    const running = await screen.findByTestId("host-overview-running");
+    expect(within(running).getByText("Planner")).toBeTruthy();
+    expect(within(running).getByText("make watch")).toBeTruthy();
   });
 });
 
@@ -761,11 +801,13 @@ describe("Overview of a host the list shows offline", () => {
     readonly sandboxes: readonly SandboxSummary[];
     readonly isLocalMachine: boolean;
     readonly fixture: OverviewHostFixture;
-  }): void {
-    const { item, fixture } = options;
+    /** This app's own lease; `null` before the authority attaches. */
+    readonly lease: HostLeaseSnapshot | null;
+  }): HostScopeOption {
+    const { item, fixture, lease } = options;
     const [host] = buildHostScopeOptions({
-      leases: [],
-      authorityAttached: false,
+      leases: lease === null ? [] : [lease],
+      authorityAttached: lease !== null,
       directory: [
         hostListItemToDirectoryEntry(item, "wss://relay.example.test"),
       ],
@@ -788,7 +830,7 @@ describe("Overview of a host the list shows offline", () => {
       overrideClient: fixture.client,
       hasRequestAuthority: true,
       listsResolved: true,
-      listedOffline: hostReadsAway(host, null),
+      listedOffline: hostReadsAway(host, lease),
     });
     // The page can reach the host through the binding whatever the list says.
     hostBindingMock.current = bindingWith(fixture);
@@ -798,6 +840,7 @@ describe("Overview of a host the list shows offline", () => {
       client: isHostScopeUsable(status) ? fixture.client : null,
       nowMs: NOW_MS,
     };
+    return host;
   }
 
   /**
@@ -843,7 +886,12 @@ describe("Overview of a host the list shows offline", () => {
     "asks a $kind only once it is online, with the page still open",
     async ({ scopeOf, askedAnyway, asked }) => {
       const fixture = offlineFixture();
-      scopeListed({ ...scopeOf(false), isLocalMachine: false, fixture });
+      scopeListed({
+        ...scopeOf(false),
+        isLocalMachine: false,
+        fixture,
+        lease: null,
+      });
       const { rerender } = mount(null);
       await selectHostOverviewTab("overview");
       expect(
@@ -852,7 +900,12 @@ describe("Overview of a host the list shows offline", () => {
           .filter((method) => !askedAnyway.includes(method)),
       ).toEqual([]);
 
-      scopeListed({ ...scopeOf(true), isLocalMachine: false, fixture });
+      scopeListed({
+        ...scopeOf(true),
+        isLocalMachine: false,
+        fixture,
+        lease: null,
+      });
       rerender();
       expect(
         await screen.findByText(/^Previous account's settings are still on/),
@@ -865,6 +918,25 @@ describe("Overview of a host the list shows offline", () => {
     },
   );
 
+  it("still asks a computer the account lists as reachable and this app cannot reach", async () => {
+    const fixture = offlineFixture();
+    const host = scopeListed({
+      item: listed(registryItem({}), true),
+      sandboxes: [],
+      isLocalMachine: false,
+      fixture,
+      lease: hostLeaseFixture(HOST_ID, { reason: "offline" }),
+    });
+    expect(host.health.state).toBe("offline");
+    expect(host.item?.status.connectivity).toBe("connectable");
+
+    mount(null);
+    await selectHostOverviewTab("overview");
+    expect(
+      await screen.findByText(/^Previous account's settings are still on/),
+    ).toBeTruthy();
+  });
+
   it("still asks this computer's own host", async () => {
     const fixture = offlineFixture();
     scopeListed({
@@ -872,6 +944,7 @@ describe("Overview of a host the list shows offline", () => {
       sandboxes: [],
       isLocalMachine: true,
       fixture,
+      lease: null,
     });
     mount(null);
     expect(

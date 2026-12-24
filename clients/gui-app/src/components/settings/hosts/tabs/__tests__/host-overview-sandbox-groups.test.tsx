@@ -247,28 +247,31 @@ function fact(name: string): string | null {
 }
 
 describe("sandbox facts on the Overview", () => {
-  it("names the task it was created for, and opens it", () => {
-    renderOverview({
-      createdByTaskId: "epic-7",
-      createdByTaskTitle: "Sandbox setup",
-    });
-    expect(fact("created-for")).toBe("Sandbox setup");
-    fireEvent.click(screen.getByRole("button", { name: "Open task" }));
-    expect(mocks.navigateToTabIntent).toHaveBeenCalledWith(
-      mocks.navigate,
-      expect.objectContaining({ epicId: "epic-7" }),
-      undefined,
-    );
-  });
-
   it.each([
-    { createdByTaskId: "epic-7", shown: "A task you can't open" },
-    { createdByTaskId: null, shown: null },
+    { title: "Sandbox setup", shown: "Sandbox setup" },
+    { title: "", shown: "Untitled task" },
   ])(
-    "offers no Open task without a title (task $createdByTaskId)",
-    ({ createdByTaskId, shown }) => {
-      renderOverview({ createdByTaskId, createdByTaskTitle: null });
+    "names the task it was created for as $shown, and opens it",
+    ({ title, shown }) => {
+      renderOverview({
+        createdByTaskId: "epic-7",
+        createdByTaskTitle: title,
+      });
       expect(fact("created-for")).toBe(shown);
+      fireEvent.click(screen.getByRole("button", { name: "Open task" }));
+      expect(mocks.navigateToTabIntent).toHaveBeenCalledWith(
+        mocks.navigate,
+        expect.objectContaining({ epicId: "epic-7" }),
+        undefined,
+      );
+    },
+  );
+
+  it.each(["epic-7", null])(
+    "draws no Created for row without a title (task %s)",
+    (createdByTaskId) => {
+      renderOverview({ createdByTaskId, createdByTaskTitle: null });
+      expect(fact("created-for")).toBeNull();
       expect(screen.queryByRole("button", { name: "Open task" })).toBeNull();
     },
   );
@@ -355,6 +358,34 @@ describe("sandbox facts on the Overview", () => {
     },
   );
 
+  it.each([
+    {
+      arriving: "other kinds",
+      items: [
+        { kind: "secret", status: "applied" },
+        { kind: "skill", status: "pending" },
+        { kind: "mcp_server", status: "received" },
+        { kind: "hook", status: "pending" },
+      ],
+      line: "1 of 4 appliedSecrets applied.",
+    },
+    {
+      arriving: "the rest of one step",
+      items: [
+        { kind: "secret", status: "applied" },
+        { kind: "secret", status: "pending" },
+      ],
+      line: "0 of 1 applied",
+    },
+  ])(
+    "counts the steps still arriving (settings of $arriving)",
+    ({ items, line }) => {
+      mocks.settingsItems = items;
+      renderOverview({});
+      expect(fact("settings")).toBe(line);
+    },
+  );
+
   it("draws no Settings row for an awake sandbox that reports no steps", () => {
     renderOverview({});
     expect(fact("settings")).toBeNull();
@@ -434,7 +465,9 @@ describe("sandbox Activity on the Overview", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Show 2 earlier" }));
     expect(activityLines()).toHaveLength(7);
-    expect(screen.getByRole("button", { name: "Show less" })).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: /^Show (2 earlier|less)$/ }),
+    ).toBeNull();
   });
 
   it("is absent with no history and no failed operation", () => {
@@ -467,6 +500,9 @@ describe("Running on the Overview", () => {
     expect(within(group).getAllByRole("listitem")).toHaveLength(3);
     fireEvent.click(within(group).getByRole("button", { name: "Show all 5" }));
     expect(within(group).getAllByRole("listitem")).toHaveLength(5);
+    expect(
+      within(group).queryByRole("button", { name: /^Show (all 5|less)$/ }),
+    ).toBeNull();
   });
 
   it.each([
@@ -539,6 +575,33 @@ describe("sandbox header menu", () => {
         .getByTestId("sandbox-card-copy-diagnostics")
         .hasAttribute("data-disabled"),
     ).toBe(true);
+  });
+
+  it("copies the diagnostics of a sandbox waiting for capacity, from a menu of its own", async () => {
+    const operationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+    renderWithProviders(
+      <SandboxHeaderActions
+        hostName="build-box"
+        sandbox={sandboxOf({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: operationId,
+          capacityWait: { operationId, since: DAY },
+        })}
+        onDestroyed={null}
+        renderActions={null}
+      />,
+    );
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for build-box" }),
+      { key: "ArrowDown" },
+    );
+    const item = screen.getByRole("menuitem", { name: "Copy diagnostics" });
+    await waitFor(() => expect(item.hasAttribute("data-disabled")).toBe(false));
+    fireEvent.click(item);
+    expect(mocks.writeText).toHaveBeenCalledWith(
+      expect.stringContaining("sbx_1"),
+    );
   });
 
   it("offers a personal Automations host Copy diagnostics with no menu of its own", () => {

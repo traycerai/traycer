@@ -509,6 +509,28 @@ describe("sandbox confirm dialogs", () => {
         });
       });
 
+      it("links no terminal to a tile on another host", () => {
+        openTerminal("make watch", "other-host");
+        mocks.report = liveSessionReport(
+          {
+            agents: [],
+            terminals: [
+              terminalSessionFixture({
+                sessionId: "term-1",
+                taskId: "epic-1",
+                name: "make watch",
+              }),
+            ],
+          },
+          false,
+        );
+        renderSuspend();
+
+        const list = screen.getByTestId("known-host-sessions");
+        expect(within(list).getByText("make watch")).toBeDefined();
+        expect(within(list).queryByRole("button")).toBeNull();
+      });
+
       it("falls back to what this window knows when the report is not live", () => {
         focusAgents([{ agentId: "a1", title: "Planner", hostId: HOST_ID }]);
         mocks.report = { kind: "stale", count: 2, at: 1_000 };
