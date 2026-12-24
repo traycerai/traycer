@@ -1863,7 +1863,7 @@ function registerHostCommands(program: Command): void {
       // unknown option and exits before this command's body runs - whatever
       // image the slot holds at that instant, including one the CLI's own
       // pre-parse self-refresh (`refreshCliSlotBeforeCommand`, awaited in
-      // `runEntry` before `program.parseAsync`) just staged. `--version`
+      // `runCliEntry` before `program.parseAsync`) just staged. `--version`
       // preflights cannot substitute: they prove the image that ANSWERED, not
       // the image that runs next. `allowUnknownOption` is never enabled on
       // root, `host` or `update`, which is what makes that exit reachable.

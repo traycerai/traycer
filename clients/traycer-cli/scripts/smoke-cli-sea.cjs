@@ -11,8 +11,8 @@
 //   4. `node:sqlite` works INSIDE the SEA: the binary reads a fixture
 //      chat-store stamp through `traycer host store-formats --json`.
 //   5. `host start`, as a service definition starts it, runs the supervisor's
-//      own parts and still holds no more program text than its budget once it
-//      watches a host.
+//      own parts, reports the version `--version` does, and still holds no more
+//      program text than its budget once it watches a host.
 //
 // `PATH=""` is the best-effort local approximation of "machine with no
 // Node/Bun installed". On Windows PATH always includes the system32
@@ -154,7 +154,7 @@ async function main() {
   let supervisorBytes;
   try {
     chatDbFormat = probeChatStoreFormats(cleanEnv);
-    supervisorBytes = await probeSupervisorText(cleanEnv);
+    supervisorBytes = await probeSupervisor(cleanEnv, out);
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
@@ -237,11 +237,21 @@ function probeChatStoreFormats(baseEnv) {
 // The supervisor keeps every program text it has loaded for as long as the host
 // runs, so this asks the running process itself which ones it holds. A late
 // import that every start takes, or a start that runs the whole CLI after all,
-// shows only here.
-async function probeSupervisorText(baseEnv) {
+// shows only here. So does a supervisor without the version baked into the
+// executable: it takes the shell's, and publishes that one.
+async function probeSupervisor(baseEnv, version) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "traycer-cli-smoke-"));
-  const env = { ...baseEnv, HOME: home, USERPROFILE: home };
-  installStandInHost(runStoreFormats(env, "on an empty home").data.hostHome);
+  const env = {
+    ...baseEnv,
+    HOME: home,
+    USERPROFILE: home,
+    TRAYCER_CLI_VERSION: "0.0.0-ambient",
+    // The stand-in host can end at once, which the supervisor reports as a
+    // crash. As in a sandbox, the report stays in the throwaway home.
+    TRAYCER_SANDBOX: "1",
+  };
+  const { hostHome } = runStoreFormats(env, "on an empty home").data;
+  installStandInHost(hostHome);
   const supervisor = spawn(
     binaryPath,
     ["host", "start", "--service-label", "ai.traycer.host.smoke"],
@@ -274,11 +284,25 @@ async function probeSupervisorText(baseEnv) {
         `a supervisor watching its host holds ${bytes} bytes of program text, over the ${MAX_START_BYTES} it may keep: ${names.join(", ")}`,
       );
     }
+    const { cliVersion } = JSON.parse(
+      fs.readFileSync(path.join(hostHome, "supervisor.json"), "utf8"),
+    );
+    if (cliVersion !== version) {
+      throw new Error(
+        `the supervisor published version '${cliVersion}', but \`traycer --version\` reports '${version}'`,
+      );
+    }
     return bytes;
   } finally {
     supervisor.kill();
     await ended;
-    fs.rmSync(home, { recursive: true, force: true });
+    // Windows holds a folder until the last process in it is gone.
+    fs.rmSync(home, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 200,
+    });
   }
 }
 

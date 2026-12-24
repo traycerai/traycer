@@ -82,11 +82,12 @@ describe("the parts of the `host start` supervisor", () => {
     expect(readdirSync(outDir).sort()).toEqual(
       parts.flatMap((name) => [name, `${name}.map`]).sort(),
     );
-    const debugIds = parts.map(
-      (name) =>
-        /sentry-dbid-([0-9a-f-]{36})/.exec(
-          readFileSync(join(outDir, name), "utf8"),
-        )?.[1],
+    const texts = parts.map((name) => readFileSync(join(outDir, name), "utf8"));
+    expect(texts.filter((text) => !text.startsWith('"use strict";'))).toEqual(
+      [],
+    );
+    const debugIds = texts.map(
+      (text) => /sentry-dbid-([0-9a-f-]{36})/.exec(text)?.[1],
     );
     expect(debugIds).not.toContain(undefined);
     expect(new Set(debugIds).size).toBe(parts.length);

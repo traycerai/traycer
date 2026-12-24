@@ -100,9 +100,9 @@ async function main() {
   // IMPORTANT: `resolveCliVersion` reads the version through `readonlyEnv()`
   // (an aliased `process.env`), NOT a literal `process.env.TRAYCER_CLI_VERSION`
   // member access, so the esbuild `define` below does NOT actually substitute
-  // it. The real injection is the runtime version shim prepended to the bundle
-  // by `bundleCliSource` (cli-sea-bundle.cjs), mirroring build-cli-npm.cjs. Without the
-  // shim every SEA binary - brew/scoop/winget/curl - reports `0.0.0-local`. The
+  // it. The real injection is the `version` asset, which the loader puts into
+  // the environment before either form of the CLI runs (cli-sea-main.cjs).
+  // Without it every SEA binary - brew/scoop/winget/curl - reports `0.0.0-local`. The
   // `define` is kept as belt-and-suspenders for any direct
   // `process.env.TRAYCER_CLI_VERSION` access elsewhere in the bundle.
   const cliVersion =
@@ -150,7 +150,6 @@ async function main() {
   await bundleCliSource({
     entry: cliEntry,
     outfile: bundleFile,
-    cliVersion,
     defines,
     sourcemap,
     plugins: sentryPlugins(),

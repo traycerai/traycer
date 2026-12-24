@@ -9,7 +9,6 @@ import { afterAll, describe, expect, it } from "vitest";
 interface BundleArgs {
   entry: string;
   outfile: string;
-  cliVersion: string;
   defines: Record<string, string>;
   sourcemap: boolean;
   plugins: never[];
@@ -40,9 +39,6 @@ afterAll(() => {
   rmSync(tempDir, { recursive: true, force: true });
 });
 
-const CLI_VERSION = "9.9.9-test";
-const SHIM = `"use strict";process.env.TRAYCER_CLI_VERSION="${CLI_VERSION}";`;
-
 async function bundle(
   entry: string,
   name: string,
@@ -52,7 +48,6 @@ async function bundle(
   await bundleCliSource({
     entry,
     outfile,
-    cliVersion: CLI_VERSION,
     defines: {},
     sourcemap,
     plugins: [],
@@ -70,8 +65,18 @@ function firstAboveLatin1(text: string): number {
   return [...text].findIndex((char) => char.charCodeAt(0) > 0xff);
 }
 
+/** Where each `throw` of `text` stands, both numbers from 1. */
+function throwPositions(
+  text: string,
+): ReadonlyArray<{ readonly line: number; readonly column: number }> {
+  return [...text.matchAll(/throw /g)].map(({ index }) => ({
+    line: text.slice(0, index).split("\n").length,
+    column: index - text.lastIndexOf("\n", index),
+  }));
+}
+
 describe("CLI SEA bundle", () => {
-  it("writes the real CLI entry as one-byte source behind the version shim", async () => {
+  it("writes the real CLI entry as strict one-byte source", async () => {
     const outfile = await bundle(
       join(__dirname, "..", "index.ts"),
       "cli",
@@ -79,7 +84,7 @@ describe("CLI SEA bundle", () => {
     );
 
     const source = readFileSync(outfile, "utf8");
-    expect(source.startsWith(`${SHIM}\n`)).toBe(true);
+    expect(source.trimStart().startsWith('"use strict";')).toBe(true);
     expect(firstAboveLatin1(source)).toBe(-1);
   }, 180_000);
 
@@ -100,7 +105,6 @@ describe("CLI SEA bundle", () => {
     );
 
     const source = readFileSync(outfile, "utf8");
-    expect(source.startsWith(`${SHIM}\n`)).toBe(true);
     expect(source).not.toContain("#!");
     expect(firstAboveLatin1(source)).toBe(-1);
     expect(require(outfile)).toEqual({ title: "Loading…", quote: true });
@@ -129,27 +133,26 @@ describe("CLI SEA bundle", () => {
     ["with a hashbang", "#!/usr/bin/env node\n"],
     ["without one, as the release plugin's wrapper has none", ""],
   ])(
-    "leaves every line where the source map has it: %s",
+    "leaves every position where the source map has it: %s",
     async (_name, hashbang) => {
-      const outfile = await bundle(
-        fixture(
-          "mapped",
-          `${hashbang}module.exports = () => {\n  const text = \`a\nb\`;\n  throw new Error(text);\n};\n`,
-        ),
-        "mapped",
-        true,
-      );
+      const written = `${hashbang}module.exports = (early) => {\n  if (early) throw new Error("early");\n  const text = \`a\nb\`;\n  throw new Error(text);\n};\n`;
+      const outfile = await bundle(fixture("mapped", written), "mapped", true);
 
-      const before = readFileSync(outfile, "utf8").split("throw new Error")[0];
-      const line = before.split("\n").length;
-      const column = before.length - before.lastIndexOf("\n");
       const map = new SourceMap(
         JSON.parse(readFileSync(`${outfile}.map`, "utf8")),
       );
-      expect(map.findOrigin(line, column)).toMatchObject({
-        fileName: expect.stringContaining("mapped-entry.js"),
-        lineNumber: hashbang === "" ? 4 : 5,
-      });
+      const bundled = throwPositions(readFileSync(outfile, "utf8"));
+      expect(
+        bundled.map(({ line, column }) => map.findOrigin(line, column)),
+      ).toEqual(
+        throwPositions(written).map(({ line, column }) =>
+          expect.objectContaining({
+            fileName: expect.stringContaining("mapped-entry.js"),
+            lineNumber: line,
+            columnNumber: column,
+          }),
+        ),
+      );
     },
   );
 
@@ -159,16 +162,14 @@ describe("CLI SEA bundle", () => {
     const build = bundleCliSource({
       entry: fixture("regex", "module.exports = /…/;\n"),
       outfile,
-      cliVersion: CLI_VERSION,
       defines: {},
       sourcemap: false,
       plugins: [],
     });
 
-    // esbuild wrote the bundle before the refusal; the shim goes in front of
-    // it, so the position is read from the bundled bytes behind the shim.
+    // esbuild wrote the bundle before the refusal.
     await expect(build).rejects.toThrow();
-    const full = SHIM + readFileSync(outfile, "utf8");
+    const full = readFileSync(outfile, "utf8");
     const at = full.search(/[^\u0000-ÿ]/);
     expect(at).toBeGreaterThanOrEqual(0);
     const before = full.slice(0, at);

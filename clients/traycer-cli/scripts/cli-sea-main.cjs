@@ -44,8 +44,11 @@ function loadPart(name) {
   return module.exports;
 }
 
+// Set for both forms, and over whatever the shell carries, so a released
+// executable never reports another version than its own.
+process.env.TRAYCER_CLI_VERSION = sea.getAsset("version", "utf8");
+
 if (startsSupervisor(process.argv.slice(2))) {
-  process.env.TRAYCER_CLI_VERSION = sea.getAsset("version", "utf8");
   loadPart("host-start-entry.js");
 } else {
   run("cli.cjs", process.execPath, require, { exports: {} });

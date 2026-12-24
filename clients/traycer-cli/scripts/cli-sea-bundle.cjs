@@ -21,9 +21,8 @@ const lateImportsThroughRequire = {
 };
 
 /**
- * Writes the one CommonJS source the CLI's SEA blob carries: `entry` bundled
- * with the version shim in front, refused unless V8 can hold it one byte per
- * character.
+ * Writes the whole CLI as the one CommonJS source the executable carries as
+ * `cli.cjs`, refused unless V8 can hold it one byte per character.
  *
  * No externals - the CLI bundle is intentionally self-contained so the SEA
  * blob can ship as a single file with no companion directory. `bun:sqlite` is
@@ -42,7 +41,6 @@ const lateImportsThroughRequire = {
 async function bundleCliSource({
   entry,
   outfile,
-  cliVersion,
   defines,
   sourcemap,
   plugins,
@@ -52,7 +50,8 @@ async function bundleCliSource({
     outfile,
     tsconfig: path.join(workspaceRoot, "tsconfig.json"),
     externals: ["bun:sqlite"],
-    bannerJs: "",
+    // The loader's own strict mode does not reach text it compiles.
+    bannerJs: '"use strict";',
     cwd: workspaceRoot,
     defines,
     sourcemap,
@@ -61,20 +60,9 @@ async function bundleCliSource({
     minifyWhitespace: true,
   });
 
-  // Runtime version shim (see the cliVersion comment in build-cli-sea.cjs for
-  // why the esbuild `define` is dead through the `readonlyEnv()` indirection).
-  // Strip any hashbang esbuild preserved from the entry and put the baked
-  // build version there before any CLI logic runs, so ambient shell state
-  // cannot make a released binary report a local/dev version. The source map
-  // is already written and uploaded, so no line may move: the shim takes the
-  // hashbang's line, or shares the first one when there is none (the release
-  // plugin's wrapper hides the entry's).
-  const versionShim = `"use strict";process.env.TRAYCER_CLI_VERSION=${JSON.stringify(cliVersion)};`;
-  const source = fs
-    .readFileSync(outfile, "utf8")
-    .replace(/^(#![^\n]*\n)?/, (hashbang) =>
-      hashbang === "" ? versionShim : `${versionShim}\n`,
-    );
+  // A function body takes no hashbang. Its line stays, empty: the source map
+  // is already written and uploaded, so nothing may move.
+  const source = fs.readFileSync(outfile, "utf8").replace(/^#![^\n]*/, "");
   assertOneByteSource(source, outfile);
   fs.writeFileSync(outfile, source);
 }

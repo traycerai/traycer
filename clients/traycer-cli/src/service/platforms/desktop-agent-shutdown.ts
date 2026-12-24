@@ -495,7 +495,8 @@ async function beginShutdownClaim(
   }
   const { hostId, websocketUrl, pid } = metadata;
   const endpoint = { hostId, websocketUrl };
-  // Loaded before the claim, so that no part of its window is spent loading.
+  // The calls load here, before the claim. The host contract follows inside the
+  // first of them, before that request's own time limit starts.
   const {
     callHostRpcAtEndpoint,
     callHostRpcAtExplicitEndpoint,

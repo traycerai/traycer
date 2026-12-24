@@ -85,6 +85,8 @@ async function buildSupervisorParts({
       ...shared,
       entryPoints: parts.map((name) => path.join(splitDir, name)),
       format: "cjs",
+      // The parts come from ES modules, which are strict without saying so.
+      banner: { js: '"use strict";' },
       // Late imports go through the loader too: the executable has no files to
       // import from.
       supported: { "dynamic-import": false },
