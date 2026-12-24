@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { capsuleOf, groupOf } from "./support/courier-bubble-line.ts";
+import { boxOf, capsuleOf, groupOf } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
@@ -738,6 +738,74 @@ async function findWrappedLinkCandidate(bubble: Locator): Promise<{
   });
 }
 
+/** Whether a press at the centre of `at` lands on `target`. */
+async function isHitAtCentre(at: Locator, target: Locator): Promise<boolean> {
+  const box = await boxOf(at);
+  return target.evaluate(
+    (element, point) =>
+      element.contains(document.elementFromPoint(point.x, point.y)),
+    { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 },
+  );
+}
+
+/**
+ * The reply under an exchange line, editable, with the pointer on its own text:
+ * the line's button ends just above the bubble and reaches over its left side.
+ */
+async function hoverReplyUnderLine(
+  page: Page,
+  width: number,
+): Promise<{
+  readonly bubble: Locator;
+  readonly line: Locator;
+  readonly opener: Locator;
+  readonly quote: Locator;
+}> {
+  await openRoom(page, `?scene=reply&width=${String(width)}`);
+  await page.evaluate(() => window.__courierBubbleLineRoom?.setEditable(true));
+  const group = groupOf(page, "Own reply: ship it.");
+  const bubble = group.locator("[data-courier-bubble-box]");
+  const opener = page.getByRole("button", { name: "Read these messages" });
+  const quote = group.locator('button[data-testid="courier-bubble-quote"]');
+  await expect(opener).toBeVisible();
+  await expect(quote).toBeVisible();
+  const openerBox = await boxOf(opener);
+  const bubbleBox = await boxOf(bubble);
+  expect(bubbleBox.top - openerBox.bottom).toBeGreaterThanOrEqual(0);
+  expect(bubbleBox.top - openerBox.bottom).toBeLessThanOrEqual(12);
+  expect(openerBox.left).toBeLessThan(bubbleBox.left + 150);
+  expect(openerBox.right).toBeGreaterThan(bubbleBox.left);
+
+  const text = await boxOf(
+    bubble.getByText("Own reply: ship it.", { exact: true }),
+  );
+  await page.mouse.move(
+    (text.left + text.right) / 2,
+    (text.top + text.bottom) / 2,
+  );
+  return { bubble, line: capsuleOf(group), opener, quote };
+}
+
+async function expectKeysOverNeither(
+  line: Locator,
+  controls: ReadonlyArray<Locator>,
+): Promise<void> {
+  const keys = await line.getByRole("button").all();
+  expect(keys.length).toBeGreaterThan(0);
+  for (const control of controls) {
+    const controlBox = await boxOf(control);
+    for (const key of keys) {
+      const keyBox = await boxOf(key);
+      expect(
+        keyBox.left < controlBox.right &&
+          controlBox.left < keyBox.right &&
+          keyBox.top < controlBox.bottom &&
+          controlBox.top < keyBox.bottom,
+      ).toBe(false);
+    }
+  }
+}
+
 test.describe("capsule yields to controls under its keys", () => {
   test.use({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
 
@@ -984,6 +1052,73 @@ test.describe("capsule yields to controls under its keys", () => {
         page.evaluate(() => window.__courierBubbleLineRoom?.replyText()),
       )
       .toContain("Wide");
+  });
+
+  test("a reply under an exchange line still shows its actions by pointer, over no control", async ({
+    page,
+  }) => {
+    const { bubble, line, opener, quote } = await hoverReplyUnderLine(
+      page,
+      390,
+    );
+    // A capsule at the sender's corner would start 20px in from the bubble's
+    // right: the line reaches well past there, so that place is not clear.
+    const capsule = await boxOf(line);
+    const farCornerLeft =
+      (await boxOf(bubble)).right - 20 - (capsule.right - capsule.left);
+    expect((await boxOf(opener)).right - farCornerLeft).toBeGreaterThanOrEqual(
+      40,
+    );
+    await expect(line).not.toHaveAttribute("data-yield");
+    await expectCapsuleShown(line);
+    const edit = line.getByRole("button", { name: "Edit" });
+    await expect(edit).toBeVisible();
+
+    // No place on the top edge is clear here: it stands under the quote strip.
+    const capsuleBox = await boxOf(line);
+    expect(capsuleBox.top).toBeGreaterThanOrEqual((await boxOf(quote)).bottom);
+    expect(capsuleBox.bottom).toBeLessThanOrEqual((await boxOf(bubble)).bottom);
+
+    await expectKeysOverNeither(line, [opener, quote]);
+    for (const key of await line.getByRole("button").all()) {
+      expect(await isHitAtCentre(key, key)).toBe(true);
+    }
+    // The line's centre is a bot's name, a button of its own: its words are
+    // where a press reaches the line.
+    expect(
+      await isHitAtCentre(
+        page.getByText("Heard from", { exact: true }),
+        opener,
+      ),
+    ).toBe(true);
+    expect(await isHitAtCentre(quote, quote)).toBe(true);
+  });
+
+  test("a wider reply under an exchange line shows its actions on the top edge at its sender's corner", async ({
+    page,
+  }) => {
+    const { bubble, line, opener, quote } = await hoverReplyUnderLine(
+      page,
+      640,
+    );
+    await expect(line).not.toHaveAttribute("data-yield");
+    await expectCapsuleShown(line);
+
+    const capsuleBox = await boxOf(line);
+    const bubbleBox = await boxOf(bubble);
+    expect(capsuleBox.top).toBeLessThan(bubbleBox.top);
+    expect(capsuleBox.bottom).toBeGreaterThan(bubbleBox.top);
+    expect(Math.abs(bubbleBox.right - capsuleBox.right)).toBeLessThanOrEqual(
+      24,
+    );
+    expect(
+      capsuleBox.left - (await boxOf(opener)).right,
+    ).toBeGreaterThanOrEqual(40);
+
+    await expectKeysOverNeither(line, [opener, quote]);
+    const edit = line.getByRole("button", { name: "Edit" });
+    await expect(edit).toBeVisible();
+    expect(await isHitAtCentre(edit, edit)).toBe(true);
   });
 
   test("links keep their click targets", async ({ page }) => {
