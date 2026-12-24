@@ -158,7 +158,9 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
         written = { over: own, settings };
         const { currentComposerSettings: current, setCurrentComposerSettings } =
           session.getState();
+        // Full access picked in the live box meanwhile is the newer pick.
         if (
+          readKeptPicks(chat)?.permissionMode === "auto" &&
           current !== null &&
           sameAgent(current, own) &&
           current.permissionMode === own.permissionMode

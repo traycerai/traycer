@@ -271,8 +271,9 @@ export interface ChatMessageActionsInput {
   readonly canModifyMessages: boolean;
   /**
    * Whether a message has to wait: the chat's agent is still being installed
-   * on its computer, or its sandbox is not awake. An edit's Save starts a turn,
-   * so it waits like Send; Delete does not.
+   * on its computer, the model of a picked one is loading, or its sandbox is
+   * not awake. An edit's Save starts a turn, so it waits like Send; Delete does
+   * not.
    */
   readonly sendWaits: boolean;
   /**

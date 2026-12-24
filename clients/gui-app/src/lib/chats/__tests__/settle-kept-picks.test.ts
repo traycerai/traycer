@@ -395,6 +395,20 @@ describe("a kept Auto and the chat's own settings", () => {
     );
   });
 
+  it("leaves the box on Full access that was picked in it during the write", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+    useKeptPicksStore.getState().end(CHAT, "permissionMode");
+
+    await answerWrite(chat.writes[0], ON_AUTO);
+
+    expect(chat.host.handle.store.getState().currentComposerSettings).toEqual(
+      FULL_ACCESS,
+    );
+  });
+
   it("is not done while a held message waits, though the chat is on Auto", () => {
     const chat = settling(ON_AUTO);
     chat.host.showChat(view(ON_AUTO));
