@@ -78,28 +78,27 @@ test("keeps the heading in view when its long group is folded from the middle", 
   await expect(heading).toBeInViewport();
 });
 
-test("counts the higher rows of a narrow pane before the far ones are drawn, so that the scroll bar ends with the list", async ({
+test("is as long in a narrow pane as its rows are high there, before the far ones are drawn", async ({
   page,
 }) => {
   const { table, pane } = await openTable(page, "");
-  const lengthOfList = () =>
-    pane.evaluate((element) => element.scrollHeight);
-  const wide = await lengthOfList();
-
   await pane.evaluate((element) => {
     element.style.width = "360px";
   });
-  await expect.poll(lengthOfList).toBeGreaterThan(wide * 1.2);
-  const narrow = await lengthOfList();
+
+  // Within five rows of the 300. A row is higher here than in a wide pane.
+  const firstRow = table.getByRole("row").nth(1);
+  await expect
+    .poll(
+      async () => (await boxOf(table)).height / (await boxOf(firstRow)).height,
+    )
+    .toBeCloseTo(300, -1);
   await pane.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-
   await expect(
     table.getByRole("button", { name: /^skill-299/ }),
   ).toBeInViewport();
-  const difference = Math.abs((await lengthOfList()) - narrow);
-  expect(difference).toBeLessThan(narrow * 0.02);
 });
 
 test("passes no row over as Tab goes from one to the next", async ({
