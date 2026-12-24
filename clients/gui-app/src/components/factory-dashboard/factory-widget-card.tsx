@@ -1,6 +1,16 @@
-import { DashboardRequest } from "./dashboard-request";
-import { DashboardRequestContext } from "./dashboard-request-context";
-import { use, useId, type CSSProperties, type ReactNode } from "react";
+import {
+  use,
+  useId,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import {
+  ChartAsTableContext,
+  ChartChangesContext,
+} from "@/components/factory-dashboard/changes/chart-changes-context";
+import { ChartControls } from "@/components/factory-dashboard/changes/chart-menu";
+import { PickChart } from "@/components/factory-dashboard/changes/pick-chart";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { factoryWidgetSpanClass } from "@/lib/factory-dashboard/factory-dashboard-layout";
@@ -25,7 +35,10 @@ export function FactoryWidgetCard(props: {
   readonly notes: readonly string[];
   readonly children: ReactNode;
 }): ReactNode {
-  const selecting = use(DashboardRequestContext)?.selecting;
+  const changes = use(ChartChangesContext);
+  const mark = changes?.marks.get(props.widgetId);
+  const picking = changes !== null && changes.picking !== null;
+  const [asTable, setAsTable] = useState(false);
   const titleId = useId();
   return (
     <section
@@ -34,15 +47,16 @@ export function FactoryWidgetCard(props: {
         props.frame === "card"
           ? "rounded-lg border border-border p-3"
           : "mt-2 rounded-lg",
+        // A phone shows what a preview adds first; elsewhere its place counts.
+        mark === "new" && "border-foreground @max-md:order-first",
+        mark === "hidden" && "opacity-60",
         factoryWidgetSpanClass(props.span),
       )}
       aria-labelledby={titleId}
       data-testid={`factory-widget-${props.widgetId}`}
     >
-      <DashboardRequest
-        widget={{ widgetId: props.widgetId, title: props.title }}
-      />
-      <div inert={selecting} className="contents">
+      <PickChart widgetId={props.widgetId} title={props.title} />
+      <div inert={picking} className="contents">
         <div className="flex min-h-6 min-w-0 items-start justify-between gap-2">
           <h3
             id={titleId}
@@ -50,9 +64,19 @@ export function FactoryWidgetCard(props: {
           >
             {props.title}
           </h3>
-          {props.controls}
+          <div className="flex shrink-0 items-center gap-1">
+            <ChartControls
+              widgetId={props.widgetId}
+              title={props.title}
+              asTable={asTable}
+              onAsTableChange={setAsTable}
+            />
+            {props.controls}
+          </div>
         </div>
-        {props.children}
+        <ChartAsTableContext value={asTable}>
+          {props.children}
+        </ChartAsTableContext>
         {props.notes.map((note) => (
           <p key={note} className="text-ui-xs text-muted-foreground">
             {note}

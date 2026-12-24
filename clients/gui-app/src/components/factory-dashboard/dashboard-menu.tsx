@@ -75,18 +75,29 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
     {
       name: "open tab",
       entries: [
-        item("Change dashboard", onChange),
-        item("New tab", onNewTab),
+        onChange === null ? null : (
+          <FieldItem
+            key="Change dashboard"
+            label="Change dashboard"
+            openedFieldRef={openedField}
+            onSelect={onChange}
+          />
+        ),
+        onNewTab === null ? null : (
+          <FieldItem
+            key="New tab"
+            label="New tab"
+            openedFieldRef={openedField}
+            onSelect={onNewTab}
+          />
+        ),
         onFilter === null ? null : (
-          <DropdownMenuItem
-            key="filter"
-            onSelect={() => {
-              openedField.current = true;
-              onFilter();
-            }}
-          >
-            Filter by label
-          </DropdownMenuItem>
+          <FieldItem
+            key="Filter by label"
+            label="Filter by label"
+            openedFieldRef={openedField}
+            onSelect={onFilter}
+          />
         ),
       ],
     },
@@ -96,15 +107,12 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
         tab === null
           ? []
           : [
-              <DropdownMenuItem
-                key="rename"
-                onSelect={() => {
-                  openedField.current = true;
-                  tab.onRename();
-                }}
-              >
-                Rename tab
-              </DropdownMenuItem>,
+              <FieldItem
+                key="Rename tab"
+                label="Rename tab"
+                openedFieldRef={openedField}
+                onSelect={tab.onRename}
+              />,
               <MoveTab key="move" tab={tab} />,
               <RemoveTab key="remove" onRemove={tab.onRemove} />,
             ],
@@ -182,6 +190,25 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
 function item(label: string, onSelect: (() => void) | null): ReactNode {
   return onSelect === null ? null : (
     <DropdownMenuItem key={label} onSelect={onSelect}>
+      {label}
+    </DropdownMenuItem>
+  );
+}
+
+/** An entry that opens a field, which takes the focus once the menu closes. */
+function FieldItem(props: {
+  readonly label: string;
+  readonly openedFieldRef: RefObject<boolean>;
+  readonly onSelect: () => void;
+}): ReactNode {
+  const { label, onSelect, openedFieldRef } = props;
+  return (
+    <DropdownMenuItem
+      onSelect={() => {
+        openedFieldRef.current = true;
+        onSelect();
+      }}
+    >
       {label}
     </DropdownMenuItem>
   );

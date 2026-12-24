@@ -6,6 +6,7 @@
  * canvas starts at the top of its column: how the task is syncing, and the
  * task's Usage and cleanup, are in the task panel's More menu.
  */
+import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes/dashboard-drafted-requests";
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
@@ -289,6 +290,7 @@ function EpicShellServices(props: EpicShellProps) {
       {props.active ? (
         <EpicUsageRequestDialog epicId={props.epicId} viewTabId={props.tabId} />
       ) : null}
+      <DashboardDraftedRequests epicId={props.epicId} />
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}

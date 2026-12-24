@@ -56,7 +56,14 @@ export function useTaskDashboard(input: {
     const read = unreadable ? defaultFactoryDashboard(epicId) : saved;
     if (read === null) return null;
     const tabs = read.tabs.flatMap((tab) => answerableTab(tab, canAnswer));
-    return tabs.length === 0 ? read : { ...read, tabs };
+    const previews = read.previews.map((preview) => ({
+      ...preview,
+      tabs: preview.tabs.map((tab) => ({
+        ...tab,
+        effective: tab.effective.filter(canAnswer),
+      })),
+    }));
+    return { ...read, tabs: tabs.length === 0 ? read.tabs : tabs, previews };
   }, [canAnswer, epicId, saved, unreadable]);
   return {
     dashboard,

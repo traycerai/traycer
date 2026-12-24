@@ -71,6 +71,8 @@ import { ManagedCommandStartSegment } from "./managed-command-start-segment";
 import { SkillChangeCard } from "./skill-change-card";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
+import { dashboardPreviewRequestId } from "@/lib/chat/dashboard-preview-call";
+import { DashboardPreviewCard } from "./dashboard-preview-card";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ConnectorProposalLive } from "./connector-proposal-live";
 import { DeferredTriggerProposal } from "./deferred-trigger-proposal";
@@ -427,6 +429,15 @@ export function ToolSegment(props: ToolSegmentProps) {
         command={runShellCommand(props.inputDetail)}
         variant={props.variant}
         headerFindUnitId={props.headerFindUnitId}
+      />
+    );
+  }
+  const previewed = dashboardPreviewRequestId(props);
+  if (previewed !== null) {
+    return (
+      <DashboardPreviewCard
+        requestId={previewed}
+        fallback={<GenericToolSegment {...props} />}
       />
     );
   }

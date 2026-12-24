@@ -1,0 +1,95 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { dashboardRequestIdsInContent } from "@traycer/protocol/common/dashboard-request-mention";
+import type { FactoryDashboardRequest } from "@traycer/protocol/host/factory-dashboard";
+import {
+  normalizedQuoteLines,
+  quoteParagraphNode,
+} from "@/components/chat/quote/append-quote-to-draft";
+import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
+
+/** The chip that carries a request, and the person's note after it. */
+export function dashboardRequestBlocks(input: {
+  readonly epicId: string;
+  readonly request: FactoryDashboardRequest;
+  /** What the request is about, as the chip reads. */
+  readonly label: string;
+}): readonly JsonContent[] {
+  const { epicId, label, request } = input;
+  const { about } = request;
+  const chip: JsonContent = {
+    type: "mention",
+    attrs: mentionAttrsFromAttachment({
+      kind: "mention",
+      contextType: "dashboard-request",
+      path: `dashboard-request:${request.requestId}`,
+      pathKind: null,
+      relPath: null,
+      absolutePath: null,
+      workspacePath: null,
+      label,
+      description: request.note,
+      epicId,
+      requestId: request.requestId,
+      tabId: about.kind === "newTab" ? null : about.tabId,
+      widgetId: about.kind === "widget" ? about.widgetId : null,
+      copyOf: about.kind === "newTab" ? about.copyOf : null,
+    }),
+  };
+  const [first, ...rest] = normalizedQuoteLines(request.note);
+  return [
+    {
+      type: "paragraph",
+      content: [chip, { type: "text", text: ` ${first}` }],
+    },
+    ...rest.map(quoteParagraphNode),
+  ];
+}
+
+/**
+ * The draft without a request's chip, and without its note while the person
+ * has not changed it.
+ */
+export function withoutDashboardRequest(
+  content: JsonContent,
+  requestId: string,
+  note: string,
+): JsonContent {
+  const blocks = content.content ?? [];
+  const at = blocks.findIndex((block) =>
+    dashboardRequestIdsInContent(block).includes(requestId),
+  );
+  if (at === -1) return content;
+  const lines = normalizedQuoteLines(note);
+  const added = blocks.slice(at, at + lines.length);
+  const untouched = lines.every(
+    (line, index) =>
+      index < added.length && blockText(added[index]) === line.trim(),
+  );
+  return {
+    ...content,
+    content: untouched
+      ? [...blocks.slice(0, at), ...blocks.slice(at + lines.length)]
+      : blocks.map((block, index) =>
+          index === at ? withoutChip(block, requestId) : block,
+        ),
+  };
+}
+
+function blockText(block: JsonContent): string {
+  return (block.content ?? [])
+    .map((node) => (node.type === "text" ? (node.text ?? "") : ""))
+    .join("")
+    .trim();
+}
+
+function withoutChip(node: JsonContent, requestId: string): JsonContent {
+  return {
+    ...node,
+    content: (node.content ?? []).flatMap((child) =>
+      child.type === "mention" &&
+      dashboardRequestIdsInContent(child).includes(requestId)
+        ? []
+        : [child.content === undefined ? child : withoutChip(child, requestId)],
+    ),
+  };
+}

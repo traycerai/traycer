@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { EChartsContainer } from "@/components/usage-analytics/echarts-container";
+import { ChartAsTableContext } from "@/components/factory-dashboard/changes/chart-changes-context";
 import { DashboardPickContext } from "@/components/factory-dashboard/dashboard-tab-scope";
 import {
   barAxisLabels,
@@ -44,6 +45,7 @@ export function DashboardBarChart(props: {
 }): ReactNode {
   const { columns, scale, weekly, formatValue } = props;
   const { day, onPick } = use(DashboardPickContext);
+  const asTable = use(ChartAsTableContext);
   const [plot, setPlot] = useState<PlotBox | null>(null);
   const onGridRect = useCallback((rect: PlotBox) => {
     const next = { x: Math.round(rect.x), width: Math.round(rect.width) };
@@ -83,6 +85,17 @@ export function DashboardBarChart(props: {
     event.preventDefault();
     pick(next);
   };
+  const table = (
+    <BarChartTable
+      columns={columns}
+      scale={scale}
+      weekly={weekly}
+      formatValue={formatValue}
+      caption={props.caption}
+      drawn={asTable}
+    />
+  );
+  if (asTable) return <div className="max-h-60 overflow-auto">{table}</div>;
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="relative">
@@ -147,16 +160,13 @@ export function DashboardBarChart(props: {
         totals={props.totals}
         picked={picked === -1 ? null : columns[picked]}
       />
-      <BarChartTable
-        columns={columns}
-        scale={scale}
-        weekly={weekly}
-        formatValue={formatValue}
-        caption={props.caption}
-      />
+      {table}
     </div>
   );
 }
+
+const DRAWN_TABLE =
+  "w-full text-right text-ui-sm tabular-nums [&_td]:py-1 [&_th]:py-1 [&_th]:font-medium [&_th:first-child]:text-left [&_thead]:text-ui-xs [&_thead]:text-muted-foreground [&_tbody_tr]:border-t [&_tbody_tr]:border-border/60";
 
 /** The bar an arrow key moves to; `null` for a key the chart does not use. */
 function pickedByKey(
@@ -301,14 +311,23 @@ function LegendEntry(props: {
   );
 }
 
-/** The bars' values as a table, for a reader who cannot see them. */
+/**
+ * The bars' values as a table: drawn where the person asked for one, else for
+ * a reader who cannot see the bars.
+ */
 function BarChartTable(
-  props: BarSeriesProps & { readonly caption: string },
+  props: BarSeriesProps & {
+    readonly caption: string;
+    readonly drawn: boolean;
+  },
 ): ReactNode {
-  const { columns, scale, weekly, formatValue } = props;
+  const { columns, drawn, scale, weekly, formatValue } = props;
   return (
-    <table className="sr-only" data-testid="dashboard-chart-table">
-      <caption>{props.caption}</caption>
+    <table
+      className={drawn ? DRAWN_TABLE : "sr-only"}
+      data-testid="dashboard-chart-table"
+    >
+      <caption className="sr-only">{props.caption}</caption>
       <thead>
         <tr>
           <th scope="col">{weekly ? "Week" : "Day"}</th>

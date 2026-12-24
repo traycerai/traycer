@@ -1,0 +1,116 @@
+import type {
+  FactoryDashboardRequest,
+  FactoryDashboardRequestAbout,
+  FactoryDashboardTab,
+  FactoryWidgetV2,
+} from "@traycer/protocol/host/factory-dashboard";
+import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-model";
+
+/**
+ * Where a request stands for the person who made it.
+ *
+ * - `unsent`: in the draft of the agent's chat.
+ * - `queued`: sent, and the agent is still busy with what it began before.
+ * - `working`: the agent is on it.
+ * - `answered`: the agent finished without a preview or a refusal.
+ * - `failed`: the agent said why it cannot be done.
+ */
+export type RequestPhase =
+  | "unsent"
+  | "queued"
+  | "working"
+  | "answered"
+  | "failed";
+
+/**
+ * A sent message can be on record a moment before its agent's run is, and
+ * the dashboard is read again only every so often. An agent idle for less
+ * than this may still be about to begin, or to have its preview read.
+ */
+export const REQUEST_ANSWER_GRACE_MS = 15_000;
+
+/** `null` for a request with nothing to say to this person. */
+export function requestPhase(
+  request: FactoryDashboardRequest,
+  input: {
+    readonly inDraft: boolean;
+    readonly working: boolean;
+    /** When the agent's run now began; `null` when its host does not say. */
+    readonly runStartedAt: number | null;
+    /** When the agent was last seen working; `null` when not since. */
+    readonly idleSince: number | null;
+    readonly now: number;
+  },
+): RequestPhase | null {
+  const { idleSince, inDraft, now, runStartedAt, working } = input;
+  switch (request.state) {
+    case "draft":
+      return inDraft ? "unsent" : null;
+    case "sent": {
+      if (working)
+        return runStartedAt !== null && runStartedAt < request.updatedAt
+          ? "queued"
+          : "working";
+      const quietSince = Math.max(request.updatedAt, idleSince ?? 0);
+      return now - quietSince < REQUEST_ANSWER_GRACE_MS
+        ? "working"
+        : "answered";
+    }
+    case "failed":
+      return "failed";
+    case "preview":
+    case "kept":
+    case "discarded":
+    case "cancelled":
+      return null;
+  }
+}
+
+/** The tab a request's bar is on; `null` for a new tab, which has none yet. */
+export function requestTabId(
+  about: FactoryDashboardRequestAbout,
+): string | null {
+  return about.kind === "newTab" ? null : about.tabId;
+}
+
+/** What a request is about, as its chip in the chat reads. */
+export function requestLabel(
+  about: FactoryDashboardRequestAbout,
+  tabs: readonly FactoryDashboardTab[],
+): string {
+  if (about.kind === "newTab") return "New dashboard tab";
+  const title =
+    tabs.find((entry) => entry.tabId === about.tabId)?.title ?? "Task";
+  const chart = requestedChart(about, tabs);
+  return chart === null
+    ? `${title} dashboard`
+    : `${title}: ${factoryWidgetTitle(chart, "all")}`;
+}
+
+function requestedChart(
+  about: FactoryDashboardRequestAbout,
+  tabs: readonly FactoryDashboardTab[],
+): FactoryWidgetV2 | null {
+  if (about.kind !== "widget") return null;
+  return (
+    tabs
+      .find((tab) => tab.tabId === about.tabId)
+      ?.effective.find((widget) => widget.widgetId === about.widgetId) ?? null
+  );
+}
+
+/** The chart a request is about, by a name that also fits one that is gone. */
+export function requestedChartTitle(
+  request: FactoryDashboardRequest,
+  tabs: readonly FactoryDashboardTab[],
+): string {
+  const chart = requestedChart(request.about, tabs);
+  return chart === null ? "A chart" : factoryWidgetTitle(chart, "all");
+}
+
+/** Nothing records what the person asked to see, which an agent can start. */
+export function asksForMissingMetric(reason: string): boolean {
+  return /\b(?:not?|n't|never|nobody|nothing)\b[^.]*\b(?:record|report|measur|track|collect)/iu.test(
+    reason,
+  );
+}

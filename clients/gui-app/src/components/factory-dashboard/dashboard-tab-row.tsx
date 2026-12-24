@@ -26,6 +26,7 @@ import {
   FACTORY_DASHBOARD_TAB_TITLE_MAX,
   type FactoryDashboardTab,
 } from "@traycer/protocol/host/factory-dashboard";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -61,12 +62,18 @@ export interface DashboardTabNaming {
 
 interface DashboardTabRowProps {
   readonly tabs: readonly FactoryDashboardTab[];
+  /** The tabs drawn as a waiting preview would make them. */
+  readonly previewed: ReadonlySet<string>;
   readonly openTabId: string;
   readonly onOpen: (tabId: string) => void;
   /** Too narrow for a "N more" menu: tabs that do not fit are one menu. */
   readonly compact: boolean;
   /** Asks for a new tab; `null` where the dashboard cannot have one. */
   readonly onAdd: (() => void) | null;
+  /** The form that asks for one is open. */
+  readonly adding: boolean;
+  /** The form's field, which takes the focus from the menu that opened it. */
+  readonly formField: RefObject<HTMLElement | null>;
   /** Puts a tab at a place in the whole order; `null` for a viewer. */
   readonly onMove: ((tabId: string, index: number) => void) | null;
   readonly naming: DashboardTabNaming | null;
@@ -77,13 +84,15 @@ interface DashboardTabRowProps {
  * that do not fit fold behind "N more", and the open one is always drawn.
  */
 export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
-  const { compact, naming, onAdd, onOpen, openTabId, tabs } = props;
+  const { compact, naming, onAdd, onOpen, openTabId, previewed, tabs } = props;
   const room = useRef<HTMLDivElement>(null);
   const ruler = useRef<HTMLDivElement>(null);
   const fit = useTabFit({
     room,
     ruler,
-    titles: tabs.map((tab) => tab.title),
+    titles: tabs.map((tab) =>
+      previewed.has(tab.tabId) ? `${tab.title}, preview` : tab.title,
+    ),
     adds: onAdd !== null && !compact,
     openIndex: tabs.findIndex((tab) => tab.tabId === openTabId),
   });
@@ -103,8 +112,9 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
         className="pointer-events-none invisible absolute flex h-0 items-center overflow-hidden text-ui-sm font-semibold whitespace-nowrap"
       >
         {tabs.map((tab) => (
-          <span key={tab.tabId} className="max-w-48 shrink-0 truncate">
-            {tab.title}
+          <span key={tab.tabId} className="flex shrink-0 items-center gap-2">
+            <span className="max-w-48 truncate">{tab.title}</span>
+            {previewed.has(tab.tabId) ? <PreviewMark /> : null}
           </span>
         ))}
         <span className="flex shrink-0 items-center gap-1">
@@ -116,9 +126,11 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
       {oneMenu ? (
         <OneTabMenu
           tabs={tabs}
+          previewed={previewed}
           openTabId={openTabId}
           onOpen={onOpen}
           onAdd={onAdd}
+          formField={props.formField}
           naming={naming}
         />
       ) : (
@@ -145,6 +157,7 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
                 onSelect={() => onOpen(tab.tabId)}
               >
                 {tab.title}
+                {previewed.has(tab.tabId) ? <PreviewMark /> : null}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
@@ -163,6 +176,7 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
             size="icon-sm"
             className="-ml-2 self-center"
             aria-label="New tab"
+            aria-expanded={props.adding}
             data-testid="dashboard-new-tab"
             onClick={onAdd}
           >
@@ -179,7 +193,7 @@ function TabTriggers(
     readonly shown: readonly FactoryDashboardTab[];
   },
 ): ReactNode {
-  const { naming, onMove, shown, tabs } = props;
+  const { naming, onMove, previewed, shown, tabs } = props;
   const sensors = useSensors(
     useSensor(MouseSensor, TAB_MOUSE_SENSOR),
     useSensor(TouchSensor, TAB_TOUCH_SENSOR),
@@ -207,7 +221,11 @@ function TabTriggers(
             naming !== null && naming.tabId === tab.tabId ? (
               <TabName key={tab.tabId} tabs={tabs} tab={tab} naming={naming} />
             ) : (
-              <TabTrigger key={tab.tabId} tab={tab} />
+              <TabTrigger
+                key={tab.tabId}
+                tab={tab}
+                previewed={previewed.has(tab.tabId)}
+              />
             ),
           )}
         </TabsList>
@@ -216,7 +234,23 @@ function TabTriggers(
   );
 }
 
-function TabTrigger(props: { readonly tab: FactoryDashboardTab }): ReactNode {
+/** The tab looks as a waiting preview would make it, and is not saved so. */
+function PreviewMark(): ReactNode {
+  return (
+    <Badge
+      variant="secondary"
+      className="rounded-full"
+      data-testid="dashboard-tab-preview-mark"
+    >
+      Preview
+    </Badge>
+  );
+}
+
+function TabTrigger(props: {
+  readonly tab: FactoryDashboardTab;
+  readonly previewed: boolean;
+}): ReactNode {
   const { tab } = props;
   const title = useRef<HTMLSpanElement>(null);
   const [cut, setCut] = useState(false);
@@ -251,6 +285,7 @@ function TabTrigger(props: { readonly tab: FactoryDashboardTab }): ReactNode {
         >
           {tab.title}
         </span>
+        {props.previewed ? <PreviewMark /> : null}
       </TabsTrigger>
     </TooltipWrapper>
   );
@@ -259,15 +294,27 @@ function TabTrigger(props: { readonly tab: FactoryDashboardTab }): ReactNode {
 function OneTabMenu(
   props: Pick<
     DashboardTabRowProps,
-    "tabs" | "openTabId" | "onOpen" | "onAdd" | "naming"
+    | "tabs"
+    | "previewed"
+    | "openTabId"
+    | "onOpen"
+    | "onAdd"
+    | "formField"
+    | "naming"
   >,
 ): ReactNode {
-  const { naming, onAdd, onOpen, openTabId, tabs } = props;
+  const { formField, naming, onAdd, onOpen, openTabId, previewed, tabs } =
+    props;
+  const asked = useRef(false);
   const open = tabs.find((tab) => tab.tabId === openTabId) ?? tabs[0];
   if (naming !== null && naming.tabId === open.tabId)
     return <TabName tabs={tabs} tab={open} naming={naming} />;
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(opens) => {
+        if (opens) asked.current = false;
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -278,21 +325,37 @@ function OneTabMenu(
           data-testid="dashboard-tab-menu"
         >
           <span className="truncate">{open.title}</span>
+          {previewed.has(open.tabId) ? <PreviewMark /> : null}
           <ChevronDown data-icon="inline-end" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-auto min-w-56">
+      <DropdownMenuContent
+        className="w-auto min-w-56"
+        onCloseAutoFocus={(event) => {
+          if (!asked.current || formField.current === null) return;
+          event.preventDefault();
+          formField.current.focus();
+        }}
+      >
         <DropdownMenuRadioGroup value={open.tabId} onValueChange={onOpen}>
           {tabs.map((tab) => (
             <DropdownMenuRadioItem key={tab.tabId} value={tab.tabId}>
               {tab.title}
+              {previewed.has(tab.tabId) ? <PreviewMark /> : null}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
         {onAdd === null ? null : (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={onAdd}>New tab</DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                asked.current = true;
+                onAdd();
+              }}
+            >
+              New tab
+            </DropdownMenuItem>
           </>
         )}
       </DropdownMenuContent>

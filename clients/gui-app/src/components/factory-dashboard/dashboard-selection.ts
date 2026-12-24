@@ -1,34 +1,176 @@
 import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
+import type {
+  FactoryDashboardRequest,
+  FactoryDashboardRequestAbout,
+} from "@traycer/protocol/host/factory-dashboard";
+import type { DashboardRowTab } from "@/lib/factory-dashboard/dashboard-preview";
 
-/** Picking a chart, or the whole dashboard, to ask an agent about. */
+/** What the open form asks an agent to change, or to add. */
+export type DashboardFormAbout =
+  /** The open tab, whichever that is by the time it is sent. */
+  | { readonly kind: "tab" }
+  | {
+      readonly kind: "widget";
+      readonly tabId: string;
+      readonly widgetId: string;
+      readonly title: string;
+    }
+  /** `copyOf` is the tab it starts from; `null` starts empty. */
+  | { readonly kind: "newTab"; readonly copyOf: string | null };
+
+export interface DashboardFormStart {
+  readonly about: DashboardFormAbout;
+  /** What is asked already; `null` keeps the words typed before. */
+  readonly note: string | null;
+  /** Whom it goes to; `null` offers one. */
+  readonly agentId: string | null;
+  /** The answered request this one takes the place of. */
+  readonly replaces: {
+    readonly requestId: string;
+    readonly action: "cancel" | "discard";
+  } | null;
+}
+
+/** The form that asks an agent for a change, and the chart picked in it. */
 export interface DashboardSelection {
+  /** The form is open, and a press on a chart picks it. */
   readonly selecting: boolean;
-  /** Begun by asking about the whole dashboard, not by picking. */
-  readonly asksWhole: boolean;
-  /** The control that began it, which gets the focus back. */
+  readonly form: DashboardFormStart | null;
+  /**
+   * What the person typed. Kept here and not in the form, so a change of tab
+   * and a form closed by Escape take no words with them.
+   */
+  readonly note: string;
+  readonly setNote: (note: string) => void;
+  /**
+   * Counts the openings and closings, so an answer that comes late can tell
+   * whether the form that waits for it is still the one on screen.
+   */
+  readonly life: RefObject<number>;
+  /** The form's text field, which a menu that opens the form gives the focus. */
+  readonly field: RefObject<HTMLTextAreaElement | null>;
+  /** "Change dashboard", which gets the focus back unless another began it. */
   readonly tool: RefObject<HTMLButtonElement | null>;
-  readonly begin: (asksWhole: boolean) => void;
+  readonly begin: (start: DashboardFormStart) => void;
+  readonly change: (
+    patch: Partial<Pick<DashboardFormStart, "about" | "agentId">>,
+  ) => void;
   readonly cancel: () => void;
+  /** Closes the form once its request is made, and forgets its words. */
+  readonly finish: () => void;
+}
+
+/** The picked chart while its tab is open; on another tab it is the whole tab. */
+export function pickedChart(
+  about: DashboardFormAbout,
+  openTabId: string,
+): Extract<DashboardFormAbout, { readonly kind: "widget" }> | null {
+  return about.kind === "widget" && about.tabId === openTabId ? about : null;
 }
 
 export function useDashboardSelection(): DashboardSelection {
-  const [mode, setMode] = useState<"pick" | "whole" | null>(null);
+  const [form, setForm] = useState<DashboardFormStart | null>(null);
+  const [note, setNote] = useState("");
   const tool = useRef<HTMLButtonElement>(null);
-  const begin = useCallback((asksWhole: boolean) => {
-    setMode(asksWhole ? "whole" : "pick");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const opener = useRef<Element | null>(null);
+  const life = useRef(0);
+  const begin = useCallback((start: DashboardFormStart) => {
+    life.current += 1;
+    opener.current = pressedButton();
+    setForm(start);
+    if (start.note !== null) setNote(start.note);
   }, []);
+  const change = useCallback(
+    (patch: Partial<Pick<DashboardFormStart, "about" | "agentId">>) =>
+      setForm((current) =>
+        current === null ? null : { ...current, ...patch },
+      ),
+    [],
+  );
   const cancel = useCallback(() => {
-    setMode(null);
-    tool.current?.focus();
+    life.current += 1;
+    setForm(null);
+    const back = opener.current;
+    if (back instanceof HTMLElement && back.isConnected) back.focus();
+    else tool.current?.focus();
+  }, []);
+  const finish = useCallback(() => {
+    life.current += 1;
+    setForm(null);
+    setNote("");
   }, []);
   return useMemo(
     () => ({
-      selecting: mode !== null,
-      asksWhole: mode === "whole",
+      selecting: form !== null,
+      form,
+      note,
+      setNote,
+      life,
+      field,
       tool,
       begin,
+      change,
       cancel,
+      finish,
     }),
-    [begin, cancel, mode],
+    [begin, cancel, change, finish, form, note],
   );
+}
+
+/** The button that opens the form; `null` for an entry of a closing menu. */
+function pressedButton(): Element | null {
+  const pressed = document.activeElement;
+  return pressed?.closest("button") === pressed ? pressed : null;
+}
+
+/** A form with nothing filled in yet. */
+export function blankForm(about: DashboardFormAbout): DashboardFormStart {
+  return { about, note: null, agentId: null, replaces: null };
+}
+
+/**
+ * A change to the open tab, or to the preview on it, whose place the new
+ * request takes. A tab that is only in a preview is asked for as a new one.
+ */
+export function formForTab(open: DashboardRowTab): DashboardFormStart {
+  const about: DashboardFormAbout = open.saved
+    ? { kind: "tab" }
+    : { kind: "newTab", copyOf: null };
+  if (open.preview === null) return blankForm(about);
+  const { agentId, requestId } = open.preview;
+  return {
+    ...blankForm(about),
+    agentId,
+    replaces: { requestId, action: "discard" },
+  };
+}
+
+function formAbout(
+  about: FactoryDashboardRequestAbout,
+  title: string,
+): DashboardFormAbout {
+  switch (about.kind) {
+    case "widget":
+      return { ...about, title };
+    case "tab":
+      return { kind: "tab" };
+    case "newTab":
+      return about;
+  }
+}
+
+/** The same request again with other words, over the tab it is about. */
+export function formForRequest(
+  request: FactoryDashboardRequest,
+  note: string,
+  title: string,
+): DashboardFormStart {
+  const { about, agentId, requestId } = request;
+  return {
+    about: formAbout(about, title),
+    note,
+    agentId,
+    replaces: { requestId, action: "cancel" },
+  };
 }

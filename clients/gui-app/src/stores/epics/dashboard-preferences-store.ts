@@ -6,7 +6,18 @@ interface DashboardPreferencesStore {
   /** Overview compares its totals with the period before. */
   readonly compareOnOverview: boolean;
   readonly setCompareOnOverview: (compare: boolean) => void;
+  /** Sets of changes a person has read, newest last, by who read them. */
+  readonly dismissedNotices: Readonly<
+    Partial<Record<string, readonly string[]>>
+  >;
+  readonly dismissNotice: (viewerId: string, changeSetId: string) => void;
 }
+
+/**
+ * A task shows 20 notices of the last 30 days at most, so what falls off here
+ * is long gone from every dashboard.
+ */
+const DISMISSED_NOTICES_MAX = 400;
 
 export const DASHBOARD_PREFERENCES_PERSIST_KEY = persistKey(
   STORE_KEYS.dashboardPreferences,
@@ -18,10 +29,26 @@ export const useDashboardPreferencesStore = create<DashboardPreferencesStore>()(
     (set) => ({
       compareOnOverview: true,
       setCompareOnOverview: (compareOnOverview) => set({ compareOnOverview }),
+      dismissedNotices: {},
+      dismissNotice: (viewerId, changeSetId) =>
+        set((state) => ({
+          dismissedNotices: {
+            ...state.dismissedNotices,
+            [viewerId]: [
+              ...(state.dismissedNotices[viewerId] ?? []).filter(
+                (id) => id !== changeSetId,
+              ),
+              changeSetId,
+            ].slice(-DISMISSED_NOTICES_MAX),
+          },
+        })),
     }),
     {
       ...basePersistOptions(DASHBOARD_PREFERENCES_PERSIST_KEY),
-      partialize: (state) => ({ compareOnOverview: state.compareOnOverview }),
+      partialize: (state) => ({
+        compareOnOverview: state.compareOnOverview,
+        dismissedNotices: state.dismissedNotices,
+      }),
     },
   ),
 );
