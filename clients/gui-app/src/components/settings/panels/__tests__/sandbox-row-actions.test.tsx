@@ -28,12 +28,13 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxRowPod } from "@/lib/sandboxes/sandbox-row-lines";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import {
   chooseInRowMenu,
   menuLines,
   openRowMenu,
 } from "@/components/settings/panels/__tests__/sandbox-row-menu-fixture";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import {
   SandboxCreateError,
   type SandboxCreateSubmit,
@@ -370,7 +371,7 @@ beforeEach(() => {
   });
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useLandingPanelStore.getState().resetForTests();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
     fallbackAttempts: {},
@@ -385,7 +386,7 @@ afterEach(() => {
   });
   resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  setSystemTabModalApi(null);
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
     fallbackAttempts: {},
@@ -441,7 +442,7 @@ describe("<SandboxRowActions />", () => {
     frozenOffersAddCredits: false,
     settingsFailed: false,
   } as const;
-  const DESTROY_ONLY = ["Details", "—", "Destroy"];
+  const DESTROY_ONLY = ["Destroy"];
 
   it.each<{
     readonly row: string;
@@ -471,7 +472,7 @@ describe("<SandboxRowActions />", () => {
       row: "failed",
       summary: { state: "failed" },
       unreachable: false,
-      menu: ["Retry", "—", "Details", "—", "Destroy"],
+      menu: ["Retry", "—", "Destroy"],
     },
     {
       row: "a failed agent's",
@@ -491,7 +492,6 @@ describe("<SandboxRowActions />", () => {
         "Rename",
         "Idle settings…",
         "Stop",
-        "Details",
         "—",
         "Destroy",
       ],
@@ -500,7 +500,7 @@ describe("<SandboxRowActions />", () => {
       row: "unreachable",
       summary: { state: "awake", burst: false, guestConfigured: true },
       unreachable: true,
-      menu: ["Stop", "—", "Rename", "Details", "—", "Destroy"],
+      menu: ["Stop", "—", "Rename", "—", "Destroy"],
     },
     {
       row: "suspended",
@@ -513,7 +513,6 @@ describe("<SandboxRowActions />", () => {
         "—",
         "Rename",
         "Idle settings…",
-        "Details",
         "—",
         "Destroy",
       ],
@@ -522,21 +521,13 @@ describe("<SandboxRowActions />", () => {
       row: "stopped",
       summary: { state: "stopped", burst: false, frozen: false },
       unreachable: false,
-      menu: [
-        "Start",
-        "—",
-        "Rename",
-        "Idle settings…",
-        "Details",
-        "—",
-        "Destroy",
-      ],
+      menu: ["Start", "—", "Rename", "Idle settings…", "—", "Destroy"],
     },
     {
       row: "frozen",
       summary: { state: "suspended", burst: false, frozen: true },
       unreachable: false,
-      menu: ["Resume", "—", "Rename", "Details", "—", "Destroy"],
+      menu: ["Resume", "—", "Rename", "—", "Destroy"],
     },
   ])(
     "offers one button on a $row sandbox, its whole menu behind it",
@@ -572,7 +563,7 @@ describe("<SandboxRowActions />", () => {
     },
   );
 
-  it("offers Details and Destroy on a failed sandbox that is out of credits", async () => {
+  it("offers only Destroy on a failed sandbox that is out of credits", async () => {
     renderRow(
       <DrawnSandboxRowActions
         {...SETTINGS_ROW}
@@ -696,13 +687,7 @@ describe("<SandboxRowActions />", () => {
     );
     expect(screen.getByRole("alert")).toBeTruthy();
     const menu = await openRowMenu("build-box");
-    expect(menuLines(menu)).toEqual([
-      "Retry destroy",
-      "—",
-      "Retry",
-      "—",
-      "Details",
-    ]);
+    expect(menuLines(menu)).toEqual(["Retry destroy", "—", "Retry"]);
     await userEvent.click(
       within(menu).getByRole("menuitem", { name: "Retry destroy" }),
     );
@@ -1356,7 +1341,6 @@ describe("<SandboxRowActions />", () => {
           "Open terminal",
           "—",
           "Rename",
-          "Details",
         ]);
       },
     );
@@ -1435,17 +1419,12 @@ describe("<SandboxRowActions />", () => {
       expect(screen.getByTestId("automation-terminal-pane")).toBeTruthy();
     });
 
-    it("offers a failed row Retry, Rename and Details", async () => {
+    it("offers a failed row Retry and Rename", async () => {
       renderAutomations(new QueryClient(), automationsRow("failed", null), {
         kind: "personal",
       });
 
-      expect(await rowMenu("Automations")).toEqual([
-        "Retry",
-        "—",
-        "Rename",
-        "Details",
-      ]);
+      expect(await rowMenu("Automations")).toEqual(["Retry", "—", "Rename"]);
     });
 
     it("retries a failed row by starting Automations again, and opens no terminal", async () => {
@@ -1733,7 +1712,6 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
     "Choose another host",
     "—",
     "Rename",
-    "Details",
     "—",
     "Destroy",
   ];
@@ -1775,12 +1753,11 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
       async ({ guestConfigured, settingsFailed }) => {
         renderFailed({ state: "awake", guestConfigured }, settingsFailed);
 
-        const menu = await openRowMenu("build-box");
-        expect(menuLines(menu)).toEqual(["Retry applying", "—", ...UNREPAIRED]);
-        await userEvent.click(
-          within(menu).getByRole("menuitem", { name: "Details" }),
-        );
-        expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-failed");
+        expect(await rowMenu("build-box")).toEqual([
+          "Retry applying",
+          "—",
+          ...UNREPAIRED,
+        ]);
       },
     );
 
@@ -1877,7 +1854,6 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         "—",
         "Rename",
         "Idle settings…",
-        "Details",
         "—",
         "Destroy",
       ]);
@@ -1896,8 +1872,6 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
 
         expect(await rowMenu("build-box")).toEqual([
           "Choose another host",
-          "—",
-          "Details",
           "—",
           "Destroy",
         ]);
@@ -1981,7 +1955,6 @@ describe("<SandboxRowActions /> a team pod's row", () => {
       "—",
       "Rename",
       "Stop",
-      "Details",
       "—",
       "Destroy",
     ]);
@@ -2032,21 +2005,13 @@ describe("<SandboxRowActions /> a team pod's row", () => {
       name: "offers Start and Destroy on a released pod",
       state: "released",
       lifecycle: true,
-      menu: [
-        "Open terminal",
-        "—",
-        "Rename",
-        "Start",
-        "Details",
-        "—",
-        "Destroy",
-      ],
+      menu: ["Open terminal", "—", "Rename", "Start", "—", "Destroy"],
     },
     {
       name: "offers a pod no lifecycle action without lifecycle access",
       state: "awake",
       lifecycle: false,
-      menu: ["Open terminal", "—", "Rename", "Details"],
+      menu: ["Open terminal", "—", "Rename"],
     },
   ] as const)("$name", async ({ state, lifecycle, menu }) => {
     renderPod(new QueryClient(), pod(state), { name: LABEL, lifecycle });
@@ -2058,12 +2023,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     await leaveFailedSandboxOperation(client, "sbx-pod", "destroy", "u1");
     renderPod(client, pod("awake"), { name: LABEL, lifecycle: false });
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(await rowMenu(LABEL)).toEqual([
-      "Open terminal",
-      "—",
-      "Rename",
-      "Details",
-    ]);
+    expect(await rowMenu(LABEL)).toEqual(["Open terminal", "—", "Rename"]);
   });
 
   it("reopens the Destroy confirmation, naming the label, on Retry of a failed Destroy, and sends nothing", async () => {

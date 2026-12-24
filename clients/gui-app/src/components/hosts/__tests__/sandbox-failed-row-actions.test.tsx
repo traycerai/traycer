@@ -34,6 +34,8 @@ import {
   SANDBOX_FAILED_ROW_RETRY_STORAGE_PREFIX,
   sandboxFailedRowRetryStorageKey,
 } from "@/stores/sandboxes/__tests__/sandbox-failed-row-retry-storage";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { SandboxBillingRuntime } from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -330,6 +332,7 @@ function failedRowSummary(): SandboxSummary {
 }
 
 beforeEach(() => {
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   clearSandboxFailedRowRetryStorage();
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
@@ -339,6 +342,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   mocks.binding = null;
   environmentListRequests.length = 0;
   mocks.toastError.mockReset();

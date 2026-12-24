@@ -336,7 +336,10 @@ import {
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { ChatComposer } from "../chat-composer";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
@@ -408,7 +411,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.getState().setSignedOut();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
   useComposerDraftStore.getState().clearDraft(epic1Chat("chat-p3"));
   resetHostDirectoryRows();
 });
@@ -693,7 +696,11 @@ describe("the composer of an awake sandbox's chat, served by the sandbox", () =>
       sandboxSummaryFixture({ id: "replacement", hostId: answers.tabHostId }),
     ]);
     clickNoticeButton("Details");
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("replacement");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "replacement",
+      created: null,
+      returnTo: null,
+    });
     clickNoticeButton("Open terminal instead");
     expect(answers.openedTiles[0]).toMatchObject({
       node: { type: "terminal", hostId: "sbx-awake-host" },

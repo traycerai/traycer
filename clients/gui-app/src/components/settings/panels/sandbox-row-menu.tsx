@@ -2,7 +2,6 @@ import { Fragment, useLayoutEffect, type ReactNode, type Ref } from "react";
 import {
   Clock,
   Cpu,
-  Info,
   Moon,
   MoreHorizontal,
   Pause,
@@ -48,7 +47,6 @@ const ITEM_ICON: Record<SandboxRowMenuItem, LucideIcon> = {
   rename: Pencil,
   "idle-settings": Clock,
   "give-another": Clock,
-  details: Info,
   "cancel-wait": X,
   destroy: Trash2,
 };

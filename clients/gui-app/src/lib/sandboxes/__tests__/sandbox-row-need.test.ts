@@ -283,7 +283,6 @@ function menuOf(summary: Partial<SandboxSummary>) {
       resume: run,
       destroy: run,
       "open-tab": run,
-      details: run,
     },
   });
 }

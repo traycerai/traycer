@@ -8,18 +8,14 @@ import {
   SandboxHeaderActions,
   SandboxHeaderNotices,
 } from "@/components/hosts/sandbox-card";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
 import {
   recordSandboxRowAnswer,
   useSandboxList,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { recordAnsweredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import type { QueryClient } from "@tanstack/react-query";
-import {
-  closeSandboxDetails,
-  openSandboxDetails,
-  useSandboxDetailsStore,
-} from "@/stores/sandboxes/sandbox-details-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import {
   afterEach,
   beforeEach,
@@ -861,12 +857,11 @@ const HEALTHY_AWAKE_MENU = [
   "Rename",
   "Idle settings…",
   "Stop",
-  "Details",
   "—",
   "Destroy",
 ];
 
-const UNREACHABLE_MENU = ["Stop", "—", "Rename", "Details", "—", "Destroy"];
+const UNREACHABLE_MENU = ["Stop", "—", "Rename", "—", "Destroy"];
 
 function setupFailedMenu(repair: "Retry applying" | "Repair setup"): string[] {
   return [
@@ -877,7 +872,6 @@ function setupFailedMenu(repair: "Retry applying" | "Repair setup"): string[] {
     "Choose another host",
     "—",
     "Rename",
-    "Details",
     "—",
     "Destroy",
   ];
@@ -952,6 +946,7 @@ function machineSetupRouter(initialEntry: string) {
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
     useSetupAfter.setState(new Map(), true);
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     mocks.binding = null;
     mocks.fallbackBinding = createFakeSandboxBinding();
     mocks.entry = null;
@@ -1465,6 +1460,7 @@ describe("<SandboxesSettingsPanel />", () => {
   });
   afterEach(() => {
     cleanup();
+    setSystemTabModalApi(null);
     resetNegotiatedManifests();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
     resetTeamPageHarness();
@@ -1543,7 +1539,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
   });
 
-  it("holds setup across Settings, Details and overview after a connected list refresh fails", async () => {
+  it("holds setup across Settings and overview after a connected list refresh fails", async () => {
     await expectConnectedRefresh(false);
   });
 
@@ -1614,12 +1610,9 @@ describe("<SandboxesSettingsPanel />", () => {
     const refresh = () =>
       act(() => queryClient.invalidateQueries({ queryKey }));
 
-    openSandboxDetails(original.id);
-    onTestFinished(closeSandboxDetails);
     renderUi(
       <>
         <SandboxesSettingsPanel />
-        <SandboxDetailsDrawerHost />
         <ConnectedOverview />
       </>,
     );
@@ -1630,9 +1623,6 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(nextOf(original.id)).toBe(
         `0 of ${guestConfigured ? 1 : 2} settings applied · SBX-0520`,
       );
-      expect(
-        screen.getByTestId("sandbox-details-settings-delivery").textContent,
-      ).toContain("SBX-0520");
       if (guestConfigured) {
         expect(
           screen.queryByTestId("sandbox-card-guest-config-failure"),
@@ -1640,9 +1630,6 @@ describe("<SandboxesSettingsPanel />", () => {
         expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
         return;
       }
-      expect(
-        screen.getByTestId("sandbox-details-status").textContent,
-      ).toContain("didn't apply");
       expect(
         screen.getByTestId("sandbox-card-guest-config-failure"),
       ).toBeTruthy();
@@ -1655,16 +1642,6 @@ describe("<SandboxesSettingsPanel />", () => {
         /didn't apply|SBX-0520|Repair setup|Retry applying/,
       );
       expect(stateOf(original.id)).toBe("Nothing running");
-      const drawer = screen.getByTestId("sandbox-details-drawer");
-      expect(drawer.textContent).not.toMatch(
-        /didn't apply|SBX-0520|Repair setup/,
-      );
-      expect(
-        screen.queryByTestId("sandbox-details-settings-delivery"),
-      ).toBeNull();
-      expect(
-        screen.getByTestId("sandbox-details-status").textContent,
-      ).toContain("Awake");
       expect([
         screen.queryByTestId("sandbox-card-guest-config-failure") !== null,
         screen.queryByTestId("sandbox-card-repair") !== null,
@@ -1905,7 +1882,7 @@ describe("<SandboxesSettingsPanel />", () => {
     },
   );
 
-  it("reads Failed to start with its support reference and keeps Retry, Details and Destroy", async () => {
+  it("reads Failed to start with its support reference and keeps Retry and Destroy", async () => {
     mocks.realActions = true;
     renderPanel([
       row("build-box", {
@@ -1916,21 +1893,15 @@ describe("<SandboxesSettingsPanel />", () => {
 
     expect(stateOf("build-box")).toBe("Failed to start");
     expect(nextOf("build-box")).toBe("SBX-0412");
-    expect(await menuOfRow("build-box")).toEqual([
-      "Retry",
-      "—",
-      "Details",
-      "—",
-      "Destroy",
-    ]);
+    expect(await menuOfRow("build-box")).toEqual(["Retry", "—", "Destroy"]);
   });
 
-  it("offers a creating row only Details and Destroy", async () => {
+  it("offers a creating row only Destroy", async () => {
     mocks.realActions = true;
     renderPanel([row("fresh-box", { state: "creating" })]);
 
     expect(stateOf("fresh-box")).toBe("Creating…");
-    expect(await menuOfRow("fresh-box")).toEqual(["Details", "—", "Destroy"]);
+    expect(await menuOfRow("fresh-box")).toEqual(["Destroy"]);
   });
 
   it("offers an awake agent sandbox Keep instead of Suspend", () => {
@@ -1969,7 +1940,6 @@ describe("<SandboxesSettingsPanel />", () => {
         "Rename",
         "Idle settings…",
         "Stop",
-        "Details",
         "—",
         "Destroy",
       ]);
@@ -3246,7 +3216,7 @@ describe("<SandboxesSettingsPanel />", () => {
     useStagedSandboxStore.setState({ bySurface: {} });
   });
 
-  it("names a row in full, says what it is for and opens its details from the menu", async () => {
+  it("names a row in full and says what it is for", () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "user-me", username: "me" },
@@ -3271,8 +3241,6 @@ describe("<SandboxesSettingsPanel />", () => {
       displayName,
     );
     expect(purposeOf(kept)).toBe("Sandbox setup");
-    await chooseInRowMenu(displayName, "Details");
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-kept");
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
 
@@ -3557,7 +3525,6 @@ describe("<SandboxesSettingsPanel />", () => {
           first,
           "—",
           "Rename",
-          "Details",
           "—",
           "Destroy",
         ]);
@@ -5209,17 +5176,15 @@ describe("<SandboxesSettingsPanel />", () => {
       "—",
       "Rename",
       "Stop",
-      "Details",
       "—",
       "Destroy",
     ];
-    const WITHHELD_MENU = ["Open terminal", "—", "Rename", "Details"];
+    const WITHHELD_MENU = ["Open terminal", "—", "Rename"];
     const RELEASED_MENU = [
       "Open terminal",
       "—",
       "Rename",
       "Start",
-      "Details",
       "—",
       "Destroy",
     ];
@@ -5319,7 +5284,6 @@ describe("<SandboxesSettingsPanel />", () => {
         "—",
         "Rename",
         "Stop",
-        "Details",
         "—",
         "Destroy",
       ]);

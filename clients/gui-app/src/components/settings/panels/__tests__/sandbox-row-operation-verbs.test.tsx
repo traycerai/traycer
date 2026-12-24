@@ -2,7 +2,7 @@ import {
   billingBinding,
   CASES,
   chooseInRow,
-  copiedDiagnostics,
+  failureOnPage,
   FROZEN_DESTROY_CASE,
   LISTED_UNDER,
   menuButton,
@@ -57,7 +57,6 @@ const AWAKE_AFTER_SUSPEND = [
   "Rename",
   "Idle settings…",
   "Stop",
-  "Details",
   "—",
   "Destroy",
 ];
@@ -69,7 +68,6 @@ const SUSPENDED_MENU = [
   "—",
   "Rename",
   "Idle settings…",
-  "Details",
   "—",
   "Destroy",
 ];
@@ -354,13 +352,9 @@ describe("sandbox row operations", () => {
       "Couldn't suspend build-box. It's in use (an agent turn or a running shell), so it stays awake.",
     );
     expect(failure.textContent).toContain("Support reference: SBX-0601");
-    await userEvent.click(
-      within(failure).getByRole("button", { name: "Details" }),
-    );
-    expect(
-      (await screen.findByRole("region", { name: "History" })).textContent,
-    ).not.toContain("sandbox_busy");
-    await userEvent.keyboard("{Escape}");
+    const history = await failureOnPage(main, client);
+    expect(history.textContent).toContain("Support reference: SBX-0601");
+    expect(history.textContent).not.toContain("sandbox_busy");
     const retried = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
     mocks.binding?.auth.runSandboxVerb.mockReturnValue(retried.promise);
     await userEvent.click(
@@ -1265,9 +1259,9 @@ describe("sandbox row operations", () => {
   );
 
   it.each(CASES)(
-    "puts Retry $verb first after a typed refusal, keeps its reason in Details, and runs it again",
+    "puts Retry $verb first after a typed refusal, tells its reason on the sandbox's page, and runs it again",
     async (testCase) => {
-      const { answer, binding, client } = setup(testCase, null);
+      const { answer, binding, client, main } = setup(testCase, null);
       const row = await press(testCase);
       await act(async () => {
         answer.resolve(refusal(409, "sandbox_busy"));
@@ -1289,26 +1283,18 @@ describe("sandbox row operations", () => {
         ),
       ).toBeNull();
 
-      const menu = await openMenuIn(row);
-      const lines = menuLines(menu);
+      const lines = await rowMenu(row);
       expect(lines.slice(0, 2)).toEqual([`Retry ${testCase.verb}`, "—"]);
       expect(lines).not.toContain(testCase.label);
-      await userEvent.click(
-        within(menu).getByRole("menuitem", { name: "Details" }),
-      );
-      const history = await screen.findByRole("region", { name: "History" });
+      const history = await failureOnPage(main, client);
       expect(history.textContent).toContain(
         `Couldn't ${testCase.verb} build-box`,
       );
       expect(history.textContent).toContain(reason);
-      // Details shows the SBX code; the raw code goes only in the export.
-      expect(history.textContent).not.toContain("Failure code");
       expect(history.textContent).not.toContain("sandbox_busy");
       expect(history.textContent).toContain(
         `Support reference: ${testCase.reference}`,
       );
-      expect(await copiedDiagnostics()).toContain("sandbox_busy");
-      await userEvent.keyboard("{Escape}");
 
       const retry = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
       binding.auth.runSandboxVerb.mockReturnValue(retry.promise);

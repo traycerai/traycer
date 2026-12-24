@@ -1180,11 +1180,11 @@ const MENU_CASE = {
 } as const;
 
 const AWAKE_GROUPS = [
-  ["Rename", "Idle settings…", "Stop", "Details"],
+  ["Rename", "Idle settings…", "Stop"],
   ["Destroy"],
 ] as const;
-const RESTING_GROUP = ["Rename", "Idle settings…", "Details"] as const;
-const MOVING_MENU = [["Details"], ["Destroy"]] as const;
+const RESTING_GROUP = ["Rename", "Idle settings…"] as const;
+const MOVING_MENU = [["Destroy"]] as const;
 
 const MENUS: readonly MenuCase[] = [
   {
@@ -1217,7 +1217,7 @@ const MENUS: readonly MenuCase[] = [
     menu: [
       ["Retry applying"],
       ["Open terminal", "Stop", "Choose another host"],
-      ["Rename", "Details"],
+      ["Rename"],
       ["Destroy"],
     ],
   },
@@ -1230,7 +1230,7 @@ const MENUS: readonly MenuCase[] = [
     menu: [
       ["Repair setup"],
       ["Open terminal", "Stop", "Choose another host"],
-      ["Rename", "Details"],
+      ["Rename"],
       ["Destroy"],
     ],
   },
@@ -1241,7 +1241,7 @@ const MENUS: readonly MenuCase[] = [
     setupFailed: true,
     menu: [
       ["Open terminal", "Stop", "Choose another host"],
-      ["Rename", "Details"],
+      ["Rename"],
       ["Destroy"],
     ],
   },
@@ -1250,7 +1250,7 @@ const MENUS: readonly MenuCase[] = [
     name: "not reachable",
     summary: {},
     unreachable: true,
-    menu: [["Stop"], ["Rename", "Details"], ["Destroy"]],
+    menu: [["Stop"], ["Rename"], ["Destroy"]],
   },
   {
     ...MENU_CASE,
@@ -1298,25 +1298,25 @@ const MENUS: readonly MenuCase[] = [
     name: "out of credits with Add credits",
     summary: { state: "suspended", frozen: true },
     frozenOffersAddCredits: true,
-    menu: [["Add credits ↗"], ["Rename", "Details"], ["Destroy"]],
+    menu: [["Add credits ↗"], ["Rename"], ["Destroy"]],
   },
   {
     ...MENU_CASE,
     name: "out of credits without Add credits",
     summary: { state: "suspended", frozen: true },
-    menu: [["Resume"], ["Rename", "Details"], ["Destroy"]],
+    menu: [["Resume"], ["Rename"], ["Destroy"]],
   },
   {
     ...MENU_CASE,
     name: "failed",
     summary: { state: "failed" },
-    menu: [["Retry"], ["Details"], ["Destroy"]],
+    menu: [["Retry"], ["Destroy"]],
   },
   {
     ...MENU_CASE,
     name: "an agent's failed sandbox",
     summary: { state: "failed", burst: true },
-    menu: [["Details"], ["Destroy"]],
+    menu: [["Destroy"]],
   },
   {
     ...MENU_CASE,
@@ -1358,13 +1358,13 @@ const MENUS: readonly MenuCase[] = [
     ...MENU_CASE,
     name: "awake Automations",
     summary: { kind: "automation" },
-    menu: [["Open terminal"], ["Rename", "Details"]],
+    menu: [["Open terminal"], ["Rename"]],
   },
   {
     ...MENU_CASE,
     name: "Automations after a failed start",
     summary: { kind: "automation", state: "failed" },
-    menu: [["Retry"], ["Rename", "Details"]],
+    menu: [["Retry"], ["Rename"]],
   },
   {
     ...MENU_CASE,
@@ -1436,7 +1436,6 @@ const EVERY_RUN: Required<SandboxRowMenuRuns> = {
   rename: menuRun,
   "idle-settings": menuRun,
   "give-another": menuRun,
-  details: menuRun,
   "cancel-wait": menuRun,
   destroy: menuRun,
 };

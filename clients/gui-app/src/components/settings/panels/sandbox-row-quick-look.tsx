@@ -3,7 +3,10 @@ import { ArrowRight } from "lucide-react";
 import { HostSessionsPreview } from "@/components/hosts/sandbox-reported-sessions";
 import { Button } from "@/components/ui/button";
 import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  requestSandboxPage,
+  RETURN_TO_SANDBOXES,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 /** The menu's first item, repeated in the fold-out of a row that needs it. */
 export interface SandboxRowFix {
@@ -78,7 +81,7 @@ function QuickLookFoot(props: {
         type="button"
         variant="link"
         size="inline-xs"
-        onClick={() => openSandboxDetails(props.sandboxId)}
+        onClick={() => requestSandboxPage(props.sandboxId, RETURN_TO_SANDBOXES)}
       >
         More in Hosts
         <ArrowRight aria-hidden />

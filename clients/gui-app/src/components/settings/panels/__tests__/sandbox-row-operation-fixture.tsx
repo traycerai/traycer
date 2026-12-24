@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
-  fireEvent,
   render,
   screen,
   waitFor,
@@ -21,7 +20,7 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { SandboxActivityGroup } from "@/components/hosts/sandbox-activity";
 import { DrawnSandboxRow } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
 import {
@@ -34,7 +33,9 @@ import { useSampledNow } from "@/lib/relative-time";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { createSandboxRowFactsStore } from "@/stores/sandboxes/sandbox-row-facts-store";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { resetHostDirectoryRows } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -198,6 +199,7 @@ beforeEach(() => {
   mocks.environmentRole = "admin";
   mocks.environmentListLoading = false;
   mocks.environmentListFailed = false;
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   mocks.offersAddCredits = false;
   mocks.openLink.mockReset();
   useAuthStore.setState({
@@ -210,7 +212,8 @@ afterEach(() => {
   cleanup();
   resetHostDirectoryRows();
   environmentListClientHosts.length = 0;
-  closeSandboxDetails();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useAuthStore.setState({
     status: "signed-out",
     contextMetadata: null,
@@ -340,6 +343,18 @@ export async function renderWithRunnerHost(
   );
 }
 
+/** The last operation's failure, as the sandbox's own page tells it. */
+export async function failureOnPage(
+  summary: SandboxSummary,
+  client: QueryClient,
+): Promise<HTMLElement> {
+  await renderWithRunnerHost(
+    <SandboxActivityGroup summary={summary} />,
+    client,
+  );
+  return screen.getByTestId("sandbox-activity-operation-failure");
+}
+
 export function setup(
   testCase: VerbCase,
   overrides: Partial<SandboxSummary> | null,
@@ -422,7 +437,6 @@ export function setup(
       }}
     >
       <Rows />
-      <SandboxDetailsDrawerHost />
     </SandboxBillingRuntime>,
   );
   return { answer, binding, client, main, other };
@@ -529,22 +543,4 @@ export async function press(testCase: VerbCase): Promise<HTMLElement> {
     expect(screen.queryByRole("dialog")).toBeNull();
   }
   return row;
-}
-
-/** Presses Copy diagnostics in the open Details and answers what it copied. */
-export async function copiedDiagnostics(): Promise<string> {
-  const writeText = vi.fn((_text: string) => Promise.resolve());
-  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText },
-  });
-  try {
-    fireEvent.click(screen.getByTestId("sandbox-details-export"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-  } finally {
-    if (original === undefined) Reflect.deleteProperty(navigator, "clipboard");
-    else Object.defineProperty(navigator, "clipboard", original);
-  }
-  return writeText.mock.calls[0]?.[0] ?? "";
 }

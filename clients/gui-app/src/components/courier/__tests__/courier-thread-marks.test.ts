@@ -3,6 +3,7 @@ import { personReactionContent } from "@traycer/protocol/host/courier/person-rea
 import * as requestAnswerLinks from "@/components/chat/segments/request-answer-links";
 import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
   courierSegmentKey,
@@ -541,6 +542,25 @@ describe("courierThreadMarks, a group chat", () => {
     expect(marks.authorStart.size).toBe(0);
     expect(marks.otherPersonRows.size).toBe(0);
     expect([...marks.afterRunEnd]).toEqual(["message-2"]);
+  });
+});
+
+describe("courierThreadMarks, a worktree setup line", () => {
+  it("sets the line apart from the run before it and the row after it", () => {
+    const setup = {
+      ...setupRow(true, ["failed"]),
+      createdAt: START + MINUTE,
+    };
+    const marks = courierThreadMarks(
+      [
+        row(person(1, START)),
+        row(setup),
+        row(bot(2, START + 2 * MINUTE, [text("a")])),
+      ],
+      CONTEXT,
+    );
+
+    expect([...marks.afterRunEnd]).toEqual([setup.id, "message-2"]);
   });
 });
 

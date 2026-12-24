@@ -4,6 +4,7 @@
  * per-row hook runs for real.
  */
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { notifyManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -54,6 +55,10 @@ import {
   sandboxSettingsRowAnchor,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
+import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import {
   recordNegotiatedHostMethods,
@@ -168,7 +173,12 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => "laptop",
 }));
 vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHost: () => ({ signInUrl: "https://platform.example.dev/sign-in" }),
+  // The page-request host also reads this machine's own host: there is none.
+  useRunnerHost: () => ({
+    signInUrl: "https://platform.example.dev/sign-in",
+    onLocalHostChange: () => ({ dispose: () => undefined }),
+    hostManagement: null,
+  }),
   useRunnerHostOrNull: () => ({
     signInUrl: "https://platform.example.dev/sign-in",
   }),
@@ -180,6 +190,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
 
+import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-host";
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 
 const TEAM_ENV = "env-acme";
@@ -338,6 +349,29 @@ function world(pods: number): World {
       Promise.resolve({ kind: "ok", costs: costsOf(state.rows) }),
   });
   const harness = mountTeamPage(poolSource("owner"), {
+    // Where a sandbox's page is: every sandbox runs the team's settings.
+    "environment.host.read": ({ hostId }) => ({
+      hostId,
+      environment: {
+        environmentId: TEAM_ENV,
+        ownerKind: "organization" as const,
+        ownerId: "team-1",
+        roomId: `room-${TEAM_ENV}`,
+        label: "team-1",
+      },
+      explicit: true,
+      enrolledByUserId: "u1",
+      canUnbind: false,
+      sharingGeneration: 1,
+    }),
+    "environment.host.list": () => ({
+      hosts: state.rows.map((row) => ({
+        ...reachableHost,
+        hostLabel: row.hostId,
+        hostId: row.hostId,
+        kind: "sandbox" as const,
+      })),
+    }),
     "host.status": () => state.hostStatus() as never,
     "environment.status": () =>
       environmentStatusFixture({
@@ -396,6 +430,19 @@ async function mountPanel(w: World): Promise<void> {
   await advanceUntil(
     () => screen.queryAllByTestId("sandboxes-row").length === PAGE_ROWS,
   );
+}
+
+/**
+ * Draws the app root's page-request host beside the panel, over a Settings
+ * that records what it is asked to open and is returned.
+ */
+function mountPageRequestHost(w: World) {
+  const openSettings = vi.fn();
+  act(() => {
+    setSystemTabModalApi(systemTabModalApiFixture(openSettings));
+    render(<SandboxPageRequestHost />, { wrapper: w.harness.Wrapper });
+  });
+  return openSettings;
 }
 
 function goToPage(page: number): void {
@@ -509,6 +556,18 @@ async function refuseResume(w: World, detail: object): Promise<void> {
 /** Any text that names `part`. */
 function containing(part: string): unknown {
   return expect.stringContaining(part);
+}
+
+function moreInHostsOf(index: number): HTMLElement {
+  return within(openFoldOutOf(index)).getByRole("button", {
+    name: "More in Hosts",
+  });
+}
+
+/** As a browser does for the button it presses: focus, then the click. */
+function pressButton(button: HTMLElement): void {
+  act(() => button.focus());
+  click(button);
 }
 
 /** Presses the row on what it says, away from its name and its "⋯". */
@@ -646,6 +705,9 @@ describe("Settings › Sandboxes with a long list", () => {
     mocks.rowRenders.clear();
     mocks.toastSuccess.mockClear();
     useSettingsSearchStore.getState().clearReveal();
+    clearSandboxPageRequest();
+    setSystemTabModalApi(null);
+    useHostsPageStore.getState().reset();
     vi.useRealTimers();
   });
 
@@ -1329,6 +1391,92 @@ describe("Settings › Sandboxes with a long list", () => {
           .map((button) => button.getAttribute("aria-label")),
       ).toEqual(["Actions for Automations"]);
       expect(screen.queryByTestId("sandboxes-row-quick-look")).toBeNull();
+    });
+
+    it("opens an awake sandbox's Overview in Hosts from More in Hosts, with the way back", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      const openSettings = mountPageRequestHost(w);
+      useHostsPageStore.getState().selectTab("updates");
+      pressRow(0);
+
+      pressButton(moreInHostsOf(0));
+      await advanceUntil(() => openSettings.mock.calls.length > 0);
+
+      expect(openSettings.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            section: "host",
+            tab: "overview",
+            hostId: hostOf(0),
+          }),
+        ],
+      ]);
+      expect(useHostsPageStore.getState()).toMatchObject({
+        tab: "overview",
+        returnTo: { section: "sandboxes", label: "Sandboxes" },
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("folds out a row being destroyed, whose More in Hosts says so and takes focus back on Close", async () => {
+      const w = world(0);
+      listAllAs(w, "destroying");
+      await mountPanel(w);
+      const openSettings = mountPageRequestHost(w);
+      expect(
+        within(rowOf(0)).queryByRole("button", { name: "Actions for box-0" }),
+      ).toBeNull();
+      pressRow(0);
+      const link = moreInHostsOf(0);
+
+      pressButton(link);
+      const title = { name: "This sandbox is being destroyed" };
+      await advanceUntil(() => screen.queryByRole("dialog", title) !== null);
+      const dialog = screen.getByRole("dialog", title);
+      await advanceUntil(() => dialog.contains(document.activeElement));
+      click(within(dialog).getByRole("button", { name: "Close" }));
+
+      await advanceUntil(() => screen.queryByRole("dialog") === null);
+      await advanceUntil(() => document.activeElement === link);
+      expect(openSettings).not.toHaveBeenCalled();
+    });
+
+    it("opens a failed sandbox's Overview from More in Hosts", async () => {
+      const w = world(0);
+      w.state.rows = w.state.rows.map((row) => ({
+        ...row,
+        state: "failed",
+        failureCode: "boot-timeout",
+      }));
+      await mountPanel(w);
+      const openSettings = mountPageRequestHost(w);
+      pressRow(0);
+
+      pressButton(moreInHostsOf(0));
+      await advanceUntil(() => openSettings.mock.calls.length > 0);
+
+      expect(openSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          section: "host",
+          tab: "overview",
+          hostId: hostOf(0),
+        }),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("shows the same row folded out on coming back to the page", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      goToPage(2);
+      pressRow(PAGE_ROWS);
+
+      cleanup();
+      await mountPanel(w);
+
+      expect(foldOutOf(PAGE_ROWS)).not.toBeNull();
+      expect(nameOf(PAGE_ROWS).getAttribute("aria-expanded")).toBe("true");
     });
   });
 });

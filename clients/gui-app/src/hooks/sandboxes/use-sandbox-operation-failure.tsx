@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SuspendAnywayAction } from "@/components/hosts/sandbox-confirm-dialogs";
+import { SandboxFailureDetails } from "@/components/hosts/sandbox-failure-details";
 import { Button } from "@/components/ui/button";
 import type {
   SandboxRowOperation,
@@ -9,7 +10,6 @@ import type {
 import {
   ADD_CREDITS_LINK,
   sandboxCreditShortLine,
-  DETAILS,
   RETRY,
   sandboxVerbFailureLine,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -26,7 +26,6 @@ import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useOpenLink } from "@/lib/links/open-link";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 
 /** The same lasting outcome and remedies on every sandbox action surface. */
 export interface SandboxOperationFailureProps {
@@ -38,6 +37,8 @@ export interface SandboxOperationFailureProps {
   readonly operation: SandboxRowOperation | null;
   readonly busy: boolean;
   readonly onRetry: ((verb: SandboxRowVerb) => void) | null;
+  /** `null` on the sandbox's own page, where Details would lead back to it. */
+  readonly onDetails: (() => void) | null;
 }
 
 /** The refusal of an action for want of credits, which adding some would lift. */
@@ -172,14 +173,7 @@ export function useSandboxOperationFailure(
           {RETRY}
         </Button>
       )}
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        onClick={() => openSandboxDetails(props.sandboxId)}
-      >
-        {DETAILS}
-      </Button>
+      <SandboxFailureDetails onDetails={props.onDetails} />
     </div>
   );
 }

@@ -868,15 +868,21 @@ rows go. A listed sandbox defaults to Personal while it runs Personal, without
 a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
-A pending Settings host entry waits for a reachable computer's failed status
-read before asking for bindings. A completed handshake that explicitly lacks
-`environment.status` keeps the legacy entry path, without a status retry; an
-unnegotiated method still waits. It keeps “Finding your hosts…” with “Try again” after a
-failed attempt; that action retries the target status. An error holds the entry
-through a retry with cached data. An offline target keeps the existing
-binding path and offers no status retry; its observer reads again when the
-route returns. Unresolved picks ignore Personal membership results, including
-cached hosts.
+A pending Settings host entry opens on the account's word when that settles
+where the host belongs: the binding names a configuration, and that
+configuration's own host list has the host by the rule the Hosts page lists it
+by. A host that does not answer then opens as it does from that page. When the
+two do not place it, the entry waits for a reachable host's own status, which
+alone can say that it runs its own settings; a host that has said so is never
+placed by the account. A build without a pool has no such answer from the
+account and asks for bindings only after the status. A completed handshake that
+explicitly lacks `environment.status` keeps the legacy entry path, without a
+status retry; an unnegotiated method still waits. It keeps “Finding your hosts…”
+with “Try again” after a failed attempt; that action retries the target status
+and reads the account's answers again. An error holds the entry through a retry
+with cached data. An offline target keeps the existing binding path and offers
+no status retry; its observer reads again when the route returns. Unresolved
+picks ignore Personal membership results, including cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
 decides each Environment page's source, one rule per pick. A team and
@@ -1159,7 +1165,10 @@ and assistive technology. A row that needs the person says why in one sentence
 gave where the app has words for it, over the first item of its **⋯** menu,
 where that item is the fix. Any other row lists the sessions on it that have a
 name, three at first, with **Show all {n}**. **More in Hosts** is on the right of
-every fold-out. An Automations row that has not started yet does not fold out.
+every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
+status, settings diagnostics, history and export, or says why there is none, and
+**Sandboxes** there leads back to the same open row. An Automations row that has
+not started yet does not fold out.
 
 A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
 state's main one first and **Destroy** last. **Give it another {period}** leads
@@ -1172,10 +1181,10 @@ nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
 the menu, after **Add credits** where the action was refused for credits this
 person can add, while the sandbox rests in the state it was pressed from; while
 the sandbox is moving the row shows the movement instead, and once it comes to
-rest in any other state the failure is dropped. A dialog
-opened from a row's menu returns focus to that row's **⋯** when it closes
-without the row leaving, and one opened from its fold-out returns it to the row.
-**Details** retains lifecycle status, settings diagnostics, history and export.
+rest in any other state the failure is dropped. A dialog opened from a row's menu
+returns focus to that row's **⋯** when it closes without the row leaving, one
+opened by the fix in its fold-out returns it to the row, and the one from **More
+in Hosts** returns it to that link. A state with nothing to offer has no **⋯**.
 Keep states who pays while it is awake (you, or the team) once.
 
 A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
@@ -1263,7 +1272,8 @@ off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
 viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
 Microsoft Teams, beside Connect until the row is connected. After that press
 the page rereads the services on each return to the app until Teams is
-connected.
+connected. It does the same while a GitHub account is suspended, but a Connect
+view doesn't.
 Disconnect ends the sign-in; for a pasted credential, or a server that needs
 none, it asks first and then removes the server, or disconnects the whole
 service where its events are connected. A connector added by hand shows
@@ -1734,7 +1744,7 @@ of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
 selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
-pending, resolve its Local row or confirm Personal/team membership, then set
+pending, confirm Personal/team membership or resolve its Local row, then set
 the environment pick and its host selection.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
@@ -1835,9 +1845,9 @@ buttons, "Start a sandbox" and "Connect a computer"
   listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
-Here "Start a sandbox" starts a Personal sandbox and opens its Details
-drawer when ready. In a message box, a Personal or team sandbox is placed
-on the requesting surface instead.
+Here "Start a sandbox" starts a Personal sandbox and opens its Overview
+when ready, except in the tour, where Settings cannot open. In a message box,
+a Personal or team sandbox is placed on the requesting surface instead.
 "Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
@@ -6278,8 +6288,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
   included: the ones named to this viewer, three at first. It reads the page's
   own `host.status`. Then a sandbox's **Activity**: its last operation if that
   failed, with its support reference, and its history, newest first, four at
-  first. While the account's host list shows a sandbox offline, as it does once
-  suspended, its Overview reads only the cloud and sends its host nothing. The
+  first. On every host the environment, **Settings for {host}** and the rest
+  follow these; only this computer's upgrade card stays above them. While the
+  account's host list shows a sandbox offline, as it does once suspended, its
+  Overview reads only the cloud and sends its host nothing. The
   page asks no other host the account lists as offline for a previous account's
   settings either, so that notice waits until the list shows the host reachable.
   Neither holds for a host this app is connected to, expects back from a restart
@@ -6288,6 +6300,15 @@ set-state-in-effect` forbids the effect form, and an effect would also
   it, and this computer is always asked. A sandbox's More menu adds **Keep this
   sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
   sandbox waiting for capacity included.
+  Every **Details** of a sandbox, on a Sandboxes row, in a chat, the composer or
+  an agent's hover card, asks for this page (`requestSandboxPage`), and only a
+  Sandboxes row's leaves a way back. `SandboxPageRequestHost`, at the app root,
+  asks the resolver a named entry uses (`useHostEntryResolution`), so what it
+  opens the page never abandons. What the account answered before the press may
+  miss a sandbox that has just joined its configuration, so it is read again
+  before it decides anything. While there is no page to open, a dialog says
+  so: the sandbox is being looked up, still starting (the page opens by itself),
+  being destroyed, gone, failed before it had a page, or could not be read.
   On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts

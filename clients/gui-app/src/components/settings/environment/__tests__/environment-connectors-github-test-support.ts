@@ -346,19 +346,26 @@ export function renderPage(harness: TeamPageHarness): void {
   });
 }
 
-/** The same page as a focused Connect visit of GitHub in env-a. */
-export function renderVisit(harness: TeamPageHarness): void {
+/** The same page as a focused Connect visit of `catalogueId` in env-a. */
+export function renderServiceVisit(
+  harness: TeamPageHarness,
+  catalogueId: string,
+): void {
   render(
     createElement(EnvironmentMcpServersPage, {
       visit: {
         environmentId: "env-a",
-        catalogueId: "github",
+        catalogueId,
         onReturn: vi.fn<(connected: boolean) => void>(),
         onConnected: vi.fn<(key: string | null) => void>(),
       },
     }),
     { wrapper: harness.Wrapper },
   );
+}
+
+export function renderVisit(harness: TeamPageHarness): void {
+  renderServiceVisit(harness, "github");
 }
 
 /** Answers env-b's connector-services read from `world` and counts its reads. */

@@ -147,8 +147,10 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
+  readsHostBindingsFromPool: () => false,
   useHostEnvironmentBindings: () => ({
     byHostId: new Map(),
+    accountByHostId: new Map(),
     ownSettingsHostIds: [],
     failedHostIds: [],
     retryFailed: () => undefined,

@@ -29,7 +29,6 @@ import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import {
   CANCEL,
   CHOOSE_ANOTHER_HOST,
-  DETAILS,
   RETRY,
   awakePriceDollars,
   costLine,
@@ -1652,10 +1651,10 @@ export interface SandboxRowActions {
 const NO_ROW_ACTIONS: SandboxRowActions = { primary: null, menu: [] };
 
 /**
- * One matrix; a cell not listed is hidden. `Details` is not part of it.
- * Destroy is available throughout creation and during a
- * stuck suspend or stop. A failed agent's sandbox offers no Retry because
- * retrying would create a kept sandbox that never destroys itself.
+ * One matrix; a cell not listed is hidden. Destroy is available throughout
+ * creation and during a stuck suspend or stop. A failed agent's sandbox offers
+ * no Retry because retrying would create a kept sandbox that never destroys
+ * itself.
  */
 export function sandboxRowActions(
   input: SandboxRowActionInput,
@@ -1785,8 +1784,7 @@ export type SandboxRowMenuItem =
   | "suspend-anyway"
   | "give-another"
   | "choose-another-host"
-  | "cancel-wait"
-  | "details";
+  | "cancel-wait";
 
 export interface SandboxRowMenuEntry {
   readonly item: SandboxRowMenuItem;
@@ -1860,7 +1858,6 @@ export function sandboxRowMenu(input: {
   const left = new Map<SandboxRowMenuItem, string>(
     offered.map((action) => [action, sandboxRowActionLabel(action)]),
   );
-  left.set("details", DETAILS);
   left.set("suspend-anyway", "Suspend anyway");
   left.set("choose-another-host", CHOOSE_ANOTHER_HOST);
   if (failedVerb !== null) {
@@ -1894,7 +1891,7 @@ export function sandboxRowMenu(input: {
       ...(setupFailed ? (["stop"] as const) : []),
       "choose-another-host",
     ]),
-    take(["rename", "idle-settings", "start", "stop", "details"]),
+    take(["rename", "idle-settings", "start", "stop"]),
     take(["destroy"]),
   ].filter((group) => group.length > 0);
 }
