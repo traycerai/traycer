@@ -355,25 +355,39 @@ export interface CloudNotificationIndicatorProjection {
   >;
 }
 
+const EMPTY_INDICATOR_PROJECTION: CloudNotificationIndicatorProjection = {
+  aggregate: EMPTY_INDICATOR_STATE_RESPONSE,
+  byOriginHostId: {},
+};
+
+/** A list's ids as a set, held by the list: every feed change asks again for the same thousands. */
+const idSets = new WeakMap<ReadonlyArray<string>, ReadonlySet<string>>();
+
+function heldIdSet(ids: ReadonlyArray<string>): ReadonlySet<string> {
+  const held = idSets.get(ids);
+  if (held !== undefined) return held;
+  const set = new Set(ids);
+  idSets.set(ids, set);
+  return set;
+}
+
 export function selectCloudNotificationIndicatorProjection(
   rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
   epicIds: ReadonlyArray<string>,
   chatIds: ReadonlyArray<string>,
 ): CloudNotificationIndicatorProjection {
-  const wantedEpicIds = new Set(epicIds);
-  const wantedChatIds = new Set(chatIds);
-  if (wantedEpicIds.size === 0 && wantedChatIds.size === 0) {
-    return {
-      aggregate: EMPTY_INDICATOR_STATE_RESPONSE,
-      byOriginHostId: {},
-    };
+  const entries = Object.values(rows);
+  if (entries.length === 0 || (epicIds.length === 0 && chatIds.length === 0)) {
+    return EMPTY_INDICATOR_PROJECTION;
   }
+  const wantedEpicIds = heldIdSet(epicIds);
+  const wantedChatIds = heldIdSet(chatIds);
   const accumulator = createCloudIndicatorAccumulator(
     wantedEpicIds,
     wantedChatIds,
   );
   const originAccumulators = new Map<string, CloudIndicatorAccumulator>();
-  for (const row of Object.values(rows)) {
+  for (const row of entries) {
     if (
       row === undefined ||
       !cloudIndicatorEntryIsWanted(row, wantedEpicIds, wantedChatIds)

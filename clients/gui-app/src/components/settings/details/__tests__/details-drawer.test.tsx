@@ -843,7 +843,55 @@ describe("the Secrets header's Details", () => {
               "/api/v3/environments/env-a/secrets",
         )
         .map((request) => new URL(request.url).searchParams.get("include")),
-    ).toEqual(["cleanup_failure"]);
+    ).toEqual(["cleanup_failure,version_dates"]);
+  });
+
+  it.each([
+    {
+      from: "the hosts the server counted",
+      listed: {
+        ...removal({ outcome: "cleanup_requested", targets: [] }),
+        targetCounts: { requested: 2, confirmed: 3 },
+      },
+      line: "Removed from 3 hosts",
+    },
+    {
+      from: "an older server's targets, leaving out the broker's slots",
+      listed: removal({
+        outcome: "cleanup_requested",
+        targets: [
+          {
+            target: "host",
+            hostId: "host-a",
+            hostName: "dev-box",
+            state: "confirmed",
+            at: AT,
+            failedAt: null,
+          },
+          {
+            target: "broker_current",
+            hostId: null,
+            hostName: null,
+            state: "confirmed",
+            at: AT,
+            failedAt: null,
+          },
+        ],
+      }),
+      line: "Removed from 1 host",
+    },
+  ])("says how far a removal got from $from", async ({ listed, line }) => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.history": () => history({}),
+      "environment.secrets.list": () => ({
+        secrets: [],
+        removed: [{ id: "sec-cleanup", name: "CLEANUP_KEY", removal: listed }],
+      }),
+      "environment.secrets.versions": () => ({ versions: [], removal: null }),
+    });
+    openDrawer(harness, { kind: "secret", key: "sec-cleanup" }, "Secrets");
+
+    expect(await screen.findByText(line)).toBeTruthy();
   });
 
   it("shows only sandbox status for one removed secret and retries its cleanup", async () => {

@@ -10,7 +10,12 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 export function SettingsIndexRedirect() {
   const isMobile = useIsMobileViewport();
   if (isMobile) {
-    return <SettingsSidebar mode={{ kind: "route" }} variant="mobile-list" />;
+    return (
+      <SettingsSidebar
+        mode={{ kind: "route", activeSection: null }}
+        variant="mobile-list"
+      />
+    );
   }
   return <Navigate to="/settings/general" replace />;
 }

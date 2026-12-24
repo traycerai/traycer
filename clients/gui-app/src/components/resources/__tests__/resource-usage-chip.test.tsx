@@ -132,7 +132,11 @@ function installStubFactory(): { emit: () => ResourcesStreamCallbacks } {
   let captured: ResourcesStreamCallbacks | null = null;
   __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
     captured = callbacks;
-    return { close: () => undefined, setDemand: () => undefined };
+    return {
+      close: () => undefined,
+      setDemand: () => undefined,
+      refreshNames: () => undefined,
+    };
   });
   return {
     emit: () => {
@@ -379,6 +383,7 @@ describe("OwnerResourceChip", () => {
           closed += 1;
         },
         setDemand: () => undefined,
+        refreshNames: () => undefined,
       };
     });
 

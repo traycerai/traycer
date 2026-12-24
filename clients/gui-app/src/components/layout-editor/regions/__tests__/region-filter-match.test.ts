@@ -175,4 +175,19 @@ describe("layoutFindResults", () => {
       true,
     );
   });
+
+  it("finds an area by its own keywords, after what the query names", () => {
+    const results = layoutFindResults("agent", DEFAULT_LAYOUT_SNAPSHOT, FACTS);
+
+    expect(results.map((result) => result.label)).toEqual([
+      "Readings on agent rows",
+      "Conversation",
+      "Workers",
+    ]);
+    expect(results[1]).toMatchObject({
+      kind: "area",
+      area: "chat",
+      detail: { text: "agent", match: [0, 4] },
+    });
+  });
 });

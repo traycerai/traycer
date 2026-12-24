@@ -595,6 +595,8 @@ describe("sandbox row operations", () => {
 
   describe("a Suspend whose question named the open terminal", () => {
     const ASKED = terminalSessionFixture({ sessionId: "term-1" });
+    /** One opened outside a task: its host reports no name for it. */
+    const UNNAMED = terminalSessionFixture({ taskId: null, name: null });
     const BUSY = {
       ...refusal(409, "sandbox_busy"),
       forceSuspendSupported: true,
@@ -619,10 +621,11 @@ describe("sandbox row operations", () => {
     }
 
     async function suspendAnyway(
+      asked: HostStatusTerminalSession,
       hostStatus: NonNullable<typeof mocks.hostStatus>,
     ) {
       mocks.report = liveSessionReport(
-        { agents: [], terminals: [ASKED] },
+        { agents: [], terminals: [asked] },
         true,
       );
       mocks.hostStatus = hostStatus;
@@ -649,50 +652,59 @@ describe("sandbox row operations", () => {
       });
     }
 
-    it("confirms by itself when the host still lists only that terminal", async () => {
-      const hostStatus = vi.fn<NonNullable<typeof mocks.hostStatus>>(() =>
-        Promise.resolve(statusOf([ASKED], 1, 0)),
-      );
-      const { answer, binding, main, other, row } =
-        await suspendAnyway(hostStatus);
-      binding.auth.runSandboxVerb.mockImplementation(() => {
-        binding.auth.listSandboxes.mockResolvedValue({
-          kind: "ok",
-          response: { sandboxes: [{ ...main, state: "suspended" }, other] },
+    it.each([
+      { label: "a Task's terminal", asked: ASKED },
+      { label: "one's own unnamed terminal outside a task", asked: UNNAMED },
+    ])(
+      "confirms by itself when the host still lists only $label",
+      async ({ asked }) => {
+        const hostStatus = vi.fn<NonNullable<typeof mocks.hostStatus>>(() =>
+          Promise.resolve(statusOf([asked], 1, 0)),
+        );
+        const { answer, binding, main, other, row } = await suspendAnyway(
+          asked,
+          hostStatus,
+        );
+        binding.auth.runSandboxVerb.mockImplementation(() => {
+          binding.auth.listSandboxes.mockResolvedValue({
+            kind: "ok",
+            response: { sandboxes: [{ ...main, state: "suspended" }, other] },
+          });
+          return Promise.resolve({
+            kind: "ok",
+            settled: true,
+            state: "suspended",
+          });
         });
-        return Promise.resolve({
-          kind: "ok",
-          settled: true,
-          state: "suspended",
-        });
-      });
-      await answerWith(answer, BUSY);
+        await answerWith(answer, BUSY);
 
-      expect(
-        await within(row).findByRole("button", { name: "Resume" }),
-      ).toBeTruthy();
-      expect(hostStatus).toHaveBeenCalledExactlyOnceWith(main.hostId);
-      expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
-        [
-          main.id,
-          "suspend",
-          { gesture: null, answerOnceRecorded: true },
-          expect.any(Number),
-        ],
-        [
-          main.id,
-          "suspend",
-          { gesture: null, answerOnceRecorded: true, force: true },
-          expect.any(Number),
-        ],
-      ]);
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(within(row).queryByRole("alert")).toBeNull();
-    });
+        expect(
+          await within(row).findByRole("button", { name: "Resume" }),
+        ).toBeTruthy();
+        expect(hostStatus).toHaveBeenCalledExactlyOnceWith(main.hostId);
+        expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
+          [
+            main.id,
+            "suspend",
+            { gesture: null, answerOnceRecorded: true },
+            expect.any(Number),
+          ],
+          [
+            main.id,
+            "suspend",
+            { gesture: null, answerOnceRecorded: true, force: true },
+            expect.any(Number),
+          ],
+        ]);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(within(row).queryByRole("alert")).toBeNull();
+      },
+    );
 
     it.each([
       {
         label: "lists a second terminal the question did not name",
+        asked: ASKED,
         read: () =>
           Promise.resolve(
             statusOf(
@@ -704,18 +716,30 @@ describe("sandbox row operations", () => {
       },
       {
         label: "has a background shell",
+        asked: ASKED,
         read: () => Promise.resolve(statusOf([ASKED], 1, 1)),
       },
       {
         label: "counts nothing busy",
+        asked: ASKED,
         read: () => Promise.resolve(statusOf([ASKED], 0, 0)),
       },
       {
         label: "cannot be read",
+        asked: ASKED,
         read: () => Promise.reject(new Error("host.status failed")),
       },
-    ])("keeps the refusal when the host $label", async ({ read }) => {
-      const { answer, binding, row } = await suspendAnyway(read);
+      {
+        // Each answer gives another member's terminal a fresh id.
+        label: "lists another member's terminal under a new id",
+        asked: { ...UNNAMED, sessionId: "opaque-1" },
+        read: () =>
+          Promise.resolve(
+            statusOf([{ ...UNNAMED, sessionId: "opaque-2" }], 1, 0),
+          ),
+      },
+    ])("keeps the refusal when the host $label", async ({ asked, read }) => {
+      const { answer, binding, row } = await suspendAnyway(asked, read);
       await answerWith(answer, BUSY);
 
       const failure = await within(row).findByRole("alert");
@@ -727,7 +751,7 @@ describe("sandbox row operations", () => {
 
     it("keeps a refusal the server offers no confirmation for, reading no host status", async () => {
       const hostStatus = vi.fn(() => Promise.resolve(statusOf([ASKED], 1, 0)));
-      const { answer, binding, row } = await suspendAnyway(hostStatus);
+      const { answer, binding, row } = await suspendAnyway(ASKED, hostStatus);
       await answerWith(answer, refusal(409, "sandbox_busy"));
 
       const failure = await within(row).findByRole("alert");
@@ -740,7 +764,10 @@ describe("sandbox row operations", () => {
 
     it("sends the plain Suspend only, reading no host status, when the server accepts it", async () => {
       const hostStatus = vi.fn(() => Promise.resolve(statusOf([ASKED], 1, 0)));
-      const { answer, binding, client, main } = await suspendAnyway(hostStatus);
+      const { answer, binding, client, main } = await suspendAnyway(
+        ASKED,
+        hostStatus,
+      );
       await answerWith(answer, {
         kind: "ok",
         settled: true,
@@ -760,7 +787,10 @@ describe("sandbox row operations", () => {
     it("sends no confirmed Suspend once the sign-in ended during the host status read", async () => {
       const read = Promise.withResolvers<NamedHostStatus>();
       const hostStatus = vi.fn(() => read.promise);
-      const { answer, binding, client } = await suspendAnyway(hostStatus);
+      const { answer, binding, client } = await suspendAnyway(
+        ASKED,
+        hostStatus,
+      );
       await answerWith(answer, BUSY);
       await waitFor(() => expect(hostStatus).toHaveBeenCalledTimes(1));
 

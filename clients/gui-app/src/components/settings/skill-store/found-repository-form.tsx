@@ -9,7 +9,11 @@ import {
 } from "@/components/ui/choice-tile";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
+import {
+  newSkillAppliesTo,
+  type AppliesTo,
+} from "@/lib/skill-store/skill-applies-to";
+import type { BotPlace } from "@/lib/skill-store/skill-store-words";
 import {
   skillSettingFields,
   type NewSkillsMode,
@@ -73,6 +77,8 @@ interface StartSettings {
 export function FoundRepositoryForm(props: {
   readonly found: SkillRepositoryFound;
   readonly environment: SkillsPickEnvironment;
+  /** The bot whose table Add skill was opened from; null from anywhere else. */
+  readonly bot: BotPlace | null;
   readonly reviewer: boolean;
   readonly starts: StartSettings;
   /** The environment follows this branch and folder already. */
@@ -92,17 +98,16 @@ export function FoundRepositoryForm(props: {
   const [pickedHow, setPickedHow] = useState<HowTaken>(
     mayPropose ? "follow" : "import",
   );
-  // What the person set; null while it is what `startsOn` says.
+  // What the person set; null while it is what `startsOn` and `appliesAtFirst` say.
   const [pickedSetting, setPickedSetting] = useState<SkillSetting | null>(null);
-  const [appliesTo, setAppliesTo] = useState<AppliesTo>({
-    kind: "environment",
-  });
+  const [pickedPlaces, setPickedPlaces] = useState<AppliesTo | null>(null);
   const [ticked, setTicked] = useState(() => tickedAtFirst(skills));
   const [newSkillsHere, setNewSkillsHere] = useState(false);
 
   const choosesHow = source.refKind === "branch" && !props.importsMore;
   const mayFollow = choosesHow && reviewer && !followedAlready;
   const follows = mayFollow && pickedHow === "follow";
+  const appliesTo = pickedPlaces ?? appliesAtFirst(follows, props.bot);
   const count = follows ? skills.filter(comes).length : ticked.size;
   const setting =
     pickedSetting ?? startsOn(found, follows, reviewer, props.starts);
@@ -162,7 +167,7 @@ export function FoundRepositoryForm(props: {
           environment={environment}
           appliesTo={appliesTo}
           disabled={pending}
-          onApply={setAppliesTo}
+          onApply={setPickedPlaces}
         >
           <SkillModeSelect<SkillSetting>
             value={setting}
@@ -381,6 +386,14 @@ function startsOn(
   return follows && mayPropose && followedSkillsPropose
     ? "auto_update_proposing"
     : "auto_update";
+}
+
+/**
+ * Following also decides who gets what the repository adds later, so it starts
+ * on the whole environment, from a bot's table too.
+ */
+function appliesAtFirst(follows: boolean, bot: BotPlace | null): AppliesTo {
+  return newSkillAppliesTo(follows ? null : bot);
 }
 
 /** One taken at a commit or tag has no repository to update from. */

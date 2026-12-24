@@ -8,15 +8,19 @@ import {
   type RefObject,
 } from "react";
 import { Plus } from "lucide-react";
+import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
-import { SecretEnvironmentRow } from "@/components/settings/secrets/secret-environment-row";
+import {
+  SecretEnvironmentRow,
+  type SecretRowSelection,
+} from "@/components/settings/secrets/secret-environment-row";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useHideSecretsHeaderDetails } from "@/components/settings/secrets/secrets-header-details-visibility";
 import {
   SecretInlineEditor,
   type ExistingSecretLookupEntry,
+  type SecretCreateSubmission,
   type SecretEditorProblem,
   type SecretInlineEditorMode,
 } from "@/components/settings/secrets/secret-inline-editor";
@@ -25,8 +29,14 @@ import {
   SecretsListRow,
 } from "@/components/settings/secrets/secrets-list-layout";
 import { SecretsRemovedRows } from "@/components/settings/secrets/secrets-removed-rows";
+import { SecretsSelectionActions } from "@/components/settings/secrets/secrets-selection-controls";
+import {
+  useSecretsSelection,
+  type SecretsSelection,
+} from "@/components/settings/secrets/use-secrets-selection";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SelectAllToggle } from "@/components/ui/select-all-toggle";
 import {
   useEnvironmentSecretValueCreateMutation,
   type SecretAccessFields,
@@ -36,22 +46,20 @@ import {
   useInlineSecretReplace,
   type InlineReplaceAnswer,
 } from "@/components/settings/secrets/use-inline-secret-replace";
+import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_DUPLICATE_NAME_MESSAGE } from "@/lib/sandboxes/secret-value-editor-model";
 import {
   SECRETS_INLINE_ADD_LABEL,
   SECRETS_READ_ONLY_LABEL,
+  SECRETS_SELECT_ALL_NAME,
   secretCreateUnconfirmedMessage,
   secretNameTakenByRowMessage,
   secretNameTakenMessage,
 } from "@/lib/sandboxes/secrets-page-copy";
-
-type SecretsList = ResponseOfMethod<
-  HostRpcRegistry,
-  "environment.secrets.list"
->;
 
 const SUBMITTED_VALUE_GONE = "The value was cleared before it was sent.";
 
@@ -212,6 +220,24 @@ function refusedReplace(
   };
 }
 
+/** A row's part in the selection; `replacing` is the write Add has in flight. */
+function rowSelection(
+  selection: SecretsSelection,
+  secretId: string,
+  replacing: AddResult | null,
+): SecretRowSelection | null {
+  if (!selection.offered) return null;
+  return {
+    selected: selection.selected.has(secretId),
+    line: selection.selected.get(secretId) ?? null,
+    replacing:
+      replacing?.kind === "replace" && replacing.entry.secretId === secretId,
+    onToggle: selection.toggle,
+    onDismissLine: selection.dismissLine,
+    onRemovableChange: selection.onRemovableChange,
+  };
+}
+
 function AddSecretButton({
   ref,
   ...props
@@ -227,6 +253,7 @@ function AddSecretButton({
       variant="default"
       className="self-start"
       onClick={props.onClick}
+      onKeyDown={ignoreHeldEnter}
       data-testid="secrets-add"
     >
       <Plus className="size-3.5" aria-hidden />
@@ -266,6 +293,10 @@ function ReadOnlyMark(): ReactNode {
  * A saved key has no row of its own: Add closes on the accepted answer and
  * the key appears when the list's next answer names it. Add takes focus only
  * when the person opened it, never when an emptied list did.
+ *
+ * Where the server removes several secrets at once, each row starts with a
+ * box, the header selects every row that can be removed, and a bar over the
+ * selected secrets removes them under one confirmation.
  */
 export function EnvironmentSecretsPage(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -277,9 +308,15 @@ export function EnvironmentSecretsPage(props: {
   readonly accessById: ReadonlyMap<string, SecretAccessFields> | null;
   readonly accessStale: boolean;
   readonly onRefreshAccess: () => void;
+  /** How many secrets one request may remove; null to offer no selection. */
+  readonly bulkRemoveMax: number | null;
   readonly onHeaderActionChange: (action: ReactNode) => void;
+  /** Holds what this page puts in the header. */
+  readonly header: RefObject<HTMLDivElement | null>;
   /** "Add secret" in the header, where the page's focus goes last. */
   readonly addSecret: RefObject<HTMLButtonElement | null>;
+  /** Moves focus off a bar that went while the confirmation held it. */
+  readonly onSelectionGone: () => void;
 }): ReactNode {
   const secrets = props.secrets ?? [];
   const listed = props.secrets !== null;
@@ -331,6 +368,12 @@ export function EnvironmentSecretsPage(props: {
     submittedValue.read,
   );
   const replace = useInlineSecretReplace(props.client);
+  const selection = useSecretsSelection({
+    client: props.client,
+    secrets: props.secrets,
+    mayEdit: !props.readOnly,
+    max: props.bulkRemoveMax,
+  });
   useHideSecretsHeaderDetails();
 
   const adding = inlineAdding !== null && !props.readOnly;
@@ -353,11 +396,15 @@ export function EnvironmentSecretsPage(props: {
   const clearDeliveryFailed = useCallback((secretId: string): void => {
     setFailedDeliveries((prior) => withMember(prior, secretId, false));
   }, []);
+  const { offered: selects, toggleAll, dismissLine } = selection;
+  const { selectableCount, selectedCount } = selection;
+  // A panel is the person's next step on that key: why it was left is read.
   const onRowPanelOpenChange = useCallback(
     (secretId: string, open: boolean): void => {
       setRowPanelsOpen((prior) => withMember(prior, secretId, open));
+      if (open) dismissLine(secretId);
     },
-    [],
+    [dismissLine],
   );
 
   const openInlineAdd = useCallback((): void => {
@@ -372,23 +419,45 @@ export function EnvironmentSecretsPage(props: {
 
   // Drawn in the commit that hides a row's panel, so focus the list hands to
   // "Add secret" finds it there.
-  const { onHeaderActionChange, readOnly, addSecret } = props;
+  const { onHeaderActionChange, readOnly, header, addSecret } = props;
   useLayoutEffect(() => {
     if (readOnly) onHeaderActionChange(<ReadOnlyMark />);
     else
       onHeaderActionChange(
-        showHeaderAdd ? (
-          <AddSecretButton onClick={openInlineAdd} ref={addSecret} />
-        ) : null,
+        <div ref={header} className="flex items-center gap-2">
+          {selects ? (
+            <div data-selection-controls="">
+              <SelectAllToggle
+                accessibleLabel={SECRETS_SELECT_ALL_NAME}
+                selectableCount={selectableCount}
+                selectedCount={selectedCount}
+                disabled={false}
+                testId="secrets-select-all"
+                onKeyDown={ignoreHeldEnter}
+                onToggle={toggleAll}
+              />
+            </div>
+          ) : null}
+          {showHeaderAdd ? (
+            <AddSecretButton onClick={openInlineAdd} ref={addSecret} />
+          ) : null}
+        </div>,
       );
     return () => onHeaderActionChange(null);
-  }, [onHeaderActionChange, openInlineAdd, showHeaderAdd, readOnly, addSecret]);
+  }, [
+    onHeaderActionChange,
+    openInlineAdd,
+    showHeaderAdd,
+    readOnly,
+    header,
+    addSecret,
+    selects,
+    selectableCount,
+    selectedCount,
+    toggleAll,
+  ]);
 
-  const createValue = async (input: {
-    readonly name: string;
-    readonly value: string;
-    readonly destinationPatterns: readonly string[];
-  }): Promise<void> => {
+  const createValue = async (input: SecretCreateSubmission): Promise<void> => {
     const release = mayWriteNow() ? write.take("create") : null;
     if (release === null) return;
     // The next answer is the form's only result.
@@ -399,18 +468,24 @@ export function EnvironmentSecretsPage(props: {
     try {
       outcome = await valueCreate.mutateAsync({
         name: input.name,
+        valueId: input.valueId,
         destinationPatterns: input.destinationPatterns,
       });
-    } catch {
-      // The create may have landed. A retry then answers that the name is
-      // taken, and the form offers Replace instead of saving a second copy.
+    } catch (error) {
+      // A create that may still have landed: the list didn't name the key, or
+      // couldn't be read. A retry then answers that the name is taken, and
+      // the form offers Replace instead of saving a second copy.
       if (addLife.current === life) {
         setResult({
           kind: "problem",
           problem: {
             kind: "validation",
             field: null,
-            message: secretCreateUnconfirmedMessage(input.name),
+            message: failedWriteLine(
+              error,
+              secretCreateUnconfirmedMessage(input.name),
+              "Couldn't save this secret.",
+            ),
           },
         });
       }
@@ -420,7 +495,7 @@ export function EnvironmentSecretsPage(props: {
       submittedValue.clear();
     }
     release();
-    if (outcome.kind === "created")
+    if (outcome.kind === "created" && outcome.delivery !== null)
       recordDelivery(outcome.secretId, outcome.delivery);
     if (addLife.current !== life) return;
     if (outcome.kind === "created") closeInlineAdd();
@@ -431,83 +506,103 @@ export function EnvironmentSecretsPage(props: {
     return listed && props.readOnly ? <NoSecretsLine /> : null;
   }
   return (
-    <SecretsListFrame label="Saved secrets" testId="secrets-list">
-      {adding ? (
-        <SecretsListRow
-          tinted={false}
-          className={undefined}
-          attributes={{
-            "data-testid": "secrets-inline-add",
-            "data-row-panel": "",
-          }}
-        >
-          <SecretInlineEditor
-            mode={face.mode}
-            isPending={write.holder !== null}
-            focusOnOpen={inlineAdding === "pressed"}
-            externalProblem={face.problem}
-            onClearExternalProblem={() => {
-              setResult((prior) =>
-                prior?.kind === "replace" ? { ...prior, problem: null } : null,
-              );
+    <>
+      <SecretsListFrame
+        label="Saved secrets"
+        testId="secrets-list"
+        selectable={selects}
+      >
+        {adding ? (
+          <SecretsListRow
+            tinted={false}
+            className={undefined}
+            attributes={{
+              "data-testid": "secrets-inline-add",
+              "data-row-panel": "",
             }}
-            onCreateValue={(input) => void createValue(input)}
-            onReplaceValue={(input) => {
-              const release = mayWriteNow() ? write.take("replace") : null;
-              if (release === null) return;
-              const life = addLife.current;
-              void replace(input)
-                .then((answer) => {
-                  if (answer.kind === "accepted") {
-                    setAddReplacements((prior) =>
-                      new Map(prior).set(
-                        input.secretId,
-                        (prior.get(input.secretId) ?? 0) + 1,
-                      ),
-                    );
-                  }
-                  if (addLife.current !== life) return;
-                  if (answer.kind === "accepted") closeInlineAdd();
-                  else setResult((prior) => refusedReplace(prior, answer));
-                })
-                .finally(release);
-            }}
-            onSwitchToReplace={(entry) => {
-              setResult({
-                kind: "replace",
-                entry,
-                problem: null,
-                anyway: false,
-              });
-            }}
-            onCancel={closeInlineAdd}
-            pageEmptyList={emptyList}
+          >
+            <SecretInlineEditor
+              mode={face.mode}
+              isPending={write.holder !== null}
+              focusOnOpen={inlineAdding === "pressed"}
+              externalProblem={face.problem}
+              onClearExternalProblem={() => {
+                setResult((prior) =>
+                  prior?.kind === "replace"
+                    ? { ...prior, problem: null }
+                    : null,
+                );
+              }}
+              onCreateValue={(input) => void createValue(input)}
+              onReplaceValue={(input) => {
+                const release = mayWriteNow() ? write.take("replace") : null;
+                if (release === null) return;
+                const life = addLife.current;
+                void replace(input)
+                  .then((answer) => {
+                    if (answer.kind === "accepted") {
+                      setAddReplacements((prior) =>
+                        new Map(prior).set(
+                          input.secretId,
+                          (prior.get(input.secretId) ?? 0) + 1,
+                        ),
+                      );
+                      dismissLine(input.secretId);
+                    }
+                    if (addLife.current !== life) return;
+                    if (answer.kind === "accepted") closeInlineAdd();
+                    else setResult((prior) => refusedReplace(prior, answer));
+                  })
+                  .finally(release);
+              }}
+              onSwitchToReplace={(entry) => {
+                setResult({
+                  kind: "replace",
+                  entry,
+                  problem: null,
+                  anyway: false,
+                });
+              }}
+              onCancel={closeInlineAdd}
+              pageEmptyList={emptyList}
+            />
+          </SecretsListRow>
+        ) : null}
+        {secrets.map((secret) => (
+          <SecretEnvironmentRow
+            key={secret.secretId}
+            secret={secret}
+            access={props.accessById?.get(secret.secretId) ?? null}
+            accessStale={props.accessStale}
+            onRefreshAccess={props.onRefreshAccess}
+            readOnly={props.readOnly}
+            client={props.client}
+            configurationName={props.configurationName}
+            deliveryFailed={failedDeliveries.has(secret.secretId)}
+            onDelivery={recordDelivery}
+            onDeliverySuperseded={clearDeliveryFailed}
+            replacedFromAdd={addReplacements.get(secret.secretId) ?? 0}
+            onRowPanelOpenChange={onRowPanelOpenChange}
+            selection={rowSelection(
+              selection,
+              secret.secretId,
+              write.holder === "replace" ? result : null,
+            )}
+            removing={selection.removing.has(secret.secretId)}
           />
-        </SecretsListRow>
-      ) : null}
-      {secrets.map((secret) => (
-        <SecretEnvironmentRow
-          key={secret.secretId}
-          secret={secret}
-          access={props.accessById?.get(secret.secretId) ?? null}
-          accessStale={props.accessStale}
-          onRefreshAccess={props.onRefreshAccess}
-          readOnly={props.readOnly}
+        ))}
+        <SecretsRemovedRows
+          removing={props.removing}
           client={props.client}
-          configurationName={props.configurationName}
-          deliveryFailed={failedDeliveries.has(secret.secretId)}
-          onDelivery={recordDelivery}
-          onDeliverySuperseded={clearDeliveryFailed}
-          replacedFromAdd={addReplacements.get(secret.secretId) ?? 0}
-          onRowPanelOpenChange={onRowPanelOpenChange}
+          hostName={props.hostName}
+          readOnly={props.readOnly}
         />
-      ))}
-      <SecretsRemovedRows
-        removing={props.removing}
-        client={props.client}
-        hostName={props.hostName}
-        readOnly={props.readOnly}
+      </SecretsListFrame>
+      <SecretsSelectionActions
+        selection={selection}
+        configurationName={props.configurationName}
+        onSelectionGone={props.onSelectionGone}
       />
-    </SecretsListFrame>
+    </>
   );
 }

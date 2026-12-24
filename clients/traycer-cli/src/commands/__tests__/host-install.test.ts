@@ -516,6 +516,9 @@ function sampleStaged(): StagedHostInstallSource {
     archiveIsTemporary: true,
     acquiredFromLocalSource: false,
     executablePath,
+    executableSha256: createHash("sha256")
+      .update(executableBytes)
+      .digest("hex"),
     version: "2.0.0",
     runtimeVersion: null,
     source: { kind: "registry", value: "2.0.0" },

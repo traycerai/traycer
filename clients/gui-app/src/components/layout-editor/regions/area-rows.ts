@@ -34,6 +34,7 @@ export type AreaRowId =
   | "taskTabLayout"
   | "sidebarSide"
   | "sidebarStartCollapsed"
+  | "taskTitleActions"
   | "resourceReadings"
   | "readingWidth"
   | "wideReadingWidth"
@@ -86,6 +87,12 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
   },
   {
     id: "sidebarStartCollapsed",
+    surface: "sidebar",
+    place: "leading",
+    depends: DESKTOP_LAYOUT_ROW,
+  },
+  {
+    id: "taskTitleActions",
     surface: "sidebar",
     place: "leading",
     depends: DESKTOP_LAYOUT_ROW,
