@@ -273,6 +273,8 @@ export class RelaySocket {
   /** When the current unanswered-send run began; the fast deadline's origin. */
   private awaitingSince = 0;
   private lastPingSentAt = 0;
+  /** When the keepalive last had its turn; see {@link discountSleep}. */
+  private lastTickAt = 0;
   /**
    * This socket's own path estimator (ticket 24, A8) - deliberately not
    * shared with any other leg or subscription. Feeds the two liveness
@@ -717,10 +719,45 @@ export class RelaySocket {
     this.clearProbe();
   }
 
+  /**
+   * Takes a sleep of the computer out of a local leg's silence. The host and
+   * this app stood still together, so that time says nothing about the host,
+   * but the wall clock counted it. It shows as a keepalive that missed a whole
+   * turn, and what it is late by comes off both origins of the silence. A turn
+   * that is only a little late, as in a hidden window, changes nothing.
+   *
+   * An origin younger than a turn is from after the sleep and stays: a gap
+   * holds less than a turn of waking time on either side of it. Moving it would
+   * notice a host that hangs right after the sleep that much later.
+   *
+   * A wake signal can come before the scheduled turn. It takes over as the last
+   * turn only if it takes a sleep out, or the scheduled one would miss a sleep
+   * that was too short for the signal to see.
+   *
+   * A leg that crosses a network keeps the whole gap. The network may have
+   * dropped the connection during the sleep without a word.
+   */
+  private discountSleep(now: number, scheduled: boolean): void {
+    const lateMs = now - this.lastTickAt - RELAY_PING_TICK_MS;
+    const slept = lateMs >= RELAY_PING_TICK_MS;
+    if (scheduled || slept) {
+      this.lastTickAt = now;
+    }
+    if (this.local === null || !slept) {
+      return;
+    }
+    const awake = (origin: number): number =>
+      now - origin > RELAY_PING_TICK_MS ? origin + lateMs : origin;
+    this.lastInboundAt = awake(this.lastInboundAt);
+    this.awaitingSince = awake(this.awaitingSince);
+  }
+
   private startKeepalive(): void {
     this.clearKeepalive();
+    this.lastTickAt = Date.now();
     this.pingTimer = setInterval(() => {
       const now = Date.now();
+      this.discountSleep(now, true);
       const awaiting = this.isAwaitingResponse();
       const silentSince = awaiting
         ? Math.max(this.lastInboundAt, this.awaitingSince)
@@ -780,13 +817,18 @@ export class RelaySocket {
    * NAT-expired - no reason to spend the probe window confirming it), else
    * force-send a ping now so the probe's own deadline has an answer to wait
    * for. Stamps `lastPingSentAt` so the scheduled tick does not double-send.
+   *
+   * On a local leg a sleep does not count towards that deadline
+   * ({@link discountSleep}), so a connection that slept is asked first.
    */
   private runKeepaliveTick(): void {
     if (this.closed || !this.opened) {
       return;
     }
+    const now = Date.now();
+    this.discountSleep(now, false);
     if (
-      Date.now() - this.lastInboundAt >=
+      now - this.lastInboundAt >=
       this.path.deadlineMs(RELAY_PONG_TIMEOUT_MS)
     ) {
       this.fail(4004, RELAY_MISSED_PONGS_CLOSE_REASON);
