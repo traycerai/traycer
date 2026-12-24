@@ -170,7 +170,7 @@ describe("acknowledged archives", () => {
         "spec",
         archive,
         { update: seedHolding([]), receipt: undefined },
-        readSessionRecords([afterFirst]),
+        readSessionRecords([afterFirst], undefined),
       );
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,

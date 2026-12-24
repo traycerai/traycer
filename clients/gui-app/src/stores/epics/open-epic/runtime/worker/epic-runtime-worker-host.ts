@@ -20,7 +20,6 @@
  * the `IStreamClient` proxy the four typed wrappers are constructed over. The
  * socket behind it never leaves the main thread.
  */
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   createWorkerBridgeEndpoint,
   type BridgeTransport,
@@ -29,6 +28,7 @@ import {
   type WorkerBridgeEndpoint,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
+  type ArtifactArrivalRecord,
   inertMutationResult,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
   type ArtifactBodyCarryManifest,
@@ -112,7 +112,7 @@ export interface EpicRuntimeWorkerCore {
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   readBodySessionRecords?(
     input: RuntimeWorkerCallRequest<"body/session-records">,
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+  ): Promise<readonly ArtifactArrivalRecord[]>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;

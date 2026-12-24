@@ -1,8 +1,8 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyCarryManifest,
   ArtifactBodyReplaySource,
+  ArtifactArrivalRecord,
   ArtifactPublishedSeqDemand,
   BodyCutCoverage,
   BodyOffered,
@@ -422,7 +422,7 @@ export interface EpicReplicaRuntime {
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   readArtifactBodySessionRecords(
     input: RuntimeWorkerCallRequest<"body/session-records">,
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+  ): Promise<readonly ArtifactArrivalRecord[]>;
   readArtifactBodyCarryManifest(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
@@ -2269,6 +2269,7 @@ export function createEpicReplicaRuntime(
       artifactId,
       docGuid,
       sessions,
+      heldSince,
     }) => {
       const readReceipts = () =>
         disposed || transportDetached || installedArm !== "lanes"
@@ -2280,6 +2281,7 @@ export function createEpicReplicaRuntime(
         artifactId,
         docGuid,
         sessions,
+        heldSince,
       );
       // An answer says what one opening of the document holds. Another opening
       // reads again.

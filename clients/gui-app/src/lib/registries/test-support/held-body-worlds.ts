@@ -35,6 +35,8 @@ export const line = (...words: readonly string[]): readonly string[] => [
 
 export interface WorldOptions {
   readonly startsOnPool?: true;
+  /** What the servers know of the document stream; `MINORS` when absent. */
+  readonly minors?: typeof MINORS;
   /** The servers serve other documents than those of the run before. */
   readonly afterRestart?: true;
   readonly name: string;
@@ -129,7 +131,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       ...(options.companionParagraphs === undefined
         ? {}
         : { companionParagraphs: options.companionParagraphs }),
-      minors: MINORS,
+      minors: options.minors ?? MINORS,
       staysOnComputer: false,
       ...(options.startsOnPool === true ? { startsOnPool: true } : {}),
       ...(options.afterRestart === true ? { afterRestart: true } : {}),

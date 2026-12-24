@@ -97,6 +97,7 @@ export interface ArtifactLaneStreamClient {
     docGuid: string,
     requestId: string,
     sessions: readonly string[],
+    heldSince: number | undefined,
   ): boolean;
   close(): void;
 }
@@ -182,6 +183,8 @@ export interface ArtifactLaneAdapter
 export interface SessionRecordsQuestion {
   readonly docGuid: string;
   readonly sessions: readonly string[];
+  /** A saved version from before all held edits, or undefined. */
+  readonly heldSince?: number | undefined;
   readonly waitMs: number;
 }
 
@@ -497,12 +500,18 @@ export function createArtifactLaneAdapter(
     readSessionRecords({
       docGuid,
       sessions,
+      heldSince,
       waitMs,
     }): Promise<SessionRecordsAnswer> {
       const requestId = crypto.randomUUID();
       const sent =
         !finished &&
-        client?.needSessionRecords?.(docGuid, requestId, sessions) === true;
+        client?.needSessionRecords?.(
+          docGuid,
+          requestId,
+          sessions,
+          heldSince,
+        ) === true;
       if (!sent || host === null) return Promise.resolve([]);
       const { promise, resolve } =
         Promise.withResolvers<SessionRecordsAnswer>();

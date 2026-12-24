@@ -6,6 +6,7 @@ import {
   ArrivedEdits,
   askedDocuments,
   heldLast,
+  heldSince,
   outdatedRecords,
   readSessionRecords,
 } from "../session-records";
@@ -50,7 +51,10 @@ function arrivals(
   records: Parameters<typeof readSessionRecords>[0],
   held: readonly Uint8Array[],
 ): boolean[] {
-  const arrived = new ArrivedEdits(readSessionRecords(records), null);
+  const arrived = new ArrivedEdits(
+    readSessionRecords(records, undefined),
+    null,
+  );
   for (const update of held)
     arrived.hold({ sourceDocGuid: TYPED }, () => readBodyBatchProof(update));
   return held.map((update) =>
@@ -153,7 +157,7 @@ it("says nothing of an edit it does not name once the document has changed", () 
   const [first, second] = ["a", "b"].map((key) =>
     edit(() => text.insert(text.length, key)),
   );
-  const records = readSessionRecords([recordOf([first], null)]);
+  const records = readSessionRecords([recordOf([first], null)], undefined);
   const read = (known: typeof records) => {
     const arrived = new ArrivedEdits(known, null);
     return {
@@ -171,6 +175,56 @@ it("says nothing of an edit it does not name once the document has changed", () 
   });
 });
 
+it("speaks for no edit any more, once the document has changed, when nothing had arrived", () => {
+  const records = readSessionRecords(
+    [{ result: "nothing", docGuid: TYPED }],
+    70,
+  );
+  const showsAll = (known: typeof records) =>
+    new ArrivedEdits(known, null).showsAll(TYPED);
+
+  expect(showsAll(records)).toBe(true);
+  expect(showsAll(outdatedRecords(records))).toBe(false);
+});
+
+it.each([
+  { typedOn: [70, 71], counted: true },
+  { typedOn: [71, 69], counted: false },
+  { typedOn: [undefined, 71], counted: false },
+])(
+  "says that nothing arrived of edits typed on version 70 or later, not of all typed on $typedOn",
+  ({ typedOn, counted }) => {
+    const { text, edit } = writer();
+    const records = readSessionRecords(
+      [{ result: "nothing", docGuid: TYPED }],
+      70,
+    );
+    const arrived = new ArrivedEdits(records, null);
+    const typedAndDeleted = [
+      edit(() => text.insert(0, "a")),
+      edit(() => text.delete(0, 1)),
+    ];
+    for (const [index, knownSeq] of typedOn.entries())
+      arrived.hold({ sourceDocGuid: TYPED, knownSeq }, () =>
+        readBodyBatchProof(typedAndDeleted[index]),
+      );
+
+    expect(arrived.showsAll(TYPED)).toBe(counted);
+    expect(arrived.takenBack(TYPED) === undefined).toBe(counted);
+  },
+);
+
+it.each([
+  { knownSeqs: [72, 70, 71], since: 70 },
+  { knownSeqs: [70, undefined], since: undefined },
+  { knownSeqs: [], since: undefined },
+])(
+  "names version $since for edits typed at $knownSeqs",
+  ({ knownSeqs, since }) => {
+    expect(heldSince(knownSeqs)).toBe(since);
+  },
+);
+
 it("a question names the latest documents it can hold, and of the others it stays unknown what arrived", () => {
   const { text, edit } = writer();
   const typed = edit(() => text.insert(0, "a"));
@@ -185,7 +239,10 @@ it("a question names the latest documents it can hold, and of the others it stay
   // The server knows every document, and answers for those it was asked about.
   const { snapshotBase64 } = recordOf([typed, deleted], null);
   const arrived = new ArrivedEdits(
-    readSessionRecords(asked.map((docGuid) => ({ docGuid, snapshotBase64 }))),
+    readSessionRecords(
+      asked.map((docGuid) => ({ docGuid, snapshotBase64 })),
+      undefined,
+    ),
     null,
   );
   for (const update of [typed, deleted])

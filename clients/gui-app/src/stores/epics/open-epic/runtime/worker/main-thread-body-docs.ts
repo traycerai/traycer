@@ -79,6 +79,12 @@ export interface MainThreadBodyDocSinks {
    */
   readonly onDocRetired: (docKey: string) => void;
   readonly needsLocalCutBasis?: (docKey: string) => boolean;
+  /**
+   * The saved version whose text the window shows. Undefined while it knows
+   * none, or only that of a newer copy which is not shown yet: what the person
+   * deletes then is not that copy's text.
+   */
+  readonly knownSeq?: (docKey: string) => number | undefined;
   /** A local edit and its immutable view immediately before the transaction. */
   readonly onLocalDocUpdate: (
     docKey: string,
@@ -266,6 +272,7 @@ export function createMainThreadBodyDocStore(
         authority,
         update: reusableSeed ?? Y.encodeStateAsUpdate(doc),
         previous: null,
+        knownSeq: sinks.knownSeq?.(docKey),
       };
     };
     const afterTransactions = (): void => {
@@ -284,7 +291,8 @@ export function createMainThreadBodyDocStore(
       const basis = history ?? firstBasis;
       if (origin === MAIN_BODY_REMOTE_ORIGIN) authority = {};
       if (basis !== undefined) {
-        history = { update, previous: basis, authority };
+        const knownSeq = sinks.knownSeq?.(docKey) ?? basis.knownSeq;
+        history = { update, previous: basis, authority, knownSeq };
         historyFrames += 1;
       }
       // Remote frames advance an outstanding cut's authorship basis. Only

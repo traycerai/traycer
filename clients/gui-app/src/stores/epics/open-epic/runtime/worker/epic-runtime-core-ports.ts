@@ -1,6 +1,6 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
+  type ArtifactArrivalRecord,
   SUPERSEDED_BODY_GRANT,
   type ConfirmedChatMutation,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -97,7 +97,7 @@ export interface EpicRuntimeCorePortSource {
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   readBodySessionRecords?(
     input: RuntimeWorkerCallRequest<"body/session-records">,
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+  ): Promise<readonly ArtifactArrivalRecord[]>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
     isCurrentTarget: () => boolean,
