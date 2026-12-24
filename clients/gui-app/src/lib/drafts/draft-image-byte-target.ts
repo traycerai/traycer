@@ -18,10 +18,17 @@
  * coordinator into its import graph.
  */
 import { draftMirrorClientForHost } from "./draft-mirror-coordinator";
+import { draftPlace } from "./draft-place";
 import type { DraftImageByteTarget } from "./resolve-draft-image-bytes";
 
 export function draftImageByteTargetForHost(
   hostId: string | null,
 ): DraftImageByteTarget {
-  return { hostId, client: draftMirrorClientForHost(hostId) };
+  const place =
+    hostId === null
+      ? null
+      : draftPlace(hostId, draftMirrorClientForHost(hostId));
+  return place === null
+    ? { hostId, client: null }
+    : { hostId: place.hostId, client: place.client };
 }

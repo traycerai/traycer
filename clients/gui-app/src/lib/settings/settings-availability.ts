@@ -190,6 +190,16 @@ export function isDesktopLayoutRowAvailable(
 }
 
 /**
+ * Layout › Composer ▸ Access: the phone layout's composer draws Access one
+ * way, so there the row would have nothing to choose.
+ */
+export function isAccessRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return !context.phoneLayout;
+}
+
+/**
  * Layout › Customize layout - the canvas editor, and every door that offers it
  * by name. It needs a window wider than the phone layout ever draws
  * (`LAYOUT_EDITOR_MIN_WIDTH`), and the installed app is a phone-layout product
@@ -200,6 +210,16 @@ export function isLayoutEditorAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
   return !context.mobileApp;
+}
+
+/**
+ * Start page & tools › Diff viewer ▸ Diff layout: the phone layout draws every
+ * diff in one column whatever is chosen, so there the row would decide nothing.
+ */
+export function isDiffLayoutRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return !context.phoneLayout;
 }
 
 /** General › Agent feedback — the desktop feature-settings bridge. */
@@ -224,7 +244,7 @@ export function isHostLifecycleRowAvailable(
   );
 }
 
-/** Appearance › Zoom — the desktop zoom bridge. */
+/** Customization › Zoom — the desktop zoom bridge. */
 export function isZoomRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {

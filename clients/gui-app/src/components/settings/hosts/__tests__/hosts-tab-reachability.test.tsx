@@ -40,7 +40,6 @@ function bodies(omitted: readonly HostOverviewTab[]): HostOverviewTabBodies {
     updates: body("updates", omittedSet),
     providers: body("providers", omittedSet),
     variables: body("variables", omittedSet),
-    worktrees: body("worktrees", omittedSet),
     ports: body("ports", omittedSet),
     simulators: body("simulators", omittedSet),
     data: body("data", omittedSet),
@@ -92,7 +91,7 @@ describe("Host overview tabs and header", () => {
     const ready = Promise.withResolvers<void>();
     useHostsPageStore.setState({ tab: "providers", focusKey: "cliPath" });
     const content = (
-      <SettingsRetiredHostTabContext value="worktrees">
+      <SettingsRetiredHostTabContext value="diagnostics">
         <Suspense fallback="Opening">
           <SuspendedHostTab ready={ready.promise} />
         </Suspense>
@@ -109,14 +108,14 @@ describe("Host overview tabs and header", () => {
       ready.resolve();
       await ready.promise;
     });
-    expect(await screen.findByText("worktrees")).toBeTruthy();
+    expect(await screen.findByText("diagnostics")).toBeTruthy();
     expect(useHostsPageStore.getState()).toMatchObject({
-      tab: "worktrees",
+      tab: "diagnostics",
       focusKey: null,
     });
   });
 
-  it("keeps seven machine tabs whether or not the host has overrides", () => {
+  it("keeps six machine tabs whether or not the host has overrides", () => {
     const onSelectTab = vi.fn();
     const view = render(
       <HostOverviewTabs
@@ -130,7 +129,6 @@ describe("Host overview tabs and header", () => {
     expect(triggerTestIds()).toEqual([
       "host-overview-tab-overview",
       "host-overview-tab-updates",
-      "host-overview-tab-worktrees",
       "host-overview-tab-ports",
       "host-overview-tab-simulators",
       "host-overview-tab-data",
@@ -157,7 +155,6 @@ describe("Host overview tabs and header", () => {
     expect(triggerTestIds()).toEqual([
       "host-overview-tab-overview",
       "host-overview-tab-updates",
-      "host-overview-tab-worktrees",
       "host-overview-tab-ports",
       "host-overview-tab-simulators",
       "host-overview-tab-data",

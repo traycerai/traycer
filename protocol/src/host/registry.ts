@@ -1420,6 +1420,7 @@ import {
   resourcesSubscribeV15,
   resourcesSubscribeV16,
   resourcesSubscribeV17,
+  resourcesSubscribeV18,
   resourcesKillV10,
   resourcesListLocalServersDowngradeV20ToV10,
   resourcesListLocalServersUpgradeV10ToV20,
@@ -17459,7 +17460,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   "resources.subscribe": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: resourcesSubscribeV10,
@@ -17492,6 +17493,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         7: {
           contract: resourcesSubscribeV17,
+        },
+        // @1.8 lets a client ask for current process names just before it
+        // shows them.
+        8: {
+          contract: resourcesSubscribeV18,
         },
       },
     },

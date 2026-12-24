@@ -50,6 +50,8 @@ export function decodedVideoGeometry(options: {
   let pendingLayout: Size | null = null;
   let rejected = false;
   let lastFrame: VideoFrameCallbackMetadata | null = null;
+  // The latest `presentedFrames` of any callback, also of a refused one.
+  let presentedFrames: number | null = null;
 
   const compatible = (): boolean => {
     const viewport = options.viewport();
@@ -121,20 +123,28 @@ export function decodedVideoGeometry(options: {
     readonly time: number;
   } | null = null;
   let hasEpoch = options.viewport() !== undefined;
-  let boundary: { readonly at: number; readonly count: number } | null = null;
+  let boundary: {
+    readonly at: number;
+    readonly count: number;
+    /** Also refuse a picture received before `at` and shown after it. */
+    readonly byReceipt: boolean;
+  } | null = null;
 
   const recordBoundary = (): void => {
     // Events can still be queued for pixels already on screen. Sample the
     // element itself even when the previous epoch never became usable.
     const at = performance.now();
-    const count = presentedCount(video);
-    const floor = Math.max(
-      count ?? 0,
-      intrinsicFrame?.count ?? 0,
-      lastFrame?.presentedFrames ?? 0,
-      boundary?.count ?? 0,
-    );
-    boundary = { at, count: floor };
+    // Playback quality and callbacks count differently: in WebKit the quality
+    // count runs ahead for good once pictures move. A callback measured
+    // against it would wait that many pictures, a second each on a still page.
+    const quality = presentedCount(video) ?? 0;
+    const floor =
+      presentedFrames ?? Math.max(quality, intrinsicFrame?.count ?? 0);
+    // Where the quality count runs ahead, a picture can be received well
+    // before it is shown, so one of the old document can still come. Elsewhere
+    // this test would only keep a still page covered until its next picture.
+    const byReceipt = presentedFrames !== null && quality > presentedFrames;
+    boundary = { at, count: floor, byReceipt };
     intrinsicFrame = {
       count: floor > 0 ? floor : null,
       time: Math.max(video.currentTime, intrinsicFrame?.time ?? 0),
@@ -167,20 +177,28 @@ export function decodedVideoGeometry(options: {
   return {
     frame: (metadata) => {
       if (video.srcObject !== media) return;
+      const previous = presentedFrames ?? intrinsicFrame?.count ?? 0;
+      presentedFrames = Math.max(
+        presentedFrames ?? 0,
+        metadata.presentedFrames,
+      );
       // A higher counter can still describe an earlier presentation.
       // Callback delivery time says nothing about when the frame was shown.
       if (
         boundary !== null &&
         (metadata.presentationTime <= boundary.at ||
-          metadata.presentedFrames <= boundary.count)
-      )
+          metadata.presentedFrames <= boundary.count ||
+          (boundary.byReceipt &&
+            metadata.receiveTime !== undefined &&
+            metadata.receiveTime <= boundary.at))
+      ) {
+        // A count taken before the first callback may be the quality count.
+        // It can hold this picture back, but not the ones after it.
+        const count = Math.min(boundary.count, metadata.presentedFrames);
+        boundary = { ...boundary, count };
         return;
-      if (
-        sample === "none" &&
-        metadata.presentedFrames <=
-          (lastFrame?.presentedFrames ?? intrinsicFrame?.count ?? 0)
-      )
-        return;
+      }
+      if (sample === "none" && metadata.presentedFrames <= previous) return;
       noteSample(metadata);
     },
     intrinsic,
