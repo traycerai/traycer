@@ -78,6 +78,7 @@ export function seenIn(
   // A little more than what calls for a look, so that every call is answered.
   const lacksOne = near(1.1).some((key) => !drawnBefore.has(key));
   const wanted = new Set(drawnBefore);
+  let { topRow } = before;
   if (!placeIsHeld) {
     if (!lacksOne) return measured;
     near(1.1).forEach((key) => wanted.add(key));
@@ -92,12 +93,13 @@ export function seenIn(
       return measured;
     wanted.clear();
     [...near(2), ...besideFocus].forEach((key) => wanted.add(key));
+    const firstOnScreen = near(0).at(0) ?? null;
+    topRow = firstOnScreen === keys[0] ? null : firstOnScreen;
   }
-  const [topRow = null] = near(0);
   return {
     ...measured,
     drawn: keys.filter((key) => wanted.has(key)),
-    topRow: placeIsHeld ? (topRow === keys[0] ? null : topRow) : before.topRow,
+    topRow,
   };
 }
 

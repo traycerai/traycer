@@ -86,6 +86,7 @@ describe("which rows are drawn", () => {
 
 describe("the rows of a list that has changed", () => {
   const seen = lookAt(100, NOTHING_SEEN);
+  const drawnBefore = drawnRows(seen).map((index) => KEYS[index]);
 
   function drawnOf(keys: readonly string[]): readonly string[] {
     const isDrawn = drawnIn(keys, seen);
@@ -94,7 +95,7 @@ describe("the rows of a list that has changed", () => {
 
   it("stay drawn wherever they are now", () => {
     expect(drawnOf(["new-a", "new-b", ...KEYS.slice(0, 190)])).toEqual(
-      seen.drawn,
+      drawnBefore,
     );
   });
 
@@ -102,7 +103,7 @@ describe("the rows of a list that has changed", () => {
     const jumped = KEYS.filter((key) => key !== "row-110");
 
     expect(drawnOf(["row-110", ...jumped])).toEqual(
-      jumped.filter((key) => seen.drawn.includes(key)),
+      jumped.filter((key) => drawnBefore.includes(key)),
     );
   });
 
