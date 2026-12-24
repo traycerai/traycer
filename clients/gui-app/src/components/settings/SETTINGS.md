@@ -95,6 +95,8 @@ Two rules for a stacked page:
 - **A group holds at least two rows.** A heading and a border around one row
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
+  So are the Skills page's Settings tab's groups, whose rows come and go with
+  the repositories, and whose "Traycer's skills" says its count in its heading.
 - **Detail appears when a setting is being changed.** A long choice is a
   dropdown with a sentence per option (General ▸ When you quit Traycer), not a
   permanent block of radios.
@@ -1086,9 +1088,10 @@ row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
 entries. The hooks' wire methods stay registered for released peers.
 
 Sandboxes (`sandboxes`) names the environment once in its header. Editors see
-the shape, idle and removal controls with **Save defaults** on arrival; viewers
-see read-only defaults. Viewers see the named editors and admins, with loading,
-failure and retry states, plus **Members**. The list heading is **Your
+the **Size**, **Suspend when idle for** and **Destroy when asleep for** rows
+with **Save defaults** on arrival; viewers see the same rows read-only. Viewers
+see the named editors and admins, with loading, failure and retry states, plus
+**Members**. The list heading is **Your
 sandboxes**, or **{team}'s sandboxes**. The line under it is the count and
 today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
@@ -1127,10 +1130,11 @@ Destroy shows only where that action is offered now, and its **Retry** asks
 for the confirmation again. The host card's confirmations close once it no
 longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults shape
-control is the operating system, the resources, that rate, and how waking
-behaves (**Suspend keeps memory**, or **Suspend keeps the disk; processes
-restart on resume**). The out-of-credits chat
+the suspended and stopped rates beside the selection. The defaults size
+control is the operating system, the resources and that rate. Each of its
+options has what the size grows to under it. **never** is a unit of **Destroy
+when asleep for**, here and in a row's **Idle settings…**; an empty number is
+refused. The out-of-credits chat
 footer keeps the lifecycle state beside **Out of credits**, then the list's
 whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
 credits**. Blocking lifecycle overlays on other tiles hide the underlying body
@@ -1231,6 +1235,14 @@ bot. The page follows the environment picked in the sidebar and reads its lists
 again every three minutes while it is on screen, when the window gets the
 focus, and when a skill is opened.
 
+Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
+those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
+or imported. While new skills go to a repository (`newSkillsIn`), a skill from
+a file becomes a pull request there and the page then shows Activity; anything
+else added leads back to the list. Why adding failed stands in the dialog, above
+its buttons, not in a notice. Given a `repository`, the dialog opens on it found,
+to import more of it.
+
 Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
 happened in the period, a change to a skill, a change an admin accepted or
 declined, or a pull request raised, merged or closed, newest first by time only
@@ -1240,6 +1252,25 @@ names the admin, and muted behind its words whose change it was.
 Every row of a pull request names who proposed it, since nobody knows who merged
 or closed it. Needs approval (`skill-store/needs-approval.tsx`) holds no heading
 or count of its own: its tab says both.
+
+The Settings tab (`skill-store/skills-settings-tab.tsx`) starts with the switch
+for the environment's skills. Off locks what is under it (`inert`, as a
+read-only Personal page is locked) and nothing on the other tabs, which say so
+in one line (`skills-off-note.tsx`). Under the switch:
+
+- **New skills** (`new-skills-settings.tsx`): how one made here starts, and how
+  one that a followed repository adds does. The pull request choice, Folder and
+  the second line are there only while Traycer may raise pull requests in a
+  followed repository, or new skills already go to one.
+- **Traycer's skills**: how many are on, and whether one Traycer adds later
+  arrives on.
+- **Repositories** (`skill-repositories-settings.tsx`), not drawn with none: a
+  row each for those followed and imported. How a skill is set is changed on the
+  skill, never on its repository's row.
+
+Only an admin changes any of it; anyone else sees the values, off. A change sends
+only what the person changed, and changes go one after the other: a control stays
+on while it saves, so that it keeps the keyboard.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
@@ -1612,7 +1643,13 @@ host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
 Personal counts this computer once its own status has answered. With no
 route to its host there is nothing to ask, so Personal's host list decides,
-as it does for every other computer that is away.
+as it does for every other computer that is away. A status read that failed
+moves nothing either. While the list names the computer it keeps its Personal
+row wherever Personal's hosts are listed (`useListedHosts`: the Hosts page,
+its sidebar count, the Environments page), marked "Can't reach", and has no
+Local row in the Environment dropdown. The row stays through a Try again
+(`statusReadStandsFailed`). Choosing it shows its account row with Try
+again; a pending entry's request is never displaced by that choice.
 An explicit selection that leaves membership stays vanished, with its picked
 name and a Forget control; loading or failed membership selects nothing. On a
 team it is never vanished and never replaced by another member while

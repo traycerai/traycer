@@ -42,6 +42,11 @@ import {
   EpicCanvasPointerSensor,
 } from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
 import {
+  EpicCanvasTouchSensor,
+  TOUCH_HOLD_DRAG_TOLERANCE,
+} from "@/components/epic-canvas/dnd/epic-canvas-touch-sensor";
+import { LONG_PRESS_MS } from "@/components/epic-canvas/sidebar/use-row-menu-press";
+import {
   clearKeptMentionOnlyDragSource,
   clearLastCollisionPointerPoint,
   epicRootCollisionDetection,
@@ -1557,6 +1562,12 @@ export function RootDndProvider(props: RootDndProviderProps) {
     useSensor(EpicCanvasPointerSensor, {
       activationConstraint: {
         distance: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE,
+      },
+    }),
+    useSensor(EpicCanvasTouchSensor, {
+      activationConstraint: {
+        delay: LONG_PRESS_MS,
+        tolerance: TOUCH_HOLD_DRAG_TOLERANCE,
       },
     }),
     useSensor(KeyboardSensor),

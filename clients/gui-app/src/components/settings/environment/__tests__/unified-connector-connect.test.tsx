@@ -66,6 +66,10 @@ const SLACK_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize?client_id=1";
 
 const AUTHORIZE_URLS = new Map<string, string>([
   ["jira", "https://auth.atlassian.com/authorize?client_id=1"],
+  [
+    "teams",
+    "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=1",
+  ],
   ["github", GITHUB_AUTHORIZE_URL],
 ]);
 
@@ -1113,6 +1117,53 @@ describe("unified connector return broker", () => {
       test.requests.filter(({ path }) => path.endsWith("/prepare")),
     ).toHaveLength(0);
   });
+
+  it.each([
+    [
+      "teams",
+      "delegated_grant",
+      "Microsoft no longer allows this connection. Ask a Microsoft 365 admin to approve it again.",
+    ],
+    [
+      "teams",
+      "client_not_in_directory",
+      "Traycer’s app is missing from your Microsoft organization. Ask a Microsoft 365 admin to approve it again.",
+    ],
+    [
+      "teams",
+      "graph_access",
+      "Microsoft Teams denied access to the team. Ask a Microsoft 365 admin to review Traycer’s access, then reconnect.",
+    ],
+    [
+      "teams",
+      "team_tenant",
+      "The team belongs to a different Microsoft organization. Sign in with an admin account for that organization and try again.",
+    ],
+    ["teams", "another_reason", "Couldn't connect. Try again."],
+    ["teams", null, "Couldn't connect. Try again."],
+    ["slack", "graph_access", "Couldn't connect. Try again."],
+  ])(
+    "says what to do when %s changed its approval because of %s",
+    async (catalogueId, reason, line) => {
+      const test = harness({
+        row: { ...row, catalogueId },
+        capabilities: { ...DEFAULT_CAPABILITIES, providers: [catalogueId] },
+        redeemResult: {
+          kind: "refused",
+          code: "connector_consent_changed",
+          reason,
+        },
+      });
+      await beginConnector(test.press, test.runtime);
+      const attemptId = ownedAttempts().at(0) ?? "";
+      deliverConnectorReturn({ attemptId, receipt: "E".repeat(43) });
+      await vi.waitFor(() =>
+        expect(
+          returnView(connectorKey(ENVIRONMENT_ID, catalogueId, null)),
+        ).toMatchObject({ state: { kind: "failed" }, line }),
+      );
+    },
+  );
 
   it("keeps the fixed-client token fallback when the capability omits the catalogue entry", async () => {
     // Asana is a fixed client that is still on the generic path; GitHub's tools

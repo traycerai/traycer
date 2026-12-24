@@ -1,5 +1,8 @@
 import type { z } from "zod";
-import { GITHUB_CONNECT_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
+import {
+  GITHUB_CONNECT_CAPABILITY,
+  TEAMS_SIGN_IN_FIRST_CAPABILITY,
+} from "@traycer/protocol/environment/connector-installs";
 import {
   connectorReturnAttemptIdSchema,
   connectorReturnCancelBodySchema,
@@ -85,6 +88,12 @@ function basePath(environmentId: string): string {
   return `${environmentPath(environmentId)}/connector-returns`;
 }
 
+/** What this app says it can do when it prepares and starts a Connect. */
+const CAPABILITIES: Partial<Record<ConnectorReturnProvider, string>> = {
+  github: GITHUB_CONNECT_CAPABILITY,
+  teams: TEAMS_SIGN_IN_FIRST_CAPABILITY,
+};
+
 // One call even on a 401 or lost response. Never carry a transport exception,
 // validation details or a remote message out of this boundary.
 async function request<T>(
@@ -92,14 +101,14 @@ async function request<T>(
   path: string,
   body: unknown,
   reader: z.ZodType<T>,
-  githubAdmission: boolean,
+  /** Set on prepare and start. */
+  admitted: ConnectorReturnProvider | null,
 ): Promise<T> {
+  const capability = admitted === null ? undefined : CAPABILITIES[admitted];
   let answer: EnvironmentAnswer;
   try {
-    answer = githubAdmission
-      ? await postSettingsWithCapabilities(cloud, path, body, [
-          GITHUB_CONNECT_CAPABILITY,
-        ])
+    answer = capability
+      ? await postSettingsWithCapabilities(cloud, path, body, [capability])
       : await sendSettings(cloud, body === null ? "GET" : "POST", path, body);
   } catch {
     throw new EnvironmentCloudError("no_response", CONNECT_FAILED);
@@ -109,7 +118,7 @@ async function request<T>(
   if (!isSuccess(answer)) {
     const refusal = settingsRefusal(answer);
     // A server failure can hide a committed start even when it carries a code.
-    if (githubAdmission && answer.status >= 500) throw refusal;
+    if (admitted === "github" && answer.status >= 500) throw refusal;
     const parsed = connectorReturnErrorReaderSchema.safeParse(answer.body);
     if (parsed.success && parsed.data.statusCode === answer.status)
       throw new ConnectorReturnRefusal(
@@ -143,7 +152,7 @@ export async function requireConnectorReturnCapability(
     `${basePath(environmentId)}/capabilities`,
     null,
     connectorReturnCapabilitiesReaderSchema,
-    false,
+    null,
   );
   if (
     !capabilities.providers.includes(provider) ||
@@ -194,7 +203,7 @@ export async function prepareConnectorReturn(
     `${basePath(environmentId)}/${provider}/prepare`,
     input,
     connectorReturnPrepareResponseReaderSchema,
-    provider === "github",
+    provider,
   );
   if (response.attemptId !== input.attemptId)
     throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
@@ -223,7 +232,7 @@ async function readEnvelope(
     `${basePath(environmentId)}/${key}/${operation}`,
     body,
     connectorReturnEnvelopeReaderSchema,
-    provider === "github" && operation === "start",
+    operation === "start" ? provider : null,
   );
   const { result } = envelope;
   if (

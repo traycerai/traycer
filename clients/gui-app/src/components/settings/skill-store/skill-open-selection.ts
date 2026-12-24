@@ -34,6 +34,8 @@ type ReviewSelection = {
   readonly kind: "review";
   readonly skillId: string;
   readonly version: string;
+  /** Opened from the skill's own dialog, which it goes back to. */
+  readonly fromSkill: boolean;
 };
 
 /** `historyAt`: the version History opens at, null where it was not asked for. */
@@ -170,6 +172,7 @@ function reviewOfRow(row: WaitingRow | undefined): ReviewSelection | null {
         kind: "review",
         skillId: row.skill.skillId,
         version: row.changes[0].version,
+        fromSkill: false,
       };
 }
 
@@ -243,6 +246,22 @@ export function goneFromLists(
     list === null ||
     (shown === null && (open.kind !== "history" || deletedRead))
   );
+}
+
+/**
+ * What closing `open` leaves: the skill a review was opened from, unless a
+ * decision took its copy away, and otherwise the page.
+ */
+export function openOnceClosed(
+  open: OpenOverList | null,
+  skills: readonly ListedSkill[],
+): OpenOverList | null {
+  if (open?.kind !== "review" || !open.fromSkill) return null;
+  const { skillId } = open;
+  const skill = skills.find((entry) => entry.skillId === skillId);
+  return skill === undefined || skill.inUse === null
+    ? null
+    : { kind: "skill", skillId };
 }
 
 /** What a write on the open selection is keyed by. */

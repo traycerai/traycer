@@ -850,28 +850,32 @@ describe("connector return recovery requests", () => {
 });
 
 describe("GitHub connector return requests", () => {
+  function otherAuthorize(url: string) {
+    if (url.includes("/linear/"))
+      return { url: "https://linear.app/oauth/authorize" };
+    if (url.includes("/teams/"))
+      return {
+        url: "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+      };
+    return {};
+  }
+
   function githubResponder(request: EnvironmentTransportRequest): unknown {
     const operation = new URL(request.url).pathname.split("/").pop();
     switch (operation) {
       case "capabilities":
         return {
           version: 1,
-          providers: ["github", "linear"],
+          providers: ["github", "linear", "teams"],
           fixedMcpCatalogueIds: [],
         };
       case "prepare":
         return { attemptId: ATTEMPT_ID, expiresAtMs: 1_800_000_000_000 };
       case "start":
-        return request.url.includes("/linear/")
-          ? envelope(
-              {
-                kind: "authorize",
-                url: "https://linear.app/oauth/authorize",
-                launchNonce: PROOF,
-              },
-              PHASE_ID,
-            )
-          : envelope(githubAuthorize, PHASE_ID);
+        return envelope(
+          { ...githubAuthorize, ...otherAuthorize(request.url) },
+          PHASE_ID,
+        );
       case "relaunch":
         return envelope(githubAuthorize, NEXT_PHASE_ID);
       case "preview":
@@ -934,34 +938,39 @@ describe("GitHub connector return requests", () => {
     expect(requests[1]?.body).toEqual(githubPrepare);
   });
 
-  it("sends no capability header on another provider's prepare or start", async () => {
-    const { cloud, requests } = fakeCloud(githubResponder);
-    const admission = await requireConnectorReturnCapability(
-      cloud,
-      ENVIRONMENT_ID,
-      "linear",
-      false,
-      null,
-    );
-    await prepareConnectorReturn(admission, {
-      ...githubPrepare,
-      selection: {
-        catalogueId: "linear",
-        part: "events",
-        offer: { tools: null, events: "disconnected" },
-        actionSnapshot: { tools: null, install: null },
-        serverId: null,
-      },
-    });
-    await startConnectorReturn(admission, {
-      attemptId: ATTEMPT_ID,
-      verifier: PROOF,
-    });
-    expect(requests).toHaveLength(3);
-    for (const request of requests) {
-      expect(request.headers[CAPABILITIES_HEADER]).toBeUndefined();
-    }
-  });
+  it.each([
+    ["linear", undefined],
+    ["teams", "teams-sign-in-first"],
+  ] as const)(
+    "sends %s the capability header %s on prepare and start",
+    async (provider, header) => {
+      const { cloud, requests } = fakeCloud(githubResponder);
+      const admission = await requireConnectorReturnCapability(
+        cloud,
+        ENVIRONMENT_ID,
+        provider,
+        false,
+        null,
+      );
+      await prepareConnectorReturn(admission, {
+        ...githubPrepare,
+        selection: {
+          catalogueId: provider,
+          part: "events",
+          offer: { tools: null, events: "disconnected" },
+          actionSnapshot: { tools: null, install: null },
+          serverId: null,
+        },
+      });
+      await startConnectorReturn(admission, {
+        attemptId: ATTEMPT_ID,
+        verifier: PROOF,
+      });
+      expect(
+        requests.map((request) => request.headers[CAPABILITIES_HEADER]),
+      ).toEqual([undefined, header, header]);
+    },
+  );
 
   it("refuses any GitHub selection but events or person before a second request", async () => {
     const { cloud, requests } = fakeCloud(githubResponder);

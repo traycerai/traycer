@@ -472,6 +472,11 @@ describe("every failure is said with what failed and why", () => {
       line: "Only an admin can do this.",
     },
     {
+      cause: "made a viewer meanwhile",
+      answer: { status: 403, body: { code: "skill_reads_only" } },
+      line: "Only admins and editors change skills.",
+    },
+    {
       cause: "any other refusal",
       answer: { status: 500, body: { code: "something_else" } },
       line: null,

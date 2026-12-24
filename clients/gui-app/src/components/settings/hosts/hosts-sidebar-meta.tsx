@@ -2,6 +2,7 @@ import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useMemo, type ReactNode } from "react";
 import { CircleArrowUp } from "lucide-react";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import { useListedHosts } from "@/components/settings/environment/use-listed-hosts";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
   useHostScopeFor,
@@ -90,6 +91,7 @@ export function HostsSidebarMeta(): ReactNode {
     configuration ?? { kind: "personal" },
     configuration !== null,
   );
+  const listedMembers = useListedHosts(membership);
   const hostListQuery = useConfigurationHostListQuery({
     environmentId: environmentId ?? "",
     enabled: environmentId !== null,
@@ -109,8 +111,7 @@ export function HostsSidebarMeta(): ReactNode {
     const { envHosts } = buildHostsPageRows({
       isTeamEnvironment: configuration.kind === "team",
       envRecords: listedHosts?.hosts ?? [],
-      fallbackMembers:
-        configuration.kind === "personal" ? membership.hosts : [],
+      fallbackMembers: configuration.kind === "personal" ? listedMembers : [],
       stillLocalRows: [],
       scopeHosts: globalScope.hosts,
       listedSandboxes,
@@ -125,8 +126,8 @@ export function HostsSidebarMeta(): ReactNode {
     configuration,
     globalScope.hosts,
     listedHosts,
+    listedMembers,
     listedSandboxes,
-    membership.hosts,
     membership.state,
   ]);
 

@@ -52,6 +52,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
 import { focusOpenTab } from "./focus-open-tab";
+import { headerCheckboxState } from "./header-checkbox-state";
 import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
@@ -157,15 +158,6 @@ function nonEmptyPlaces(
   places: readonly SkillPlace[],
 ): SkillInUse["places"] | null {
   return places.length === 0 ? null : [places[0], ...places.slice(1)];
-}
-
-function headerCheckboxState(
-  selectableCount: number,
-  selectedCount: number,
-): boolean | "indeterminate" {
-  if (selectedCount === 0) return false;
-  if (selectableCount > 0 && selectedCount === selectableCount) return true;
-  return "indeterminate";
 }
 
 function acceptTargetsFor(

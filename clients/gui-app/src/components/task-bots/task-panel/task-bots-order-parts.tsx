@@ -1,6 +1,7 @@
 import { useDroppable } from "@dnd-kit/core";
 import { useLayoutEffect, type ReactNode } from "react";
 import { useTaskBotOrderLineEdge } from "@/components/epic-canvas/dnd/dnd-store";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { DropLine } from "@/components/ui/drop-line";
 import { cn } from "@/lib/utils";
 import type {
@@ -75,4 +76,18 @@ export function BotOrderDropZone(props: BotOrderDropZoneProps): ReactNode {
     setNodeRef(element);
   }, [element, setNodeRef]);
   return null;
+}
+
+/** Shown while a thread dropped on a new parent is being moved there. */
+export function ThreadMovePending(): ReactNode {
+  return (
+    <span role="status" className="inline-flex items-center gap-1 text-ui-sm">
+      <AgentSpinningDots
+        className={undefined}
+        testId={undefined}
+        variant={undefined}
+      />
+      <span className="sr-only">Moving thread</span>
+    </span>
+  );
 }

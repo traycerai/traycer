@@ -5,6 +5,7 @@ import {
   type Author,
   type ListedSkill,
   type SkillInUse,
+  type SkillNotRaised,
   type SkillOwner,
   type SkillPlace,
   type SkillSetting,
@@ -53,6 +54,36 @@ export function skillModeLabel(setting: SkillSetting): string {
 
 /** Why a skill cannot be set to Self-evolving while a removal, or several changes, wait on it. */
 export const DECIDE_FIRST = "Decide on what waits first.";
+
+/** A skill's name that another skill in the environment has, in Add skill. */
+export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
+
+/** Why the pull request for the skill `name`, added by hand, was not opened. */
+export function whyNotRaised(
+  { repository, problem }: SkillNotRaised,
+  name: string,
+): string {
+  switch (problem.kind) {
+    case "github":
+      return `GitHub didn't take the pull request: ${problem.cause}.`;
+    case "no_write_access":
+      return `Traycer can't write to ${repository}.`;
+    case "changed_there":
+      return `Someone else changed ${problem.file} in pull request #${String(problem.number)}. Change it there.`;
+    case "file_refused":
+      return `A pull request can't change ${problem.file}. Remove it from the skill.`;
+    case "name_taken":
+      return problem.in === "environment"
+        ? NAME_ALREADY_HERE
+        : `${repository} already has a skill named ${name}. Rename it in the file.`;
+    case "already_proposed":
+      return `Your pull request #${String(problem.number)} in ${repository} already adds ${name}. Change it there.`;
+    case "already_merged":
+      return `Your pull request #${String(problem.number)} was merged. ${name} will be here soon.`;
+    case "busy":
+      return `A pull request for ${name} is being opened. Try again in a moment.`;
+  }
+}
 
 /** Shown in a review dialog footer when the person is not the reviewer. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
