@@ -21,6 +21,7 @@ import {
   useEnvironmentSecretsWriter,
   useEnvironmentSecretValueCreateMutation,
 } from "@/hooks/environment/team/use-environment-secret-access";
+import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 
 /** The Settings source around every hook names this one. */
 const SETTINGS_ENV = personalPoolSource();
@@ -73,6 +74,48 @@ function renderWriter(harness: TeamPageHarness, environmentId: string) {
       ),
     },
   );
+}
+
+/** A Settings page's list read, as it stands for one environment. */
+function renderList(harness: TeamPageHarness, environmentId: string) {
+  if (SETTINGS_ENV.kind !== "pool") throw new Error("Expected a pool source");
+  const source = { ...SETTINGS_ENV, environmentId };
+  return renderHook(() => useEnvironmentSecretsQuery(requireTeamHostClient()), {
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <harness.Wrapper>
+        <ConfigurationSourceContext.Provider value={source}>
+          {props.children}
+        </ConfigurationSourceContext.Provider>
+      </harness.Wrapper>
+    ),
+  });
+}
+
+/**
+ * Both lists read and empty, and a create to the named environment that gets
+ * no answer while the key appears in `landedIn`.
+ */
+async function loseTheAnswer(landedIn: string): Promise<TeamPageHarness> {
+  const harness = mountBothEnvironments();
+  let landed = false;
+  for (const environmentId of [SETTINGS_ENV_ID, NAMED_ENV_ID]) {
+    harness.cloudResponses.set(`GET ${secretsPath(environmentId)}`, () =>
+      authnAnswer(200, {
+        secrets:
+          landed && environmentId === landedIn
+            ? [toListRow(makeSecret({ name: INPUT.name }), false)]
+            : [],
+        removed: [],
+      }),
+    );
+    const list = renderList(harness, environmentId);
+    await waitFor(() => expect(list.result.current.data?.secrets).toEqual([]));
+  }
+  harness.cloudResponses.set(`POST ${secretsPath(NAMED_ENV_ID)}/values`, () => {
+    landed = true;
+    throw new Error("The transport did not answer.");
+  });
+  return harness;
 }
 
 function requestsOf(harness: TeamPageHarness, method: string): string[] {
@@ -156,5 +199,29 @@ describe("useEnvironmentSecretValueCreateMutation", () => {
     );
 
     expect(requestsOf(harness, "POST")).toEqual([]);
+  });
+
+  it("settles a lost answer from the given environment's list", async () => {
+    const harness = await loseTheAnswer(NAMED_ENV_ID);
+    const { result } = renderCreate(harness);
+
+    const outcome = await act(() => result.current.mutateAsync(INPUT));
+
+    expect(outcome).toEqual({
+      kind: "created",
+      secretId: SECRET_1_ID,
+      delivery: null,
+    });
+  });
+
+  it("does not settle a lost answer from the Settings environment's list", async () => {
+    const harness = await loseTheAnswer(SETTINGS_ENV_ID);
+    const { result } = renderCreate(harness);
+
+    await act(() =>
+      expect(result.current.mutateAsync(INPUT)).rejects.toThrow(
+        "Couldn't confirm this change. Try again.",
+      ),
+    );
   });
 });

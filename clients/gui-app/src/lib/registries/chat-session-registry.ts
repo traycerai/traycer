@@ -1702,6 +1702,8 @@ function useChatSessionBinding(
           result.client.deferredTriggerProtocolSupported(),
         requestsProtocolSupported: () =>
           result.client.requestsProtocolSupported(),
+        secretSavedProtocolSupported: () =>
+          result.client.secretSavedProtocolSupported(),
         queuePauseReasonProtocolSupported: () =>
           result.client.queuePauseReasonProtocolSupported(),
         managedCommandsOpenOnlyProtocolSupported: () =>

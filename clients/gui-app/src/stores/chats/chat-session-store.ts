@@ -43,6 +43,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { WaitingTriggers } from "./waiting-triggers";
+import { SavedSecrets } from "./saved-secrets";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   chatRecoveryDraftId,
@@ -572,6 +573,7 @@ export type ChatStreamClientHandle = Pick<
       | "ultracodeProtocolSupported"
       | "deferredTriggerProtocolSupported"
       | "requestsProtocolSupported"
+      | "secretSavedProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
       | "managedCommandsOpenOnlyProtocolSupported"
@@ -3288,6 +3290,7 @@ interface StreamNotificationAttempt {
 
 export interface ChatSessionStoreHandle {
   readonly waitingTriggers?: WaitingTriggers;
+  readonly savedSecrets?: SavedSecrets;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -4806,6 +4809,35 @@ export function createChatSessionStoreWithNotificationDependencies(
         ? streamClient
         : null,
   );
+  const savedSecrets = new SavedSecrets({
+    epicId: options.epicId,
+    chatId: options.chatId,
+    client: () =>
+      !disposed &&
+      store.getState().connectionStatus === "open" &&
+      streamClient?.secretSavedProtocolSupported?.() === true
+        ? streamClient
+        : null,
+    requestOpen: (requestId) =>
+      store
+        .getState()
+        .pendingRequests.some(
+          (request) => request.id === requestId && request.settlement === null,
+        ),
+    answeredByOther: (name) =>
+      store.setState((state) => ({
+        errorNotices: appendErrorNotice(
+          state.errorNotices,
+          {
+            code: "REQUEST_ALREADY_ANSWERED",
+            message: `${name} is saved. This request was already answered.`,
+            severity: "info",
+            clientActionId: null,
+          },
+          state.deliveredNoticeActionIds,
+        ),
+      })),
+  });
   // Assigned synchronously inside the `create()` initializer below, where the
   // delta buffer lives; read by the handle's surface-visibility rollup.
   let flushLease: StreamFlushLease | null = null;
@@ -5014,6 +5046,7 @@ export function createChatSessionStoreWithNotificationDependencies(
   const bumpConnectionEpoch = (): void => {
     triggerMayAct = false;
     waitingTriggers.reset();
+    savedSecrets.paused(false);
     connectionEpoch += 1;
     // No answer crosses a connection.
     retiredReads.clear();
@@ -5195,8 +5228,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (status === "open") {
       flushAttention(get);
       waitingTriggers.open(continuity === "continued");
+      if (continuity === "continued") savedSecrets.resumed();
     } else {
       attendingSent = null;
+      savedSecrets.paused(continuity === "held");
       if (continuity === "held") waitingTriggers.hold();
       else waitingTriggers.reset();
     }
@@ -12566,6 +12601,31 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     }
 
+    /** What the cards' controllers take from a snapshot the store holds. */
+    function noteCardSnapshot(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      epoch: number,
+      accepted: boolean,
+    ): void {
+      noteTriggerSnapshot(snapshot, epoch, accepted);
+      if (accepted) {
+        savedSecrets.snapshot(snapshot.environmentSecretsUsable ?? null);
+      }
+    }
+
+    /** Whether the ack was a card controller's, which reports it itself. */
+    function acknowledgedByCard(frame: ChatActionAckFrame): boolean {
+      if (frame.action === "dismissWaitingTrigger") {
+        waitingTriggers.acknowledge(
+          frame.clientActionId,
+          frame.status === "accepted",
+          frame.code,
+        );
+        return true;
+      }
+      return savedSecrets.acknowledge(frame);
+    }
+
     function noteTriggerCompletion(event: OpenRuntimeEvent): void {
       if (
         event.type === "tool_call.completed" &&
@@ -14451,7 +14511,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // would empty the panel on the next approval and leave it empty, with
           // the header still counting the files it can no longer list.
         });
-        noteTriggerSnapshot(
+        noteCardSnapshot(
           frame.snapshot,
           snapshotConnectionEpoch,
           snapshotAccepted,
@@ -14987,14 +15047,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (frame.action === "dismissWaitingTrigger") {
-          waitingTriggers.acknowledge(
-            frame.clientActionId,
-            frame.status === "accepted",
-            frame.code,
-          );
-          return;
-        }
+        if (acknowledgedByCard(frame)) return;
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame.status,
@@ -19122,6 +19175,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         unsubscribeSweptObserver();
         stickySweptByAction.clear();
         steersAwaitingAck.clear();
+        savedSecrets.dispose();
         disposed = true;
         liveChatSessionStores.delete(store);
         unsubscribeLiveCompletionAcknowledgements();
@@ -19318,6 +19372,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     userId: options.userId,
     sessionGeneration: chatSessionsBuilt,
     waitingTriggers,
+    savedSecrets,
     ...(poolSessionId === null ? {} : { poolOwnerUserId: expectedPoolOwner }),
     retainLiveView,
     store,
