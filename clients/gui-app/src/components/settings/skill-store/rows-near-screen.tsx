@@ -43,12 +43,12 @@ export function RowsNearScreen(props: {
     setSeen((before) => seenIn(layout, keys, before, held));
   }, []);
 
-  const topIsInView = useSyncExternalStore(tellNobody, () => {
-    if (list.current === null) return true;
-    return topInPane(list.current) >= 0;
+  const tableTopIsInView = useSyncExternalStore(tellNobody, () => {
+    const table = list.current?.closest("[role=table]") ?? null;
+    return table === null || topInPane(table) >= 0;
   });
   const drawn: ReactElement[] = [];
-  const isDrawn = drawnIn(rows.map(keyOf), seen, topIsInView);
+  const isDrawn = drawnIn(rows.map(keyOf), seen, tableTopIsInView);
   let space = 0;
   const closeSpace = (below: string) => {
     if (space > 0)
@@ -139,8 +139,8 @@ function layoutOf(
   };
 }
 
-/** Where the list begins, from the top of the pane that scrolls. */
-function topInPane(list: HTMLElement): number {
-  const pane = list.closest(PANE)?.getBoundingClientRect();
-  return list.getBoundingClientRect().top - (pane?.top ?? 0);
+/** Where the element begins, from the top of the pane that scrolls. */
+function topInPane(element: Element): number {
+  const pane = element.closest(PANE)?.getBoundingClientRect();
+  return element.getBoundingClientRect().top - (pane?.top ?? 0);
 }

@@ -36,16 +36,17 @@ export interface Layout {
  * Whether each row of the list, as it is now, is drawn. The browser holds the
  * reader's place by the first row on the screen. A row that jumped would take
  * the reader with it, and make React put the rows it jumped over into the page
- * again; so it is drawn anew where it lands. While the list's own top is in
- * view there is no place to hold, and every row stays the same element.
+ * again; so it is drawn anew where it lands. While the top of the whole table is
+ * in view there is no place to hold, and every row stays the same element. The
+ * list's own top does not tell: a heading that sticks may cover it.
  */
 export function drawnIn(
   keys: readonly string[],
   { drawn }: Seen,
-  topIsInView: boolean,
+  tableTopIsInView: boolean,
 ): readonly boolean[] {
   if (drawn === null || drawn === "all") return keys.map(() => drawn === "all");
-  const stays = topIsInView ? new Set(drawn) : stillInOrder(drawn, keys);
+  const stays = tableTopIsInView ? new Set(drawn) : stillInOrder(drawn, keys);
   return keys.map((key) => stays.has(key));
 }
 

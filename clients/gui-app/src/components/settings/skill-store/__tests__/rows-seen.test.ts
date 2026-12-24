@@ -115,7 +115,7 @@ describe("the rows of a list that has changed", () => {
     ).toEqual(drawnBefore.filter((key) => !jumped.includes(key)));
   });
 
-  it("all stay while the list's own top is in view, also one that jumped", () => {
+  it("all stay while the table's top is in view, also one that jumped", () => {
     const top = lookAt(0, NOTHING_SEEN);
     const jumped = ["row-10", ...KEYS.filter((key) => key !== "row-10")];
 
@@ -124,7 +124,7 @@ describe("the rows of a list that has changed", () => {
     );
   });
 
-  it("are told of in their new order, so that one that jumped stays when the list's top has left the view", () => {
+  it("are told of in their new order, so that one that jumped stays when the table's top has left the view", () => {
     const top = lookAt(0, NOTHING_SEEN);
     const jumped = ["row-10", ...KEYS.filter((key) => key !== "row-10")];
 

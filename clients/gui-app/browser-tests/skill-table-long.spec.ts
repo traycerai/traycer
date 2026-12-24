@@ -311,6 +311,27 @@ for (const keyboard of ["never on it", "on it", "on it before"] as const) {
   });
 }
 
+test("keeps the first row under a heading at the top in its place when a skill further down the group is changed", async ({
+  page,
+}) => {
+  const { table } = await openTable(page, "?group=who");
+  const heading = table.getByRole("button", { name: /^Release/ });
+  // Twice, as the rows it passes are measured only then.
+  for (let time = 0; time < 2; time += 1) {
+    await heading.evaluate((element) =>
+      element.scrollIntoView({ block: "start" }),
+    );
+    await nextFrames(page, 3);
+  }
+  const first = table.getByRole("button", { name: /^skill-150/ });
+  const before = await boxOf(first);
+
+  await changeSkills(page, { added: 0, dropped: 0, changed: ["skill-155"] });
+
+  await nextFrames(page, 10);
+  expect((await boxOf(first)).y).toBeCloseTo(before.y, 0);
+});
+
 test("keeps the keyboard on a row of the first screen that moves to the top", async ({
   page,
 }) => {

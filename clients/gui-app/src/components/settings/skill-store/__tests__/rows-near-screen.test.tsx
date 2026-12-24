@@ -70,14 +70,16 @@ afterEach(() => {
 function table(names: readonly string[], always: number) {
   return (
     <div data-settings-panel-pane="">
-      <RowsNearScreen
-        always={always}
-        rows={names.map((name) => (
-          <button key={name} type="button">
-            {name}
-          </button>
-        ))}
-      />
+      <div role="table">
+        <RowsNearScreen
+          always={always}
+          rows={names.map((name) => (
+            <button key={name} type="button">
+              {name}
+            </button>
+          ))}
+        />
+      </div>
     </div>
   );
 }
@@ -102,7 +104,7 @@ function names(): readonly string[] {
 
 /** Every row and space of the list, from the top down: a name, or the space's height. */
 function onPage(container: HTMLElement): readonly string[] {
-  const list = container.querySelector("[data-settings-panel-pane] > div");
+  const list = container.querySelector("[role=table] > div");
   return [...(list?.children ?? [])].map((child) =>
     child instanceof HTMLElement && child.matches("div")
       ? child.style.height
@@ -137,7 +139,7 @@ describe("a long table's rows", () => {
     expect(document.activeElement).toBe(before[20]);
   });
 
-  it("go on as the same element, with the keyboard, when one moves to the top while the list's top is in view", () => {
+  it("go on as the same element, with the keyboard, when one moves to the top while the table's top is in view", () => {
     const { rerender } = render(table(SKILLS, -1));
     letThePlaceBeHeld();
     const row = screen.getByRole("button", { name: "skill-5" });
