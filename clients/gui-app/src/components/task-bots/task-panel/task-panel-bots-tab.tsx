@@ -1,5 +1,4 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
-import { ThreadMovePending } from "./inline-thread-move";
 import { useThreadDrop } from "./use-thread-drop";
 import { useMissingBotPicture } from "./use-missing-bot-picture";
 import {
@@ -219,6 +218,7 @@ import {
   BotOrderAnnouncer,
   BotOrderDropLine,
   BotOrderDropZone,
+  ThreadMovePending,
 } from "./task-bots-order-parts";
 
 /**
@@ -1668,6 +1668,8 @@ function TaskBotRow(props: {
   const {
     setNodeRef: dragRef,
     onPointerDown,
+    onTouchStart,
+    onTouchMove,
     isDragging,
     cursorClass,
   } = useTaskPanelChatDrag({
@@ -1707,6 +1709,8 @@ function TaskBotRow(props: {
         <div
           ref={dragRef}
           onPointerDown={onPointerDown}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
           data-testid="task-panel-bot-row"
           data-chat-id={bot.chat.id}
           data-chat-powers={powers}
@@ -2017,6 +2021,8 @@ function TaskThreadRow(props: {
   const {
     setNodeRef: dragRef,
     onPointerDown,
+    onTouchStart,
+    onTouchMove,
     isDragging,
     cursorClass,
   } = useTaskPanelChatDrag({
@@ -2034,6 +2040,8 @@ function TaskThreadRow(props: {
       <div
         ref={dragRef}
         onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
         className={cn(
@@ -2072,6 +2080,8 @@ function TaskThreadRow(props: {
       <button
         ref={dragRef}
         onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
         type="button"
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
