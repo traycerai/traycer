@@ -30,6 +30,7 @@ import {
   personalPoolSource,
   poolSource,
 } from "./team-configuration-test-support";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { authnSecretsList } from "./team-environment-cloud-handlers";
 
 const SECRETS_KEY = "GET /api/v3/environments/env-a/secrets";
@@ -270,34 +271,53 @@ describe("The MCP server dialog", () => {
     ).toBeTruthy();
   });
 
-  it("leaves out that no computer gets a picked secret while the capabilities read fails", async () => {
-    negotiate(PUT_1_1);
-    const harness = mountTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: [],
-        secrets: [secret("shared-key", {})],
-        answer: SAVED,
-      }),
-    );
-    harness.cloudResponses.set(`${SECRETS_KEY}/capabilities`, () =>
-      authnAnswer(500, { code: "unavailable", error: "Unavailable" }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    const dialog = await openAdd();
-    await userEvent.type(
-      within(dialog).getByLabelText("Web address"),
-      "https://api.acme.test/mcp",
-    );
-    await choose(dialog, "Credential", "Secret");
-    await choose(dialog, "Secret", "shared-key");
-    expect(within(dialog).getByText("Pick or add a secret.")).toBeTruthy();
-    expect(
-      within(dialog).getByText(
-        "Stored encrypted in Traycer's cloud. This environment's sandboxes and connected services use it without seeing it.",
-      ),
-    ).toBeTruthy();
-  });
+  it.each([
+    {
+      read: "fails",
+      answer: () =>
+        Promise.resolve(
+          authnAnswer(500, { code: "unavailable", error: "Unavailable" }),
+        ),
+    },
+    {
+      read: "is still out",
+      answer: () => new Promise<EnvironmentTransportAnswer>(() => undefined),
+    },
+  ])(
+    "keeps today's sentences while the capabilities read $read",
+    async ({ answer }) => {
+      negotiate(PUT_1_1);
+      const harness = mountTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: [],
+          secrets: [secret("shared-key", {})],
+          answer: SAVED,
+        }),
+      );
+      const asked = vi.fn(answer);
+      harness.cloudResponses.set(`${SECRETS_KEY}/capabilities`, asked);
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const dialog = await openAdd();
+      await userEvent.type(
+        within(dialog).getByLabelText("Web address"),
+        "https://api.acme.test/mcp",
+      );
+      await choose(dialog, "Credential", "Secret");
+      await choose(dialog, "Secret", "shared-key");
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(
+        within(dialog).getByText(
+          "Pick or add a secret. It is sent only to this server's address.",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText(
+          "Stored encrypted in Traycer's cloud. This environment's sandboxes and connected services use it without seeing it; no computer receives the value.",
+        ),
+      ).toBeTruthy();
+    },
+  );
 
   it("offers only the unrevoked secrets sent to the address, plus Add a secret, and binds the one picked", async () => {
     negotiate(PUT_1_1);

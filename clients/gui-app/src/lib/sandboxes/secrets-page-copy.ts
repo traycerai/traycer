@@ -106,11 +106,32 @@ export const SECRET_SCOPE_LINE =
 
 /**
  * Who a secret's value reaches, for its custody sentence: `computers` when the
- * environment's computers get it, `sandboxes` when they don't (also while the
- * server gives no secret to computers), `unknown` while the server's answer
- * isn't known.
+ * environment's computers get it, `computers_by_name` for one not saved yet,
+ * whose name can still keep it from them, `sandboxes` when they don't (also
+ * unless the server is known to give secrets to computers), `unknown` while the
+ * list hasn't said it of a saved one.
  */
-export type SecretAudience = "computers" | "sandboxes" | "unknown";
+export type SecretAudience =
+  | "computers"
+  | "computers_by_name"
+  | "sandboxes"
+  | "unknown";
+
+/** The names the server keeps from computers. */
+const RESERVED_NAME_CLAUSE =
+  "changes how programs run or where they send requests";
+
+/** Ends a custody sentence of a secret computers get. */
+function readByLine(who: string, audience: SecretAudience): string {
+  return audience === "computers_by_name"
+    ? `${who} can read it, unless its name ${RESERVED_NAME_CLAUSE}.`
+    : `${who} can read it.`;
+}
+
+/** Whether a custody sentence says that computers get the secret. */
+export function reachesComputers(audience: SecretAudience): boolean {
+  return audience === "computers" || audience === "computers_by_name";
+}
 
 /**
  * On a secret's Add and Replace: where Personal's value is stored and who
@@ -118,8 +139,6 @@ export type SecretAudience = "computers" | "sandboxes" | "unknown";
  */
 export const SECRET_CUSTODY_SENTENCE =
   "Stored encrypted in Traycer's cloud. Sandboxes use it without seeing it.";
-
-const SECRET_CUSTODY_COMPUTERS_SENTENCE = `${SECRET_CUSTODY_SENTENCE} Programs on your computers can read it.`;
 
 /** No computer receives it. */
 export function teamCustodySentence(name: string): string {
@@ -131,8 +150,8 @@ function teamAudienceCustodySentence(
   audience: SecretAudience,
 ): string {
   const stored = `Stored encrypted in Traycer's cloud. ${name}'s sandboxes and connected services use it without seeing it.`;
-  if (audience === "computers") {
-    return `${stored} Anyone who can run work on one of its computers can read it.`;
+  if (reachesComputers(audience)) {
+    return `${stored} ${readByLine("Anyone who can run work on one of its computers", audience)}`;
   }
   return audience === "unknown" ? stored : teamCustodySentence(name);
 }
@@ -143,8 +162,8 @@ export function secretCustodySentence(
   audience: SecretAudience,
 ): string {
   if (!personal) return teamAudienceCustodySentence(name, audience);
-  return audience === "computers"
-    ? SECRET_CUSTODY_COMPUTERS_SENTENCE
+  return reachesComputers(audience)
+    ? `${SECRET_CUSTODY_SENTENCE} ${readByLine("Programs on your computers", audience)}`
     : SECRET_CUSTODY_SENTENCE;
 }
 
@@ -272,7 +291,7 @@ export function secretsRemoveComputersLines(
     ...(received.size === 0
       ? []
       : [
-          `${computersHave(received.size)} received at least one of these${computerNames([...received.values()])}`,
+          `${computersHave(received.size)} received a value of at least one of these${computerNames([...received.values()])}`,
         ]),
   ];
 }
@@ -293,7 +312,7 @@ export function secretSandboxesOnlyLine(
     case "not_a_variable":
       return "Sandboxes only: this kind isn't one value a program can read.";
     case "reserved_name":
-      return "Sandboxes only: this name changes how programs run.";
+      return `Sandboxes only: this name ${RESERVED_NAME_CLAUSE}.`;
     case "withheld":
       return "Sandboxes only.";
   }

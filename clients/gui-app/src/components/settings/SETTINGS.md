@@ -1545,19 +1545,21 @@ another secret on MCP servers."), whose "MCP servers" opens that page
 one value also goes to the environment's computers, and the page's list says of
 each secret whether it does and which computers received it
 (`secrets/secret-computers.ts`). With the field
-missing or false nothing on the page speaks of computers and every sentence
-above stands; while no answer is known, as after a failed read, a team's custody
-sentence leaves out "no computer receives the value". Turned on: the sentence
-under a value being saved or replaced ends "Programs on your computers can read
-it.", or a team's "Anyone who can run work on one of its computers can read
-it.", in both forms, unless the secret stays on sandboxes; a secret that does
-says why, "Sandboxes only: this name changes how programs run.", on its row, or
-in the opened row of the environment form; Remove adds "Computers stop getting
-it. A program already running may still have it, so also replace it at the
-service it belongs to." and "2 computers have received this value: studio and
-build-box.", which the leak steps name too; the empty and team texts name
-computers; and the page ends with a line on Cursor agents. A connector's secret
-pick follows the same answer for a team's saved secret.
+missing or false, or no answer known, as after a failed read, nothing on the
+page speaks of computers and every sentence above stands. Turned on: the
+sentence under a value being saved or replaced ends "Programs on your computers
+can read it.", or a team's "Anyone who can run work on one of its computers can
+read it.", in both forms, unless the secret stays on sandboxes; for one not
+saved yet it goes on ", unless its name changes how programs run or where they
+send requests.", as the server keeps such a name from computers. A secret that
+stays says why, "Sandboxes only: this name changes how programs run or where
+they send requests.", on its row, or in the opened row of the environment form;
+Remove adds "Computers stop getting it. A program already running may still have
+it, so also replace it at the service it belongs to." and "2 computers have
+received this value: studio and build-box.", which the leak steps name too; the
+empty and team texts name computers; and the page ends with a line on Cursor
+agents. A connector's secret pick follows the same answer for a team's saved
+secret.
 
 **What Secrets asks for.** One list answers every reader of
 `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).

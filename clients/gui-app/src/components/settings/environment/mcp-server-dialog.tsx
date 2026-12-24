@@ -512,14 +512,10 @@ function SecretOptionLine(): ReactNode {
 function PickedSecretCustody(props: { readonly secretId: string }): ReactNode {
   const client = useHostClient();
   const reach = useSecretsReachComputers(client);
-  if (reach === true) {
+  if (reach) {
     return <ListedSecretCustody client={client} secretId={props.secretId} />;
   }
-  return secretCustodySentence(
-    false,
-    CUSTODY_NAME,
-    savedSecretAudience({ reach, byId: null }, props.secretId),
-  );
+  return secretCustodySentence(false, CUSTODY_NAME, "sandboxes");
 }
 
 /** Reads the Secrets page's list: the picker's own says nothing of computers. */

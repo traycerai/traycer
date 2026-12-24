@@ -33,10 +33,13 @@ import { openRowMenuAction } from "@/components/settings/secrets/__tests__/secre
 const PERSONAL_TODAY =
   "Stored encrypted in Traycer's cloud. Sandboxes use it without seeing it.";
 const PERSONAL_ON = `${PERSONAL_TODAY} Programs on your computers can read it.`;
+/** For one not saved yet: the server keeps some names from computers. */
+const PERSONAL_NEW = `${PERSONAL_TODAY} Programs on your computers can read it, unless its name changes how programs run or where they send requests.`;
 const TEAM_STORED =
   "Stored encrypted in Traycer's cloud. Acme's sandboxes and connected services use it without seeing it";
 const TEAM_TODAY = `${TEAM_STORED}; no computer receives the value.`;
 const TEAM_ON = `${TEAM_STORED}. Anyone who can run work on one of its computers can read it.`;
+const TEAM_NEW = `${TEAM_STORED}. Anyone who can run work on one of its computers can read it, unless its name changes how programs run or where they send requests.`;
 const TEAM_UNKNOWN = `${TEAM_STORED}.`;
 const REMOVE_ON =
   "Computers stop getting it. A program already running may still have it, so also replace it at the service it belongs to.";
@@ -203,11 +206,11 @@ describe.each([
 
 describe("the environment form once computers get secrets", () => {
   it.each([
-    { team: false, custody: PERSONAL_ON },
-    { team: true, custody: TEAM_ON },
+    { team: false, custody: PERSONAL_ON, added: PERSONAL_NEW },
+    { team: true, custody: TEAM_ON, added: TEAM_NEW },
   ])(
     "says under Add's and Replace's value who can read it (team $team)",
-    async ({ team, custody }) => {
+    async ({ team, custody, added }) => {
       const user = userEvent.setup();
       const page = mount({ form: "environment", on: true, team });
       await environmentPage(page);
@@ -228,7 +231,7 @@ describe("the environment form once computers get secrets", () => {
 
       await user.click(screen.getByTestId("secrets-add"));
       await screen.findByTestId("secret-inline-editor");
-      expect(texts("secret-computers-custody")).toEqual([custody]);
+      expect(texts("secret-computers-custody")).toEqual([added]);
     },
   );
 
@@ -273,7 +276,9 @@ describe("the environment form once computers get secrets", () => {
     for (const { name, line } of [
       {
         name: "SHELL_PATH",
-        line: ["Sandboxes only: this name changes how programs run."],
+        line: [
+          "Sandboxes only: this name changes how programs run or where they send requests.",
+        ],
       },
       {
         name: "OLD_LOGIN",
@@ -336,7 +341,7 @@ describe("the environment form once computers get secrets", () => {
     await screen.findByRole("heading", { name: "Remove 2 secrets?" });
     expect(texts("secrets-remove-computers")).toEqual([
       "Computers stop getting them. A program already running may still have one, so also replace each at the service it belongs to.",
-      "2 computers have received at least one of these: studio and build-box.",
+      "2 computers have received a value of at least one of these: studio and build-box.",
     ]);
   });
 });
@@ -346,7 +351,7 @@ describe("the released form once computers get secrets", () => {
     const user = userEvent.setup();
     const page = mount({ form: "released", on: true, team: true });
     await releasedPage(page);
-    expect(await openAddForm(user, "api_key")).toBe(TEAM_ON);
+    expect(await openAddForm(user, "api_key")).toBe(TEAM_NEW);
     await user.click(screen.getByRole("button", { name: "Back" }));
     await user.click(await screen.findByTestId("secret-kind-option-database"));
     expect(texts("secret-custody-sentence")).toEqual([TEAM_TODAY]);
@@ -362,7 +367,9 @@ describe("the released form once computers get secrets", () => {
           "secret-row-sandboxes-only",
         )
       ).textContent,
-    ).toBe("Sandboxes only: this name changes how programs run.");
+    ).toBe(
+      "Sandboxes only: this name changes how programs run or where they send requests.",
+    );
     expect(
       releasedRow("STRIPE_KEY").queryByTestId("secret-row-sandboxes-only"),
     ).toBeNull();

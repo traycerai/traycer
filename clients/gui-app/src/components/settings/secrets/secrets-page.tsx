@@ -411,7 +411,7 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
           onChanged={reread}
         />
       ) : null}
-      {reach === true ? (
+      {reach ? (
         <p
           className="max-w-[72ch] text-ui-xs text-muted-foreground"
           data-testid="secrets-cursor-line"

@@ -360,17 +360,18 @@ export function useEnvironmentSecretsWriter(
 }
 
 /**
- * Whether the server gives this environment's secrets to its computers, by the
- * capabilities answer: `false` from an answer that says no or says nothing, as
- * an older server's; `null` while no answer is known, as after a failed read.
- * The last answer is kept through a failed refresh.
+ * Whether the server gives this environment's secrets to its computers: only
+ * once the capabilities answer says so. An answer that says nothing, as an
+ * older server's, a read still out and a failed one all say no. The last answer
+ * is kept through a failed refresh.
  */
 export function useSecretsReachComputers(
   client: HostClient<HostRpcRegistry>,
-): boolean | null {
+): boolean {
   const { query, canAsk } = useSecretsCapabilitiesRead(client);
-  if (!canAsk || query.data === undefined) return null;
-  return query.data.answer?.environmentSecretsReachComputers === true;
+  return (
+    canAsk && query.data?.answer?.environmentSecretsReachComputers === true
+  );
 }
 
 /**
