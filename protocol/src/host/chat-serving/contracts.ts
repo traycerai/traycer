@@ -11,10 +11,9 @@ import {
 } from "@traycer/protocol/host/chat-serving/schemas";
 
 /**
- * The per-chat readiness and authority witness: whether a team sandbox's
- * chat is served live by its owner host or at rest by the pool. Served by the
- * pool only, from the server's published fact; never inferred from a host's
- * reachability.
+ * The per-chat readiness and authority witness: whether a chat is served live
+ * by its owner host or at rest by the pool. Served by the pool only, from the
+ * server's published fact; never inferred from a host's reachability.
  */
 export const chatServingSubscribeV10 = defineStreamRpcContract({
   method: "chat.serving.subscribe",
@@ -26,8 +25,8 @@ export const chatServingSubscribeV10 = defineStreamRpcContract({
 
 /**
  * Off the released floor, registered `degrade: { kind: "unsupported" }`: a
- * host without it is a host that cannot continue a chat, and the app offers
- * Clone instead.
+ * host without it is a host that cannot continue a chat, and the app does not
+ * offer it as a destination.
  */
 export const chatContinueHereV11 = defineRpcContract({
   method: "chat.continueHere",

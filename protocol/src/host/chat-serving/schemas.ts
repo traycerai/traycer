@@ -6,7 +6,7 @@ const textFrameFields = {
 } as const;
 
 /**
- * Who serves a team sandbox's chat right now, as the server publishes it.
+ * Who serves a chat right now, as the server publishes it.
  *
  * - `live` - the chat's owner host is awake, holds the chat's authority and
  *   has hydrated it and taken its local writer lease: it serves the chat, live
@@ -89,11 +89,11 @@ export type ChatServingSubscribeClientFrame = z.infer<
 >;
 
 /**
- * `chat.continueHere`: continue a team sandbox's chat whose sandbox was
- * removed on THIS sandbox host, keeping the chat id. The host asks the server
- * to move the chat's authority to it, then hydrates the chat from its
- * published parts and takes its writer lease; the witness turns `live` for
- * this host once all three are done.
+ * `chat.continueHere`: move a chat to THIS host, keeping the chat id. The host
+ * asks the chat's current host to hand it over (`chat.give`) and, when that
+ * host does not answer, asks the server to move the chat's authority to it. It
+ * then hydrates the chat from its published parts and takes its writer lease;
+ * the witness turns `live` for this host once all of it is done.
  *
  * `operationId` names the move: a retry with the same id (a lost answer, a
  * restarted host) resumes it and never moves the chat twice.
@@ -113,14 +113,14 @@ export type ChatContinueHereRequest = z.infer<
 /**
  * Why a continue was refused.
  *
- * - `source-live` - the chat's sandbox still exists (awake or asleep): resume
- *   it instead.
- * - `other-environment` - this host is not a sandbox of the environment that
- *   owns the chat (or not a sandbox at all): clone instead.
+ * - `source-live` - the chat's record states no kind and its current host still
+ *   exists: the chat stays there until that host has stated one.
+ * - `other-environment` - this host is not in the environment that owns the
+ *   chat: clone instead.
  * - `already-moved` - another continue already moved the chat to
  *   `ownerHostId`.
- * - `never-published` - the removed sandbox never published the chat, so
- *   there is nothing to continue from.
+ * - `never-published` - the chat's host never published it, so there is
+ *   nothing to continue from.
  */
 export const CHAT_CONTINUE_REFUSALS = [
   "source-live",
