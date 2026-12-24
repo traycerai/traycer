@@ -1552,6 +1552,7 @@ export function Fixture(): ReactElement {
                       isActive
                       sendDisabled={false}
                       sendDisabledHint={null}
+                      sendDisabledNotice="toast"
                       mentionRoots={[]}
                       runWorkingDirectory={null}
                       fallbackToGlobalMentionRoots={false}

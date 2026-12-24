@@ -44,6 +44,7 @@ import {
   canvasToolForKey,
   createCursorThrottle,
   isCanvasTextInput,
+  isInkNote,
   noteDimensions,
   type CanvasPoint,
   type CanvasTool,
@@ -718,6 +719,9 @@ function buildNoteFlowNode(input: {
     zIndex: input.zIndex,
     style: {
       visibility: input.activeFullscreen === null ? "visible" : "hidden",
+      // React Flow gives a node's whole box the pointer. A mark's box covers
+      // what it was drawn around, so only its ink takes it back.
+      ...(isInkNote(input.note) ? { pointerEvents: "none" as const } : {}),
     },
     data: {
       path: input.path,
@@ -1513,6 +1517,7 @@ function CanvasEditorSurface({
         frameEvents?.onAddError?.(path, error);
       },
       frameEvents: boardEvents,
+      textHistory: store,
       fullscreen: openFullscreen,
       fullscreenPath: activeFullscreen,
       startPlay,
@@ -1526,6 +1531,10 @@ function CanvasEditorSurface({
       setNoteText: (id, text) => {
         if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
+      },
+      removeNote: (id) => {
+        if (viewOnly || activeStore.current !== store) return;
+        if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
       },
       updateNote: (id, patch) => {
         if (Object.hasOwn(snapshot.notes, id))
@@ -1784,6 +1793,7 @@ function CanvasEditorSurface({
             }}
           >
             {commentSurfaces.draft}
+            {frameEvents?.renderTextUndo?.(store)}
             <CanvasFullscreen
               path={activeFullscreen}
               snapshot={snapshot}
@@ -1864,6 +1874,9 @@ function CanvasEditorSurface({
                     noPanClassName="canvas-nopan"
                     noWheelClassName="canvas-nowheel"
                     nodesConnectable={false}
+                    // React Flow lifts a selected item above every other, and
+                    // a board picked through a drawing would cover it.
+                    elevateNodesOnSelect={false}
                     nodesDraggable={selectEnabled}
                     elementsSelectable={selectEnabled}
                     selectionOnDrag={selectEnabled}

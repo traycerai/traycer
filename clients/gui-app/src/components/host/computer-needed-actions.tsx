@@ -74,7 +74,11 @@ import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
-import { toastWakeFailed } from "@/lib/sandboxes/sandbox-wake";
+import {
+  followPressedWake,
+  readListedRow,
+  toastWakeFailed,
+} from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useStagedSandboxStore,
@@ -368,6 +372,19 @@ function StartSandbox(props: {
 
       await finishPoolSandboxStart({
         accepted: result.accepted,
+        readRow: () =>
+          readListedRow(auth, result.accepted.hostId, {
+            client: queryClient,
+            userId,
+            current,
+          }),
+        onCreated: (row) => {
+          followPressedWake({
+            client: queryClient,
+            binding: { auth, directory },
+            row,
+          });
+        },
         current,
         directory,
         openTransport,

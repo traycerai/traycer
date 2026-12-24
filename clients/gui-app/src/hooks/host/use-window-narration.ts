@@ -61,7 +61,9 @@ export function useWindowNarration(): WindowNarrationReading {
     (state) => state.targetHostId,
   );
   const leases = useHostLeases();
-  const servedByPool = useServingPeerHostId() === POOL_HOST_ID;
+  const servingPeerHostId = useServingPeerHostId();
+  const servedByPool = servingPeerHostId === POOL_HOST_ID;
+  const servedByComputer = isServingLease(findLease(leases, servingPeerHostId));
   const noPeerPresentation = useSelectionAuthorityStore(
     (state) => state.noPeerPresentation,
   );
@@ -158,6 +160,7 @@ export function useWindowNarration(): WindowNarrationReading {
       previousAccount,
       hostClaim,
       servedByPool,
+      servedByComputer,
       noPeerPresentation,
       poolRefusesThisApp,
     };
@@ -180,6 +183,7 @@ export function useWindowNarration(): WindowNarrationReading {
     noPeerPresentation,
     poolRefusesThisApp,
     servedByPool,
+    servedByComputer,
     targetHostId,
     updateCandidate,
   ]);

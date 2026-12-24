@@ -1,7 +1,6 @@
 import {
   act,
   cleanup,
-  fireEvent,
   render,
   screen,
   waitFor,
@@ -49,7 +48,6 @@ import {
   type SandboxSetupTranscript,
 } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import type { SetupCardViewModel } from "@/components/chat/segments/setup-card-segment";
-import { sandboxSetupToolSwitch } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import {
   advanceLegendListFrames,
   installLegendListTestClock,
@@ -1523,7 +1521,9 @@ describe("ChatTimeline row shares", () => {
     await flushFrame();
     expect(renderedSince(messages, before)).toEqual([]);
 
-    lastRowProps.get("message-1")?.nextStepActions?.onSend(NEXT_STEP_OPTION);
+    void lastRowProps
+      .get("message-1")
+      ?.nextStepActions?.onSend(NEXT_STEP_OPTION);
     expect(nextSend).toHaveBeenCalledWith(NEXT_STEP_OPTION);
     expect(firstSend).not.toHaveBeenCalled();
   });
@@ -1816,7 +1816,6 @@ describe("ChatTimeline setup transcript rows", () => {
   const transcript: SandboxSetupTranscript = {
     cards: () => <div data-testid={SETUP_CARDS_TEST_ID} />,
     binding: null,
-    toolSwitches: [{ ...sandboxSetupToolSwitch, createdAt: 15 }],
   };
   const listRef = createRef<LegendListRef | null>();
   const timeline = (
@@ -1846,8 +1845,6 @@ describe("ChatTimeline setup transcript rows", () => {
     if (row === null) throw new Error(`no row ${messageId}`);
     return row;
   };
-  const precedes = (a: HTMLElement, b: HTMLElement): boolean =>
-    (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
   beforeEach(() => {
     installLegendListViewportMetrics();
@@ -1858,42 +1855,6 @@ describe("ChatTimeline setup transcript rows", () => {
     cleanup();
     restoreLegendListTestClock();
     vi.restoreAllMocks();
-  });
-
-  it("paints the tools-updated row before a hydrated row", async () => {
-    render(
-      timeline(
-        [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)],
-        transcript,
-      ),
-    );
-    await settleLegendList();
-
-    const switches = screen.getAllByText("Tools updated");
-    expect(switches).toHaveLength(1);
-    const message = screen.getByText("User message 2");
-    // In the later row's own list item, ahead of its message: not the footer.
-    expect(virtualItem(switches[0])).toBe(virtualItem(message));
-    expect(precedes(switches[0], message)).toBe(true);
-    const toggle = switches[0].closest("button");
-    if (toggle === null) throw new Error("expected Tools updated toggle");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(/→/)).toBeNull();
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText(/→/)).toBeTruthy();
-  });
-
-  it("paints no tools-updated row on a placeholder", async () => {
-    render(
-      timeline(
-        [hydrated(worktreeMessage, 0), placeholder(laterMessage, 1)],
-        transcript,
-      ),
-    );
-    await settleLegendList();
-
-    expect(screen.queryByText("Tools updated")).toBeNull();
   });
 
   it("keeps mounted rows mounted while setup rows appear and go", async () => {
@@ -1909,7 +1870,6 @@ describe("ChatTimeline setup transcript rows", () => {
       rerender(timeline(rows, transcript));
     });
     await settleLegendList();
-    expect(screen.getAllByText("Tools updated")).toHaveLength(1);
     expect(screen.getAllByTestId(SETUP_CARDS_TEST_ID)).toHaveLength(1);
     expect(rowOf("message-1")).toBe(worktreeRow);
     expect(rowOf("message-2")).toBe(laterRow);
@@ -1918,7 +1878,7 @@ describe("ChatTimeline setup transcript rows", () => {
       rerender(timeline(rows, null));
     });
     await settleLegendList();
-    expect(screen.queryByText("Tools updated")).toBeNull();
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
     expect(rowOf("message-1")).toBe(worktreeRow);
     expect(rowOf("message-2")).toBe(laterRow);
   });
@@ -2009,57 +1969,48 @@ describe("ChatTimeline setup transcript rows", () => {
     expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-1")));
   });
 
-  it.each<[string, SandboxSetupTranscript | null]>([
-    ["only tools-updated rows remain", { ...transcript, cards: null }],
-    ["no setup rows remain", null],
-  ])(
-    "keeps the setup cards with a newer worktree row's placeholder after a commit where %s",
-    async (_, withoutCards) => {
-      const older = hydrated(worktreeMessage, 0);
-      const later = hydrated(laterMessage, 1);
-      const newer = hydrated(newerWorktreeMessage, 2);
-      const { rerender } = render(timeline([older, later, newer], transcript));
-      await settleLegendList();
-      expect(virtualItem(screen.getByTestId(SETUP_CARDS_TEST_ID))).toBe(
-        virtualItem(rowOf("message-3")),
+  it("keeps the setup cards with a newer worktree row's placeholder after a commit where no setup rows remain", async () => {
+    const older = hydrated(worktreeMessage, 0);
+    const later = hydrated(laterMessage, 1);
+    const newer = hydrated(newerWorktreeMessage, 2);
+    const { rerender } = render(timeline([older, later, newer], transcript));
+    await settleLegendList();
+    expect(virtualItem(screen.getByTestId(SETUP_CARDS_TEST_ID))).toBe(
+      virtualItem(rowOf("message-3")),
+    );
+
+    act(() => {
+      rerender(timeline([older, later, newer], null));
+    });
+    await settleLegendList();
+    act(() => {
+      rerender(
+        timeline([older, later, placeholder(newerWorktreeMessage, 2)], null),
       );
+    });
+    await settleLegendList();
 
-      act(() => {
-        rerender(timeline([older, later, newer], withoutCards));
-      });
-      await settleLegendList();
-      act(() => {
-        rerender(
-          timeline(
-            [older, later, placeholder(newerWorktreeMessage, 2)],
-            withoutCards,
-          ),
-        );
-      });
-      await settleLegendList();
+    // The cards return while the newer row is still a placeholder: they stay
+    // with it, unpainted, rather than showing under the older row.
+    act(() => {
+      rerender(
+        timeline(
+          [older, later, placeholder(newerWorktreeMessage, 2)],
+          transcript,
+        ),
+      );
+    });
+    await settleLegendList();
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
 
-      // The cards return while the newer row is still a placeholder: they stay
-      // with it, unpainted, rather than showing under the older row.
-      act(() => {
-        rerender(
-          timeline(
-            [older, later, placeholder(newerWorktreeMessage, 2)],
-            transcript,
-          ),
-        );
-      });
-      await settleLegendList();
-      expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
-
-      act(() => {
-        rerender(timeline([older, later, newer], transcript));
-      });
-      await settleLegendList();
-      const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
-      expect(cards).toHaveLength(1);
-      expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-3")));
-    },
-  );
+    act(() => {
+      rerender(timeline([older, later, newer], transcript));
+    });
+    await settleLegendList();
+    const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
+    expect(cards).toHaveLength(1);
+    expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-3")));
+  });
 
   it("paints setup cards that arrive after their worktree row has painted, and repaints them when they change", async () => {
     // The same row objects on every commit, as an unchanged transcript hands

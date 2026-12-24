@@ -97,12 +97,17 @@ function commenting(): CanvasNodeActions {
     navigation: {},
     resize: () => undefined,
     setNoteText: () => undefined,
+    removeNote: () => undefined,
     updateNote: () => undefined,
     editingNote: null,
     setEditingNote: () => undefined,
     growNoteHeight: () => undefined,
     fitBoardHeight: () => undefined,
     fullscreen: () => undefined,
+    textHistory: {
+      recordText: () => undefined,
+      settleText: () => undefined,
+    },
   };
 }
 

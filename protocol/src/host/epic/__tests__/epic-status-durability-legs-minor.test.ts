@@ -4,9 +4,9 @@ import {
   EPIC_STATUS_DURABILITY_LEGS_MINOR,
   epicStatusFrameForNegotiatedMinor,
   epicStatusSubscribeServerFrameSchemaV10,
-  epicStatusSubscribeServerFrameSchemaV11,
   epicStatusSubscribeServerFrameSchemaV12,
-  type EpicStatusSubscribeServerFrameV11,
+  epicStatusSubscribeServerFrameSchemaV14,
+  type EpicStatusSubscribeServerFrameV14,
 } from "../status-subscribe";
 import { hostStreamRpcRegistry } from "../../registry";
 
@@ -36,9 +36,15 @@ const LEGS = {
   },
 } as const;
 
-function snapshotWithLegs(): EpicStatusSubscribeServerFrameV11 {
-  return epicStatusSubscribeServerFrameSchemaV11.parse({
+type StatusSnapshotV14 = Extract<
+  EpicStatusSubscribeServerFrameV14,
+  { readonly kind: "snapshot" }
+>;
+
+function snapshotWithLegs(): StatusSnapshotV14 {
+  const frame = epicStatusSubscribeServerFrameSchemaV14.parse({
     kind: "snapshot",
+    artifactPair: "state1",
     authorityEpoch: "epoch-1",
     securityEpoch: 0,
     permissionRole: null,
@@ -49,10 +55,12 @@ function snapshotWithLegs(): EpicStatusSubscribeServerFrameV11 {
     deletion: { state: "none" },
     hasBinaryPayload: false,
   });
+  if (frame.kind !== "snapshot") throw new Error("parsed as another frame");
+  return frame;
 }
 
-function cloudSyncStatusWithLegs(): EpicStatusSubscribeServerFrameV11 {
-  return epicStatusSubscribeServerFrameSchemaV11.parse({
+function cloudSyncStatusWithLegs(): EpicStatusSubscribeServerFrameV14 {
+  return epicStatusSubscribeServerFrameSchemaV14.parse({
     kind: "cloudSyncStatus",
     authorityEpoch: "epoch-1",
     status: "disconnected",
@@ -138,24 +146,26 @@ describe("epic.status.subscribe durability legs", () => {
     expect(projected.authorityEpoch).toBe("epoch-1");
   });
 
-  it("passes a frame through untouched at the floor and above", () => {
-    const frame = snapshotWithLegs();
+  it("passes a frame through at the floor and above with its legs, and without its artifact pair", () => {
+    // The artifact pair is above both minors and is dropped for them; the legs
+    // are what must survive.
+    const { artifactPair: _artifactPair, ...frame } = snapshotWithLegs();
     expect(
       epicStatusFrameForNegotiatedMinor(
-        frame,
+        snapshotWithLegs(),
         EPIC_STATUS_DURABILITY_LEGS_MINOR,
       ),
     ).toEqual(frame);
     expect(
       epicStatusFrameForNegotiatedMinor(
-        frame,
+        snapshotWithLegs(),
         EPIC_STATUS_DURABILITY_LEGS_MINOR + 1,
       ),
     ).toEqual(frame);
   });
 
   it("leaves a frame that never carried legs alone on either side of the floor", () => {
-    const pong = epicStatusSubscribeServerFrameSchemaV11.parse({
+    const pong = epicStatusSubscribeServerFrameSchemaV14.parse({
       kind: "pong",
       hasBinaryPayload: false,
     });
@@ -173,8 +183,9 @@ describe("epic.status.subscribe artifactSync", () => {
 
   function frames() {
     return [
-      epicStatusSubscribeServerFrameSchemaV12.parse({
+      epicStatusSubscribeServerFrameSchemaV14.parse({
         kind: "snapshot",
+        artifactPair: "state1",
         authorityEpoch: "epoch-1",
         securityEpoch: 0,
         permissionRole: null,
@@ -186,7 +197,7 @@ describe("epic.status.subscribe artifactSync", () => {
         deletion: { state: "none" },
         hasBinaryPayload: false,
       }),
-      epicStatusSubscribeServerFrameSchemaV12.parse({
+      epicStatusSubscribeServerFrameSchemaV14.parse({
         kind: "cloudSyncStatus",
         authorityEpoch: "epoch-1",
         status: "connected",

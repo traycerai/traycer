@@ -69,26 +69,15 @@ function worker(
 }
 
 /** A task the way its open session holds it: through its real store. */
-function openTask(
-  chats: ReadonlyArray<ChatProjection>,
-  artifactIds: ReadonlyArray<string>,
-): OpenEpicStoreHandle {
-  const task = warmSendToTask(EPIC_ID, chats);
-  act(() => {
-    task.store.setState({ artifacts: { allIds: artifactIds, byId: {} } });
-  });
-  return task;
+function openTask(chats: ReadonlyArray<ChatProjection>): OpenEpicStoreHandle {
+  return warmSendToTask(EPIC_ID, chats);
 }
 
 function recipientsOf(
   chats: ReadonlyArray<ChatProjection>,
   sourceHostId: string | null,
 ): ReadonlyArray<Recipient> {
-  return taskRecipients(
-    openTask(chats, []).store.getState(),
-    HERE,
-    sourceHostId,
-  );
+  return taskRecipients(openTask(chats).store.getState(), HERE, sourceHostId);
 }
 
 function ids(recipients: ReadonlyArray<Recipient>): string[] {
@@ -97,17 +86,14 @@ function ids(recipients: ReadonlyArray<Recipient>): string[] {
 
 describe("taskRecipients", () => {
   it("keeps the full task census stable across a Send to projection", () => {
-    const task = openTask(
-      [
-        bot("stated", { hostId: HERE }),
-        chatProjection("team-orphan", {
-          hostId: HERE,
-          userId: "env_team",
-          parentId: "missing-parent",
-        }),
-      ],
-      [],
-    );
+    const task = openTask([
+      bot("stated", { hostId: HERE }),
+      chatProjection("team-orphan", {
+        hostId: HERE,
+        userId: "env_team",
+        parentId: "missing-parent",
+      }),
+    ]);
     task.store.setState((state) => ({
       ordinaryTeamCensusHostId: HERE,
       chatRecords: state.chats,
@@ -132,17 +118,11 @@ describe("taskRecipients", () => {
       },
     }));
     const full = task.store.getState();
-    const { epicId, chats, artifacts, deletedArtifacts, chatMigration } = full;
+    const { epicId, chats, chatMigration } = full;
     const before = taskChatCensus(full);
     expect(before.ordinaryTeamChatIds).toEqual(new Set(["team-orphan"]));
     expect(
-      ids(
-        taskRecipients(
-          { epicId, chats, artifacts, deletedArtifacts, chatMigration },
-          HERE,
-          null,
-        ),
-      ),
+      ids(taskRecipients({ epicId, chats, chatMigration }, HERE, null)),
     ).toEqual(["stated"]);
     expect(taskChatCensus(full)).toBe(before);
   });
@@ -227,7 +207,6 @@ describe("taskRecipients", () => {
       chats: chats.map((chat) => taskChatRowOf(chat, {})),
       census: censusOf({
         chatIds: chats.map((chat) => chat.id),
-        artifactIds: [],
         uncheckedChatIds: [],
       }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
@@ -269,20 +248,20 @@ describe("taskRecipients", () => {
   });
 
   it("lists a live thread with an empty title, and leaves out workers, archived chats, an artifact's chat and the threads of an archived bot", () => {
-    const state = openTask(
-      [
-        bot("bot-live", { createdAt: 1 }),
-        bot("bot-archived", { createdAt: 2, archivedAt: 100 }),
-        thread("thread-written", "bot-live", { updatedAt: 9 }),
-        thread("thread-empty", "bot-live", { title: "", updatedAt: 8 }),
-        thread("thread-archived", "bot-live", { archivedAt: 100 }),
-        thread("thread-of-archived-bot", "bot-archived", {}),
-        worker("worker-of-bot", "bot-live", {}),
-        worker("worker-of-thread", "thread-written", {}),
-        chatProjection("artifact-chat", { parentId: "artifact-1" }),
-      ],
-      ["artifact-1"],
-    ).store.getState();
+    const state = openTask([
+      bot("bot-live", { createdAt: 1 }),
+      bot("bot-archived", { createdAt: 2, archivedAt: 100 }),
+      thread("thread-written", "bot-live", { updatedAt: 9 }),
+      thread("thread-empty", "bot-live", { title: "", updatedAt: 8 }),
+      thread("thread-archived", "bot-live", { archivedAt: 100 }),
+      thread("thread-of-archived-bot", "bot-archived", {}),
+      worker("worker-of-bot", "bot-live", {}),
+      worker("worker-of-thread", "thread-written", {}),
+      chatProjection("artifact-chat", {
+        parentId: "artifact-1",
+        parentKind: "artifact",
+      }),
+    ]).store.getState();
 
     expect(ids(taskRecipients(state, HERE, null))).toEqual([
       "bot-live",
@@ -433,22 +412,19 @@ describe("taskRecipients", () => {
     });
 
     it("leaves out a bot its computer could not check, and its threads", () => {
-      const task = openTask(
-        [
-          chatProjection("bot-unchecked", {
-            title: "bot-unchecked",
-            userId: "owner-1",
-            hostId: HERE,
-            createdAt: 1,
-          }),
-          thread("thread-of-unchecked", "bot-unchecked", {
-            userId: "owner-1",
-            hostId: HERE,
-          }),
-          bot("bot-mine", { createdAt: 2 }),
-        ],
-        [],
-      );
+      const task = openTask([
+        chatProjection("bot-unchecked", {
+          title: "bot-unchecked",
+          userId: "owner-1",
+          hostId: HERE,
+          createdAt: 1,
+        }),
+        thread("thread-of-unchecked", "bot-unchecked", {
+          userId: "owner-1",
+          hostId: HERE,
+        }),
+        bot("bot-mine", { createdAt: 2 }),
+      ]);
       act(() => {
         task.store.setState((state) => ({
           chatMigration: {
@@ -480,7 +456,7 @@ describe("taskRecipients", () => {
     });
 
     it("lists nothing while no computer serves the task's session", () => {
-      const state = openTask([bot("bot-mine", {})], []).store.getState();
+      const state = openTask([bot("bot-mine", {})]).store.getState();
 
       expect(taskRecipients(state, null, null)).toEqual([]);
     });
@@ -547,7 +523,7 @@ describe("botBehindChat", () => {
     ["a bot", "bot-a", null],
     ["a chat in a parent loop", "loop-1", null],
   ])("answers for %s", (_name, chatId, expected) => {
-    expect(botBehindChat(openTask(chats, []).store.getState(), chatId)).toBe(
+    expect(botBehindChat(openTask(chats).store.getState(), chatId)).toBe(
       expected,
     );
   });

@@ -5,7 +5,6 @@ import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
 import { jsonContentToMarkdown } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   chatMentionableInBox,
@@ -31,8 +30,6 @@ function stateOf(chats: ReadonlyArray<ChatProjection>) {
       byId: Object.fromEntries(chats.map((row) => [row.id, row])),
       allIds: chats.map((row) => row.id),
     },
-    artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-    deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
 }
@@ -99,10 +96,12 @@ const ARCHIVED_BOT = chat("bot-z", "Zeta", {
 });
 const AGENT_OF_ALPHA = chat("agent-a", "Alpha helper", {
   parentId: "bot-a",
+  parentKind: "chat",
   createdAt: 5,
 });
 const NESTED_AGENT = chat("agent-a2", "Nested helper", {
   parentId: "agent-a",
+  parentKind: "chat",
   createdAt: 6,
 });
 const THREAD_OF_BETA = chat("thread-b", "Beta thread", {
@@ -113,6 +112,7 @@ const THREAD_OF_BETA = chat("thread-b", "Beta thread", {
 });
 const AGENT_OF_THREAD = chat("agent-t", "Thread helper", {
   parentId: "thread-b",
+  parentKind: "chat",
   createdAt: 8,
 });
 const ALL = [
@@ -402,15 +402,27 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
       chatKind: "bot",
       archivedAt: 5,
     });
-    const untitledWorker = chat("agent-u", "", { parentId: "bot-a" });
+    const untitledWorker = chat("agent-u", "", {
+      parentId: "bot-a",
+      parentKind: "chat",
+    });
+    // Its parent's kind not stated yet, so its role is not confirmed.
+    const untitledUnconfirmed = chat("agent-v", "", { parentId: "bot-a" });
     const { unlisted } = entriesFor(
-      [ALPHA, unwritten, archivedUntitledBot, untitledWorker],
+      [
+        ALPHA,
+        unwritten,
+        archivedUntitledBot,
+        untitledWorker,
+        untitledUnconfirmed,
+      ],
       null,
     );
     expect(unlisted.map((entry) => entry.label)).toEqual([
       "New thread",
       "New bot",
       "Untitled worker",
+      "Untitled agent",
     ]);
   });
 
@@ -431,7 +443,10 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
   });
 
   it("keeps an archived parent searchable and out of Workers", () => {
-    const ownWorker = chat("agent-z", "Zeta helper", { parentId: "bot-z" });
+    const ownWorker = chat("agent-z", "Zeta helper", {
+      parentId: "bot-z",
+      parentKind: "chat",
+    });
     const chats = [ARCHIVED_BOT, ownWorker, AGENT_OF_ALPHA, ALPHA];
     expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-z", "agent-a"]);
     expect(unlistedIds(chats, "agent-z")).toEqual(["bot-z", "agent-a"]);
@@ -478,6 +493,7 @@ describe("taskBotMentionEntries entry shape", () => {
   it("carries the parent id and marks an archived chat", () => {
     const archivedWorker = chat("agent-x", "X", {
       parentId: "bot-a",
+      parentKind: "chat",
       updatedAt: 4,
       archivedAt: 8,
     });

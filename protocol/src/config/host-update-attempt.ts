@@ -272,6 +272,16 @@ export type HostUpdateAttemptRecord = {
    * Here, forgetting is impossible to confuse with succeeding.
    */
   readonly verification?: HostUpdateAttemptVerification;
+  /**
+   * The boot of the machine this record was last written in
+   * (`currentBootId`). Nothing that wrote an active record of another boot is
+   * running any more, whatever the record's age.
+   *
+   * Additive and optional like the keys above: absent on records written
+   * before it existed and where the machine has no such id. Absence means
+   * unknown, never "this boot".
+   */
+  readonly bootId?: string;
 };
 
 /**
@@ -680,6 +690,9 @@ function parseAttemptFields(
     return null;
   }
 
+  // Never a reason to refuse the record: without it the record's age decides.
+  const bootId = nonEmptyString(obj.bootId);
+
   return {
     schemaVersion,
     attemptId,
@@ -698,6 +711,7 @@ function parseAttemptFields(
     ...(recovery === undefined ? {} : { recovery }),
     ...(claim === undefined ? {} : { claim }),
     ...(verification === undefined ? {} : { verification }),
+    ...(bootId === null ? {} : { bootId }),
   };
 }
 

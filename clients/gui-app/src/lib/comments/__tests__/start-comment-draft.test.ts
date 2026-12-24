@@ -33,7 +33,6 @@ function resetLeftPanelStore(): void {
     localRootCreatePendingByEpicPanel: {},
     acknowledgedRootCreatePendingByEpicPanel: {},
     chatFilterByEpicId: {},
-    artifactFilterByEpicId: {},
   });
 }
 

@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import {
   Cloud,
   Laptop,
@@ -9,11 +10,13 @@ import {
   Terminal,
   Users,
 } from "lucide-react";
+import { SandboxActivityGroup } from "@/components/hosts/sandbox-activity";
 import {
   SandboxCostsPanel,
   SandboxInstallationGroup,
   SandboxSecretsPanel,
 } from "@/components/hosts/sandbox-card";
+import { HostSessionsPreview } from "@/components/hosts/sandbox-reported-sessions";
 import { HostDangerZone } from "@/components/settings/host-scope/host-danger-zone";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { HostScopeConnecting } from "@/components/settings/host-scope/host-scope-gate";
@@ -51,6 +54,7 @@ import { LocalPackageManagerUpgradeHint } from "@/components/settings/panels/hos
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
+import { namedHostSessions } from "@/lib/host/named-host-sessions";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
@@ -84,6 +88,8 @@ export interface HostOverviewMainTabProps {
   readonly isLocalSettingsHost: boolean;
   readonly retryInventory: (() => void) | null;
   readonly sandbox: HostScopeSandbox | null;
+  /** What the host reports as open on it; `null` when it does not say. */
+  readonly sessions: HostStatusSessions | null;
   readonly inventoryBinding: EnvironmentHostBinding | null;
   readonly about: HostOverviewAboutSource | null;
   readonly installInfoDegrade: OverviewDegradeReason | null;
@@ -143,6 +149,14 @@ export function HostOverviewMainTab(
 
       <HostOverviewInventoryGroup
         sandbox={props.sandbox}
+        running={
+          props.sessions === null ? null : (
+            <HostOverviewRunningGroup
+              hostId={props.hostId}
+              sessions={props.sessions}
+            />
+          )
+        }
         hostHealthState={props.hostHealthState}
         inventoryBinding={props.inventoryBinding}
       />
@@ -356,8 +370,32 @@ function HostOverviewCoreCard(props: {
   );
 }
 
+/** The sessions open on the host that the viewer may see by name. */
+function HostOverviewRunningGroup(props: {
+  readonly hostId: string;
+  readonly sessions: HostStatusSessions;
+}): ReactNode {
+  const count = namedHostSessions(props.sessions).length;
+  if (count === 0) return null;
+  return (
+    <SettingsGroup
+      group={HOST_OVERVIEW.definitions.runningSessions}
+      showTitle
+      titleStatus={<span className="tabular-nums">{count}</span>}
+      tone="default"
+      dataTestId="host-overview-running"
+      fill={false}
+    >
+      <div className="flex min-w-0 flex-col gap-2 px-5 py-4">
+        <HostSessionsPreview hostId={props.hostId} sessions={props.sessions} />
+      </div>
+    </SettingsGroup>
+  );
+}
+
 function HostOverviewInventoryGroup(props: {
   readonly sandbox: HostScopeSandbox | null;
+  readonly running: ReactNode;
   readonly hostHealthState: HostHealthState;
   readonly inventoryBinding: EnvironmentHostBinding | null;
 }): ReactNode {
@@ -375,6 +413,10 @@ function HostOverviewInventoryGroup(props: {
             <SandboxInstallationGroup sandbox={props.sandbox} />
           </div>
         </SettingsGroup>
+        {props.running}
+        {props.sandbox.summary === null ? null : (
+          <SandboxActivityGroup summary={props.sandbox.summary} />
+        )}
         <SandboxCostsPanel sandbox={props.sandbox} />
         <SandboxSecretsPanel
           hostState={props.hostHealthState}
@@ -383,10 +425,14 @@ function HostOverviewInventoryGroup(props: {
       </>
     );
   }
-  if (props.inventoryBinding !== null) {
-    return <HostOverviewComputerInventory binding={props.inventoryBinding} />;
-  }
-  return null;
+  return (
+    <>
+      {props.running}
+      {props.inventoryBinding === null ? null : (
+        <HostOverviewComputerInventory binding={props.inventoryBinding} />
+      )}
+    </>
+  );
 }
 
 function HostOverviewInstallationSection(props: {

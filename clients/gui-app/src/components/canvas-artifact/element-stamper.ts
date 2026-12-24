@@ -8,6 +8,7 @@ import {
   noteMissedRevision,
   noteStampedTid,
   recordInsertedId,
+  type BoardFile,
 } from "@/lib/comments/board-file-order";
 import type {
   ElementStamp,
@@ -15,6 +16,7 @@ import type {
   StampFailure,
   StampInsertion,
 } from "@/lib/comments/element-stamp";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { NEEDS_NEW_PICK } from "./artboard-edit-refusals";
 import {
@@ -44,13 +46,15 @@ interface LivePage {
   readonly generation: number | null;
 }
 
-function readLivePage({ bridge }: CanvasSelectionFrame): LivePage | null {
+export function readLivePage({
+  bridge,
+}: CanvasSelectionFrame): LivePage | null {
   return bridge === null
     ? null
     : { bridge, generation: bridge.servedDocumentGeneration() };
 }
 
-function isLive(page: LivePage, frame: CanvasSelectionFrame): boolean {
+export function isLive(page: LivePage, frame: CanvasSelectionFrame): boolean {
   return (
     frame.bridge === page.bridge &&
     page.bridge.servedDocumentGeneration() === page.generation
@@ -83,9 +87,9 @@ function pageReplaced(
   });
 }
 
-/** Keeps what is selected on the board selected as an id moves its place. */
-function moveSelection(
-  { artifactId, boardPath }: CanvasSelection,
+/** Keeps what is selected on the board selected as an edit moves its place. */
+export function moveSelection(
+  { artifactId, boardPath }: BoardFile,
   sha256: string,
 ): void {
   const { selection, replace } = useCanvasSelectionStore.getState();
@@ -131,6 +135,10 @@ function stampOf(
 ): ElementStamp {
   const { picked, elementId, pressed, page, tried } = stamped;
   const { boardPath } = picked;
+  // Text this stamp derives stands only while the board is read under the
+  // authority it was pressed under; under another, its readers set it aside
+  // for the file.
+  const authority = canvasSourceAuthority(pressed.source);
   let disowned = false;
   let insertedOn: string | null = null;
   /**
@@ -164,9 +172,10 @@ function stampOf(
   ): void => {
     insertedOn = before.servedSha256;
     recordInsertedId(before, before.servedSha256, {
-      ...splice,
+      shifts: [splice],
       sha256After: after.sha256,
       textAfter: after.text,
+      authority,
     });
     const frame = registry.get(boardPath);
     if (frame.sha256 !== before.servedSha256 || !isLive(page, frame)) return;
@@ -178,7 +187,7 @@ function stampOf(
       .then((shifted) => {
         if (!shifted) disown();
       });
-    revisions.adopt(boardPath, after);
+    revisions.adopt(boardPath, { ...after, authority });
     moveSelection(before, after.sha256);
   };
   const insertion = async (): Promise<StampInsertion | StampFailure> => {
@@ -190,7 +199,7 @@ function stampOf(
     let current = tried;
     if (current?.servedSha256 !== servedSha256) {
       const read =
-        insertedText(before, servedSha256) ??
+        insertedText(before, servedSha256, authority) ??
         (await readBoardText(queryClient, before, [
           registry.get(boardPath),
           pressed,

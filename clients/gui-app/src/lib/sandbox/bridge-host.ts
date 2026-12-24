@@ -169,7 +169,10 @@ export interface SandboxBridgeEvents {
   readonly onPageError?: (error: CanvasPageError) => void;
   readonly onRelativeLink?: (href: string) => void;
   /** Only from the proven page of a served plain-html artifact. */
-  readonly onArtifactLink?: (link: SandboxArtifactLink) => void;
+  readonly onArtifactLink?: (
+    link: SandboxArtifactLink,
+    documentSignal: AbortSignal,
+  ) => void;
   /** A video in the proven page took the floating picture-in-picture window. */
   readonly onPictureInPictureEntered?: () => void;
   /**
@@ -525,6 +528,7 @@ export class SandboxBridgeHost {
   private readies = 0;
   /** Documents begun so far; also tells one page's ping from the next's. */
   private documents = 1;
+  private artifactLinkLifetime = new AbortController();
   private canvasDocumentUrl: string | null = null;
   private canvasReload: {
     readonly url: string;
@@ -667,6 +671,24 @@ export class SandboxBridgeHost {
   unstampTid(params: { readonly tid: string }): Promise<boolean> {
     return this.canvasRequest("unstamp-tid", params).then(
       (result) => result?.unstamped === true,
+    );
+  }
+
+  /**
+   * Has the page take in a text its file has by now: one of the element's own
+   * text nodes, while it reads `before`, the element's id and the shifts of all
+   * that comes after. Null `marker` finds the element by the id.
+   */
+  setText(params: {
+    readonly marker: number | null;
+    readonly tid: string;
+    readonly index: number;
+    readonly before: string;
+    readonly after: string;
+    readonly shifts: readonly { readonly at: number; readonly delta: number }[];
+  }): Promise<boolean> {
+    return this.canvasRequest("set-text", params).then(
+      (result) => result?.changed === true,
     );
   }
 
@@ -914,6 +936,8 @@ export class SandboxBridgeHost {
   private beginPage(): void {
     this.documents += 1;
     this.phase = "delivered";
+    this.cancelArtifactLinkReads();
+    this.artifactLinkLifetime = new AbortController();
     this.earlyError = false;
     this.initialized = false;
     this.crashed = false;
@@ -1049,6 +1073,11 @@ export class SandboxBridgeHost {
       return method !== null && BEFORE_DOCUMENT_PROOF.has(method);
     }
     return true;
+  }
+
+  /** Retires link clicks as soon as the frame starts leaving this document. */
+  cancelArtifactLinkReads(): void {
+    this.artifactLinkLifetime.abort();
   }
 
   /**
@@ -1198,6 +1227,7 @@ export class SandboxBridgeHost {
   dispose(): void {
     if (this.phase === "disposed") return;
     this.phase = "disposed";
+    this.cancelArtifactLinkReads();
     for (const timer of this.timers) window.clearTimeout(timer);
     this.timers.clear();
     this.dropPageActivity();
@@ -1340,11 +1370,14 @@ export class SandboxBridgeHost {
     }
     const page = parseArtifactAddress(params.page);
     if (page === null) return;
-    this.options.events.onArtifactLink?.({
-      href: params.href,
-      pagePath: page.path,
-      pageUrl: params.page,
-    });
+    this.options.events.onArtifactLink?.(
+      {
+        href: params.href,
+        pagePath: page.path,
+        pageUrl: params.page,
+      },
+      this.artifactLinkLifetime.signal,
+    );
   }
 
   /** Only the page that proved itself with the armed nonce reports these. */
@@ -1614,6 +1647,7 @@ export class SandboxBridgeHost {
   private markCrashed(): void {
     if (this.crashed || this.phase === "disposed") return;
     this.crashed = true;
+    this.cancelArtifactLinkReads();
     this.options.events.onStatus("crashed");
   }
 

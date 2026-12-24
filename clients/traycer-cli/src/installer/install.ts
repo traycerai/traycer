@@ -34,6 +34,12 @@ import { hostHomeDir, hostInstallDir, ensureHostHomeDir } from "../store/paths";
 import { extractHostSource, resolveHostExecutable } from "./extract";
 import { preserveLegacyProviders } from "./legacy-providers";
 import { createExtractHeartbeat } from "./extract-heartbeat";
+import {
+  flushDirectory,
+  flushFile,
+  flushRename,
+  flushTree,
+} from "./flush-tree";
 import { hashFileSha256 } from "./sha256";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import type { HostStartAdoptionPublisher } from "../host/host-start-adoption";
@@ -1100,8 +1106,14 @@ export async function commitInstallFromSource(
     executablePath: finalExecutablePath,
     executableSha256,
   };
+  // The bytes first, then the record that vouches for them, both on the disk
+  // before the first rename: a machine that goes down later finds one whole
+  // install or the other. The host is still up while this runs.
+  await flushTree(opts.sourceDir);
   await verifyMutationCapability();
   await writeHostInstallRecordAt(opts.sourceDir, record);
+  await flushFile(join(opts.sourceDir, "install.json"));
+  await flushDirectory(opts.sourceDir);
   logger.info("Host install record materialized in source tree", {
     environment: opts.environment,
     version: record.version,
@@ -1767,6 +1779,7 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
     // design.
     try {
       await renameWithRetryPlan(target, trash, swapRenamePlan);
+      await flushRename(dirname(target));
     } catch (cause) {
       if (isLostMutationAuthority(cause)) throw cause;
       // Nothing has moved: the previous install is intact, only the update
@@ -1798,6 +1811,7 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
   }
   try {
     await renameWithRetryPlan(opts.stagingDir, target, swapRenamePlan);
+    await flushRename(dirname(target));
   } catch (cause) {
     if (
       opts.freshWindowsSlot &&

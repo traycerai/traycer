@@ -83,7 +83,11 @@ describe("a chat chip of a task mounted in this window", () => {
   it.each([
     ["a bot", {}, "New bot"],
     ["a thread", { chatKind: "thread" as const }, "New thread"],
-    ["a child agent", { parentId: "root" }, "Untitled worker"],
+    [
+      "a child agent",
+      { parentId: "root", parentKind: "chat" as const },
+      "Untitled worker",
+    ],
   ])("names an untitled %s %s", (_label, overrides, expected) => {
     mountTask([chat({ id: "root" }), chat(overrides)]);
     renderChip("epic-live");

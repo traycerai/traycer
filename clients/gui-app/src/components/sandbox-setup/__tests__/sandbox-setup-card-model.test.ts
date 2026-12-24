@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { setupFixPrompt } from "../sandbox-setup-card-model";
+import {
+  sandboxSetupSaverWords,
+  setupFixPrompt,
+} from "../sandbox-setup-card-model";
 
 describe("setupFixPrompt", () => {
   it.each([
@@ -29,5 +32,26 @@ describe("setupFixPrompt", () => {
         names.map((name) => ({ name, outcome: "failed", detail: null })),
       ),
     ).toBe(prompt);
+  });
+});
+
+describe("sandboxSetupSaverWords", () => {
+  it.each([
+    { savers: ["Alex Kim"], words: "Alex Kim" },
+    {
+      savers: ["Alex Kim", "Sam Lee", "Robin Osei"],
+      words: "Alex Kim, Sam Lee and Robin Osei",
+    },
+    {
+      savers: ["Alex Kim", null, "Sam Lee", null],
+      words: "Alex Kim, Sam Lee and 2 others",
+    },
+    { savers: ["Alex Kim", null], words: "Alex Kim and 1 other" },
+    { savers: [null, null], words: null },
+    { savers: undefined, words: null },
+  ])("names $savers as $words", ({ savers, words }) => {
+    expect(
+      sandboxSetupSaverWords(savers?.map((displayName) => ({ displayName }))),
+    ).toBe(words);
   });
 });

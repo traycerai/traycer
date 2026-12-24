@@ -133,7 +133,8 @@ export function OpenFullTextDiffControl(props: {
       type="button"
       size="xs"
       variant="muted"
-      className="@max-md:min-h-11"
+      // As tall as the row it sits in, where a finger needs it.
+      className="@max-md:h-auto @max-md:min-h-11 @max-md:self-stretch"
       aria-label={`Full diff: ${title}`}
       onClick={target.onClick}
       onDoubleClick={target.onDoubleClick}

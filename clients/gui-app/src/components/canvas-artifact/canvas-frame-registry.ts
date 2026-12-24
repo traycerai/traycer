@@ -2,6 +2,7 @@ import type { CanvasTool } from "./canvas-model";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 
 export interface CanvasSelectionFrame {
   readonly source: SandboxSource | null;
@@ -17,11 +18,14 @@ export interface CanvasSelectionFrame {
   readonly sha256: string | null;
   /**
    * The page's text at a revision the live document adopted in place, known
-   * before the host reports the file. Valid only while `sha256` matches.
+   * before the host reports the file. Valid only while `sha256` matches and
+   * `source` is read under the authority it was derived under
+   * (`canvasSourceAuthority`).
    */
   readonly adoptedText: {
     readonly sha256: string;
     readonly text: string;
+    readonly authority: number | null;
   } | null;
   readonly page: string | null;
 }
@@ -36,13 +40,24 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
 };
 
 /**
- * The board's adopted text while its revision matches the served `sha256`,
- * else null. Checking against `sha256` retires stale text without clearing it.
+ * A frame's adopted text when it is of `sha256` and the frame's source is read
+ * under the authority the text was derived under, else null. Checking retires
+ * stale text without clearing it.
  */
-export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
-  return frame.adoptedText !== null && frame.adoptedText.sha256 === frame.sha256
-    ? frame.adoptedText.text
+export function adoptedTextAt(
+  { adoptedText, source }: Pick<CanvasSelectionFrame, "adoptedText" | "source">,
+  sha256: string | null,
+): string | null {
+  return adoptedText !== null &&
+    adoptedText.sha256 === sha256 &&
+    adoptedText.authority === canvasSourceAuthority(source)
+    ? adoptedText.text
     : null;
+}
+
+/** The board's adopted text while its revision matches the served `sha256`. */
+export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
+  return adoptedTextAt(frame, frame.sha256);
 }
 
 export interface CanvasCommentView {
@@ -104,12 +119,8 @@ export class CanvasFrameRegistry {
   update(path: string, update: Partial<CanvasSelectionFrame>): void {
     const previous = this.get(path);
     const next = { ...previous, ...update };
-    if (
-      next.bridge !== previous.bridge ||
-      next.frame !== previous.frame ||
-      next.source !== previous.source ||
-      next.sha256 !== previous.sha256
-    )
+    // The page can take an edit in, or be reported at it, under an open field.
+    if (next.bridge !== previous.bridge || next.frame !== previous.frame)
       next.retype = null;
     this.frames.set(path, next);
     const previousAdopted = adoptedFrameText(previous);

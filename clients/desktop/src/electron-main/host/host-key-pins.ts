@@ -158,6 +158,24 @@ export function installDesktopHostKeyPins(): void {
         ? durable.pqPublicKey
         : null;
     },
+    async readAllPq() {
+      const readEpoch = writeEpoch;
+      if (pendingWrites > 0) throw new Error("host key persistence pending");
+      // As in `readPq`, a renamed file counts once its directory is synced.
+      await file.syncPendingStrict();
+      const { pqPins } = await file.loadStrict();
+      if (pqPins === null) throw new Error("remembered host keys are invalid");
+      return {
+        isCurrent: () => pendingWrites === 0 && writeEpoch === readEpoch,
+        pqKeyFor: (hostId, publicKey) => {
+          const entry = pqPins[hostId];
+          return entry !== undefined &&
+            sameHostStaticKey(hostId, entry.publicKey, publicKey)
+            ? entry.pqPublicKey
+            : null;
+        },
+      };
+    },
     async pin(hostId, publicKey) {
       const current = await loaded();
       const pending = pendingStaticPins.get(hostId);

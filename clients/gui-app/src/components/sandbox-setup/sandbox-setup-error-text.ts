@@ -4,14 +4,25 @@ import type { SandboxSetupVersionIntent } from "@/hooks/sandbox-setup/use-sandbo
 export const setupErrorText = {
   load: "Could not load setup.",
   save: "Could not save setup.",
+  cancel: "Could not cancel the build.",
+  build: "Could not build the image.",
+  goBack: "Could not go back to the previous setup.",
+  ask: "Could not ask the bot.",
   addAgain: "The setup changed. Pick the repository again.",
   removeAgain: "The setup changed. Try again.",
+  restore: "Could not bring the setup back.",
+  send: "Could not send the setup.",
+  takeBack: "Could not take the setup back.",
+  decline: "Could not decline the setup.",
 } as const;
 
 export const setupNotDoneText: Record<SandboxSetupVersionIntent, string> = {
   approve: "Not saved.",
   send: "Not sent.",
   discard: "Not discarded.",
+  restore: "Not restored.",
+  "take-back": "Not taken back.",
+  "decline-version": "Not declined.",
 };
 
 const refusalReasons = new Map([

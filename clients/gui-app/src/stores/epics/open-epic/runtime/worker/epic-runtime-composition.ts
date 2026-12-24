@@ -62,6 +62,7 @@ export interface ProxiedStreamFactoryOptions {
   readonly support: (method: string) => "unknown" | "supported" | "unsupported";
   /** Fires when a manifest push lands. */
   readonly subscribeSupport: (listener: () => void) => () => void;
+  readonly taskSelectedState?: (() => boolean) | undefined;
   /**
    * The two lane unaries, already crossing the bridge.
    *
@@ -82,12 +83,19 @@ export function buildProxiedStreamFactories(
     laneSelection: {
       support: options.support,
       subscribeSupport: options.subscribeSupport,
-      stateStreamClientFactory: (epicId, callbacks, resumeProvider) =>
+      taskSelectedState: options.taskSelectedState,
+      stateStreamClientFactory: (
+        epicId,
+        callbacks,
+        resumeProvider,
+        taskSelection,
+      ) =>
         new EpicStateStreamClient({
           wsStreamClient: streams,
           epicId,
           callbacks,
           resumeProvider,
+          taskSelection,
         }),
       statusStreamClientFactory: (epicId, callbacks) =>
         new EpicStatusStreamClient({

@@ -18,7 +18,6 @@ import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { usePressStartActivation } from "@/lib/host/press-start-activation";
 import { doorCoverCopy } from "@/lib/host/door-cover-copy";
-import type { HostProgressView } from "@/lib/host/host-progress-copy";
 import {
   hostUpdateSkew,
   isDoorStateCoverVariant,
@@ -41,24 +40,19 @@ import { REMOTE_HOST_UPDATE_DESCRIPTION } from "@/lib/host/version-skew-copy";
  * respectively, and a window-wide modal saying them is the noise this epic
  * deletes.
  *
- * TWO PRESENTATIONS, one narrator. While the readiness gate still BLOCKS the
- * window (cold start - there is no app behind this surface), the narration
- * renders as {@link WindowHostStartupCard}: a full-screen centered card in the
- * gate's own frame, with NO overlay, NO pointer trap and NO focus trap. A
- * launch is not an interruption, and the modal form here is what made the
- * update toast - and every other toast - visible but dead for the whole of
- * first-run (measured: `pointer-events: none` computed on toast, action and
- * close behind the Radix modal). Once the gate has latched and a real app is
- * mounted, the ∅ verdict renders as {@link WindowHostModal}, the blocking
- * dialog - there the app behind the surface genuinely cannot answer, which is
- * the one situation a modal tells the truth about.
+ * TWO PRESENTATIONS, one narrator. A start in progress draws neither. A state
+ * that needs an answer before the window has ever had a ready host, and the ∅
+ * verdict at any time, is {@link WindowHostStartupCard}: a centered card with
+ * NO overlay, NO pointer trap and NO focus trap, so toasts stay live and an
+ * editor underneath keeps its focus. After that a door cover renders as
+ * {@link WindowHostModal}, the blocking dialog.
  *
  * Presentation only, and deliberately so - every decision (visible at all,
  * which presentation, which variant, which recovery is even offered) is made
  * above and handed down as props, so the precedence rules are pinned against
  * the pure derivation rather than through rendered DOM.
  *
- * DISMISSAL IS NOT AN INPUT, in either presentation. Visibility is derived
+ * DISMISSAL IS NOT AN INPUT, in any presentation. Visibility is derived
  * from the authority, so a recovery closes this by re-derivation. The dialog
  * additionally suppresses escape/outside-click because a dead app behind it
  * has nothing to offer; the card needs no such suppression - it has no
@@ -68,22 +62,12 @@ export interface WindowHostModalProps {
   readonly onSwitchAccount?: () => void;
   readonly cause: WindowNarrationCause;
   readonly variant: WindowNarrationVariant;
-  readonly progress: HostProgressView | null;
   /**
-   * The boot body - the shared boot headline with this machine's lane
-   * progress and the Show details / bootstrap.log disclosure while a start is
-   * in progress, or the failed attempt's diagnostics once it has settled - or
-   * `null` when this state has no body of that kind to draw.
-   *
-   * Passed in rather than rendered here because the decision is the host's:
-   * every healthy start gets the body, WHATEVER the target's kind (see
-   * `buildBootBody`), while the settled diagnostics are drawn only when the
-   * failure is this machine's. Offering to inspect this machine's failed
-   * install while the fleet's only hosts are remote describes the wrong
-   * computer, and that arm keeps the title and description as its whole
-   * story.
+   * The failed attempt's diagnostics, or `null` when this state has none to
+   * draw. Decided by the host (`buildFailureBody`): they are drawn only when
+   * the failure is this machine's.
    */
-  readonly bootBody: ReactNode | null;
+  readonly failureBody: ReactNode | null;
   readonly onRetry: (() => void) | null;
   readonly retryPending: boolean;
   readonly onOpenSettings: () => void;
@@ -107,16 +91,6 @@ export interface WindowHostModalProps {
    * signal, so on a start that has not failed this is the quiet form.
    */
   readonly settingsEmphasis: "button" | "link";
-  /**
-   * Whether `Open settings` is the ONLY action this state offers, in which
-   * case the boot body already carries it inline on the footer row beside
-   * `Show details` and the startup card draws no action row of its own.
-   *
-   * Decided above like every other action question - see the module doc. The
-   * dialog ignores it: it keeps a conventional right-aligned footer under its
-   * own title and description.
-   */
-  readonly settingsOnly: boolean;
 }
 
 export function WindowHostModal(props: WindowHostModalProps): ReactNode {
@@ -194,72 +168,24 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
 }
 
 /**
- * THE STARTUP PRESENTATION: the same narration, drawn as the released
- * versions drew a host boot - a centered card in the gate's frame, not a
- * dialog.
+ * The narration as a titled card in the gate's frame, drawn through
+ * `HostBootCard` like the gate's own terminal cards.
  *
- * It is drawn THROUGH `HostBootCard`, the same component as the two boot
- * surfaces before it, and that is the whole point of it: a launch hands off
- * from the runtime fallback to the gate's attach cover to this card, and the
- * user sees ONE card the whole way only if all three are literally the same
- * geometry. This one used to be `max-w-md` while the others were `sm`, and it
- * centred against the full viewport while they centred under the header - so
- * the card widened by 64px and jumped 20px the moment the narrator took over.
- * The layer now starts BELOW the header (`BELOW_APP_HEADER_TOP_CLASS`) so its
- * `p-6` box is the gate frame's box - and it is a FLEX row like that box, not
- * a grid, for the same reason and one more: `HostBootCard`'s
- * `viewportCapped` is a percentage `max-height`, and a percentage resolves
- * against a flex container's definite height where an auto grid track grows
- * with its content and would let the cap resolve against the very height it
- * is meant to bound. Same centring, and a card that can actually be capped by
- * the layer it sits in.
- *
- * Structural differences from the dialog, all deliberate:
- *
- *  - NO overlay and NO pointer trap. The layer is `pointer-events-none` with
- *    only the card re-enabling itself, so toasts (the update toast above all
- *    - a pending update is MOST actionable when the host is being set up)
- *    and the gate frame's own header stay clickable.
- *  - The cold-start face has NO title and NO description while the start is
- *    healthy. "Setting up Traycer" over "Setting up Traycer Host…" over
- *    "Setting up…" was one event announced three times by three layers; the
- *    boot body's own headline is the one line, exactly as the released card
- *    had it. And that body is ALWAYS there on a healthy start - a card whose
- *    body was withheld for a remote target rendered as nothing but the
- *    `Open settings` link, which is the "modal with only the Open settings
- *    button" report.
- *  - Recovery actions are withheld until they mean something: on a healthy
- *    start the body's footer carries ONLY the quiet `Open settings` beside
- *    `Show details`, with Retry and Report issue gated above exactly as the
- *    released card gated them.
- *
- * ⚠ `Open settings` IS NOT OMITTED, however quiet the start looks, and the
- * temptation to drop it for a cleaner card is a LOCKOUT. This surface renders
- * inside the gate's frame, whose `AppHeader variant="host-loading"` sits above
- * the router and therefore has `navDisabled` - there is no other route to
- * Settings on screen. A host that hangs without ever reporting a failure (so
- * Retry never arms) would leave a user with no way to reach the Shell page
- * that fixes it. One quiet text link is not the "something is wrong, pick
- * one" signal a row of equal-weight buttons is.
+ * Its layer starts below the header so its `p-6` box is the gate frame's box,
+ * and it is a flex row rather than a grid so `HostBootCard`'s percentage
+ * `max-height` has a definite height to resolve against. `pointer-events-none`
+ * keeps the app underneath live; the card re-enables itself.
  */
 export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
   const localHostId = useReactiveLocalHostId();
   const copy = modalCopy(props.variant, props.cause, localHostId);
-  // The released card face: body only, one heading, for a start that is
-  // progressing or slow. A SETTLED failure gets the titled face below even on
-  // the cold-start cause - a crash report under no heading reads as debris.
-  const offlineColdStart =
-    (props.cause === "cold-start" || props.cause === "local-record-stalled") &&
-    props.variant.kind === "offline";
-  const bareColdStart = offlineColdStart && !props.showReportIssue;
-  const previousAccount = previousAccountCover(props, "center");
   return (
     <div
       className={cn(
         "pointer-events-none fixed inset-x-0 bottom-0 z-50 flex items-center justify-center p-6",
         BELOW_APP_HEADER_TOP_CLASS,
       )}
-      data-testid="window-host-startup-card-layer"
+      data-testid="window-host-startup-layer"
     >
       <HostBootCard
         testId="window-host-startup-card"
@@ -269,27 +195,27 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
         }}
         viewportCapped
       >
-        {bareColdStart || previousAccount !== null ? null : (
-          <div className="flex flex-col gap-2">
-            <h2
-              data-testid="window-host-startup-card-title"
-              className="font-heading text-lg leading-none font-medium"
-            >
-              {offlineColdStart ? "Traycer Host didn't start" : copy.title}
-            </h2>
-            {offlineColdStart || copy.description === null ? null : (
-              <p
-                className="text-ui-sm text-muted-foreground"
-                data-testid="window-host-startup-card-description"
+        {previousAccountCover(props, "center") ?? (
+          <>
+            <div className="flex flex-col gap-2">
+              <h2
+                data-testid="window-host-startup-card-title"
+                className="font-heading text-lg leading-none font-medium"
               >
-                {copy.description}
-              </p>
-            )}
-          </div>
-        )}
-        {previousAccount ?? <WindowHostModalBody {...props} />}
-        {props.settingsOnly || previousAccount !== null ? null : (
-          <NarrationActions {...props} copy={copy} align="center" />
+                {copy.title}
+              </h2>
+              {copy.description === null ? null : (
+                <p
+                  className="text-ui-sm text-muted-foreground"
+                  data-testid="window-host-startup-card-description"
+                >
+                  {copy.description}
+                </p>
+              )}
+            </div>
+            <WindowHostModalBody {...props} />
+            <NarrationActions {...props} copy={copy} align="center" />
+          </>
         )}
       </HostBootCard>
     </div>
@@ -426,10 +352,8 @@ function NarrationActions(
 }
 
 function WindowHostModalBody(props: {
-  readonly cause: WindowNarrationCause;
   readonly variant: WindowNarrationVariant;
-  readonly progress: HostProgressView | null;
-  readonly bootBody: ReactNode | null;
+  readonly failureBody: ReactNode | null;
 }): ReactNode {
   if (props.variant.kind === "update-host") {
     return <IncompatibleDetail variant={props.variant} />;
@@ -440,57 +364,7 @@ function WindowHostModalBody(props: {
   if (props.variant.kind === "unrecognised-refusal") {
     return <RefusalDetail code={props.variant.code} />;
   }
-  // A lane running on this machine is not part of a door state's cover.
-  if (props.cause === "door-state") return null;
-  if (props.bootBody !== null) return props.bootBody;
-  if (props.progress === null) return null;
-  return <LaneProgressLine progress={props.progress} />;
-}
-
-/**
- * The lane's own words, for a TITLED face that has no boot body but whose
- * controller is demonstrably doing something: a settled ∅ on a fleet this
- * machine is not part of, while this machine's lane still runs underneath.
- *
- * "Traycer can't reach any host" beside a silent screen reads as a dead end
- * even while an install is streaming underneath; this is the line that says
- * the difference. It is NEVER the healthy startup card's body: that face has
- * the full boot body (`buildBootBody`), and drawing this boxed line there
- * instead was the "weird-looking Setting up Traycer" report - a bordered
- * strip with a truncated heading and a percentage where every other phase of
- * the launch draws the headline, the bar when there is a percentage, and the
- * details footer.
- *
- * Heading and percentage ONLY - the same two things the boot body's bar says.
- * The lane's byte count and its own message line (`transferLabel`, `detail`)
- * are Settings ▸ Host's: on a launch card a "100 MB of 239 MB" reads as a
- * download the app started because it was opened, and the detail is a log
- * line with a path in it. See `HostProgress` in `local-host-loading.tsx`.
- */
-function LaneProgressLine(props: {
-  readonly progress: HostProgressView;
-}): ReactNode {
-  const { progress } = props;
-  return (
-    <div
-      className="flex items-center gap-2 rounded-md border border-border/60 bg-foreground/8 px-3 py-2"
-      data-testid="window-host-modal-progress"
-    >
-      <AgentSpinningDots
-        className="size-3 shrink-0"
-        testId={undefined}
-        variant={undefined}
-      />
-      <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
-        {progress.heading}
-      </span>
-      {progress.percent === null ? null : (
-        <span className="shrink-0 font-mono text-code-xs tabular-nums text-muted-foreground">
-          {progress.percent}%
-        </span>
-      )}
-    </div>
-  );
+  return props.failureBody;
 }
 
 /**
@@ -674,9 +548,8 @@ function modalCopy(
   }
   if (cause === "cold-start" || cause === "local-record-stalled") {
     return {
-      title: "Setting up Traycer",
-      description:
-        "Traycer is getting this computer's host ready. This runs once, and the app opens as soon as it's done.",
+      title: "Traycer Host didn't start",
+      description: null,
       report: {
         title: "Traycer Host did not start",
         message: "Traycer Host did not become available at launch.",

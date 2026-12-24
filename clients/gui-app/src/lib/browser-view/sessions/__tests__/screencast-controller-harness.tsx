@@ -170,6 +170,7 @@ export interface MountControllerOptions {
   /** Whether the host reads touch frames off the input channel (2.9). */
   readonly readChannelTouch?: () => boolean;
   readonly readGroupedTouch?: () => boolean;
+  readonly readNumberedKeys?: () => boolean;
 }
 
 /**
@@ -213,6 +214,7 @@ export function mountController(
       readNativeTouch: options?.readNativeTouch,
       readChannelTouch: options?.readChannelTouch ?? (() => false),
       readGroupedTouch: options?.readGroupedTouch ?? (() => false),
+      readNumberedKeys: options?.readNumberedKeys ?? (() => false),
       refs: {
         tileRef,
         viewportRef,

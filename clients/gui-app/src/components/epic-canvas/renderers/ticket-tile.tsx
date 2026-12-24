@@ -16,10 +16,10 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicUpdateArtifactStatus } from "@/hooks/epic/use-epic-node-mutations";
 import {
-  useEpicArtifact,
   useEpicConnectionStatus,
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
+import { useLiveArtifactStatus } from "@/hooks/epic/use-live-artifact-status";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -54,17 +54,14 @@ function StatusPill(props: {
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
   const { epicId } = useOpenEpicHandle();
-  const liveArtifact = useEpicArtifact(artifactId);
+  const liveStatus = useLiveArtifactStatus(artifactId);
   const role = useEpicPermissionRole();
   const canEdit = isEditableRole(role);
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
   const updateStatus = useEpicUpdateArtifactStatus(artifactId);
 
-  const currentStatus =
-    (liveArtifact !== null && "kind" in liveArtifact
-      ? liveArtifact.status
-      : null) ?? 0;
+  const currentStatus = liveStatus ?? 0;
   const current =
     [...STATUS_OPTIONS, CANCELLED_STATUS].find(
       (o) => o.value === currentStatus,

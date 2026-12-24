@@ -142,6 +142,7 @@ export function useEpicExportArtifacts() {
           // known wrong here, and taking it left every already-serialized body
           // hot behind the one this loop thought was the only resident.
           "immediate",
+          null,
         ).catch((cause: unknown) => {
           if (cause instanceof ArtifactBodyUnavailableError) {
             // Nothing more arrives for a task paused this way, so a document

@@ -168,7 +168,7 @@ function ToolVersion(props: { readonly installed: SandboxSetupInstalledTool }) {
 const packagesNotes: Record<SandboxSetupVersion["state"], string> = {
   ready:
     "This sandbox already has them: they were installed here while the proposal was checked, and Discard does not remove them.",
-  sent: "The sandbox it was proposed on already has them: they were installed there while the proposal was checked, and Discard does not remove them.",
+  sent: "The sandbox it was proposed on already has them: they were installed there while the proposal was checked, and stay there if it is not saved.",
   approved:
     "The sandbox it was proposed on already has them: they were installed there while the proposal was checked.",
   discarded:

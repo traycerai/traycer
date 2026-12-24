@@ -323,7 +323,10 @@ describe("the editing proof's image asset", () => {
 
   it("is not an outside reference: the board and its asset are in one artifact", () => {
     expect(
-      editing().binding.resolveOutsideReference("assets/image.svg"),
+      editing().binding.resolveOutsideReference(
+        "assets/image.svg",
+        new AbortController().signal,
+      ),
     ).toBeNull();
   });
 });

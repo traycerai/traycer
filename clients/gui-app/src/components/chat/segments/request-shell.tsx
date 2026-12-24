@@ -383,6 +383,46 @@ const VERDICT_CLASS: Record<VerdictKind, string> = {
 };
 
 /**
+ * How a line takes a subject longer than it: `cut` to one line, `wrap`ped
+ * whole, or wrapped only in a narrow column (`wrap-narrow`).
+ */
+type SubjectFit = "cut" | "wrap-narrow" | "wrap";
+
+/**
+ * Wrapped, the verdict and the subject run on as one text, with `join` between
+ * them. A cut line is two parts, a gap apart.
+ */
+const SUBJECT_FIT: Record<
+  SubjectFit,
+  Record<"join" | "row" | "mark" | "text" | "verdict" | "subject", string>
+> = {
+  cut: {
+    join: "",
+    row: "h-7",
+    mark: "self-center",
+    text: "contents",
+    verdict: "shrink-0 whitespace-nowrap",
+    subject: "min-w-0 flex-1 truncate",
+  },
+  "wrap-narrow": {
+    join: " ",
+    row: "h-7 @max-md:h-auto",
+    mark: "self-center @max-md:mt-0.75 @max-md:self-start",
+    text: "contents @max-md:block @max-md:min-w-0 @max-md:flex-1 @max-md:wrap-anywhere",
+    verdict: "shrink-0 whitespace-nowrap @max-md:whitespace-normal",
+    subject: "min-w-0 flex-1 truncate @max-md:whitespace-normal",
+  },
+  wrap: {
+    join: " ",
+    row: "",
+    mark: "mt-0.75 self-start",
+    text: "min-w-0 flex-1 whitespace-pre-line wrap-anywhere",
+    verdict: "",
+    subject: "",
+  },
+};
+
+/**
  * A settled request, or anything else that is history, as one line: icon,
  * verdict, what it was about, the time at the column's edge, and a chevron
  * when there is more to read. The line opens downward: it stays a line, and
@@ -394,15 +434,26 @@ export function OutcomeLine(props: {
   readonly tone: OutcomeTone;
   readonly verdict: string;
   readonly verdictKind: VerdictKind;
-  /** What it was about, cut to the line. */
+  /** What it was about. */
   readonly subject: ReactNode;
+  readonly subjectFit: SubjectFit;
   /** Whether the subject is a command or a name, set in mono. */
   readonly mono: boolean;
   readonly at: number | null;
   /** What opens under the line; `null` for a line with nothing more. */
   readonly details: ReactNode;
+  /**
+   * `when-opened` leaves details that are heavy to draw out until the line
+   * first opens, and keeps them from then on.
+   */
+  readonly detailsMount: "with-line" | "when-opened";
+  /** A control beside the line's own button, never inside it. */
+  readonly action: ReactNode;
   readonly notice: ReactNode;
-  /** Opened at mount: a row a reader asked to see in an activity group. */
+  /**
+   * Open at mount: a row a reader asked to see in an activity group. Turning
+   * true later opens the line; turning false leaves it as the reader has it.
+   */
   readonly initiallyOpen: boolean;
   /**
    * The row's find unit, for a line find indexes (its verdict and subject);
@@ -410,88 +461,78 @@ export function OutcomeLine(props: {
    */
   readonly findUnitId: string | null;
 }): ReactNode {
-  const [open, setOpen] = useState(props.initiallyOpen);
+  const [open, setOpen] = useLineOpen(props.initiallyOpen);
   // In an activity group's bounded live window the line does not open where
   // it stands: the click opens the group with this line opened in it.
   const promote = useLiveActivityPromote();
   const detailsId = useId();
   const Icon = props.icon;
   const opens = props.details !== null;
+  const fit = SUBJECT_FIT[props.subjectFit];
   const row = (
     <>
       <Icon
-        className={cn("size-3.5 shrink-0 self-center", TONE_CLASS[props.tone])}
+        className={cn("size-3.5 shrink-0", fit.mark, TONE_CLASS[props.tone])}
         aria-hidden
       />
-      <span
-        className={cn(
-          "shrink-0 font-medium whitespace-nowrap text-foreground",
-          VERDICT_CLASS[props.verdictKind],
-        )}
-      >
-        {props.verdict}
-      </span>
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          // The verdict's line height; the row's fixed height keeps a line
-          // with a command as tall as one without, on the same baseline.
-          props.mono && "font-mono text-code-sm leading-5",
-        )}
-      >
-        {props.subject}
-      </span>
+      <OutcomeText {...props} />
       {props.at === null ? null : <RequestTime at={props.at} />}
       {/* A line with nothing to open keeps the chevron's room, so every
           line's time ends at the same place. */}
       {opens ? (
         <ChevronRight
           className={cn(
-            "size-3.5 shrink-0 self-center transition-transform duration-150 ease-out motion-reduce:transition-none",
+            "size-3.5 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none",
+            fit.mark,
             open && "rotate-90",
           )}
           aria-hidden
         />
       ) : (
-        <span aria-hidden className="size-3.5 shrink-0 self-center" />
+        <span aria-hidden className={cn("size-3.5 shrink-0", fit.mark)} />
       )}
     </>
   );
   const findable = props.findUnitId !== null;
-  const rowClass =
-    "flex h-7 w-full min-w-0 items-baseline gap-2 rounded-md px-1 py-1 text-left text-ui-sm text-muted-foreground";
+  const rowClass = cn(
+    "flex w-full min-w-0 items-baseline gap-2 rounded-md px-1 py-1 text-left text-ui-sm text-muted-foreground",
+    fit.row,
+  );
   return (
     <div
       data-find-skip={findable ? undefined : ""}
       data-request-line=""
       className="flex w-full min-w-0 flex-col"
     >
-      {opens ? (
-        <button
-          type="button"
-          // A promote opens the group, not this line: it discloses nothing.
-          aria-expanded={promote === null ? open : undefined}
-          aria-controls={promote === null ? detailsId : undefined}
-          data-activity-row-trigger=""
-          data-testid={promote === null ? undefined : "activity-row-promote"}
-          data-chat-find-unit={props.findUnitId ?? undefined}
-          data-find-include={findable ? "true" : undefined}
-          onClick={promote ?? (() => setOpen(!open))}
-          className={cn(
-            rowClass,
-            "outline-none pointer-fine:hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/40 active:bg-foreground/8",
-          )}
-        >
-          {row}
-        </button>
-      ) : (
-        <div
-          data-chat-find-unit={props.findUnitId ?? undefined}
-          className={rowClass}
-        >
-          {row}
-        </div>
-      )}
+      <div className="flex min-w-0 items-center">
+        {opens ? (
+          <button
+            type="button"
+            // A promote opens the group, not this line: it discloses nothing.
+            aria-expanded={promote === null ? open : undefined}
+            aria-controls={promote === null ? detailsId : undefined}
+            data-activity-row-trigger=""
+            data-testid={promote === null ? undefined : "activity-row-promote"}
+            data-chat-find-unit={props.findUnitId ?? undefined}
+            data-find-include={findable ? "true" : undefined}
+            onClick={promote ?? (() => setOpen(!open))}
+            className={cn(
+              rowClass,
+              "outline-none pointer-fine:hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/40 active:bg-foreground/8",
+            )}
+          >
+            {row}
+          </button>
+        ) : (
+          <div
+            data-chat-find-unit={props.findUnitId ?? undefined}
+            className={rowClass}
+          >
+            {row}
+          </div>
+        )}
+        {props.action}
+      </div>
       {props.notice === null ? null : (
         <div className="flex min-w-0 flex-col gap-1.5 pt-0.5 pr-1 pb-1 pl-6.5">
           {props.notice}
@@ -510,13 +551,72 @@ export function OutcomeLine(props: {
           >
             {/* Indented to the verdict: the row's inset, the icon, the gap. */}
             <div className="flex min-w-0 flex-col gap-2 pt-1 pr-1 pb-1.5 pl-6.5 text-ui-sm">
-              {props.details}
+              <LineDetails open={open} mount={props.detailsMount}>
+                {props.details}
+              </LineDetails>
             </div>
           </div>
         </div>
       ) : null}
     </div>
   );
+}
+
+function useLineOpen(initiallyOpen: boolean) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const [asked, setAsked] = useState(initiallyOpen);
+  if (initiallyOpen !== asked) {
+    setAsked(initiallyOpen);
+    if (initiallyOpen) setOpen(true);
+  }
+  return [open, setOpen] as const;
+}
+
+/** A line's verdict and what it was about. */
+function OutcomeText(props: {
+  readonly verdict: string;
+  readonly verdictKind: VerdictKind;
+  readonly subject: ReactNode;
+  readonly subjectFit: SubjectFit;
+  readonly mono: boolean;
+}): ReactNode {
+  const { subject } = props;
+  const fit = SUBJECT_FIT[props.subjectFit];
+  return (
+    <span className={fit.text}>
+      <span
+        className={cn(
+          "font-medium text-foreground",
+          fit.verdict,
+          VERDICT_CLASS[props.verdictKind],
+        )}
+      >
+        {props.verdict}
+      </span>
+      {subject === null ? null : fit.join}
+      <span
+        className={cn(
+          fit.subject,
+          // The verdict's line height; the row's fixed height keeps a line
+          // with a command as tall as one without, on the same baseline.
+          props.mono && "font-mono text-code-sm leading-5",
+        )}
+      >
+        {subject}
+      </span>
+    </span>
+  );
+}
+
+function LineDetails(props: {
+  readonly open: boolean;
+  readonly mount: "with-line" | "when-opened";
+  readonly children: ReactNode;
+}): ReactNode {
+  const shown = props.open || props.mount === "with-line";
+  const [opened, setOpened] = useState(shown);
+  if (shown && !opened) setOpened(true);
+  return opened ? props.children : null;
 }
 
 /** One fact under a line or in a shell's body, in the detailed view. */

@@ -1,4 +1,11 @@
-import { use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -37,6 +44,7 @@ import {
   MAX_RETAINED_TOP_LEVEL_SURFACES,
   TopLevelTabHost,
 } from "@/components/layout/top-level-tab-host";
+import { TabSurfaceActivityContext } from "@/components/layout/tab-surface-activity-context";
 import { ROUTE_PENDING_MS } from "@/components/loading/route-pending-screen";
 import {
   HostReadinessControllerContext,
@@ -586,6 +594,32 @@ function setSingle(ref: TabRef, refs: ReadonlyArray<TabRef>) {
   }));
 }
 
+interface ActivityCommit {
+  readonly tabId: string;
+  readonly visible: boolean;
+  readonly focused: boolean;
+  /** What the tab's own mount says in the same commit. */
+  readonly mountFocused: string | undefined;
+}
+
+/** Commits only when the activity its tab is handed changes. */
+const ActivityReader = memo(function ActivityReader(props: {
+  readonly tabId: string;
+  readonly onCommit: (commit: ActivityCommit) => void;
+}) {
+  const { tabId, onCommit } = props;
+  const { visible, focused } = use(TabSurfaceActivityContext);
+  useLayoutEffect(() => {
+    onCommit({
+      tabId,
+      visible,
+      focused,
+      mountFocused: surfaceRef({ kind: "epic", id: tabId }).dataset.focused,
+    });
+  });
+  return null;
+});
+
 describe("<TopLevelTabHost />", () => {
   // The draft tab kind renders through TWO chained `React.lazy()` boundaries
   // (`draft-surface-provider` wrapping `landing-draft-surface`), each a real
@@ -732,6 +766,70 @@ describe("<TopLevelTabHost />", () => {
     );
 
     expect(screen.getByTestId("epic-surface-content-epic-a")).toBeTruthy();
+  });
+
+  describe("the activity each mounted tab reads", () => {
+    let commits: ActivityCommit[] = [];
+
+    beforeEach(() => {
+      commits = [];
+      const onCommit = (commit: ActivityCommit): void => {
+        commits.push(commit);
+      };
+      epicSurfaceExtraTestState.render = (tabId) => (
+        <ActivityReader tabId={tabId} onCommit={onCommit} />
+      );
+    });
+
+    afterEach(() => {
+      epicSurfaceExtraTestState.render = null;
+    });
+
+    it("wakes the tab left and the tab shown on a switch, and no other mounted tab", () => {
+      const refs = [EPIC_A, EPIC_B, EPIC_C];
+      seedSources(refs);
+      setSingle(EPIC_A, refs);
+      render(<TopLevelTabHost />);
+      act(() => setSingle(EPIC_B, refs));
+      act(() => setSingle(EPIC_C, refs));
+      expect(surfaceRef(EPIC_A)).toBeTruthy();
+      commits = [];
+
+      act(() => setSingle(EPIC_B, refs));
+
+      expect(
+        commits.toSorted((a, b) => a.tabId.localeCompare(b.tabId)),
+      ).toEqual([
+        { tabId: "epic-b", visible: true, focused: true, mountFocused: "true" },
+        {
+          tabId: "epic-c",
+          visible: false,
+          focused: false,
+          mountFocused: "false",
+        },
+      ]);
+    });
+
+    it("tells a split side it lost focus in the commit that moves the focus", () => {
+      seedSources([EPIC_A, EPIC_B]);
+      setSplit(EPIC_A, EPIC_B, "left");
+      render(<TopLevelTabHost />);
+      commits = [];
+
+      act(() => setSplit(EPIC_A, EPIC_B, "right"));
+
+      expect(
+        commits.toSorted((a, b) => a.tabId.localeCompare(b.tabId)),
+      ).toEqual([
+        {
+          tabId: "epic-a",
+          visible: true,
+          focused: false,
+          mountFocused: "false",
+        },
+        { tabId: "epic-b", visible: true, focused: true, mountFocused: "true" },
+      ]);
+    });
   });
 
   it("keeps split partner keys mounted while swapping their slots", () => {
