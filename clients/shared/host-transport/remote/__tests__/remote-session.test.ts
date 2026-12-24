@@ -57,6 +57,7 @@ import {
   SESSION_CLOSED_FATAL_CODE,
   SESSION_NOT_READY_FATAL_CODE,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
   STREAM_CAPABILITY_CREDENTIAL_UPDATE,
   STREAM_CAPABILITY_MUX_V1,
 } from "@traycer/protocol/framework/stream-ws-protocol";
@@ -8012,92 +8013,112 @@ describe("local multiplexed RemoteSession transport", () => {
     }
   });
 
-  it.each(["the keepalive", "the wake signal"])(
-    "keeps the one connection and its subscriptions through a sleep of the computer, seen first by %s",
-    async (seenFirstBy) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      onTestFinished(() => {
-        vi.useRealTimers();
-      });
-      const carriers: number[] = [];
-      const subscriptions: number[] = [];
-      const pings: number[] = [];
-      const subscribed = Promise.withResolvers<void>();
-      const session = createAdmissionSession(
-        createAdmissionFixture(),
-        new FakeRelayHost(),
-        new MutableBearerLease("token", "user-1"),
-        createAdmissionSocketFactory(
-          (socket, open, carrier) => {
-            carriers.push(carrier);
-            queueMicrotask(() =>
-              socket.onmessage?.({
-                type: "text",
-                data: JSON.stringify({
-                  kind: "openAck",
-                  manifest: open.manifest,
-                  capabilities: [STREAM_CAPABILITY_MUX_V1],
-                  hostCredentialState: null,
-                }),
+  type SleepSeenFirstBy = "the keepalive" | "the wake signal";
+
+  /** Two streams on one local connection, and two minutes of sleep. */
+  async function sleepThrough(
+    seenFirstBy: SleepSeenFirstBy,
+    capabilities: readonly string[],
+  ) {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const carriers: number[] = [];
+    const subscriptions: number[] = [];
+    const subscribed = Promise.withResolvers<void>();
+    const session = createAdmissionSession(
+      createAdmissionFixture(),
+      new FakeRelayHost(),
+      new MutableBearerLease("token", "user-1"),
+      createAdmissionSocketFactory(
+        (socket, open, carrier) => {
+          carriers.push(carrier);
+          queueMicrotask(() =>
+            socket.onmessage?.({
+              type: "text",
+              data: JSON.stringify({
+                kind: "openAck",
+                manifest: open.manifest,
+                capabilities,
+                hostCredentialState: null,
               }),
-            );
-          },
-          (_socket, message) => {
-            if (message.type === MuxFrameType.LOCAL_PING) {
-              pings.push(message.streamId);
-            }
-            if (message.type === MuxFrameType.SUBSCRIBE) {
-              subscriptions.push(message.streamId);
-              if (subscriptions.length === 2) subscribed.resolve();
-            }
-          },
-          () => undefined,
-        ),
-        async (manifest, identity) => ({
-          frame: {
-            kind: "open",
-            token: "local-host-token",
-            manifest,
-            clientIdentity: identity,
-          },
-          mayWrite: () => true,
-          mayContinue: () => true,
-          mayWriteCredential: () => true,
-          onWritten: () => undefined,
-          onAcknowledged: () => undefined,
-          onEnded: () => undefined,
-          recoverFatal: () => "none",
-        }),
-      );
-      const consumer = new RemoteStreamClient(session);
-      const statuses: string[] = [];
-      const streams = [1, 2].map((cursor) => {
-        const stream = consumer.subscribe("cursor.subscribe", { cursor });
-        stream.onStatusChange((status) => statuses.push(status));
-        return stream;
-      });
+            }),
+          );
+        },
+        (_socket, message) => {
+          if (message.type === MuxFrameType.SUBSCRIBE) {
+            subscriptions.push(message.streamId);
+            if (subscriptions.length === 2) subscribed.resolve();
+          }
+        },
+        () => undefined,
+      ),
+      async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => true,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+    );
+    const consumer = new RemoteStreamClient(session);
+    const statuses: string[] = [];
+    const recoveries: string[] = [];
+    const streams = [1, 2].map((cursor) => {
+      const stream = consumer.subscribe("cursor.subscribe", { cursor });
+      stream.onStatusChange((status) => statuses.push(status));
+      return stream;
+    });
+    onTestFinished(() => {
+      for (const stream of streams) stream.close();
+      session.close();
+    });
 
-      try {
-        session.start();
-        await subscribed.promise;
-        const pingsBefore = pings.length;
+    session.start();
+    await subscribed.promise;
+    consumer.subscribeAvailabilityRecovered((kind) => recoveries.push(kind));
+    // The wall clock moves on by two minutes and no timer fires.
+    vi.setSystemTime(Date.now() + 120_000);
+    if (seenFirstBy === "the wake signal") session.wake("resume", null);
+    // Past the keepalive's next turn and past the wake probe's deadline.
+    await vi.advanceTimersByTimeAsync(RELAY_WAKE_PROBE_TIMEOUT_MS + 1_000);
+    expect(session.isReady()).toBe(true);
+    return { carriers, subscriptions, statuses, recoveries };
+  }
 
-        // The wall clock moves on by two minutes and no timer fires.
-        vi.setSystemTime(Date.now() + 120_000);
-        if (seenFirstBy === "the wake signal") session.wake("resume", null);
-        // Past the keepalive's next turn and past the wake probe's deadline.
-        await vi.advanceTimersByTimeAsync(RELAY_WAKE_PROBE_TIMEOUT_MS + 1_000);
+  it.each<SleepSeenFirstBy>(["the keepalive", "the wake signal"])(
+    "keeps the one connection and its subscriptions through a sleep of the computer, seen first by %s, and has the app read again once",
+    async (seenFirstBy) => {
+      const slept = await sleepThrough(seenFirstBy, [
+        STREAM_CAPABILITY_MUX_V1,
+        STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
+      ]);
 
-        expect(pings.length).toBeGreaterThan(pingsBefore);
-        expect(session.isReady()).toBe(true);
-        expect(carriers).toEqual([0]);
-        expect(subscriptions).toHaveLength(2);
-        expect(statuses).not.toContain("reconnecting");
-        expect(statuses).not.toContain("closed");
-      } finally {
-        for (const stream of streams) stream.close();
-        session.close();
-      }
+      expect(slept.carriers).toEqual([0]);
+      expect(slept.subscriptions).toHaveLength(2);
+      expect(slept.statuses).not.toContain("reconnecting");
+      expect(slept.statuses).not.toContain("closed");
+      expect(slept.recoveries).toEqual(["reconnect"]);
+    },
+  );
+
+  it.each<SleepSeenFirstBy>(["the keepalive", "the wake signal"])(
+    "connects again through a sleep of the computer, seen first by %s, to a host that reads nothing again by itself",
+    async (seenFirstBy) => {
+      const slept = await sleepThrough(seenFirstBy, [STREAM_CAPABILITY_MUX_V1]);
+
+      expect(slept.carriers).toEqual([0, 1]);
+      expect(slept.subscriptions).toHaveLength(4);
+      expect(slept.recoveries).toEqual(["reconnect"]);
     },
   );
 });
