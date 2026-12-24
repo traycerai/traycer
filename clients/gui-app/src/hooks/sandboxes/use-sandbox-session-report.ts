@@ -231,7 +231,14 @@ function useSessionObservation(
   });
   if (data !== null && sessions !== null && kinds !== null && live !== null) {
     return {
-      report: { kind: "live", count: live, busy: data.busy, kinds, sessions },
+      report: {
+        kind: "live",
+        count: live,
+        busy: data.busy,
+        kinds,
+        shells: data.busyBreakdown?.shells ?? null,
+        sessions,
+      },
       failed: false,
       hasReported,
     };

@@ -200,16 +200,20 @@ describe("sandbox confirm dialogs", () => {
   });
 
   it("says how many sessions are running, with the caption", () => {
-    mocks.report = liveSessionReport(
-      {
-        agents: [agentSessionFixture({})],
-        terminals: [
-          terminalSessionFixture({ sessionId: "t1", name: "build" }),
-          terminalSessionFixture({ sessionId: "t2", name: "tests" }),
-        ],
-      },
-      true,
-    );
+    // A shell the list leaves out keeps Suspend's plain question.
+    mocks.report = {
+      ...liveSessionReport(
+        {
+          agents: [agentSessionFixture({})],
+          terminals: [
+            terminalSessionFixture({ sessionId: "t1", name: "build" }),
+            terminalSessionFixture({ sessionId: "t2", name: "tests" }),
+          ],
+        },
+        true,
+      ),
+      shells: 1,
+    };
     render(
       <SandboxSuspendDialog sandbox={SANDBOX} open onOpenChange={vi.fn()} />,
     );
@@ -243,6 +247,72 @@ describe("sandbox confirm dialogs", () => {
       expect(copy).not.toContain("ends every process");
     },
   );
+
+  const ONE_TERMINAL = {
+    agents: [],
+    terminals: [terminalSessionFixture({})],
+  };
+
+  function renderSuspendQuestion(sandbox: SandboxSummary): void {
+    render(
+      <SandboxSuspendDialog sandbox={sandbox} open onOpenChange={vi.fn()} />,
+    );
+  }
+
+  it("asks Suspend anyway at once when the list names every open session", () => {
+    mocks.report = liveSessionReport(ONE_TERMINAL, true);
+
+    renderSuspendQuestion(SANDBOX);
+
+    expect(
+      screen.getByRole("heading", { name: `Suspend ${NAME} anyway?` }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Suspend anyway" })).toBeTruthy();
+  });
+
+  it.each<readonly [string, SandboxSessionReport, SandboxSummary]>([
+    [
+      "no session is open",
+      liveSessionReport({ agents: [], terminals: [] }, false),
+      SANDBOX,
+    ],
+    [
+      "a session is another member's",
+      liveSessionReport(
+        {
+          agents: [],
+          terminals: [terminalSessionFixture({ taskId: null, name: null })],
+        },
+        true,
+      ),
+      SANDBOX,
+    ],
+    [
+      "a background shell runs",
+      { ...liveSessionReport(ONE_TERMINAL, true), shells: 1 },
+      SANDBOX,
+    ],
+    [
+      "the host does not count shells",
+      { ...liveSessionReport(ONE_TERMINAL, true), shells: null },
+      SANDBOX,
+    ],
+    [
+      "the sandbox runs Windows",
+      liveSessionReport(ONE_TERMINAL, true),
+      { ...SANDBOX, os: "windows" },
+    ],
+    ["the report is not live", { kind: "stale", count: 1, at: 1_000 }, SANDBOX],
+  ])("asks the plain Suspend question when %s", (_label, report, sandbox) => {
+    mocks.report = report;
+
+    renderSuspendQuestion(sandbox);
+
+    expect(
+      screen.getByRole("heading", { name: `Suspend ${NAME}?` }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Suspend" })).toBeTruthy();
+  });
 
   describe("the named sessions", () => {
     const HOST_ID = SANDBOX.hostId;
@@ -392,24 +462,28 @@ describe("sandbox confirm dialogs", () => {
       }
 
       it("lists only the named sessions, a terminal agent not renamed as Terminal agent", () => {
-        mocks.report = liveSessionReport(
-          {
-            agents: [
-              agentSessionFixture({ sessionId: "c1", name: "Planner" }),
-              agentSessionFixture({ sessionId: "c2", name: null }),
-              agentSessionFixture({
-                kind: "terminal-agent",
-                sessionId: "ta1",
-                name: null,
-              }),
-            ],
-            terminals: [
-              terminalSessionFixture({ sessionId: "t1", name: "make watch" }),
-              terminalSessionFixture({ sessionId: "t2", name: null }),
-            ],
-          },
-          true,
-        );
+        // A shell the list leaves out keeps Suspend's plain question.
+        mocks.report = {
+          ...liveSessionReport(
+            {
+              agents: [
+                agentSessionFixture({ sessionId: "c1", name: "Planner" }),
+                agentSessionFixture({ sessionId: "c2", name: null }),
+                agentSessionFixture({
+                  kind: "terminal-agent",
+                  sessionId: "ta1",
+                  name: null,
+                }),
+              ],
+              terminals: [
+                terminalSessionFixture({ sessionId: "t1", name: "make watch" }),
+                terminalSessionFixture({ sessionId: "t2", name: null }),
+              ],
+            },
+            true,
+          ),
+          shells: 1,
+        };
         renderSuspend();
 
         expect(screen.getByTestId("known-host-sessions").textContent).toBe(
@@ -531,10 +605,14 @@ describe("sandbox confirm dialogs", () => {
           teamName: "acme",
           environmentId: TEAM_ENVIRONMENT_ID,
         };
-        mocks.report = liveSessionReport(
-          { agents: [agentSessionFixture({})], terminals: [] },
-          true,
-        );
+        // A shell the list leaves out keeps Suspend's plain question.
+        mocks.report = {
+          ...liveSessionReport(
+            { agents: [agentSessionFixture({})], terminals: [] },
+            true,
+          ),
+          shells: 1,
+        };
         render(
           <Dialog
             sandbox={TEAM_SANDBOX}

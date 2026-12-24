@@ -30,7 +30,14 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSampledNow } from "@/lib/relative-time";
-import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
+import type {
+  SandboxPageConfiguration,
+  SandboxSessionReport,
+} from "@/lib/sandboxes/sandbox-row-lines";
+import type {
+  HostBusyBreakdownV2,
+  HostStatusSessions,
+} from "@traycer/protocol/host/status/contracts";
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
@@ -48,6 +55,12 @@ import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runne
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { HostRuntimeContext } from "@/lib/host";
 
+export interface NamedHostStatus {
+  readonly busySessionCount: number;
+  readonly sessions: HostStatusSessions;
+  readonly busyBreakdown: HostBusyBreakdownV2;
+}
+
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
   entry: null as RemoteHostDirectoryEntry | null,
@@ -55,6 +68,9 @@ const mocks = vi.hoisted(() => ({
   environmentRole: "admin" as "admin" | "editor" | "viewer" | null,
   environmentListLoading: false,
   environmentListFailed: false,
+  report: { kind: "unknown" } as SandboxSessionReport,
+  /** `host.status` as a named host answers it; `null` keeps the real client. */
+  hostStatus: null as (() => Promise<NamedHostStatus>) | null,
 }));
 export { mocks };
 /**
@@ -74,6 +90,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: vi.fn() }),
+}));
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => "landing:row-operation",
 }));
@@ -86,15 +105,28 @@ vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
   useSandboxSessionReport: () => ({
-    report: { kind: "unknown" },
+    report: mocks.report,
     failed: false,
   }),
   useSandboxRowSessionReport: () => ({
-    report: { kind: "unknown" },
+    report: mocks.report,
     failed: false,
     resumePending: false,
   }),
 }));
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/binding-host-client")>();
+  return {
+    ...actual,
+    resolveNamedHostClient: (
+      ...args: Parameters<typeof actual.resolveNamedHostClient>
+    ) =>
+      mocks.hostStatus === null
+        ? actual.resolveNamedHostClient(...args)
+        : { request: mocks.hostStatus },
+  };
+});
 vi.mock("@/components/host/host-restart-sessions", () => ({
   KnownHostSessionsList: () => null,
 }));
@@ -194,6 +226,8 @@ beforeEach(() => {
   mocks.environmentRole = "admin";
   mocks.environmentListLoading = false;
   mocks.environmentListFailed = false;
+  mocks.report = { kind: "unknown" };
+  mocks.hostStatus = null;
   useAuthStore.setState({
     status: "signed-in",
     profile: { userId: "u1", userName: "Ada", email: "ada@example.test" },

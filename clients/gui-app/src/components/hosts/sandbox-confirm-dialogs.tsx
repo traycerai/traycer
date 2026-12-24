@@ -48,6 +48,7 @@ import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   suspendAnywayTarget,
+  suspendTarget,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -77,6 +78,7 @@ import {
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import { suspendAskedSessions } from "@/lib/sandboxes/suspend-asked-sessions";
 import {
   KEEP_THIS_SANDBOX,
   alreadyDestroyedLine,
@@ -207,6 +209,8 @@ const VERB_SESSIONS_CAPTION =
 function VerbConfirmDialog(
   props: SandboxNamedDialogProps & {
     readonly verb: "suspend" | "stop" | "force-suspend";
+    /** The open sessions a Suspend asks about, when it names them all. */
+    readonly askedSessions?: readonly string[];
     readonly title: string;
     readonly outcome: string;
     readonly caption: string;
@@ -262,10 +266,14 @@ function VerbConfirmDialog(
               const action = props.verb;
               if (action !== "force-suspend") {
                 props.onOpenChange(false);
-                verb.mutate(action, {
-                  onSuccess: (outcome) =>
-                    toastSandboxVerbOutcome(action, outcome, props.name),
-                });
+                const { askedSessions } = props;
+                verb.mutate(
+                  askedSessions === undefined ? action : { askedSessions },
+                  {
+                    onSuccess: (outcome) =>
+                      toastSandboxVerbOutcome(action, outcome, props.name),
+                  },
+                );
                 return;
               }
               const release = slot.take("submit");
@@ -350,6 +358,19 @@ export function SuspendAnywayButton(props: {
   );
 }
 
+function suspendAnywayCopy(sandbox: SandboxSummary, storage: string | null) {
+  return {
+    title: `Suspend ${sandbox.displayName} anyway?`,
+    outcome:
+      "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.",
+    caption:
+      storage === null
+        ? "Storage charges continue while suspended."
+        : `Storage uses ${storage} while suspended.`,
+    actionLabel: "Suspend anyway",
+  };
+}
+
 export function SandboxSuspendAnywayDialog(
   props: SandboxDialogProps,
 ): ReactNode {
@@ -360,22 +381,39 @@ export function SandboxSuspendAnywayDialog(
       {...props}
       name={sandbox.displayName}
       verb="force-suspend"
-      title={`Suspend ${sandbox.displayName} anyway?`}
-      outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
-      caption={
-        storage === null
-          ? "Storage charges continue while suspended."
-          : `Storage uses ${storage} while suspended.`
-      }
-      actionLabel="Suspend anyway"
+      {...suspendAnywayCopy(sandbox, storage)}
     />
   );
+}
+
+/** The sessions this Suspend can ask about by name; `null` when it can't. */
+function useAskedSessions(
+  sandbox: SandboxSummary,
+  open: boolean,
+): readonly string[] | null {
+  const report = useDialogSessions(sandbox, open);
+  if (report.kind !== "live" || suspendTarget(sandbox, true) === null)
+    return null;
+  const asked = suspendAskedSessions(report.sessions, report.shells);
+  return asked === null || asked.length === 0 ? null : asked;
 }
 
 export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
   const configuration = useDialogConfiguration(props.sandbox);
   const wake = useSandboxWakeString(props.sandbox);
   const storage = storageCredits(configuration);
+  const askedSessions = useAskedSessions(props.sandbox, props.open);
+  if (askedSessions !== null) {
+    return (
+      <VerbConfirmDialog
+        {...props}
+        name={props.sandbox.displayName}
+        verb="suspend"
+        askedSessions={askedSessions}
+        {...suspendAnywayCopy(props.sandbox, storage)}
+      />
+    );
+  }
   const outcome = [
     wake === null ? null : `${wake}.`,
     "Finish or stop running agent turns and shells before suspending.",
