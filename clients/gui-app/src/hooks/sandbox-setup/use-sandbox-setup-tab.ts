@@ -204,7 +204,7 @@ function editableScript(answer: SandboxSetupAnswer | null): ScriptDraft | null {
   };
 }
 
-function isStaleEdit(error: unknown): boolean {
+export function isStaleEdit(error: unknown): boolean {
   return (
     error instanceof SandboxSetupAccountError &&
     error.code === "setup_out_of_date"

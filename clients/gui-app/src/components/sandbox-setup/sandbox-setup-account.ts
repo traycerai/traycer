@@ -39,6 +39,7 @@ const approvalSchema = z.object({
   turnOnCount: z.int().nonnegative(),
   approvalNumber: z.int().positive(),
 });
+export type SandboxSetupApprovedVersion = z.infer<typeof approvalSchema>;
 
 export const sandboxSetupVersionStatusSchema = z.object({
   versionId: z.uuid(),
@@ -180,6 +181,7 @@ type AccountOperation =
   | "decline"
   | "approve"
   | "edit"
+  | "repositories"
   | "send"
   | "discard";
 
@@ -272,6 +274,28 @@ export function editSandboxSetupScript(
   },
 ) {
   return accountSetup(cloud, "edit", input, approvalSchema);
+}
+
+const repositoriesSchema = z.object({ approvals: z.array(approvalSchema) });
+
+export interface SandboxSetupRepositoriesChange {
+  readonly environmentId: string;
+  readonly turnOnCount: number;
+  /** The approved version of every platform that has one. */
+  readonly bases: readonly {
+    readonly os: SandboxSetupOs;
+    readonly baseVersionId: string;
+  }[];
+  readonly add: readonly SandboxSetupRepository[];
+  readonly remove: readonly SandboxSetupRepository[];
+}
+
+/** Answers the version approved on each platform the change reached. */
+export function changeSandboxSetupRepositories(
+  cloud: EnvironmentCloud,
+  input: SandboxSetupRepositoriesChange,
+) {
+  return accountSetup(cloud, "repositories", input, repositoriesSchema);
 }
 
 const declineSchema = z.object({ setup: setupSchema, declined: z.boolean() });

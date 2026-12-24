@@ -4,6 +4,8 @@ import type { SandboxSetupVersionIntent } from "@/hooks/sandbox-setup/use-sandbo
 export const setupErrorText = {
   load: "Could not load setup.",
   save: "Could not save setup.",
+  addAgain: "The setup changed. Pick the repository again.",
+  removeAgain: "The setup changed. Try again.",
 } as const;
 
 export const setupNotDoneText: Record<SandboxSetupVersionIntent, string> = {

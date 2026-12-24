@@ -840,7 +840,6 @@ describe("sandbox setup build failure in Settings", () => {
     });
     const repository = within(repositories).getByRole("listitem");
     expect(repository.textContent).toBe("acme/widgetBuild failed");
-    expect(within(repository).queryByRole("button")).toBeNull();
 
     const builds = screen.getByRole("region", { name: "Builds" });
     const rows = within(builds).getAllByRole("listitem");

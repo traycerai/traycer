@@ -1,0 +1,147 @@
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  changeSandboxSetupRepositories,
+  sandboxSetupRepositoryKey,
+  type SandboxSetupApprovedVersion,
+  type SandboxSetupRepositoriesChange,
+  type SandboxSetupRepository,
+} from "@/components/sandbox-setup/sandbox-setup-account";
+import type { PlatformSetupSettings } from "@/components/sandbox-setup/sandbox-setup-platforms";
+import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import { isStaleEdit } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+
+/** The one surface a repository is added or removed from. */
+export type SandboxSetupRepositoriesSurface =
+  | { readonly kind: "add" }
+  | {
+      readonly kind: "remove";
+      readonly repository: SandboxSetupRepository;
+      readonly opener: HTMLElement | null;
+    };
+
+export interface SandboxSetupRepositoriesEdit {
+  readonly surface: SandboxSetupRepositoriesSurface | null;
+  readonly show: (surface: SandboxSetupRepositoriesSurface | null) => void;
+  /** The repository being written, until the setup shown has the change. */
+  readonly pendingKey: string | null;
+  /** What to say of the last change, when it was not saved. */
+  readonly failure: "save" | "addAgain" | "removeAgain" | null;
+  readonly write: (
+    kind: "add" | "remove",
+    repository: SandboxSetupRepository,
+  ) => void;
+}
+
+/**
+ * Adding and removing the setup's repositories, one change at a time. Every
+ * change moves the approved version of each platform it reaches, so a second
+ * one waits until the shown setup has the first.
+ */
+export function useSandboxSetupRepositoriesEdit(input: {
+  readonly environmentId: string;
+  readonly platforms: readonly PlatformSetupSettings[];
+  readonly allowed: boolean;
+}): SandboxSetupRepositoriesEdit {
+  const { environmentId, platforms, allowed } = input;
+  const { auth, userId } = useSandboxSetupIdentity();
+  const queryClient = useQueryClient();
+  const [surface, setSurface] =
+    useState<SandboxSetupRepositoriesSurface | null>(null);
+  const [written, setWritten] = useState<{
+    readonly key: string;
+    readonly surface: SandboxSetupRepositoriesSurface | null;
+    readonly approvals: readonly SandboxSetupApprovedVersion[];
+  } | null>(null);
+  const { holder, take } = useWriteSlot<string>();
+
+  if (surface !== null && !allowed) setSurface(null);
+  if (
+    written !== null &&
+    written.approvals.every((approval) => showsApproval(platforms, approval))
+  ) {
+    setWritten(null);
+    if (surface === written.surface) setSurface(null);
+  }
+
+  const refresh = () =>
+    queryClient.invalidateQueries({
+      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+    });
+  const change = usePressCapturedMutation(
+    () => {
+      if (auth === null) throw new Error("Could not save setup.");
+      return auth.environmentCloud();
+    },
+    {
+      mutationKey: sandboxSetupQueryKeys.action(environmentId, "repositories"),
+      mutationFn: (request: SandboxSetupRepositoriesChange, cloud) =>
+        changeSandboxSetupRepositories(cloud, request),
+      onSuccess: refresh,
+      onError: (error) => {
+        if (isStaleEdit(error)) return refresh();
+        return undefined;
+      },
+    },
+  );
+  const pendingKey = holder ?? written?.key ?? null;
+
+  return {
+    surface,
+    show: (next) => {
+      if (pendingKey === null) change.reset();
+      setSurface(next);
+    },
+    pendingKey,
+    failure:
+      holder === null && change.isError
+        ? failureOf(change.error, change.variables)
+        : null,
+    write: (kind, repository) => {
+      if (written !== null) return;
+      const key = sandboxSetupRepositoryKey(repository);
+      const release = take(key);
+      if (release === null) return;
+      void change
+        .mutateAsync({
+          environmentId,
+          turnOnCount: platforms[0].settings.setup.turnOnCount,
+          bases: platforms.flatMap(({ target, settings }) =>
+            settings.approved === null
+              ? []
+              : [{ os: target.os, baseVersionId: settings.approved.versionId }],
+          ),
+          add: kind === "add" ? [repository] : [],
+          remove: kind === "remove" ? [repository] : [],
+        })
+        .then(({ approvals }) => setWritten({ key, surface, approvals }))
+        .catch(() => undefined)
+        .finally(release);
+    },
+  };
+}
+
+function failureOf(error: unknown, request: SandboxSetupRepositoriesChange) {
+  if (!isStaleEdit(error)) return "save";
+  return request.add.length > 0 ? "addAgain" : "removeAgain";
+}
+
+/**
+ * Whether the settings on screen were read after `approval`. A platform's
+ * approvals are numbered upwards, so a read begun before it has a lower one.
+ */
+function showsApproval(
+  platforms: readonly PlatformSetupSettings[],
+  approval: SandboxSetupApprovedVersion,
+): boolean {
+  const shown = platforms.find(({ target }) => target.os === approval.os);
+  if (shown === undefined) return true;
+  const { approved, setup } = shown.settings;
+  return (
+    setup.turnOnCount !== approval.turnOnCount ||
+    (approved !== null && approved.approvalNumber >= approval.approvalNumber)
+  );
+}

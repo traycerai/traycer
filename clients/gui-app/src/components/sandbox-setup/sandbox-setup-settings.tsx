@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
@@ -58,6 +59,12 @@ function SetupSettingsBody(props: SetupSettingsProps) {
     (SetupSelection & { readonly entry: SettingsReviewEntry }) | null
   >(null);
   const { rebuild, useBuild } = useSandboxSetupBuildActions(environmentId);
+  // Held here, not in a row: the row the fix was pressed in can go before the
+  // log is ready, and its task still opens.
+  const fix = useFixSandboxSetup({
+    environmentId,
+    beforeFixOpen: props.beforeFixOpen,
+  });
   const now = useNowMs(30_000, true);
   const reviewedPlatform = editableSetup(platforms, review);
   if (review !== null && reviewedPlatform === undefined) setReview(null);
@@ -88,7 +95,11 @@ function SetupSettingsBody(props: SetupSettingsProps) {
         }}
         onNewTask={props.onNewTask}
       />
-      <SandboxSetupRepositories platforms={platforms} />
+      <SandboxSetupRepositories
+        environmentId={environmentId}
+        setup={setup}
+        fix={fix}
+      />
       <SandboxSetupBuilds
         environmentId={environmentId}
         platforms={platforms}
@@ -100,7 +111,7 @@ function SetupSettingsBody(props: SetupSettingsProps) {
             : null,
           failed: useBuild.isError,
         }}
-        beforeFixOpen={props.beforeFixOpen}
+        fix={fix}
       />
       {review === null || reviewedPlatform === undefined ? null : (
         <SettingsReview
