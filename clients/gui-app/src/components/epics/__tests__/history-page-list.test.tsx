@@ -7,7 +7,6 @@ import {
   historyFilterSources,
   resetHistoryFilterSources,
 } from "./history-filter-sources";
-import { startSelectingTasks } from "./history-more-menu";
 
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 
@@ -143,6 +142,7 @@ vi.mock("@/hooks/home/use-history-query", async (importOriginal) => ({
       localContextMatchKey: "[]",
       refetch: () => Promise.resolve(),
       fetchNextPage: testState.fetchNextPage,
+      fetchAllItems: () => Promise.resolve(items),
       hasNextPage: testState.hasNextPage,
       hasUnloadedItems: testState.hasNextPage,
       isFetchingNextPage: false,
@@ -160,16 +160,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   }),
 }));
 
-vi.mock("@/hooks/epic/use-epic-batch-delete-mutation", () => {
-  const nothingInFlight = (): boolean => false;
-  return {
+vi.mock(
+  "@/hooks/epic/use-epic-batch-delete-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-batch-delete-mutation")
+    >()),
     useEpicBatchDelete: () => ({ isPending: false, mutate: vi.fn() }),
-    usePendingDeleteEpicIds: () => new Set<string>(),
-    useIsEpicDeleteInFlight: nothingInFlight,
-    useEpicDeleteInFlightReader: () => nothingInFlight,
-    useEpicDeleteRequestUserId: () => () => "user-test",
-  };
-});
+  }),
+);
 
 vi.mock("@/hooks/epic/use-task-delete-worktree-candidates-query", () => ({
   useTaskDeleteWorktreeCandidates: () => ({
@@ -347,6 +346,12 @@ describe("History's page list", () => {
         .filter((row) => row.getAttribute("data-pinned") === "true").length;
     }
 
+    function tickedTasks(): ReadonlyArray<string | null> {
+      return screen
+        .queryAllByRole("checkbox", { name: /^Select /, checked: true })
+        .map((box) => box.getAttribute("aria-label"));
+    }
+
     it("shows three, unfolds to all and folds again", async () => {
       testState.items = pinnedThenPlain(9);
       renderHistory();
@@ -372,15 +377,27 @@ describe("History's page list", () => {
       expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
     });
 
-    it("shows every pinned task while selecting", async () => {
-      testState.items = pinnedThenPlain(4);
+    it("cannot hide a selected task: it opens for a selection and folds after it", async () => {
+      testState.items = pinnedThenPlain(5);
       renderHistory();
-      await screen.findByRole("button", { name: "Show all 4" });
+      await screen.findByRole("button", { name: "Show all 5" });
 
-      await startSelectingTasks();
+      fireEvent.click(screen.getByRole("link", { name: "Open task Task 5" }), {
+        ctrlKey: true,
+      });
 
-      expect(pinnedRows()).toBe(4);
-      expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+      expect(pinnedRows()).toBe(5);
+      expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+      expect(screen.getByText("1 selected")).toBeDefined();
+      expect(tickedTasks()).toEqual(["Select Task 5"]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+      await screen.findByText("6 selected");
+      expect(tickedTasks()).toHaveLength(6);
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(pinnedRows()).toBe(3);
+      expect(screen.getByRole("button", { name: "Show all 5" })).toBeDefined();
     });
 
     it("gives no number while a later page may hold pinned tasks", async () => {

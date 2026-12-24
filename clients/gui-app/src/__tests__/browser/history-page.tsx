@@ -25,11 +25,13 @@ import {
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
+import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import type {
   CloudListTasksRequest,
   LabelDefinition,
 } from "@traycer/protocol/host/organization/schemas";
 import { EpicsListPanel } from "@/components/epics/epics-list-panel";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   OrganizationContext,
@@ -48,9 +50,9 @@ import { poolListedTaskAt17 } from "@/lib/history-composition/test-support/histo
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
-import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
 import { customTaskLabel } from "@/__tests__/organization-label-fixtures";
@@ -64,8 +66,11 @@ import "@/index.css";
  * counts and its message search from the tasks below.
  *
  * `frame=<px>` sets the width History is given (default 1180), `theme=light`
- * the light theme, `empty=1` an account with no tasks. Any `history*`
- * parameter of an `/epics` link sets the search it opens with.
+ * the light theme, `empty=1` an account with no tasks, `tasks=<n>` how many it
+ * has (default 32; more than a page of them loads page by page). `working=1`
+ * gives every eighth task a working agent, `worktrees=<n>` gives the first
+ * tasks one worktree each, and `refuse=<n>` keeps the last tasks of a delete.
+ * Any `history*` parameter of an `/epics` link sets the search it opens with.
  *
  * `rows=1` adds what History's rows draw: two pinned tasks, labels on tasks, a
  * branch and a pull request, and an agent working on the third task.
@@ -135,30 +140,41 @@ const TITLES = [
   "Bots panel on the phone",
 ];
 
-const TASKS: ReadonlyArray<FixtureTask> =
-  params.get("empty") === "1"
-    ? []
-    : Array.from({ length: 32 }, (_, index) => ({
-        title:
-          index < TITLES.length
-            ? TITLES[index]
-            : `${TITLES[index % TITLES.length]} ${index}`,
-        kind: index % 6 === 4 ? "factory" : "task",
-        labels: index % 3 === 0 ? [LABEL_NAMES[index % 7]] : [],
-        repo: REPOS[Math.floor(Math.sqrt(index)) % REPOS.length],
-        folder: `/Users/sample/Developer/${REPOS[Math.floor(Math.sqrt(index)) % REPOS.length]}`,
-        hostId: index % 2 === 0 ? LOCAL_HOST.hostId : OTHER_HOSTS[index % 3],
-        mine: index % 5 !== 3,
-        ageDays: index,
-      }));
+const TASK_COUNT =
+  params.get("empty") === "1" ? 0 : Number(params.get("tasks") ?? "32");
+const TASKS: ReadonlyArray<FixtureTask> = Array.from(
+  { length: TASK_COUNT },
+  (_, index) => ({
+    title:
+      index < TITLES.length
+        ? TITLES[index]
+        : `${TITLES[index % TITLES.length]} ${index}`,
+    kind: index % 6 === 4 ? "factory" : "task",
+    labels: index % 3 === 0 ? [LABEL_NAMES[index % 7]] : [],
+    repo: REPOS[Math.floor(Math.sqrt(index)) % REPOS.length],
+    folder: `/Users/sample/Developer/${REPOS[Math.floor(Math.sqrt(index)) % REPOS.length]}`,
+    hostId: index % 2 === 0 ? LOCAL_HOST.hostId : OTHER_HOSTS[index % 3],
+    mine: index % 5 !== 3,
+    ageDays: index,
+  }),
+);
 
-const taskId = (task: FixtureTask): string => `fixture-${task.title}`;
+const deletedIds = new Set<string>();
+
+function taskId(task: FixtureTask): string {
+  return `fixture-${task.title}`;
+}
 
 const PINNED = new Set<string>(
   WITH_ROW_DATA ? TASKS.slice(0, 2).map(taskId) : [],
 );
 const WORKTREE_TASK = WITH_ROW_DATA ? TASKS.at(0) : undefined;
 const STATUS_TASK = WITH_ROW_DATA ? TASKS.at(2) : undefined;
+const WORKING_TASKS = TASKS.filter(
+  (task, index) =>
+    (params.get("working") === "1" && index % 8 === 0) ||
+    (STATUS === "working" && task === STATUS_TASK),
+);
 
 function wireRow(task: FixtureTask): ListTaskLight {
   const updatedAt = NOW - task.ageDays * DAY_MS;
@@ -216,9 +232,10 @@ function includesAny(
 function matching(
   filters: CloudListTasksRequest["filters"],
 ): ReadonlyArray<FixtureTask> {
-  if (filters === null) return TASKS;
+  const tasks = TASKS.filter((task) => !deletedIds.has(taskId(task)));
+  if (filters === null) return tasks;
   const query = (filters.query ?? "").toLowerCase();
-  return TASKS.filter(
+  return tasks.filter(
     (task) =>
       (task.title.toLowerCase().includes(query) ||
         (task === WORKTREE_TASK && query !== "" && BRANCH.includes(query))) &&
@@ -249,10 +266,11 @@ function counted(
 
 function historyPage(request: CloudListTasksRequest) {
   const tasks = matching(request.filters);
+  const end = Number(request.cursor ?? "0") + request.limit;
   return {
-    tasks: tasks.slice(0, request.limit).map(wireRow),
-    hasMore: tasks.length > request.limit,
-    ...(tasks.length > request.limit ? { nextCursor: "next" } : {}),
+    tasks: tasks.slice(end - request.limit, end).map(wireRow),
+    hasMore: tasks.length > end,
+    ...(tasks.length > end ? { nextCursor: String(end) } : {}),
     completeness: {
       cloudPage: "settled" as const,
       facets: "server" as const,
@@ -286,6 +304,64 @@ function historyPage(request: CloudListTasksRequest) {
     },
     organizationFacets: { labelNames: [...LABEL_NAMES] },
     appliedFilterContract: "v1.4" as const,
+  };
+}
+
+/** In turn: nothing to lose, uncommitted files, commits only here, not checked. */
+function worktreeOf(task: FixtureTask, index: number): WorktreeHostEntryV16 {
+  const slug = task.title.toLowerCase().replaceAll(" ", "-");
+  const branchStatuses = [
+    { ahead: 0, behind: 0, mergedIntoDefault: true },
+    { ahead: 0, behind: 0, mergedIntoDefault: true },
+    { ahead: 3, behind: 1, mergedIntoDefault: false },
+    null,
+  ];
+  return {
+    worktreePath: `/Users/sample/.traycer/worktrees/${slug}`,
+    repoLabel: `traycerai/${task.repo}`,
+    repoIdentifier: { owner: "traycerai", repo: task.repo },
+    branch: slug,
+    inUse: false,
+    uncommittedCount: index % 4 === 1 ? index + 1 : 0,
+    gitRemovable: true,
+    scripts: null,
+    lastActivityAt: NOW,
+    owners: [
+      {
+        epicId: taskId(task),
+        ownerKind: "chat",
+        ownerId: `fixture-owner-${index}`,
+        updatedAt: NOW,
+      },
+    ],
+    branchStatus: branchStatuses[index % 4],
+    createdAt: NOW,
+    prState: null,
+    prNumber: null,
+    prUrl: null,
+    mergedHeadShaMatches: false,
+    submodules: [],
+    atBaseCommit: false,
+    resolvedAt: NOW,
+    presence: "present",
+    gitUnreadable: false,
+  };
+}
+
+function deleteTasks(ids: ReadonlyArray<string>) {
+  const keptFrom = ids.length - Number(params.get("refuse") ?? "0");
+  return {
+    results: ids.map((taskId, index) => {
+      if (index >= keptFrom) {
+        return {
+          taskId,
+          success: false,
+          errorMessage: "Traycer cloud did not answer",
+        };
+      }
+      deletedIds.add(taskId);
+      return { taskId, success: true, home: "cloud" as const };
+    }),
   };
 }
 
@@ -343,13 +419,7 @@ useHistorySearchStore.setState({
   search: parseHistorySearch(Object.fromEntries(params)),
 });
 
-recordNegotiatedHostManifest(
-  LOCAL_HOST.hostId,
-  buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
-);
-
-if (STATUS === "working" && STATUS_TASK !== undefined) {
-  const agents = new Set(["fixture-agent"]);
+if (WORKING_TASKS.length > 0) {
   useAgentActivityStore.setState({
     byHost: new Map([
       [
@@ -358,12 +428,15 @@ if (STATUS === "working" && STATUS_TASK !== undefined) {
           servedBy: null,
           connectionStatus: "open",
           cloudSyncStatus: null,
-          byEpic: new Map([
-            [
-              taskId(STATUS_TASK),
-              { working: agents, turn: agents, doing: new Map() },
-            ],
-          ]),
+          byEpic: new Map(
+            WORKING_TASKS.map((task) => {
+              const agents = new Set([`${taskId(task)}-agent`]);
+              return [
+                taskId(task),
+                { working: agents, turn: agents, doing: new Map() },
+              ] as const;
+            }),
+          ),
           stateFrameSeenThisEpoch: true,
           settled: true,
         },
@@ -371,6 +444,11 @@ if (STATUS === "working" && STATUS_TASK !== undefined) {
     ]),
   });
 }
+
+recordNegotiatedHostManifest(
+  LOCAL_HOST.hostId,
+  buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+);
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -434,44 +512,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         else PINNED.delete(request.epicId);
         return { pinned: request.pinned, home: "cloud" };
       },
-      "worktree.listAllForHost": () => ({
-        worktrees:
-          WORKTREE_TASK === undefined
-            ? []
-            : [
-                {
-                  worktreePath: "/Users/sample/worktrees/desktop-train",
-                  repoLabel: "traycerai/traycer",
-                  repoIdentifier: { owner: "traycerai", repo: "traycer" },
-                  branch: BRANCH,
-                  inUse: false,
-                  uncommittedCount: 0,
-                  gitRemovable: true,
-                  scripts: null,
-                  lastActivityAt: NOW,
-                  owners: [
-                    {
-                      epicId: taskId(WORKTREE_TASK),
-                      ownerKind: "chat" as const,
-                      ownerId: "fixture-chat",
-                      updatedAt: NOW,
-                    },
-                  ],
-                  branchStatus: null,
-                  createdAt: NOW,
-                  prState: "open" as const,
-                  prNumber: 412,
-                  prUrl: "https://github.com/traycerai/traycer/pull/412",
-                  mergedHeadShaMatches: false,
-                  submodules: [],
-                  atBaseCommit: false,
-                  resolvedAt: NOW,
-                  presence: "present" as const,
-                  gitUnreadable: false,
-                },
-              ],
-        nextCursor: null,
-      }),
       "epic.localHistory.read": () => ({
         complete: true,
         willComplete: false,
@@ -481,6 +521,24 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         localRows: "none",
       }),
       "epic.listTasks": (request) => historyPage(request),
+      "epic.batchDelete": (request) => deleteTasks(request.ids),
+      "worktree.listAllForHost": () => ({
+        worktrees:
+          WORKTREE_TASK === undefined
+            ? TASKS.slice(0, Number(params.get("worktrees") ?? "0")).map(
+                worktreeOf,
+              )
+            : [
+                {
+                  ...worktreeOf(WORKTREE_TASK, 0),
+                  branch: BRANCH,
+                  prState: "open" as const,
+                  prNumber: 412,
+                  prUrl: "https://github.com/traycerai/traycer/pull/412",
+                },
+              ],
+        nextCursor: null,
+      }),
       "organization.history": (request) => historyPage(request),
       "chat.search": (request) => ({
         chatMatches: [],
@@ -607,6 +665,7 @@ function buildRouter() {
                     <SignedInClient>
                       <Labels>
                         <Page />
+                        <Toaster />
                       </Labels>
                     </SignedInClient>
                   </ThemeProvider>

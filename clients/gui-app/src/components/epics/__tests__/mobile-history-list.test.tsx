@@ -273,6 +273,10 @@ vi.mock(
       isPending: false,
       mutate: testState.mutate,
     }),
+    useEpicDeleteDestination: () => () => ({
+      kind: "direct",
+      hostId: "host-test",
+    }),
   }),
 );
 

@@ -71,14 +71,14 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Desktop History row Delete",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence:
           "historyRowPeerId(listPeerId, peerId, pendingRows.get(id), false)",
         relatedEvidence: ["const deleteMutation = useEpicBatchDelete()"],
       },
       {
         name: "Desktop History bulk Delete",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence: "acceptedRows: pendingRows",
       },
       {
@@ -94,7 +94,7 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Worktree census",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence:
           "useTaskDeleteWorktreeCandidates(worktreeDeleteIds, worktreeHostId)",
       },
@@ -1166,6 +1166,7 @@ describe("T7 task-write dispatch census", () => {
       "src/components/epics/epics-list-panel.tsx",
       "src/components/epics/history-list-row.tsx",
       "src/components/epics/history-page-row.tsx",
+      "src/components/epics/use-history-selection.ts",
       "src/components/epics/mobile/mobile-history-row.tsx",
       "src/components/epics/history-title-rename.tsx",
       "src/hooks/epic/use-epic-title-mutation.ts",

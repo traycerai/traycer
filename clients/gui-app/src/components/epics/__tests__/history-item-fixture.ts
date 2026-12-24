@@ -28,3 +28,19 @@ export function historyItem(overrides: Partial<HistoryItem>): HistoryItem {
     ...overrides,
   };
 }
+
+/** One of the viewer's own cloud tasks, with no agent anywhere. */
+export function historyTask(
+  epicId: string,
+  title: string,
+  overrides: Partial<HistoryItem>,
+): HistoryItem {
+  return historyItem({
+    listedByPeerId: "host-test",
+    id: `history-${epicId}`,
+    epicId,
+    title,
+    chatHostIds: [],
+    ...overrides,
+  });
+}
