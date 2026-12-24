@@ -3,9 +3,9 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import { backoffFor } from "@traycer/protocol/host-transport/backoff";
 import {
   HOST_NOTIFICATION_CATEGORIES,
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
   hostNotificationSeveritySchema,
-  type HostNotificationsCloudFeedRowV113,
+  type HostNotificationsCloudFeedRowV114,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   hostStreamRpcRegistry,
@@ -273,7 +273,7 @@ async function followFeed(watch: FeedWatch): Promise<void> {
 
 interface FeedPrinter {
   /** Prints what `rows`, the whole feed as it stands, has that was not there before. */
-  readonly take: (rows: readonly HostNotificationsCloudFeedRowV113[]) => void;
+  readonly take: (rows: readonly HostNotificationsCloudFeedRowV114[]) => void;
   /** Once all that was taken is out and recorded, or its reader stopped taking it. */
   readonly settled: () => Promise<void>;
 }
@@ -364,7 +364,7 @@ async function openFeedPrinter(
 async function dialFeed(
   auth: HostAuth,
   { logger, stop }: FeedWatch,
-  onRows: (rows: readonly HostNotificationsCloudFeedRowV113[]) => void,
+  onRows: (rows: readonly HostNotificationsCloudFeedRowV114[]) => void,
 ): Promise<CliError> {
   const endpoint = await resolveEndpoint().catch((error: unknown) => {
     if (
@@ -441,7 +441,7 @@ function readFeed(
     readonly hostVersion: string | null | undefined;
     readonly signal: AbortSignal;
     readonly onRows: (
-      rows: readonly HostNotificationsCloudFeedRowV113[],
+      rows: readonly HostNotificationsCloudFeedRowV114[],
     ) => void;
   },
 ): Promise<CliError> {
@@ -469,7 +469,7 @@ function readFeed(
   const feed = client.subscribe(FEED_METHOD, {});
   feed.onServerFrame((envelope) => {
     const frame =
-      hostNotificationsCloudFeedSubscribeServerFrameSchemaV113.safeParse(
+      hostNotificationsCloudFeedSubscribeServerFrameSchemaV114.safeParse(
         envelope,
       );
     if (!frame.success)

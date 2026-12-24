@@ -1213,6 +1213,7 @@ describe("a card whose draft a blocker has parked", () => {
         bridge: realBridge(),
         frame: document.createElement("iframe"),
         board: { adoptedText: null, source: null },
+        registry: new CanvasFrameRegistry(),
         queryClient: new QueryClient(),
         isCurrent: () => true,
       });

@@ -37,6 +37,10 @@ import { getEpicSessionController } from "@/lib/registries/epic-session-controll
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
   endFrame,
   entryFrame,
   PLAN_EPOCH,
@@ -245,14 +249,19 @@ const EXPORT_IDS = [
   `switcher-export-nested-pdf-${ROW}`,
 ];
 
+/** What a computer that serves the checked delete negotiated. */
+const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
+
 beforeEach(() => {
   mutations.deletes.length = 0;
   mutations.exports.length = 0;
   handle = openSeededArtifactStore(EPIC_ID, TREE, null);
   exportStream = stampIndexExportStream(handle, mockLocalHostEntry.hostId);
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
 });
 
 afterEach(() => {
+  resetNegotiatedManifests();
   cleanup();
   handle?.dispose();
   handle = null;
@@ -312,6 +321,28 @@ describe("a switcher artifact row on the index lane", () => {
         expect(isDisabled(screen.getByTestId(id))).toBe(false);
       }
     });
+  });
+
+  it("waits for a fresh row pin before restoring single export in an open menu", async () => {
+    if (rig === null || exportStream === null) throw new Error("no index rig");
+    const { lane } = rig;
+    exportStream.setSupport("epic.index.exportSelection", "unsupported");
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    const item = await screen.findByTestId(EXPORT_IDS[0]);
+    await waitFor(() => expect(isDisabled(item)).toBe(false));
+
+    loseConfirmation();
+    expect(isDisabled(item)).toBe(true);
+    lane.mode = "queued";
+    act(() => lane.setIndexConfirmed(true));
+
+    await waitFor(() => expect(pinFrames()).toBe(2));
+    expect(isDisabled(item)).toBe(true);
+    act(() => lane.flush());
+    expect(screen.getByTestId(EXPORT_IDS[0])).toBe(item);
+    expect(isDisabled(item)).toBe(false);
   });
 
   it("exports the row with its nested Markdown through the plan once the nested answer arrives, and not through the legacy export", async () => {

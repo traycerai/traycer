@@ -21,8 +21,8 @@ const textareaVariants = cva(
         sm: "px-2.5 py-2 text-ui-sm",
         xs: "px-2 py-1.5 text-ui-xs",
         /**
-         * The CODE type scale, which tracks the user's Appearance ▸ Code font
-         * size (`--text-code-sm` is `var(--code-font-size, 12px)`).
+         * The CODE type scale, which tracks the user's Customization ▸ Code
+         * font size (`--text-code-sm` is `var(--code-font-size, 12px)`).
          *
          * For a long-form mono DOCUMENT - a policy the user writes and reads
          * at length - as distinct from the short mono fields (a branch prefix,

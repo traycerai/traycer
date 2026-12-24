@@ -394,13 +394,6 @@ export function needsCreditsRow(
 
 export const ADD_CREDITS_LINK = "Add credits ↗";
 
-/** Not shown yet: `shown` is the one switch that shows it. */
-export const ONLY_TEAM_ADMINS_CAN_ADD_CREDITS =
-  "Only team admins can add credits.";
-export const ONLY_TEAM_ADMINS_LINE: { readonly shown: boolean } = {
-  shown: false,
-};
-
 // Only a team's Admin can buy its credits, so anyone else reads these instead of
 // being told to add credits. A wake refused by an older server, which does not say
 // whose credits were short, keeps the add-credits sentence.
@@ -775,9 +768,6 @@ export function sandboxAgentUnavailableLine(
  */
 export function readyButNotSentLine(name: string): string {
   return `${name} is ready, but nothing was sent.`;
-}
-export function openProvidersLabel(configuration: string): string {
-  return `Open ${configuration}'s Providers`;
 }
 
 export const RETRY = "Retry";

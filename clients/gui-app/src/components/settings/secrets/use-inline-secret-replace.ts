@@ -3,9 +3,12 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { SecretReplaceSubmission } from "@/components/settings/secrets/secret-inline-editor";
 import { useEnvironmentSecretReplaceMutation } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { replaceOutcome } from "@/lib/sandboxes/secret-replace-outcome";
 import { SECRET_REPLACE_UNCONFIRMED } from "@/lib/sandboxes/secrets-page-copy";
+
+const REPLACE_FAILED = "Couldn't replace the value.";
 
 /**
  * A replacement's answer for its form: accepted, or the line to show. A
@@ -34,7 +37,7 @@ export function useInlineSecretReplace(
     set: submitValue,
     read: readSubmittedValue,
     clear: clearSubmittedValue,
-  } = useSubmittedSecretInput<string>(SECRET_REPLACE_UNCONFIRMED);
+  } = useSubmittedSecretInput<string>(REPLACE_FAILED);
   const { mutateAsync } = useEnvironmentSecretReplaceMutation(
     client,
     readSubmittedValue,
@@ -60,10 +63,14 @@ export function useInlineSecretReplace(
               ? { currentVersionId: answer.currentVersionId }
               : null,
         };
-      } catch {
+      } catch (error) {
         return {
           kind: "refused",
-          message: SECRET_REPLACE_UNCONFIRMED,
+          message: failedWriteLine(
+            error,
+            SECRET_REPLACE_UNCONFIRMED,
+            REPLACE_FAILED,
+          ),
           stale: null,
         };
       } finally {

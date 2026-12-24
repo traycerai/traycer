@@ -29,6 +29,12 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const SEND_ID = "pending-stop-credit";
 const SANDBOX_ID = "sandbox-pending-stop";
@@ -69,7 +75,6 @@ vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useSandboxHostConfiguration: () => null,
   useSandboxHostPayer: () => null,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -214,12 +219,16 @@ beforeEach(async () => {
   await useComposerDraftStore.persist.rehydrate();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
 });
 
 afterEach(() => {
   cleanup();
   restoreLock();
   mocks.binding = null;
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
   useAuthStore.getState().setSignedOut();
@@ -248,6 +257,15 @@ describe("pending chat Stop failures", () => {
       within(alert).queryByRole("button", { name: /add credits/i }),
     ).toBeNull();
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: SANDBOX_ID,
+      created: null,
+      returnTo: null,
+    });
 
     await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => {

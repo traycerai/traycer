@@ -164,7 +164,11 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         >
           {sessionReady ? (
             <SidebarSnapshotScope>
-              <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+              <TaskPanelMoreMenu
+                epicId={epicId}
+                tabId={tabId}
+                titleRow={false}
+              />
             </SidebarSnapshotScope>
           ) : (
             <OpeningTaskMore />
@@ -307,8 +311,9 @@ function ColumnRail(props: {
 
 /**
  * The row at the top of the column, over the rail: the task's chip and title,
- * then the task's menu once its session is open. The column collapses to its
- * strip of icons from the lit rail icon, its shortcut or the palette.
+ * then the buttons chosen for it and the task's menu once its session is open.
+ * The column collapses to its strip of icons from the lit rail icon, its
+ * shortcut or the palette.
  */
 function ColumnTaskHeader(props: {
   readonly epicId: string;
@@ -318,12 +323,12 @@ function ColumnTaskHeader(props: {
   const { epicId, tabId } = props;
   const handoff = useNewTaskHandoff(epicId);
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
+    <div className="group/task-title @container/task-title flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
       <div className="min-w-0 flex-1">
         <PanelTaskHeader epicId={epicId} tabId={tabId} />
       </div>
       {props.sessionReady ? (
-        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} titleRow />
       ) : null}
       {!props.sessionReady && handoff !== null && <OpeningTaskMore />}
     </div>

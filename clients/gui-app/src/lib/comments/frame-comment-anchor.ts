@@ -2,7 +2,7 @@ import type { CanvasSelection } from "@/components/canvas-artifact/canvas-select
 import {
   commentAnchorStatus,
   insertTid,
-  parseHtmlSource,
+  type HtmlSource,
 } from "@traycer/html-source";
 import { sourceLocator } from "@/components/canvas-artifact/canvas-element-locator";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -80,7 +80,7 @@ export async function literalCommentSelection(
 }
 
 function sourceContainsQuote(
-  source: string,
+  source: HtmlSource,
   element: CanvasElement,
   quotedText: string,
 ): boolean {
@@ -89,14 +89,14 @@ function sourceContainsQuote(
     const locator = sourceLocator(element);
     if (locator === null) return false;
     const ids = new Set(
-      parseHtmlSource(source).elements.map((node) => node.effectiveTid),
+      source.document.elements.map((node) => node.effectiveTid),
     );
     elementId = "traycer-comment-preview";
     while (ids.has(elementId)) elementId += "x";
     // A temporary copy lets the shared rule inspect an unstamped element too.
     const stamped = insertTid(source, locator, elementId);
     if (!stamped.ok) return false;
-    source = stamped.text;
+    source = stamped.after;
   }
   return (
     commentAnchorStatus(source, { kind: "text", elementId, quotedText }) ===
@@ -107,7 +107,7 @@ function sourceContainsQuote(
 export function commentAnchorForSelection(
   selection: CanvasSelection,
   fullText: string | null,
-  servedSource: string | null,
+  servedSource: HtmlSource | null,
 ): {
   readonly anchor: AnchoredDraftAnchor;
   readonly quotedText: string;

@@ -21,6 +21,7 @@ import type { CourierUnseen } from "@/components/courier/use-courier-chat";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
+import { shallow } from "zustand/shallow";
 
 /**
  * How a bot's chat groups its conversation, read by the rows it marks. Every
@@ -81,6 +82,52 @@ export interface CourierThreadMarks {
    * they may hold more that is new: `unreadCount` is then a floor.
    */
   readonly unreadMore: boolean;
+}
+
+/**
+ * One check per mark, so a mark added to {@link CourierThreadMarks} fails the
+ * build here until it is compared: a missed one would freeze what it draws.
+ */
+const MARK_UNCHANGED: {
+  readonly [K in keyof CourierThreadMarks]: (
+    a: CourierThreadMarks,
+    b: CourierThreadMarks,
+  ) => boolean;
+} = {
+  dayBefore: (a, b) => shallow(a.dayBefore, b.dayBefore),
+  botBubbleTime: (a, b) => sameBubbleTimes(a.botBubbleTime, b.botBubbleTime),
+  personBubbleTime: (a, b) =>
+    sameBubbleTimes(a.personBubbleTime, b.personBubbleTime),
+  afterRunEnd: (a, b) => shallow(a.afterRunEnd, b.afterRunEnd),
+  group: (a, b) => a.group === b.group,
+  authorStart: (a, b) => shallow(a.authorStart, b.authorStart),
+  otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
+  cardRunTime: (a, b) => shallow(a.cardRunTime, b.cardRunTime),
+  unreadFrom: (a, b) => a.unreadFrom === b.unreadFrom,
+  unreadCount: (a, b) => a.unreadCount === b.unreadCount,
+  unreadMore: (a, b) => a.unreadMore === b.unreadMore,
+};
+
+const MARK_CHECKS = Object.values(MARK_UNCHANGED);
+
+/** Whether two builds of the marks draw the same conversation. */
+export function sameCourierThreadMarks(
+  a: CourierThreadMarks,
+  b: CourierThreadMarks,
+): boolean {
+  return MARK_CHECKS.every((unchanged) => unchanged(a, b));
+}
+
+function sameBubbleTimes(
+  a: ReadonlyMap<string, CourierBubbleTime>,
+  b: ReadonlyMap<string, CourierBubbleTime>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, time] of a) {
+    const other = b.get(key);
+    if (other?.at !== time.at || other.label !== time.label) return false;
+  }
+  return true;
 }
 
 /** What the marks read beside the rows. */

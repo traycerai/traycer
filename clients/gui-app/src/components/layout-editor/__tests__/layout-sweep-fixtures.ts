@@ -16,7 +16,11 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection, TreeNode } from "@/stores/epics/open-epic/types";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
@@ -371,7 +375,11 @@ export function openEpicSession(): OpenedStoreForTest {
     if (node.parentId === null) rootIds.push(node.id);
     else (childrenByParent[node.parentId] ??= []).push(node.id);
   }
-  handle.store.setState({ tree: { rootIds, childrenByParent, nodeById } });
+  handle.store.setState({
+    // The title row's buttons wait for the task to have loaded.
+    snapshotLoaded: true,
+    tree: { rootIds, childrenByParent, nodeById },
+  });
   const chats: Record<string, ChatProjection> = {};
   for (const node of EPIC_SURFACE_AGENTS) {
     chats[node.id] = {
@@ -391,6 +399,11 @@ export function openEpicSession(): OpenedStoreForTest {
     };
   }
   handle.store.setState({ chats: { allIds: Object.keys(chats), byId: chats } });
+  // A task's computer with task metrics, so its menu offers Dashboard.
+  handleHostIds.set(handle, EPIC_SURFACE_CHAT.hostId);
+  recordNegotiatedHostMethods(EPIC_SURFACE_CHAT.hostId, [
+    "host.factory.metrics",
+  ]);
   __getOpenEpicRegistryForTests().acquire(EPIC_SURFACE_ID, () => handle);
   const working = EPIC_SURFACE_AGENTS.map((node) => node.id);
   __setAgentActivityStateForTests(
@@ -599,7 +612,11 @@ export function seedResourceStreams(windowKind: SweepWindow | "panel"): void {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );
@@ -641,7 +658,11 @@ export function seedResourceStreams(windowKind: SweepWindow | "panel"): void {
               restricted: null,
             });
           });
-          return { close: () => undefined, setDemand: () => undefined };
+          return {
+            close: () => undefined,
+            setDemand: () => undefined,
+            refreshNames: () => undefined,
+          };
         },
       }),
     );

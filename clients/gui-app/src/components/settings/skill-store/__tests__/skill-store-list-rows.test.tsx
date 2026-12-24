@@ -8,8 +8,6 @@ import { authnAnswer } from "@/components/settings/environment/__tests__/team-co
 import {
   NO_MARK,
   OWN_LOOK,
-  THREAD_MARK,
-  WORKER_MARK,
   markCounts,
   mascotMarkup,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
@@ -18,7 +16,6 @@ import {
   PERSONAL_OWNER,
   RELEASE_BOT,
   RELEASE_TASK,
-  RELEASE_TASK_ID,
   TEAM_OWNER,
   WHOLE_ENVIRONMENT,
   skillOn,
@@ -31,6 +28,7 @@ import {
   byBotChat,
   byPerson,
   bySource,
+  byWorkerOf,
   deletedSkill,
   drawnIn,
   findListRow,
@@ -252,25 +250,10 @@ describe("the list's rows", () => {
 });
 
 describe("a row's last change", () => {
-  /** The agent whose tool call made a copy. */
-  function agentAuthor(agent: {
-    readonly kind: "bot" | "worker";
-    readonly name: string | null;
-    readonly botName: string | null;
-    readonly taskName: string | null;
-  }): Author {
-    return {
-      person: null,
-      bot: null,
-      agent: {
-        taskId: RELEASE_TASK_ID,
-        chatId: "chat-agent",
-        botChatId: null,
-        blockId: "block-1",
-        ...agent,
-      },
-    };
-  }
+  const RELEASE_BOT_AUTHOR = byBotChat("chat-release", "Release bot", OWN_LOOK);
+  const CLOSED_BOT_AUTHOR = byBotChat("chat-closed", null, null);
+  /** A worker's save where the server knows of no bot above the worker. */
+  const UNDER_NO_BOT = { botChatId: null, botName: null };
 
   function changedBy(name: string, by: Author, hoursAgo: number) {
     return skillWithCopy(TEAM_OWNER, name, {
@@ -280,52 +263,67 @@ describe("a row's last change", () => {
     });
   }
 
-  it("shows the age, and says on hover who changed it and where they work", async () => {
-    mountListOf([
-      changedBy(
-        "by-worker",
-        agentAuthor({
-          kind: "worker",
-          name: "Integration head",
-          botName: "Release bot",
-          taskName: "Release 2.1",
-        }),
-        8,
-      ),
-      changedBy(
-        "by-closed-chat",
-        agentAuthor({
-          kind: "bot",
-          name: null,
-          botName: null,
-          taskName: null,
-        }),
-        3,
-      ),
-      changedBy("by-erased-account", { person: null, bot: null }, 5),
-    ]);
+  // The bot above and the task, each openable, not, or with no bot known.
+  it.each([
+    {
+      whom: "the bot, then its task",
+      by: byWorkerOf(RELEASE_BOT_AUTHOR, { taskName: "Release 2.1" }),
+      line: "Last changed by Release bot, 8h ago. In Release 2.1.",
+    },
+    {
+      // As a deleted bot is told: by name still, its worker's chat gone.
+      whom: "the bot, though the worker's own chat is no longer there",
+      by: byWorkerOf(RELEASE_BOT_AUTHOR, {
+        name: null,
+        taskName: "Release 2.1",
+      }),
+      line: "Last changed by Release bot, 8h ago. In Release 2.1.",
+    },
+    {
+      whom: "the bot alone, where the task may not be opened",
+      by: byWorkerOf(RELEASE_BOT_AUTHOR, { taskName: null }),
+      line: "Last changed by Release bot, 8h ago.",
+    },
+    {
+      whom: "a bot it cannot name, though the worker's own chat opens",
+      by: byWorkerOf(CLOSED_BOT_AUTHOR, { taskName: "Release 2.1" }),
+      line: "Last changed by a bot, 8h ago. In Release 2.1.",
+    },
+    {
+      whom: "a bot it cannot name, with nothing else to tell",
+      by: byWorkerOf(CLOSED_BOT_AUTHOR, { name: null, taskName: null }),
+      line: "Last changed by a bot, 8h ago. In a chat you can't open.",
+    },
+    {
+      whom: "the task, where no bot is known",
+      by: byAgent({ ...UNDER_NO_BOT, taskName: "Release 2.1" }),
+      line: "Last changed by Release 2.1, 8h ago.",
+    },
+    {
+      whom: "a task, where no bot is known and the task may not be opened",
+      by: byAgent({ ...UNDER_NO_BOT, name: null, taskName: null }),
+      line: "Last changed by a task, 8h ago. In a chat you can't open.",
+    },
+    {
+      whom: "the task, for a chat that is neither bot, thread nor worker",
+      by: byAgent({
+        ...UNDER_NO_BOT,
+        kind: "agent",
+        taskName: "Release 2.1",
+      }),
+      line: "Last changed by Release 2.1, 8h ago.",
+    },
+    {
+      whom: "a deleted account",
+      by: { person: null, bot: null },
+      line: "Last changed by someone, 8h ago. A deleted account.",
+    },
+  ])("says on hover who changed it: $whom", async ({ by, line }) => {
+    mountListOf([changedBy("changed", by, 8)]);
 
-    const worker = await findListRow("by-worker");
-    const closedChat = await findListRow("by-closed-chat");
-    const erasedAccount = await findListRow("by-erased-account");
+    const row = await findListRow("changed");
 
-    expect(await tooltipOf(within(worker).getByText("8h"))).toBe(
-      "Last changed by Integration head, 8h ago. Release bot's worker, in Release 2.1.",
-    );
-    expect(await tooltipOf(within(closedChat).getByText("3h"))).toBe(
-      "Last changed by a bot, 3h ago. In a chat you can't open.",
-    );
-    expect(await tooltipOf(within(erasedAccount).getByText("5h"))).toBe(
-      "Last changed by someone, 5h ago. A deleted account.",
-    );
-    // A worker's picture is the mark the app gives a worker, and an agent in a
-    // chat nobody can open the bot mark; a deleted account has initials.
-    expect(markCounts(worker)).toEqual(WORKER_MARK);
-    expect(worker.querySelector(".lucide-bot")).toBeNull();
-    expect(markCounts(closedChat)).toEqual(NO_MARK);
-    expect(closedChat.querySelector(".lucide-bot")).not.toBeNull();
-    expect(markCounts(erasedAccount)).toEqual(NO_MARK);
-    expect(erasedAccount.querySelector(".lucide-bot")).toBeNull();
+    expect(await tooltipOf(within(row).getByText("8h"))).toBe(line);
   });
 
   it("pictures a bot as its mascot in its saved look, a bot with none as its id alone draws it, a person as their initials and a repository's update as the Git mark", async () => {
@@ -366,30 +364,47 @@ describe("a row's last change", () => {
     );
   });
 
-  it("pictures what the app draws for an agent that is not a bot: a worker's mark, a thread's mark, and the bot mark for a bot with no chat to draw", async () => {
+  it("pictures a thread's or a worker's change as its bot's mascot, one with no known bot as its task's sign, and a bot it cannot name as the plain bot", async () => {
     mountListOf([
-      changedBy("by-worker-mark", byAgent({ kind: "worker" }), 8),
+      changedBy("by-worker", byWorkerOf(RELEASE_BOT_AUTHOR, {}), 8),
       changedBy(
         "by-thread",
-        byAgent({ kind: "bot", botChatId: "chat-release" }),
+        byWorkerOf(RELEASE_BOT_AUTHOR, { kind: "bot" }),
         3,
       ),
+      changedBy("by-loose-worker", byAgent(UNDER_NO_BOT), 7),
+      changedBy(
+        "by-loose-chat",
+        byAgent({ ...UNDER_NO_BOT, kind: "agent" }),
+        6,
+      ),
       changedBy("by-old-server-bot", byBot("Scribe"), 5),
-      changedBy("by-closed-bot", byBotChat("chat-closed", null, null), 3),
+      changedBy("by-closed-bot", byWorkerOf(CLOSED_BOT_AUTHOR, {}), 4),
     ]);
 
-    const worker = await findListRow("by-worker-mark");
-    const thread = await findListRow("by-thread");
-    const oldServer = await findListRow("by-old-server-bot");
-    const closed = await findListRow("by-closed-bot");
-
-    expect(markCounts(worker)).toEqual(WORKER_MARK);
-    expect(markCounts(thread)).toEqual(THREAD_MARK);
-    expect(worker.querySelector(".lucide-bot")).toBeNull();
-    expect(thread.querySelector(".lucide-bot")).toBeNull();
-    for (const row of [oldServer, closed]) {
+    for (const name of ["by-worker", "by-thread"]) {
+      const row = await findListRow(name);
+      expect(spriteIn(row, "chat-release")).toBe(
+        mascotMarkup("chat-release", OWN_LOOK, "xs"),
+      );
+      expect(markCounts(row)).toEqual({
+        mascots: ["bot-mascot-chat-release"],
+        thread: 0,
+        worker: 0,
+      });
+      expect(row.querySelector(".lucide-bot")).toBeNull();
+    }
+    for (const name of ["by-loose-worker", "by-loose-chat"]) {
+      const row = await findListRow(name);
+      expect(row.querySelector(".lucide-layers")).not.toBeNull();
       expect(markCounts(row)).toEqual(NO_MARK);
+      expect(row.querySelector(".lucide-bot")).toBeNull();
+    }
+    for (const name of ["by-old-server-bot", "by-closed-bot"]) {
+      const row = await findListRow(name);
       expect(row.querySelector(".lucide-bot")).not.toBeNull();
+      expect(row.querySelector(".lucide-layers")).toBeNull();
+      expect(markCounts(row)).toEqual(NO_MARK);
     }
   });
 
@@ -447,6 +462,61 @@ describe("a row's last change", () => {
     );
     expect(within(deleted).getByText("A bot")).toBeTruthy();
     expect(deleted.querySelectorAll(".lucide-bot")).toHaveLength(1);
+  });
+
+  it("names a worker's bot, and its task where no bot is known, on Needs approval rows and in Deleted", async () => {
+    const ofRelease = byWorkerOf(RELEASE_BOT_AUTHOR, {});
+    const underNoBot = byAgent({ ...UNDER_NO_BOT, taskName: "Release 2.1" });
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "notes",
+        waiting: [
+          waitingChange({ version: "w1", name: "notes", by: ofRelease }),
+        ],
+      }),
+      listedSkill({
+        skillId: "loose-notes",
+        waiting: [
+          waitingChange({ version: "w2", name: "loose-notes", by: underNoBot }),
+        ],
+      }),
+    ];
+    shell.deleted = [
+      deletedSkill({
+        skillId: "old-notes",
+        deleted: { version: "old-gone", by: ofRelease, at: minutesAgo(60) },
+      }),
+      deletedSkill({
+        skillId: "old-loose-notes",
+        deleted: { version: "loose-gone", by: underNoBot, at: minutesAgo(90) },
+      }),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const strip = await openNeedsApproval();
+    const botRow = needsApprovalRowOf(strip, "notes");
+    expect(within(botRow).getByText("Release bot")).toBeTruthy();
+    expect(spriteIn(botRow, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, 12),
+    );
+    const taskRow = needsApprovalRowOf(strip, "loose-notes");
+    expect(within(taskRow).getByText("Release 2.1")).toBeTruthy();
+    expect(taskRow.querySelector(".lucide-layers")).not.toBeNull();
+    expect(taskRow.querySelector(".lucide-bot")).toBeNull();
+    expect(markCounts(taskRow)).toEqual(NO_MARK);
+
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    const deleted = await screen.findByLabelText("Deleted skills");
+    expect(within(deleted).getByText("Release bot")).toBeTruthy();
+    expect(spriteIn(deleted, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, 12),
+    );
+    expect(within(deleted).getByText("Release 2.1")).toBeTruthy();
+    expect(deleted.querySelectorAll(".lucide-layers")).toHaveLength(1);
+    expect(deleted.querySelector(".lucide-bot")).toBeNull();
+    expect(markCounts(deleted).worker).toBe(0);
   });
 });
 

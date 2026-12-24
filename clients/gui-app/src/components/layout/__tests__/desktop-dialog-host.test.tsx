@@ -567,6 +567,7 @@ function createDirtyEpicHandle(
     installedArm: null,
     poolTaskStatus: null,
     artifactRecordMode: null,
+    artifactRecordDisplayMode: null,
     poolTaskUnserved: null,
     indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,

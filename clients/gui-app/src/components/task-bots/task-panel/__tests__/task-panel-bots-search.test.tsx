@@ -865,7 +865,6 @@ describe("TaskPanelBotsTab task search", () => {
   it("reveals the task's own flat bot when a teammate's bot has the same id", () => {
     panel.teammates = teammateTaskBots(
       [teammateRow(BOT_ID, { chatKind: "bot" })],
-      { heldParentKind: () => null },
       new Set(),
     );
     render(<SearchPanel />);
@@ -902,7 +901,6 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("marks a teammate's not-updated bot Not updated yet, and says the notice once, with the collaborator's name, as the tooltip on focus", async () => {
     panel.teammates = teammateTaskBots(
       [teammateRow("their-unlabelled", {})],
-      { heldParentKind: () => null },
       new Set(),
     );
 
@@ -921,7 +919,6 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("keeps the notice for a screen reader in the result where tooltips are off", async () => {
     panel.teammates = teammateTaskBots(
       [teammateRow("their-unlabelled", {})],
-      { heldParentKind: () => null },
       new Set(),
     );
     panel.tooltipsSuppressed = true;
@@ -934,7 +931,6 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("shows the whole notice visibly under the mark in the phone drawer", async () => {
     panel.teammates = teammateTaskBots(
       [teammateRow("their-unlabelled", {})],
-      { heldParentKind: () => null },
       new Set(),
     );
     panel.inDrawer = true;
@@ -949,7 +945,6 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("keeps a labelled teammate bot's line and gives it no mark", async () => {
     panel.teammates = teammateTaskBots(
       [teammateRow("their-labelled", { chatKind: "bot" })],
-      { heldParentKind: () => null },
       new Set(),
     );
 

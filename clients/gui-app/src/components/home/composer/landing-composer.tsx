@@ -122,7 +122,6 @@ import {
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
-import { useSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { stagedSandboxCheckingNotice } from "@/lib/sandboxes/sandbox-agent-refusal";
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
@@ -382,17 +381,14 @@ function landingSubmissionInFlight(
 
 /**
  * What Send would be refused for now: the stage's check while a stage takes
- * the send, else the sandbox host's own. Read on every render, so a refusal
- * already shown follows the pick and the placement.
+ * the send. Read on every render, so a refusal already shown follows the pick
+ * and the placement.
  */
 function landingSendRefusal(
   stage: StagedSandbox | null,
   check: (stage: StagedSandbox) => ComposerHostNoticeState | null,
-  hostRefusal: ComposerHostNoticeState | null,
 ): ComposerHostNoticeState | null {
-  return stage !== null && stage.phase !== "handoff"
-    ? check(stage)
-    : hostRefusal;
+  return stage !== null && stage.phase !== "handoff" ? check(stage) : null;
 }
 
 interface LandingDraftRunOwner {
@@ -1453,14 +1449,6 @@ function ComputerLandingComposer(
     harnessId,
     activityEnabled,
   );
-  // A sandbox keeps the agent picked even when it cannot run there; the send
-  // is refused instead, never moved to another agent.
-  const sandboxAgentGate = useSandboxAgentGate({
-    hostId: resolvedHostId,
-    client: hostClient,
-    harnessId,
-    active: activityEnabled,
-  });
   const openStagedTerminal = useOpenLandingStagedTerminal(composerSurfaceKey);
   const modelSlug = useStore(toolbarStore, (s) => s.selection.modelSlug);
   const chipModel = useStore(toolbarStore, chipModelName);
@@ -1497,11 +1485,7 @@ function ComputerLandingComposer(
     stagedNow,
     stagedSignInCheck.check,
   );
-  const sendRefusal = landingSendRefusal(
-    stagedNow,
-    stagedSignInCheck.check,
-    sandboxAgentGate.notice,
-  );
+  const sendRefusal = landingSendRefusal(stagedNow, stagedSignInCheck.check);
   const { submitBlocked, submitBlockedHint } = resolveLandingSubmitBlock({
     hostStarting: readinessController.startPageAwaitingHost,
     workspaceDisabledHint: workspaceGate.disabledHint,
@@ -2205,12 +2189,6 @@ function ComputerLandingComposer(
           submitStagedSandbox(staged, current, scope)
         );
       }
-      // An agent that cannot run on this sandbox is refused at Send, with the
-      // configuration's Providers; the draft and the chip stay as they were.
-      if (capturedToolbar === null && sandboxAgentGate.notice !== null) {
-        raiseSendRefusal();
-        return false;
-      }
       const submitOnHost = (handoffStage: StagedSandbox | null): boolean => {
         const toolbar = capturedToolbar ?? liveSubmitToolbar(toolbarStore);
         if (toolbar.selection.modelSlug.length === 0) return false;
@@ -2256,8 +2234,6 @@ function ComputerLandingComposer(
       pickerStore,
       composerSurfaceKey,
       raiseHostNotice,
-      raiseSendRefusal,
-      sandboxAgentGate.notice,
       setComposerExpanded,
       stagedOwnerId,
       submitStagedSandbox,

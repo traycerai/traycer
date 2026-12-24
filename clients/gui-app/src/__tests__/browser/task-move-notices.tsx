@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import type { HostNotificationsCloudFeedRowV113 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV114 } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationRow } from "@/components/notifications/notification-row";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import {
@@ -37,7 +37,7 @@ const END_REASONS = [
   "auto-cancelled",
 ] as const;
 
-type CloudEntry = HostNotificationsCloudFeedRowV113["entry"];
+type CloudEntry = HostNotificationsCloudFeedRowV114["entry"];
 
 function entryBase(id: string, minutesAgo: number) {
   return {
@@ -51,7 +51,7 @@ function entryBase(id: string, minutesAgo: number) {
   };
 }
 
-function cloudRow(entry: CloudEntry): HostNotificationsCloudFeedRowV113 {
+function cloudRow(entry: CloudEntry): HostNotificationsCloudFeedRowV114 {
   return {
     entryId: entry.id,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -64,7 +64,7 @@ function cloudRow(entry: CloudEntry): HostNotificationsCloudFeedRowV113 {
   };
 }
 
-const ROWS: ReadonlyArray<HostNotificationsCloudFeedRowV113> = [
+const ROWS: ReadonlyArray<HostNotificationsCloudFeedRowV114> = [
   cloudRow({
     ...entryBase("move-requested", 1),
     kind: "task.move.requested",
