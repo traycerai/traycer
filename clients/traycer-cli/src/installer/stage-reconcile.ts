@@ -112,7 +112,7 @@ async function recoverInstallTarget(
   environment: Environment,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
-): Promise<InstallRestoreOutcome["kind"]> {
+): Promise<InstallRestoreOutcome> {
   const restore = await restoreInstallFromAside(
     environment,
     verifyMutationCapability,
@@ -122,6 +122,7 @@ async function recoverInstallTarget(
       environment,
       version: restore.version,
       replacedVersion: restore.replacedVersion,
+      unreadAside: restore.unreadAside,
     });
   } else if (restore.kind === "unread") {
     logger.warn(
@@ -129,7 +130,16 @@ async function recoverInstallTarget(
       { environment },
     );
   }
-  return restore.kind;
+  return restore;
+}
+
+/**
+ * Whether the earlier installs beside `install/` may go. Not in a pass that
+ * was refused a read: one of them may be the only whole install there is.
+ */
+function mayDropEarlierInstalls(restore: InstallRestoreOutcome): boolean {
+  if (restore.kind === "restored") return !restore.unreadAside;
+  return restore.kind !== "unread";
 }
 
 // Step 2.
@@ -356,9 +366,9 @@ async function reconcileHostStageWithVerifier(
     logger,
     verifyMutationCapability,
   );
-  const targetMissingRecovered = installRestore === "restored";
+  const targetMissingRecovered = installRestore.kind === "restored";
   const installTrashSwept =
-    installRestore !== "unread" &&
+    mayDropEarlierInstalls(installRestore) &&
     (await sweepInstallTrashIfTargetExists(
       environment,
       logger,

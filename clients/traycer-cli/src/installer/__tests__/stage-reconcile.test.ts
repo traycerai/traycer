@@ -404,7 +404,8 @@ describe("reconcileHostStage", () => {
 
   it("passes over an unreadable newest aside for a whole one before it", async () => {
     await writeAttestedAside("1.0.0", 1000);
-    refuseExecutable(await writeAttestedAside("2.0.0", 2000));
+    const unreadAside = await writeAttestedAside("2.0.0", 2000);
+    refuseExecutable(unreadAside);
     await writeAttestedInstall("3.0.0");
     truncateExecutable(installDirFor(ENV));
 
@@ -412,6 +413,41 @@ describe("reconcileHostStage", () => {
 
     expect(result.targetMissingRecovered).toBe(true);
     expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+    expect(existsSync(unreadAside)).toBe(true);
+
+    unreadable.clear();
+    await reconcileHostStage(ENV);
+
+    expect(existsSync(unreadAside)).toBe(false);
+  });
+
+  it.each([
+    {
+      damage: "a folder in place of install.json",
+      apply: (installDir: string): void => {
+        rmSync(join(installDir, "install.json"));
+        mkdirSync(join(installDir, "install.json"));
+      },
+    },
+    {
+      damage: "a file in place of install/",
+      apply: (installDir: string): void => {
+        rmSync(installDir, { recursive: true });
+        writeFileSync(installDir, "not a folder");
+      },
+    },
+  ])("restores the whole earlier install over $damage", async ({ apply }) => {
+    await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    apply(installDirFor(ENV));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+    expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
+      "binary",
+    );
   });
 
   it("moves and sweeps nothing where the only earlier install cannot be read", async () => {
