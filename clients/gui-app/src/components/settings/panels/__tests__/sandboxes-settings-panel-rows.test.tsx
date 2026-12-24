@@ -475,6 +475,37 @@ function openFoldOutOf(index: number): HTMLElement {
   return foldOut;
 }
 
+/** The cloud refusing an action, as it sends it. */
+function refusal(code: string, detail: object): never {
+  return {
+    kind: "refused",
+    status: 409,
+    code,
+    reason: null,
+    message: null,
+    shortfallMc: null,
+    newRateMcPerHour: null,
+    currentAwakeBurnMcPerHour: null,
+    ...detail,
+  } as never;
+}
+
+/** Refuses a Resume of the first row for want of $0.21. */
+async function refuseResume(w: World, detail: object): Promise<void> {
+  w.binding.auth.runSandboxVerb.mockResolvedValue(
+    refusal("insufficient_credit", {
+      status: 402,
+      reason: "denied",
+      shortfallMc: 210,
+      ...detail,
+    }),
+  );
+  await mountPanel(w);
+  click(within(openMenu(0)).getByRole("menuitem", { name: "Resume" }));
+  await advanceUntil(() => stateOf(0) === "Couldn't resume");
+  pressRow(0);
+}
+
 /** Any text that names `part`. */
 function containing(part: string): unknown {
   return expect.stringContaining(part);
@@ -1104,10 +1135,9 @@ describe("Settings › Sandboxes with a long list", () => {
     it("says what a row needs in place of its sessions, and its fix sends what the menu sends", async () => {
       const w = world(0);
       w.state.hostStatus = () => ONE_TERMINAL;
-      w.binding.auth.runSandboxVerb.mockResolvedValue({
-        kind: "network-error",
-        detail: "no route",
-      } as never);
+      w.binding.auth.runSandboxVerb.mockResolvedValue(
+        refusal("a_refusal_with_no_words", {}),
+      );
       await mountPanel(w);
       await advanceUntil(() => stateOf(0) === "1 session running");
       pressRow(0);
@@ -1132,6 +1162,71 @@ describe("Settings › Sandboxes with a long list", () => {
         rowId(0),
         "suspend",
       ]);
+    });
+
+    it("says a Suspend was refused because the sandbox is in use", async () => {
+      const w = world(0);
+      w.binding.auth.runSandboxVerb.mockResolvedValue(
+        refusal("sandbox_busy", {}),
+      );
+      await mountPanel(w);
+      await suspendRow(w, 0);
+      await advanceUntil(() => stateOf(0) === "Couldn't suspend");
+
+      pressRow(0);
+
+      expect(
+        within(openFoldOutOf(0)).getByText(
+          "It's in use (an agent turn or a running shell), so it stays awake.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("says how short a team is when its credits refuse a Resume, naming the team", async () => {
+      const w = world(0);
+      listAllAs(w, "suspended");
+
+      await refuseResume(w, { creditSource: "team" });
+
+      expect(
+        within(openFoldOutOf(0)).getByText(
+          "acme's credits are short $0.21. $0.21 more wakes it for an hour.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("says the server's own sentence for a credit refusal that carries one", async () => {
+      const w = world(0);
+      listAllAs(w, "suspended");
+      const seatWaiting =
+        "Your seat on this team is waiting on payment. You can use team credits once the payment goes through.";
+
+      await refuseResume(w, {
+        creditSource: "team-allowance",
+        message: seatWaiting,
+      });
+
+      expect(within(openFoldOutOf(0)).getByText(seatWaiting)).toBeTruthy();
+    });
+
+    it("says how short the person is when their own credits refuse a Resume", async () => {
+      const w = world(0);
+      useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
+      w.state.rows = w.state.rows.map((row) => ({
+        ...row,
+        state: "suspended",
+        // A person's own sandbox names no member who started it.
+        environmentId: "env-personal",
+        createdBy: null,
+      }));
+
+      await refuseResume(w, { creditSource: "personal" });
+
+      expect(
+        within(openFoldOutOf(0)).getByText(
+          "Your credits are short $0.21. $0.21 more wakes it for an hour.",
+        ),
+      ).toBeTruthy();
     });
 
     it.each([

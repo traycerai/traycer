@@ -17,6 +17,8 @@ import { SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT } from "@traycer/protocol/host
 import {
   SandboxOperationError,
   sandboxFailureMessageFor,
+  sandboxFailureReason,
+  type SandboxFailureReader,
 } from "@/hooks/sandboxes/sandbox-failure-copy";
 import type { SandboxControlFailure } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useBillingUrlOf } from "@/hooks/sandboxes/use-configuration-billing-url";
@@ -51,6 +53,52 @@ export function creditRefusalOf(
     : null;
 }
 
+/** Why an action failed, or `null` where the app has no words for it. */
+export function sandboxOperationFailureReason(
+  error: Error,
+  configuration: StageConfiguration | null,
+  offersAddCredits: boolean,
+): string | null {
+  if (!(error instanceof SandboxOperationError)) return null;
+  const creditFailure = creditRefusalOf(error);
+  // The server words one itself where the person, not the sandbox's cost, is
+  // what stands in the way.
+  if (creditFailure !== null && (creditFailure.message ?? "") === "") {
+    return creditFailureLine(configuration, creditFailure, "sentence");
+  }
+  const reason = sandboxFailureReason(error.failure);
+  return reason === null
+    ? null
+    : sandboxFailureMessageFor(
+        error.failure,
+        reason,
+        failureReaderOf(configuration, offersAddCredits),
+      );
+}
+
+function creditFailureLine(
+  configuration: StageConfiguration | null,
+  failure: Extract<SandboxControlFailure, { kind: "refused" }>,
+  context: "sentence" | "clause",
+): string {
+  return sandboxCreditShortLine(
+    configuration,
+    failure.creditSource ?? null,
+    failure.shortfallMc,
+    { waking: true, context },
+  );
+}
+
+function failureReaderOf(
+  configuration: StageConfiguration | null,
+  offersAddCredits: boolean,
+): SandboxFailureReader {
+  return {
+    buysTeamCredits: offersAddCredits,
+    teamName: configuration?.kind === "team" ? configuration.teamName : null,
+  };
+}
+
 /** Capture runtime-dependent remedies before a receipt renders outside its provider. */
 export function useSandboxOperationFailure(
   props: SandboxOperationFailureProps,
@@ -72,7 +120,7 @@ export function useSandboxOperationFailure(
           configuration,
           offersAddCredits,
         )
-      : `Couldn't ${operation.verb} ${props.name} · ${sandboxCreditShortLine(configuration, creditFailure.creditSource ?? null, creditFailure.shortfallMc, { waking: true, context: "clause" })}`;
+      : `Couldn't ${operation.verb} ${props.name} · ${creditFailureLine(configuration, creditFailure, "clause")}`;
   return (
     <div
       role="alert"
@@ -138,10 +186,7 @@ function operationFailureLine(
   const sentence = sandboxFailureMessageFor(
     operation.error.failure,
     operation.error.message,
-    {
-      buysTeamCredits: offersAddCredits,
-      teamName: configuration?.kind === "team" ? configuration.teamName : null,
-    },
+    failureReaderOf(configuration, offersAddCredits),
   );
   return `${failed}. ${sentence}`;
 }

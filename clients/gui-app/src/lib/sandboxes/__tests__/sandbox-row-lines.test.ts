@@ -1026,7 +1026,12 @@ describe("sandboxRowStatus", () => {
       name: "a failed verb",
       summary: {},
       input: {
-        outcome: { kind: "failed", verb: "suspend", reference: "SBX-0601" },
+        outcome: {
+          kind: "failed",
+          verb: "suspend",
+          reference: "SBX-0601",
+          reason: null,
+        },
       },
       expected: {
         dot: "awake",

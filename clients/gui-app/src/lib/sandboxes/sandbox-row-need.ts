@@ -33,7 +33,7 @@ import { sentenceCase, teamPossessive } from "@/lib/sandboxes/sandbox-strings";
 export function sandboxRowNeed(input: SandboxRowStatusInput): string | null {
   const { summary, outcome } = input;
   if (outcome?.kind === "failed") {
-    return unfinishedSentence(outcome.verb, summary.state);
+    return outcome.reason ?? unfinishedSentence(outcome.verb, summary.state);
   }
   if (sandboxCapacityWait(summary) !== null) {
     const verb = summary.state === "starting" ? "starts" : "resumes";

@@ -104,7 +104,7 @@ export function HostSessionsPreview(props: {
           type="button"
           variant="link"
           size="inline-xs"
-          className="self-start"
+          className="-ml-px self-start"
           onClick={() => {
             flushSync(() => setShowsAll(true));
             firstRevealed.current?.focus();
@@ -135,7 +135,8 @@ function ReportedSessionItem(props: {
           type="button"
           variant="link"
           size="inline"
-          className="max-w-full justify-start whitespace-normal text-left wrap-anywhere"
+          // Past its own border, so the name stands where one with no link does.
+          className="-m-px max-w-full justify-start whitespace-normal text-left wrap-anywhere"
           onClick={() => {
             const routed = routeNotificationForHost(
               navigate,

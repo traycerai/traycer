@@ -53,7 +53,10 @@ import {
   type SandboxRowOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
-import { creditRefusalOf } from "@/hooks/sandboxes/use-sandbox-operation-failure";
+import {
+  creditRefusalOf,
+  sandboxOperationFailureReason,
+} from "@/hooks/sandboxes/use-sandbox-operation-failure";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
   useSandboxGuestSetupRepairSupported,
@@ -270,7 +273,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
       onCloseAutoFocus={menu.returnFocus}
     >
       {(row) => {
-        const operation = rowOperation === null ? null : row.operation;
+        const operation = row.operation === null ? null : rowOperation;
         const groups = sandboxRowMenu({
           actions: row.actions,
           failedVerb: failedVerbOf(operation),
@@ -295,7 +298,10 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
               inFlight={row.inFlight}
             />
             {children({
-              outcome: failedRowOutcome(row, operation),
+              outcome: failedRowOutcome(
+                row,
+                operationOutcome(operation, props),
+              ),
               menu: (
                 <SandboxRowMenu
                   name={summary.displayName}
@@ -337,15 +343,16 @@ function rowFix(
 
 function failedRowOutcome(
   row: SandboxFailedRowState,
-  operation: SandboxRowOperation | null,
+  settled: SandboxRowOutcome | null,
 ): SandboxRowOutcome | null {
-  if (!row.busy) return operationOutcome(operation);
+  if (!row.busy) return settled;
   return { kind: "pending", action: row.pendingVerb ?? "retry" };
 }
 
 /** What a settled action left to say. */
 function operationOutcome(
   operation: SandboxRowOperation | null,
+  payer: Pick<SandboxRowActionsProps, "credits" | "frozenOffersAddCredits">,
 ): SandboxRowOutcome | null {
   switch (operation?.kind) {
     case "failed":
@@ -353,6 +360,11 @@ function operationOutcome(
         kind: "failed",
         verb: operation.verb,
         reference: operation.reference,
+        reason: sandboxOperationFailureReason(
+          operation.error,
+          payer.credits,
+          payer.frozenOffersAddCredits,
+        ),
       };
     case "skipped":
       return { kind: "destroy-skipped", reason: operation.message };
@@ -520,18 +532,18 @@ function pendingActionOf(input: {
 function rowOutcome(input: {
   readonly wait: RowCapacityWait;
   readonly pending: SandboxRowPendingAction | null;
-  readonly operation: SandboxRowOperation | null;
+  /** `operationOutcome`. */
+  readonly settled: SandboxRowOutcome | null;
   readonly terminal: AutomationTerminalControls | null;
   readonly retryOffered: boolean;
   readonly applyingFailed: boolean;
 }): SandboxRowOutcome | null {
-  const { wait, pending } = input;
+  const { wait, pending, settled } = input;
   if (wait.waiting) {
     if (wait.cancelling) return { kind: "pending", action: "cancel-wait" };
     return wait.cancel?.failed === true ? { kind: "cancel-failed" } : null;
   }
   if (pending !== null) return { kind: "pending", action: pending };
-  const settled = operationOutcome(input.operation);
   if (settled !== null) return settled;
   const reason = input.terminal?.failure ?? null;
   if (reason !== null && input.retryOffered) {
@@ -769,7 +781,7 @@ function SandboxLifecycleRowActions(
             settings: settings.pending,
             retrying,
           }),
-          operation: shown,
+          settled: operationOutcome(shown, props),
           terminal,
           retryOffered: offered("retry"),
           applyingFailed: settingsFailure && settings.failed,

@@ -1367,6 +1367,8 @@ export type SandboxRowOutcome =
       readonly kind: "failed";
       readonly verb: SandboxLifecycleVerb | "destroy";
       readonly reference: string;
+      /** Why, in a sentence; `null` where the app has no words for it. */
+      readonly reason: string | null;
     }
   /** The wait for a machine goes on. */
   | { readonly kind: "cancel-failed" }

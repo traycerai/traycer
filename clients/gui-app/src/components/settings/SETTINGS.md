@@ -1154,8 +1154,9 @@ under the name, and the two status lines become one under that.
 
 Pressing a row folds it out in place, one row at a time
 (`panels/sandbox-row-quick-look.tsx`); its name is the button for the keyboard
-and assistive technology. A row that needs the person says so in one sentence
-(`lib/sandboxes/sandbox-row-need.ts`) over the first item of its **⋯** menu,
+and assistive technology. A row that needs the person says why in one sentence
+(`lib/sandboxes/sandbox-row-need.ts`), for a failed action the reason the server
+gave where the app has words for it, over the first item of its **⋯** menu,
 where that item is the fix. Any other row lists the sessions on it that have a
 name, three at first, with **Show all {n}**. **More in Hosts** is on the right of
 every fold-out. An Automations row that has not started yet does not fold out.

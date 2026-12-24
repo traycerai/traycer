@@ -48,7 +48,9 @@ function inputOf(
 }
 
 function failed(verb: "suspend" | "destroy"): Partial<SandboxRowStatusInput> {
-  return { outcome: { kind: "failed", verb, reference: "SBX-0601" } };
+  return {
+    outcome: { kind: "failed", verb, reference: "SBX-0601", reason: null },
+  };
 }
 
 function waitingIn(state: "resuming" | "starting"): Partial<SandboxSummary> {
@@ -87,6 +89,19 @@ const NEEDS: readonly NeedCase[] = [
     summary: { state: "suspended" },
     input: failed("destroy"),
     need: "Destroy did not finish, so this sandbox is still here.",
+  },
+  {
+    name: "an action that failed for a known reason",
+    summary: { state: "awake" },
+    input: {
+      outcome: {
+        kind: "failed",
+        verb: "suspend",
+        reference: "SBX-0601",
+        reason: "Couldn't reach Traycer. Try again in a moment.",
+      },
+    },
+    need: "Couldn't reach Traycer. Try again in a moment.",
   },
   {
     name: "a resume waiting for a machine",
