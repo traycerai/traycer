@@ -40,6 +40,7 @@ import {
   partitionSetupCardWindows,
   type SetupCardWindow,
 } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
+import { contentBlocksById } from "@traycer/protocol/persistence/chat-transcript/pinned-todo-fold";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   EMPTY_ROW_CONTEXT,
@@ -7543,10 +7544,8 @@ function preferFresherHeldMessages(
       heldAuthority.activeTurnId !== null ||
       heldAuthority.writtenTurns.size > 0);
   const substitutions = new Map<number, OpenMessage>();
-  const servedInParts = messageIdsServedInParts(messages);
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return;
-    if (servedInParts.has(message.messageId)) return;
     // A delayed same-epoch range response framed before `turnStateChanged` can
     // still carry the provisional launch `turnId` for the active turn's
     // assistant record after the client already remapped the held copy to the
@@ -7573,6 +7572,7 @@ function preferFresherHeldMessages(
     ) {
       return;
     }
+    if (holdsLaterPartOf(held, messages)) return;
     substitutions.set(index, held);
   });
   if (substitutions.size === 0) return messages;
@@ -7580,22 +7580,25 @@ function preferFresherHeldMessages(
 }
 
 /**
- * The messages this answer continues in others, `<message id>:cont:<n>`.
+ * Whether `held` has a block that `served` brings in a later part of the same
+ * message, `<message id>:cont:<n>`.
  *
  * A host stores a long turn's message in such parts and sends it as one
  * message. A build that does not know them sends each part as a message, so
- * a copy held from before that build took over already has the blocks the
- * other parts bring: the served parts replace it.
+ * keeping a copy from before that build took over would show the other parts'
+ * blocks twice. A held copy without any of them is the first part alone.
  */
-function messageIdsServedInParts(
-  messages: readonly OpenMessage[],
-): ReadonlySet<string> {
-  const continued = new Set<string>();
-  for (const { messageId } of messages) {
-    const part = /^(.+):cont:\d+$/.exec(messageId);
-    if (part !== null) continued.add(part[1]);
-  }
-  return continued;
+function holdsLaterPartOf(
+  held: OpenMessage,
+  served: readonly OpenMessage[],
+): boolean {
+  if (held.role !== "assistant") return false;
+  const laterParts = served.filter((message) =>
+    message.messageId.startsWith(`${held.messageId}:cont:`),
+  );
+  if (laterParts.length === 0) return false;
+  const laterBlocks = contentBlocksById(laterParts);
+  return held.blocks.some((block) => laterBlocks.has(block.blockId));
 }
 
 /**

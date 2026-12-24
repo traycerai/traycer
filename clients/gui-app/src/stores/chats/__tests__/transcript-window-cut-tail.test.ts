@@ -4,10 +4,13 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   applyIndexChange,
+  applyRangeResponse,
   applySkeletonChunk,
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   hydratedRecords,
+  streamWindowMessage,
+  updateWindowMessage,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -436,4 +439,50 @@ describe("a turn's held message against the parts a host answers with", () => {
 
     expect(shownBlockIds(served)).toEqual(HELD_BLOCKS);
   });
+
+  it.each([
+    { state: "settled", activeTurnId: null, write: updateWindowMessage },
+    { state: "active", activeTurnId: TURN, write: streamWindowMessage },
+  ])(
+    "keeps a block the $state turn added to its first part over a delayed answer in parts",
+    ({ activeTurnId, write }) => {
+      const parts = [
+        part("a-long", ["b1", "b2"]),
+        part("a-long:cont:2", ["b3", "b4"]),
+      ];
+      const written = write(
+        answer(emptyTranscriptWindow(), parts, activeTurnId),
+        "a-long",
+        () => part("a-long", ["b1", "b2", "b2-late"]),
+        null,
+      );
+      expect(written.held).toBe(true);
+
+      const delayed = applyRangeResponse(
+        written.window,
+        {
+          requestId: "req-delayed",
+          epoch: EPOCH,
+          fromOrdinal: 0,
+          rowIds: [`assistant:${TURN}`],
+          incompleteRowIds: [],
+          messages: parts,
+          events: [],
+          rowContext: {},
+          reachedStart: true,
+          reachedEnd: true,
+        },
+        activeTurnId,
+        null,
+      );
+
+      expect(shownBlockIds(delayed)).toEqual([
+        "b1",
+        "b2",
+        "b2-late",
+        "b3",
+        "b4",
+      ]);
+    },
+  );
 });
