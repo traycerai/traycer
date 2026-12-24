@@ -508,7 +508,7 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
         : { result: { objectId: "hosts" } };
     if (method === "Runtime.getProperties")
       return { result: [{ name: "0", value: { objectId: "root" } }] };
-    if (expression.includes(".turn().then"))
+    if (expression.includes("moveHeard.then"))
       return { result: { value: false } };
     return expression.includes("?.pinchPolicy(")
       ? { result: { value: { allowed: true, minScale: 1, maxScale: 5 } } }
