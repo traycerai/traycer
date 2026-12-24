@@ -61,8 +61,11 @@ export interface ActivityPageRead {
   readonly expectedLocalPeerId?: () => string | null;
   /** Reads the settled local contribution recorded by this window's own fetch. */
   readonly readLocalContribution?: () => SharedLocalContribution | null;
-  /** Records the shared local contribution before adopting the shared pool page. */
-  readonly applyLocalContribution?: (local: SharedLocalContribution) => void;
+  /**
+   * Records the shared local contribution before adopting the shared pool page.
+   * False when it was not recorded; the page then stays out too.
+   */
+  readonly applyLocalContribution?: (local: SharedLocalContribution) => boolean;
   /** This window's own read, or `undefined` where it may not be sent. */
   readonly read: () => Promise<PageReadOutcome | undefined>;
 }
@@ -118,10 +121,15 @@ export function readPageForActivity(
       }
       const recent = takeable(input);
       if (recent === null) return readAndShare(input);
+      const local = recent.localContribution;
+      // Also with the clock set back while the app runs: this window's own
+      // answer then looks newer until it reads again.
+      if (
+        local !== undefined &&
+        input.applyLocalContribution?.(local) === false
+      )
+        return readAndShare(input);
       takenIdentities.add(input.identity);
-      if (recent.localContribution !== undefined) {
-        input.applyLocalContribution?.(recent.localContribution);
-      }
       // Dated by its read, so a change made here since then is never undone by
       // an answer that began before it.
       input.queryClient.setQueryData<ListTasksResponse>(

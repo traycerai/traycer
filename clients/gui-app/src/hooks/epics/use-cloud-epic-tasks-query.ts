@@ -1147,13 +1147,12 @@ export function useCloudEpicTasksQueryForClient(
           );
           return settled === null ? null : { peerId: peer.hostId, ...settled };
         },
-        applyLocalContribution: ({ peerId, contribution, readStartedAt }) => {
+        applyLocalContribution: ({ peerId, contribution, readStartedAt }) =>
           noteHistoryContribution(userId, peerId, {
             filters: effectiveRequest.filters,
             contribution,
             readStartedAt,
-          });
-        },
+          }),
         read: () =>
           isCurrentDispatchableTarget()
             ? readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch)

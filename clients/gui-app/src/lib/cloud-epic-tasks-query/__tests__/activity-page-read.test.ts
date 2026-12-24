@@ -378,7 +378,7 @@ describe("a task list read for hidden windows", () => {
       notBefore: START,
       mayTakeShared: () => true,
       expectedLocalPeerId: () => "peer-1",
-      applyLocalContribution: (local) => appliedSame.push(local),
+      applyLocalContribution: (local) => appliedSame.push(local) > 0,
       read: async () => {
         qcB.setQueryData(QUERY_KEY, await serveB());
         return { status: "success" };
@@ -391,7 +391,7 @@ describe("a task list read for hidden windows", () => {
       notBefore: START,
       mayTakeShared: () => true,
       expectedLocalPeerId: () => "peer-2",
-      applyLocalContribution: (local) => appliedOther.push(local),
+      applyLocalContribution: (local) => appliedOther.push(local) > 0,
       read: async () => {
         qcC.setQueryData(QUERY_KEY, await serveC());
         return { status: "success" };

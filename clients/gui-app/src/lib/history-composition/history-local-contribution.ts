@@ -113,9 +113,7 @@ export function startUnfilteredHistoryContributionRead(): number {
 /**
  * Records what the host contributes to the unfiltered listing. An answer
  * supersedes every read still in flight for the scope: the paint has what it
- * waited for. An answer whose read started before the settled one's is older
- * than what the scope holds (it can predate a local delete the settled answer
- * tombstones), so it is dropped.
+ * waited for. Dropped like any other in {@link noteHistoryContribution}.
  */
 export function noteUnfilteredHistoryContribution(
   accountId: string,
@@ -130,22 +128,29 @@ export function noteUnfilteredHistoryContribution(
   });
 }
 
-/** Records a computer's contribution independently of the account listing. */
+/**
+ * Records a computer's contribution independently of the account listing, and
+ * says whether it did. An answer whose read did not start after the settled
+ * one's is dropped: it can predate a local delete the settled answer
+ * tombstones. An equal start is another window's, and which came first is not
+ * known.
+ */
 export function noteHistoryContribution(
   accountId: string,
   hostId: string,
   input: SettledHistoryContribution & {
     readonly filters: TaskFilters | null;
   },
-): void {
+): boolean {
   const { filters, contribution, readStartedAt } = input;
   latestReadStart = Math.max(latestReadStart, readStartedAt);
   const key = scopeKey(accountId, hostId, filters);
   const held = settled.get(key);
-  if (held !== undefined && readStartedAt < held.readStartedAt) return;
+  if (held !== undefined && readStartedAt <= held.readStartedAt) return false;
   settled.set(key, { contribution, readStartedAt });
   holds.delete(key);
   notify();
+  return true;
 }
 
 /**
@@ -209,10 +214,11 @@ export function subscribeUnfilteredHistoryContributions(
   };
 }
 
-/** Test-only: forget every recorded contribution. */
+/** Test-only: forget every recorded contribution and read start. */
 export function __resetHistoryContributionsForTests(): void {
   settled.clear();
   holds.clear();
+  latestReadStart = 0;
 }
 
 const cachedRequestScopeSchema = z.object({
