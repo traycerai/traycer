@@ -9341,6 +9341,16 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     return settledMs;
   };
 
+  // Nothing tracks these answers' rows, and no index has arrived to judge
+  // them by.
+  const JUDGED_BY_INDEX: ReadonlySet<string> = new Set([
+    "epoch-changed",
+    "reindexed",
+    "reset",
+    "evicted",
+    "untracked",
+  ]);
+
   it.each([
     "epoch-changed",
     "reindexed",
@@ -9356,7 +9366,10 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       vi.useFakeTimers({
         toFake: ["setTimeout", "clearTimeout", "performance"],
       });
-      const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+      const held = JUDGED_BY_INDEX.has(reason);
+      const log = vi
+        .spyOn(appLogger, held ? "info" : "warn")
+        .mockImplementation(() => {});
       const harness = createWindowedHarness();
       try {
         const cb = harness.callbacks();
@@ -9436,8 +9449,10 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           }),
         );
         expect(publishedTurnText(harness)).toBeUndefined();
-        expect(warn).toHaveBeenCalledWith(
-          "[transcript] discarded a range answer as stale",
+        expect(log).toHaveBeenCalledWith(
+          held
+            ? "[transcript] held a range answer until the index is complete"
+            : "[transcript] discarded a range answer as stale",
           expect.objectContaining({
             requestId,
             reason,
@@ -9447,7 +9462,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         );
       } finally {
         harness.handle.dispose();
-        warn.mockRestore();
+        log.mockRestore();
         vi.useRealTimers();
       }
     },
@@ -9459,6 +9474,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     // for yet. The warning is the only way the loop above is diagnosable
     // from outside.
     const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+    const info = vi.spyOn(appLogger, "info").mockImplementation(() => {});
     const harness = createWindowedHarness();
     try {
       seatedTail(harness);
@@ -9518,9 +9534,8 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         }),
       );
 
-      // An answer framed against an epoch this window has left never seats
-      // either, and is logged under its own reason.
-      warn.mockClear();
+      // An answer framed against an epoch this window has left waits for the
+      // index to judge it, and is logged under its own reason.
       const lateRequestId = harness.lastRangeRequestId();
       harness.callbacks().onRange(
         rangeFrame({
@@ -9531,12 +9546,16 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           messages: [assistantWithBlocks("assistant-10", 10, "other-turn", [])],
         }),
       );
-      expect(warn).toHaveBeenCalledWith(
-        "[transcript] discarded a range answer unseated",
-        expect.objectContaining({ requestId: lateRequestId, windowEpoch: 1 }),
+      expect(info).toHaveBeenCalledWith(
+        "[transcript] held a range answer until the index is complete",
+        expect.objectContaining({
+          requestId: lateRequestId,
+          reason: "older-index",
+        }),
       );
     } finally {
       warn.mockRestore();
+      info.mockRestore();
       harness.handle.dispose();
     }
   });
