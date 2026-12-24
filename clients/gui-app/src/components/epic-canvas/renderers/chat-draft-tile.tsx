@@ -39,6 +39,10 @@ import {
   NARROW_THREAD_PLACEHOLDER,
 } from "@/components/courier/use-courier-chat";
 import { ChatDraftFrame } from "@/components/epic-canvas/renderers/chat-draft-frame";
+import {
+  sayActHeld,
+  useSessionHold,
+} from "@/components/epic-canvas/surface-host/surface-hold";
 import type { OpeningChat } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
 import { useChatDraftPrestart } from "@/components/epic-canvas/renderers/use-chat-draft-prestart";
@@ -2242,6 +2246,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     mayLaunch,
   });
   const canSendOpening = canSubmit && draft.submission === null;
+  const sessionHold = useSessionHold();
   const prestart = useChatDraftPrestart({
     draft,
     hostId: activeHostId,
@@ -2299,6 +2304,10 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
   };
   const submit = () => {
     if (!canSubmit) return;
+    if (sessionHold !== "none") {
+      sayActHeld(sessionHold);
+      return;
+    }
     const release = slot.take("send");
     if (!release) return;
     const press = takePress();

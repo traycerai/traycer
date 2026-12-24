@@ -6,11 +6,13 @@ import {
   readWriteFieldBusy,
   useWriteFieldBusy,
 } from "@/hooks/epic/use-write-field-busy";
+import { SurfaceHoldContext } from "@/components/epic-canvas/surface-host/surface-hold";
 import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
 import {
   memo,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -921,6 +923,7 @@ function useTabRenameControl(args: {
       : liveTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
   const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
+  const held = use(SurfaceHoldContext) !== "none";
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
   const handleRename = (next: string) => {
@@ -940,7 +943,7 @@ function useTabRenameControl(args: {
   const rename = useInlineRename({
     value: displayTitle,
     canEdit: canRename && !renameBlocked,
-    isBlocked: isBusyNow,
+    isBlocked: () => held || isBusyNow(),
     onCommit: handleRename,
   });
   return {

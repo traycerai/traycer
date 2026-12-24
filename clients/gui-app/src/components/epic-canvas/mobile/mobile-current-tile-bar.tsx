@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
+import { SurfaceHoldContext } from "@/components/epic-canvas/surface-host/surface-hold";
 import { ContentMinimapButton } from "@/components/minimap/content-minimap-button";
 import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
@@ -265,11 +266,13 @@ function MobileTileTitleField(props: {
   readonly className: string;
 }) {
   const { editable, commit } = useTileTitleRename(props);
+  const held = use(SurfaceHoldContext) !== "none";
   return (
     <InlineTitleField
       value={props.title}
       editable={editable}
       onCommit={commit}
+      isBlocked={() => held}
       inputLabel="Tab title"
       testId="mobile-current-tile-title"
       className={props.className}

@@ -184,6 +184,11 @@ import { requestFileTreeReveal } from "@/stores/file-tree/file-tree-reveal-store
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { resolveActivePaneTab } from "@/stores/epics/canvas/tile-tree";
 import { surfaceOwnerFor } from "@/components/epic-canvas/surface-host/surface-owner";
+import { SessionHeldSurface } from "@/components/epic-canvas/surface-host/session-held-surface";
+import {
+  tabBodyInert,
+  useSessionHold,
+} from "@/components/epic-canvas/surface-host/surface-hold";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { reportChatRemoteDeletionState } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
@@ -280,9 +285,8 @@ export const TabGroupView = memo(function TabGroupView(
   props: TabGroupViewProps,
 ) {
   const { epicId, tabId, pane } = props;
-  const presentation = use(EpicSessionPresentationContext);
-  const readOnly =
-    presentation?.kind === "establishing" || presentation?.kind === "failed";
+  const hold = useSessionHold();
+  const readOnly = hold !== "none";
   const tabs = usePaneTabRefs(tabId, pane);
   const navigateNested = useEpicNestedFocusNavigation();
   const prepareSetActiveTileTabFocusTarget = useEpicCanvasStore(
@@ -618,7 +622,7 @@ export const TabGroupView = memo(function TabGroupView(
             onPointerCancelCapture={paneActivation.onPointerCancelCapture}
           >
             {showTabStrip ? (
-              <div inert={readOnly}>
+              <SessionHeldSurface>
                 <TabStrip
                   epicId={epicId}
                   tabId={tabId}
@@ -635,7 +639,7 @@ export const TabGroupView = memo(function TabGroupView(
                   taskPane={taskPane}
                   menuHandlers={menuHandlers}
                 />
-              </div>
+              </SessionHeldSurface>
             ) : null}
             <div
               data-testid="tab-group-body"
@@ -678,11 +682,7 @@ export const TabGroupView = memo(function TabGroupView(
                           !selected && !keepsBox && "hidden",
                         )}
                         aria-hidden={selected ? undefined : true}
-                        inert={
-                          readOnly
-                            ? !isMarkdownArtifactKind(tab.type)
-                            : undefined
-                        }
+                        inert={tabBodyInert(tab.type, hold)}
                       >
                         <TabBodySelectedContext.Provider value={selected}>
                           <ActiveTabBody

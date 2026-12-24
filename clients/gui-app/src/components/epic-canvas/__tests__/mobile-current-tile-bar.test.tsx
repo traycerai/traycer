@@ -9,6 +9,7 @@ import {
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SurfaceHoldContext } from "@/components/epic-canvas/surface-host/surface-hold";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
@@ -399,6 +400,42 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       hold(screen.getByTestId("mobile-current-tile-title"));
       const input = screen.getByRole("textbox", { name: "Tab title" });
       fireEvent.change(input, { target: { value: "  Build log  " } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(terminalAuthority.renames).toEqual([
+        {
+          hostId: "host-A",
+          terminalId: "terminal-1",
+          manualTitle: "Build log",
+        },
+      ]);
+    });
+
+    it("keeps a title being typed while the task's session is made again, and saves it after", () => {
+      terminalAuthority.capability = "capable";
+      terminalAuthority.canMutate = true;
+      terminalAuthority.displayTitle = "Authority title";
+      const bar = (held: boolean): ReactNode => (
+        <SurfaceHoldContext value={held ? "acts" : "none"}>
+          <MobileCurrentTileBar
+            epicId="epic-1"
+            tabId="tab-1"
+            inHeader={false}
+            tile={TERMINAL_TILE}
+            onSwitch={null}
+            trailing={null}
+          />
+        </SurfaceHoldContext>
+      );
+      const view = render(bar(false));
+      hold(screen.getByTestId("mobile-current-tile-title"));
+      const input = screen.getByRole("textbox", { name: "Tab title" });
+      view.rerender(bar(true));
+      fireEvent.change(input, { target: { value: "Build log" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(screen.getByRole("textbox", { name: "Tab title" })).toBe(input);
+      expect(terminalAuthority.renames).toEqual([]);
+
+      view.rerender(bar(false));
       fireEvent.keyDown(input, { key: "Enter" });
       expect(terminalAuthority.renames).toEqual([
         {

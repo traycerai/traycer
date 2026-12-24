@@ -235,3 +235,56 @@ test("Tab goes from a chat to Retry, and no letter lands in the chat beside", as
     page.locator(EDITOR).and(page.locator(`:not(${BESIDE} *)`)),
   ).toHaveText("");
 });
+
+for (const away of ["establishing", "still-connecting"] as const) {
+  test(`a new bot's box keeps every letter while the session is ${away}, and sends once it is back`, async ({
+    page,
+  }) => {
+    await page.goto(PAGE);
+    await page.locator(EDITOR).click();
+    await page.evaluate("window.__newBotProbe.linkFolder()");
+    await page.keyboard.type("Fix the ");
+    await setTaskSession(page, away);
+    await page.keyboard.type("flaky login test");
+    await page.keyboard.press("Enter");
+
+    await expect(page.locator(EDITOR)).toBeFocused();
+    await expect(page.locator(EDITOR)).toHaveText("Fix the flaky login test");
+    expect(await page.evaluate("window.__newBotProbe.createRequested()")).toBe(
+      false,
+    );
+
+    await setTaskSession(page, "ready");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("window.__newBotProbe.createRequested()");
+  });
+}
+
+test("a tab takes no press, and a tab's name being typed keeps its letters", async ({
+  page,
+}) => {
+  await openIdleChat(page, false);
+  const tab = page.getByRole("tab");
+  await setTaskSession(page, "establishing");
+  await pressAt(page, page.locator('[data-testid^="tab-close-"]'));
+  await nextFrames(page, 10);
+  await expect(tab).toHaveCount(1);
+
+  await setTaskSession(page, "ready");
+  await tab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit Title" }).click();
+  const name = tab.getByRole("textbox");
+  await expect(name).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type("Login ");
+  await setTaskSession(page, "establishing");
+  await page.keyboard.type("fix");
+  await page.keyboard.press("Enter");
+
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("Login fix");
+
+  await setTaskSession(page, "ready");
+  await page.keyboard.press("Enter");
+  await expect(name).toHaveCount(0);
+});

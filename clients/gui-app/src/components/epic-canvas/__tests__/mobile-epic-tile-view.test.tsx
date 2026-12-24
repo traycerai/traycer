@@ -21,6 +21,10 @@ import {
 } from "@/stores/agent-activity-store";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import {
+  EpicSessionPresentationContext,
+  type EpicSessionPresentation,
+} from "@/lib/registries/epic-session-registry";
+import {
   SURFACE_SYNC_RANK,
   useSurfaceSyncStore,
   type SurfaceSyncEntry,
@@ -554,6 +558,45 @@ describe("<MobileEpicTileView />", () => {
     useSurfaceSyncStore.setState({ entries: {} });
     epicHandleMock.wakeTransport.mockClear();
     epicHandleMock.state.chats = { allIds: [], byId: {} };
+  });
+
+  it("leaves a new bot's box and the title to the person while the task's session is made again, and not once it ended", () => {
+    const draft: EpicCanvasTileRef = {
+      id: "draft-1",
+      instanceId: "inst-draft-1",
+      type: "chat-draft",
+      name: "New bot",
+      hostId: "host-A",
+    };
+    seed({
+      root: makePane("pane-A", [draft], draft.instanceId),
+      activePaneId: "pane-A",
+      tilesByInstanceId: { [draft.instanceId]: draft },
+      sizesByGroupId: {},
+    });
+    const inSession = (kind: EpicSessionPresentation["kind"]): ReactNode => (
+      <EpicSessionPresentationContext
+        value={{
+          kind,
+          successorPending: false,
+          targetHostId: "host-A",
+          originalHostId: null,
+          retry: () => undefined,
+          openOnOriginalHost: () => undefined,
+        }}
+      >
+        <MobileEpicTileView epicId="epic-1" tabId={VIEW_TAB_ID} />
+      </EpicSessionPresentationContext>
+    );
+    const view = render(inSession("establishing"));
+    const box = screen.getByTestId("entry-draft-1");
+    const bar = screen.getByTestId("current-tile-bar");
+    expect(box.closest("[inert]")).toBeNull();
+    expect(bar.closest("[inert]")).toBeNull();
+
+    view.rerender(inSession("failed"));
+    expect(box.closest("[inert]")).not.toBeNull();
+    expect(bar.closest("[inert]")).not.toBeNull();
   });
 
   describe("stream-syncing report", () => {

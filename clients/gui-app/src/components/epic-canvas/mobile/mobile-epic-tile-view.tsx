@@ -1,6 +1,4 @@
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
-  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -31,12 +29,14 @@ import {
   type MobileTileListForm,
 } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
+import { SessionHeldSurface } from "@/components/epic-canvas/surface-host/session-held-surface";
+import {
+  tabBodyInert,
+  useSessionHold,
+} from "@/components/epic-canvas/surface-host/surface-hold";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
-import {
-  isEpicArtifactKind,
-  isMarkdownArtifactKind,
-} from "@/lib/artifacts/node-display";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -92,14 +92,9 @@ interface MobileEpicTileViewProps {
  * iteration can mount hidden sibling layers like `TabGroupView` if per-tile
  * view state must persist across switches.
  */
-function useRepointReadOnly(): boolean {
-  const presentation = use(EpicSessionPresentationContext);
-  return presentation !== null && presentation.kind !== "ready";
-}
-
 export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   const { epicId, tabId } = props;
-  const readOnly = useRepointReadOnly();
+  const readOnly = useSessionHold() !== "none";
   const canvas = useEpicCanvas(tabId);
   const reading = useMobileTileReading(tabId);
   const { form, splitFits, primary: selection } = reading;
@@ -422,7 +417,8 @@ function MobileTilePane(props: {
 }) {
   const { epicId, tabId, slot, selection, form, engaged, onEngage } = props;
   const { keyboardInset, keyboardOpen, trailing, children } = props;
-  const readOnly = useRepointReadOnly();
+  const hold = useSessionHold();
+  const readOnly = hold !== "none";
   const paneVisible = usePaneVisible();
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
@@ -468,7 +464,7 @@ function MobileTilePane(props: {
       }
     >
       <div inert={readOnly}>{children}</div>
-      <div inert={readOnly}>
+      <SessionHeldSurface>
         <MobileCurrentTileBar
           epicId={epicId}
           tabId={tabId}
@@ -479,7 +475,7 @@ function MobileTilePane(props: {
           // Split and close stay with the tile they affect.
           trailing={trailing}
         />
-      </div>
+      </SessionHeldSurface>
       {/* The tile bar draws it in the `bar` form. */}
       {form === "pane" ? (
         <MobileTaskPanelDrawer
@@ -492,9 +488,7 @@ function MobileTilePane(props: {
       ) : null}
       <div
         className="relative min-h-0 flex-1"
-        inert={
-          readOnly ? !isMarkdownArtifactKind(selection.ref.type) : undefined
-        }
+        inert={tabBodyInert(selection.ref.type, hold)}
         {...(isTerminalTile ? KEYBOARD_FOCUS_OWNER_PROPS : null)}
       >
         <TabBodySelectedContext.Provider value>
