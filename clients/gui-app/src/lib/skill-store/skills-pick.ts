@@ -12,9 +12,8 @@ export const savedBotAppearanceSchema = chatAppearanceSchema
   .catch(null);
 
 /**
- * What the Skills page shows skills for: an environment, a task or a bot. A
- * pick is a row of the picker's search (`POST /api/skills/places`) as the
- * server answered it, kept whole, so the page can name it before any read.
+ * What a skill can apply to: an environment, a task or a bot. A pick is a row
+ * of the server's search of them (`POST /api/skills/places`), as it answered.
  */
 const skillsPickEnvironmentSchema = z.object({
   environmentId: z.string().min(1),
@@ -38,8 +37,7 @@ const taskPickSchema = z.object({
 
 /**
  * A bot, with the name of its task, which tells two bots of one name apart;
- * null where it is not known: from a server from before it was sent, a pick
- * stored before it was kept, or a heading that does not name the task.
+ * null from a server from before it was sent.
  */
 const botPickSchema = z.object({
   kind: z.literal("bot"),
@@ -59,14 +57,14 @@ export const skillsPickSchema = z.discriminatedUnion("kind", [
 export type SkillsPick = z.infer<typeof skillsPickSchema>;
 export type BotPick = z.infer<typeof botPickSchema>;
 
-/** One page of the picker's search. `nextCursor` is null on the last page. */
+/** One page of the search. `nextCursor` is null on the last page. */
 export const skillPlacesAnswerSchema = z.object({
   rows: z.array(skillsPickSchema),
   nextCursor: z.string().nullable(),
 });
 export type SkillPlacesAnswer = z.infer<typeof skillPlacesAnswerSchema>;
 
-/** The picker's filters, as the search takes them. */
+/** What the search keeps its rows to. */
 export type SkillPlacesKind = "all" | "environments" | "tasks" | "bots";
 
 /**
@@ -81,16 +79,7 @@ export interface SkillPlacesSearch {
   readonly taskId: string | null;
 }
 
-export function environmentPick(
-  environment: SkillsPickEnvironment,
-): SkillsPick {
-  return { kind: "environment", environment };
-}
-
-/**
- * One string per pick, for ticking the picked row and comparing picks. A
- * chat's id is unique only within its task, so a bot's key names both.
- */
+/** One string per row. A chat's id is unique only within its task, so a bot's key names both. */
 export function skillsPickKey(pick: SkillsPick): string {
   if (pick.kind === "environment")
     return `environment:${pick.environment.environmentId}`;

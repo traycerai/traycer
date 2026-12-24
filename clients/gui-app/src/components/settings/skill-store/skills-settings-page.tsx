@@ -1,38 +1,18 @@
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useSkillPlacesQuery } from "@/hooks/skill-store/use-skill-places-query";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
-import {
-  environmentPick,
-  type BotPick,
-  type SkillsPick,
-  type SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { AddSkillButton } from "./add-skill-button";
 import { environmentPickFor, environmentShownBy } from "./open-skills-page";
 import { SkillsPage } from "./skills-page";
 import { SkillsPageShell } from "./skills-page-shell";
-
-function pickWithinActiveEnvironment(
-  stored: SkillsPick | null,
-  active: SkillsPickEnvironment,
-): SkillsPick {
-  if (
-    stored !== null &&
-    stored.environment.environmentId === active.environmentId
-  ) {
-    return stored;
-  }
-  return environmentPick(active);
-}
 
 /**
  * Settings ▸ Environment ▸ Skills: scoped strictly to the sidebar's active
@@ -59,36 +39,13 @@ export function SkillsSettingsPage(): ReactNode {
 function TeamSkillsSettingsPage(props: {
   readonly sidebarPick: Extract<EnvironmentPick, { readonly kind: "team" }>;
 }): ReactNode {
-  const stored = useSkillsPickStore((state) => state.pick);
-  const userId = useAuthStore(signedInUserId);
   const envList = useEnvironmentListQuery(true);
   const shown = environmentShownBy(
     props.sidebarPick,
     null,
     envList.data?.environments,
   );
-  if (shown !== null) {
-    return (
-      <PickedSkillsPage
-        key={`${userId ?? ""}:${shown.environmentId}`}
-        pick={pickWithinActiveEnvironment(stored, shown)}
-        syncToStore
-      />
-    );
-  }
-  if (
-    stored !== null &&
-    !stored.environment.personal &&
-    stored.environment.environmentId === props.sidebarPick.environmentId
-  ) {
-    return (
-      <PickedSkillsPage
-        key={`${userId ?? ""}:${stored.environment.environmentId}`}
-        pick={stored}
-        syncToStore={false}
-      />
-    );
-  }
+  if (shown !== null) return <EnvironmentSkillsPage environment={shown} />;
   return (
     <SkillsPageShell actions={<AddSkillButton onAdd={null} />}>
       <CloudPageFrame
@@ -107,23 +64,13 @@ function TeamSkillsSettingsPage(props: {
 }
 
 function PersonalSkillsSettingsPage(): ReactNode {
-  const stored = useSkillsPickStore((state) => state.pick);
-  const userId = useAuthStore(signedInUserId);
   const personal = usePersonalEnvironment(true);
   const shown = environmentShownBy(
     { kind: "personal" },
     personal.environmentId,
     undefined,
   );
-  if (shown !== null) {
-    return (
-      <PickedSkillsPage
-        key={`${userId ?? ""}:${shown.environmentId}`}
-        pick={pickWithinActiveEnvironment(stored, shown)}
-        syncToStore
-      />
-    );
-  }
+  if (shown !== null) return <EnvironmentSkillsPage environment={shown} />;
   return <PersonalSkillsPendingOrFailed personal={personal} />;
 }
 
@@ -147,28 +94,14 @@ function PersonalSkillsPendingOrFailed(props: {
   );
 }
 
-/**
- * The cloud Skill Store page for an environment (or a task/bot within it).
- */
-function PickedSkillsPage(props: {
-  readonly pick: SkillsPick;
-  readonly syncToStore: boolean;
+/** The cloud Skill Store page of an environment, made afresh for another environment and another account. */
+function EnvironmentSkillsPage(props: {
+  readonly environment: SkillsPickEnvironment;
 }): ReactNode {
-  const { environment } = props.pick;
+  const { environment } = props;
   const { environmentId } = environment;
+  const userId = useAuthStore(signedInUserId);
   const environments = useEnvironmentListQuery(true).data?.environments;
-
-  useEffect(() => {
-    if (!props.syncToStore) return;
-    const current = useSkillsPickStore.getState().pick;
-    if (
-      current === null ||
-      current.environment.environmentId !== environmentId
-    ) {
-      useSkillsPickStore.getState().setPick(props.pick);
-    }
-  }, [environmentId, props.pick, props.syncToStore]);
-
   const descriptor = environments?.find((entry) =>
     environment.personal
       ? entry.ownerKind === "user"
@@ -177,7 +110,7 @@ function PickedSkillsPage(props: {
   );
   return (
     <CloudPageFrame
-      key={environmentId}
+      key={`${userId ?? ""}:${environmentId}`}
       section="skills"
       pick={environmentPickFor(environment)}
       target={
@@ -186,50 +119,10 @@ function PickedSkillsPage(props: {
           : { kind: "team", environmentId }
       }
     >
-      {props.pick.kind === "bot" ? (
-        // Each pick, whoever stored it, is compared with a read made after
-        // it: a read older than the pick would put back the bot as it was.
-        <BotPickFollowsItsRow
-          key={JSON.stringify(props.pick)}
-          pick={props.pick}
-        />
-      ) : null}
       <SkillsPage
         environment={environment}
-        pick={props.pick}
         canAdd={descriptor?.environmentId === environmentId}
       />
     </CloudPageFrame>
   );
-}
-
-/**
- * A picked bot is stored as its row read when it was picked, and its look,
- * name and task can change after that. Its row is read again from the first
- * page of the picker's own search among its task's bots, and a row that
- * differs becomes the pick, so the page draws the bot as the picker's row
- * does. A bot that page doesn't hold stays as it was picked.
- */
-function BotPickFollowsItsRow(props: { readonly pick: BotPick }): null {
-  const { pick } = props;
-  const bots = useSkillPlacesQuery({
-    query: "",
-    kind: "bots",
-    environmentId: null,
-    taskId: pick.taskId,
-  });
-  // Rows a previous mount read are still cached when this one first renders;
-  // only this mount's own read is newer than the pick.
-  const row = bots.isFetchedAfterMount
-    ? bots.data?.pages
-        .flatMap((page) => page.rows)
-        .find((place) => place.kind === "bot" && place.chatId === pick.chatId)
-    : undefined;
-  // A refresh, not the person's choice: only its environment, if that
-  // changed, moves the sidebar.
-  useEffect(() => {
-    if (row !== undefined && JSON.stringify(row) !== JSON.stringify(pick))
-      useSkillsPickStore.getState().setPick(row);
-  }, [row, pick]);
-  return null;
 }

@@ -8,6 +8,7 @@ import {
   type SkillOwner,
   type SkillPlace,
   type SkillSetting,
+  type SkillSource,
   type WaitingChange,
 } from "./skill-store-answers";
 
@@ -22,8 +23,17 @@ export function sayChangedWhileLooking(): void {
   });
 }
 
-/** The frozen lock's tooltip, on a row. */
-export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents can't change it.";
+/** What Frozen does. `source` is the repository whose updates the skill can take, which stop as well. */
+export function frozenDescription(source: SkillSource | null): string {
+  return source === null
+    ? "Agents can't change it."
+    : `Agents can't change it, and no update from ${source.label} arrives.`;
+}
+
+/** The lock on a frozen skill's row, on hover. */
+export function frozenLockTooltip(source: SkillSource | null): string {
+  return `Frozen. ${frozenDescription(source)}`;
+}
 
 /** What the page calls each setting: the one place that names them. */
 export function skillModeLabel(setting: SkillSetting): string {

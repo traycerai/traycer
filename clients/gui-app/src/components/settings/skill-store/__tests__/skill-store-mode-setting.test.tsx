@@ -19,7 +19,6 @@ import {
   mountSkillsPage,
   openModeSelect,
   SkillStoreShell,
-  tooltipOf,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -487,9 +486,7 @@ describe("sourced repository skills", () => {
     const user = userEvent.setup();
 
     const row = await findListRow("repo-deploy");
-    expect(await tooltipOf(within(row).getByText("From acme/skills"))).toBe(
-      "Imported from acme/skills.",
-    );
+    expect(within(row).getByText("acme/skills")).toBeTruthy();
     expect(within(row).queryByLabelText("Frozen")).toBeNull();
 
     await user.click(row);
@@ -593,7 +590,7 @@ describe("sourced repository skills", () => {
       const user = userEvent.setup();
 
       const row = await findListRow("repo-untouched");
-      expect(within(row).getByText("From acme/skills")).toBeTruthy();
+      expect(within(row).getByText("acme/skills")).toBeTruthy();
       expect(within(row).queryByText("Customized")).toBeNull();
 
       await user.click(row);
