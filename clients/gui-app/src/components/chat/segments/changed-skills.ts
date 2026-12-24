@@ -164,11 +164,16 @@ function listed(parts: readonly string[]): string {
   return parts.map((part) => `, ${part}`).join("");
 }
 
-/** The skills as a menu lists them, in the order a sentence counts them. */
+/** The skills as a menu lists them: what waits, then as a sentence counts them. */
 export function changedSkillsInOrder(
   skills: readonly ChangedSkill[],
 ): readonly ChangedSkill[] {
-  const order: readonly string[] = [...APPLIED, "proposed", "declined"];
+  const order: readonly string[] = [
+    "waiting",
+    ...APPLIED,
+    "proposed",
+    "declined",
+  ];
   return skills.toSorted(
     (a, b) => order.indexOf(countedAs(a)) - order.indexOf(countedAs(b)),
   );
