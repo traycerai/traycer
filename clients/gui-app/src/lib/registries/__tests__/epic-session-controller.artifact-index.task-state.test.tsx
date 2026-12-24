@@ -154,6 +154,55 @@ describe("EpicSessionController: the artifact index session follows the task's s
     expect(lane.sessions[1].closed).toBe(false);
   });
 
+  it("opens no session or lane while the host is connecting and unlisted, then opens the lane once when it is listed and ready", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    const directory = { listed: false };
+    const environment = defaultTestEpicSessionEnvironment();
+    installTestEpicSessionEnvironment({
+      ...environment,
+      hostListed: () => directory.listed,
+      openTransport: (hostId) => {
+        if (!directory.listed) {
+          throw new Error("The host directory does not list this host");
+        }
+        return environment.openTransport(hostId);
+      },
+    });
+    setTestArtifactIndexLane(modeSource(lane));
+    const computers = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-a",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      pool: "disabled",
+    });
+
+    openSurface("t1");
+
+    expect(
+      getEpicSessionController().readEntryStatusForTests(EPIC_ID)?.presentation,
+    ).toMatchObject({ kind: "establishing", targetHostId: "host-a" });
+    expect(snapshotOf("t1").handle).toBeNull();
+    expect(lane.sessions).toHaveLength(0);
+
+    directory.listed = true;
+    act(() => {
+      computers.connectComputer("host-a");
+    });
+    await published("t1");
+    selectMode("t1", "state2Index1", "epoch-1");
+    act(() => {
+      computers.advance(1);
+    });
+
+    expect(lane.sessions).toHaveLength(1);
+    expect(lane.sessions[0].closed).toBe(false);
+  });
+
   it("shows the session only while the lane stands on the selected mode's epoch with its index confirmed", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     setTestArtifactIndexLane(modeSource(lane));
