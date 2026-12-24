@@ -4,8 +4,12 @@ import {
   CourierRowAuthorsContext,
   CourierThreadContext,
 } from "@/components/courier/courier-thread-context";
-import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
+import {
+  courierThreadMarks,
+  sameCourierThreadMarks,
+} from "@/components/courier/courier-thread-marks";
 import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useSampledNow } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -37,7 +41,7 @@ export function CourierThreadProvider(props: {
     (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
     null,
   );
-  const marks = useMemo(
+  const builtMarks = useMemo(
     () =>
       courierThreadMarks(rows, {
         now: today,
@@ -59,6 +63,8 @@ export function CourierThreadProvider(props: {
       authors,
     ],
   );
+  // Every bubble reads the marks, and each rows change builds them again.
+  const marks = useStableValue(builtMarks, sameCourierThreadMarks);
   const markGroup = useCourierGroupChatStore((s) => s.markGroup);
   useEffect(() => {
     if (marks.group) markGroup(chatId);
