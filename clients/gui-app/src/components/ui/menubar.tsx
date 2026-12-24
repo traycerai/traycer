@@ -1,7 +1,10 @@
 import type { ComponentProps } from "react";
 import { Menubar as Primitive } from "radix-ui";
 import { cn } from "@/lib/utils";
-import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import {
+  callerCollisionPadding,
+  useSafeAreaCollisionPadding,
+} from "@/components/ui/safe-area-collision-padding";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 
 export function Menubar(props: ComponentProps<typeof Primitive.Root>) {
@@ -43,7 +46,11 @@ export function MenubarContent(
         ref={contentRef}
         align="start"
         sideOffset={0}
-        collisionPadding={collisionPadding ?? insets}
+        collisionPadding={callerCollisionPadding(
+          insets,
+          collisionPadding,
+          rest.collisionBoundary,
+        )}
         className={cn(CONTENT_CLASS, className)}
         {...rest}
       />
@@ -84,7 +91,11 @@ export function MenubarSubContent(
   return (
     <Primitive.Portal>
       <Primitive.SubContent
-        collisionPadding={collisionPadding ?? insets}
+        collisionPadding={callerCollisionPadding(
+          insets,
+          collisionPadding,
+          rest.collisionBoundary,
+        )}
         className={cn(CONTENT_CLASS, className)}
         {...rest}
       />

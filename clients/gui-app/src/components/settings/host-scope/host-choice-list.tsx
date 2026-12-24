@@ -574,7 +574,8 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
       variant="embedded"
       selection="flat"
       shouldFilter={false}
-      className="relative h-auto min-h-0 max-h-(--radix-popover-content-available-height,75dvh) overflow-y-auto overscroll-contain [overflow-anchor:none]"
+      data-host-browse={expanded || undefined}
+      className="relative h-auto min-h-0 data-host-browse:grow max-h-(--radix-popover-content-available-height,75dvh) overflow-y-auto overscroll-contain [overflow-anchor:none]"
     >
       <div
         ref={root}

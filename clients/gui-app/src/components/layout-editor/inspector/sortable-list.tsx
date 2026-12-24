@@ -26,6 +26,7 @@ import {
 } from "@/components/layout-editor/inspector/sortable-row-padding";
 import { Button } from "@/components/ui/button";
 import { movedWithin } from "@/lib/layout/layout-arrangement";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 
@@ -778,18 +779,25 @@ function SortableRowControls<Id extends string>(props: {
       {/* The Stack verb (L-168), on the panel ABOVE where the link would
         go, offered only where it can be taken. */}
       {onStack === null ? null : (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={`Stack ${item.label.toLowerCase()} with the panel below`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onStack();
-          }}
+        <TooltipWrapper
+          label="Stack with the panel below"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <Rows2 />
-        </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Stack ${item.label.toLowerCase()} with the panel below`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onStack();
+            }}
+          >
+            <Rows2 />
+          </Button>
+        </TooltipWrapper>
       )}
       {item.control}
       {/* A divider's or a stack link's one verb, in the control column. */}
@@ -797,14 +805,18 @@ function SortableRowControls<Id extends string>(props: {
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
-          aria-label={item.removeLabel ?? `Remove ${item.label.toLowerCase()}`}
+          size={item.removeLabel === null ? "icon-xs" : "xs"}
+          aria-label={
+            item.removeLabel === null
+              ? `Remove ${item.label.toLowerCase()}`
+              : undefined
+          }
           onClick={(event) => {
             event.stopPropagation();
             onRemove();
           }}
         >
-          <X />
+          {item.removeLabel ?? <X />}
         </Button>
       )}
     </fieldset>
@@ -907,7 +919,10 @@ function rowHasControls<Id extends string>(
 function SortableStackMembers(props: {
   readonly members: ReadonlyArray<SortableStackMember> | null;
 }): ReactNode {
-  if (props.members === null) return null;
+  const { members } = props;
+  if (members === null) return null;
+  // Taking either of two out undoes the stack, which the row's own Unstack does.
+  const pair = members.length === 2;
   return (
     <ul
       aria-label="Panels in this stack"
@@ -915,25 +930,30 @@ function SortableStackMembers(props: {
       // icon columns to where the name starts (the list's own 44px gutter).
       className="flex min-w-0 basis-full flex-wrap items-center gap-1 pl-11"
     >
-      {props.members.map((member) => (
+      {members.map((member) => (
         <li
           key={member.id}
           data-stack-member={member.id}
-          className="flex items-center gap-1 rounded-md bg-foreground/5 pl-1.5 text-ui-xs"
+          className={cn(
+            "flex items-center gap-1 rounded-md bg-foreground/5 pl-1.5 text-ui-xs",
+            pair && "py-0.5 pr-1.5",
+          )}
         >
           {member.label}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`Unstack ${member.label}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              member.onUnstack();
-            }}
-          >
-            <X />
-          </Button>
+          {pair ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Unstack ${member.label}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                member.onUnstack();
+              }}
+            >
+              <X />
+            </Button>
+          )}
         </li>
       ))}
     </ul>

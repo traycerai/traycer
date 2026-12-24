@@ -87,7 +87,7 @@ export function clearOfRow(
 /**
  * `reserved` with the composer being typed in, and the changes bar standing on
  * it, added to the bottom edge: a preview over them hides the draft, the model
- * and Send. A menu whose top (`menuTopPx`) is below that keeps `reserved`.
+ * and Send. A menu opened under the draft (`menuTopPx`) keeps `reserved`.
  */
 export function clearOfComposer(
   reserved: ComposerMenuReservedEdges,
@@ -110,7 +110,8 @@ export function clearOfComposer(
     barRect === null || barRect.height === 0
       ? shellTop
       : Math.min(shellTop, barRect.top);
-  if (menuTopPx >= top) return reserved;
+  // A short menu above the draft can start inside the bar.
+  if (menuTopPx >= shellTop) return reserved;
   return {
     ...reserved,
     bottomPx: Math.max(reserved.bottomPx, window.innerHeight - top),

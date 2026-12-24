@@ -95,21 +95,38 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     <aside
       data-settings-sidebar
       className={cn(
-        "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background p-4 [scrollbar-gutter:stable]",
+        "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background px-4 pt-4 [scrollbar-gutter:stable]",
         props.variant === "rail"
-          ? // The environment switcher is held over the bottom edge, so a row
-            // that takes the keyboard stops above it.
-            "w-[clamp(13rem,20vw,17rem)] scroll-pb-36 border-r border-border/60"
-          : "w-full",
+          ? // The search is held over the top edge and the environment switcher
+            // over the bottom one, so a row that takes the keyboard stops
+            // between them. The space under the last row is an element, not
+            // padding: a held switcher stops at padding, and rows would show
+            // in it.
+            "w-[clamp(13rem,20vw,17rem)] scroll-pt-16 scroll-pb-36 border-r border-border/60 after:h-3 after:shrink-0 after:content-['']"
+          : "w-full pb-4",
       )}
     >
       <SidebarArtwork />
-      <SettingsSearch query={query} onQueryChange={setQuery} />
+      {/* Held at the rail's top while the sections scroll under it. */}
+      <div
+        data-settings-search-pin
+        className={
+          props.variant === "rail" && !searching
+            ? "sticky -top-4 z-10 -mx-4 -mt-4 bg-background px-4 pt-4 shadow-[0_0.75rem_0.75rem_-0.25rem_var(--background)]"
+            : "contents"
+        }
+      >
+        <SettingsSearch query={query} onQueryChange={setQuery} />
+      </div>
       {searching
         ? null
         : groups.map((group, groupIndex) => (
             <Fragment key={group.id}>
-              {groupIndex === 0 ? null : <SettingsSidebarGroupRule />}
+              {groupIndex === 0 ||
+              // The rail's switcher draws its own, to keep it while held.
+              (group.id === "personal" && props.variant === "rail") ? null : (
+                <SettingsSidebarGroupRule />
+              )}
               {renderSidebarGroupHeader(
                 group,
                 globalScope,
@@ -177,16 +194,19 @@ function useActiveRowInView(
       row.compareDocumentPosition(switcher) & Node.DOCUMENT_POSITION_FOLLOWING;
     // The rail's own scroll padding, not the switcher's box: with the list
     // scrolled past it, the switcher is above the pane until this scroll.
-    const inset = covered
-      ? Number.parseFloat(getComputedStyle(pane).scrollPaddingBottom)
-      : 0;
-    const bottom = paneBox.bottom - (Number.isNaN(inset) ? 0 : inset);
-    if (rowBox.top >= paneBox.top && rowBox.bottom <= bottom) return;
+    const { scrollPaddingTop, scrollPaddingBottom } = getComputedStyle(pane);
+    const top = paneBox.top + pixels(scrollPaddingTop);
+    const bottom = paneBox.bottom - (covered ? pixels(scrollPaddingBottom) : 0);
+    if (rowBox.top >= top && rowBox.bottom <= bottom) return;
     // Centered in what is left uncovered.
-    pane.scrollBy({
-      top: (rowBox.top + rowBox.bottom - paneBox.top - bottom) / 2,
-    });
+    pane.scrollBy({ top: (rowBox.top + rowBox.bottom - top - bottom) / 2 });
   }, [rowRef, active]);
+}
+
+/** A computed length in px; `auto` is 0. */
+function pixels(length: string): number {
+  const value = Number.parseFloat(length);
+  return Number.isNaN(value) ? 0 : value;
 }
 
 function SettingsSidebarGroupRule(): ReactNode {

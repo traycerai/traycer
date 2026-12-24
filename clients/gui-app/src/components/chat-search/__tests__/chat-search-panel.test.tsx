@@ -472,6 +472,24 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     expect(openResultMock.mock.calls[0][1]).toMatchObject({ chatId: "c1" });
   });
 
+  it("leaves an IME's composing Enter alone, and opens on the next plain one", async () => {
+    serveStatus(ready({ chatMatches: [chatMatch({ chatId: "c1" })] }));
+    const user = userEvent.setup();
+    render(<ChatSearchPanel onClose={vi.fn()} />);
+    const field = screen.getByRole("searchbox", { name: "Search messages" });
+    await user.type(field, "ab");
+    await waitFor(() => {
+      expect(document.querySelector("[data-enter-target]")).not.toBeNull();
+    });
+
+    // Some engines end a composition with keyCode 229 and `isComposing` false.
+    expect(fireEvent.keyDown(field, { key: "Enter", keyCode: 229 })).toBe(true);
+    expect(openResultMock).not.toHaveBeenCalled();
+
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(false);
+    expect(openResultMock).toHaveBeenCalledTimes(1);
+  });
+
   it("counts only chats by title while the query is too short to search messages", async () => {
     serveStatus(ready({ chatMatches: [chatMatch({ chatId: "c1" })] }));
 

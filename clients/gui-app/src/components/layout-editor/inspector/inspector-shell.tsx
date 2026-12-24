@@ -225,7 +225,12 @@ function InspectorMenu(props: {
             }}
           >
             <Undo2 />
-            Discard session changes…
+            <span className="flex min-w-0 flex-col">
+              Discard session changes…
+              <span className="text-ui-xs text-muted-foreground">
+                Back to your layout from when you opened the editor.
+              </span>
+            </span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

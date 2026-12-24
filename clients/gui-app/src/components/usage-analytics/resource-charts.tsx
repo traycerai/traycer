@@ -437,7 +437,7 @@ export function ResourceCharts(props: ResourceChartsProps): ReactNode {
   if (props.unavailable)
     return (
       <div className="flex flex-wrap items-center gap-2 text-ui-sm text-muted-foreground">
-        Couldn't load resource usage.
+        Couldn't load CPU, memory or disk usage.
         {props.retry === null ? null : (
           <Button variant="outline" size="sm" onClick={props.retry}>
             Retry

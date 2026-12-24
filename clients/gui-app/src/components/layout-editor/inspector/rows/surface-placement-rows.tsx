@@ -359,7 +359,7 @@ export function WideReadingWidthRow(props: AreaRowPlacement): ReactNode {
   return (
     <LayoutFormRow
       anchor={null}
-      icon={null}
+      icon={UnfoldHorizontal}
       label="Wide column width"
       description={`${px}px. Never wider than the pane it is in.`}
       onRevert={

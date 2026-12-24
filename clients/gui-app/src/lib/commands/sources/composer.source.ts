@@ -4,10 +4,9 @@
  * (`kind === "landing"` or `"chat-tile"`). Items come in two
  * flavors:
  *
- *   - Sub-page entry rows ("Change provider…", "Select PC", and
- *     "Change model…" where the composer has no picker to open) - selecting pushes a cmdk page with the
- *     provider / model / device list. Item dispatch writes to the
- *     registered composer's setter.
+ *   - Sub-page entry rows ("Change provider…", "Select PC" and "Change
+ *     model…") - selecting pushes a cmdk page with the provider / model /
+ *     device list. Item dispatch writes to the registered composer's setter.
  *   - Immediate row ("New bot") - visible only when `activeTabId !== null`.
  *     It opens the shared New Conversation modal; the modal composes the first prompt and creates the result on submit,
  *     which lands wherever the conversation tile-placement setting says.
@@ -72,9 +71,6 @@ import { useMemo, useSyncExternalStore } from "react";
 
 function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
   const kind = ctx.focusedComposerKind;
-  // Live binding so rebinding ⌃⌥M / Alt+Shift+M updates the palette's shortcut
-  // column immediately.
-  const modelPickerShortcut = useShownChord("composer.model-picker.toggle");
   const draftsShortcut = useShownChord("composer.drafts");
   // Cmd+S only opens the start-page control. Advertise that chord on the
   // palette row only while a control is registered; otherwise the row still
@@ -83,21 +79,6 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
     subscribeActiveDraftsControl,
     hasActiveDraftsControl,
     hasActiveDraftsControl,
-  );
-  // Live snapshot of the active composer picker - the top-of-stack controller,
-  // or null. The "Change model…" row dispatches `composer.model-picker.toggle`,
-  // which no-ops on an empty stack (a locked/pending composer registers its
-  // focused-composer controls, so `kind` is set, but not a picker), so the row
-  // is gated on this being non-null. Snapshotting the controller itself rather
-  // than a collapsed boolean also re-renders when the top controller is swapped
-  // while the stack stays non-empty, keeping the row's selection summary fresh.
-  // The registered controller is ref-stable (parked behind a ref in
-  // `useRegisterActiveModelPicker`), so the snapshot stays referentially stable
-  // while the same picker is on top and `useSyncExternalStore` won't loop.
-  const activeModelPicker = useSyncExternalStore(
-    subscribeActiveModelPicker,
-    getActiveModelPicker,
-    getActiveModelPicker,
   );
   const selectionSummary = useSyncExternalStore(
     subscribeActiveModelPicker,
@@ -113,13 +94,7 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
       buildDraftsItem(draftsControlActive ? draftsShortcut : null),
     ];
     if (kind === null) return items;
-    items.push(
-      buildSwitchModelItem(
-        // The chord opens the composer's own picker, which a locked one lacks.
-        activeModelPicker === null ? null : (modelPickerShortcut ?? null),
-        selectionSummary,
-      ),
-    );
+    items.push(buildSwitchModelItem(selectionSummary));
     items.push(buildSwitchProviderItem());
     if (
       kind === "chat-tile" &&
@@ -135,10 +110,8 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
     kind,
     ctx.activeEpicId,
     ctx.activeTabId,
-    modelPickerShortcut,
     draftsShortcut,
     draftsControlActive,
-    activeModelPicker,
     selectionSummary,
   ]);
 }
@@ -184,21 +157,52 @@ function buildSwitchProviderItem(): CommandItem {
   };
 }
 
-function buildSwitchModelItem(
-  shortcut: ChordString | null,
-  selectionSummary: string | null,
-): CommandItem {
+function buildSwitchModelItem(selectionSummary: string | null): CommandItem {
   return {
     id: "composer:switch-model",
     label: COMPOSER_ROW_LABELS["composer:switch-model"],
     description: selectionSummary ?? "For the message you are writing",
-    keywords: ["model", "switch", "change", "picker"],
+    keywords: [
+      "model",
+      "switch",
+      "change",
+      "picker",
+      "harness",
+      "provider",
+      "reasoning",
+    ],
     group: "suggested",
     scope: "actions",
-    shortcut,
+    shortcut: null,
     actionId: null,
     run: () => undefined,
     subpage: MODEL_SUBPAGE,
+  };
+}
+
+/**
+ * The way to the models the page below does not list: it draws what this
+ * composer's computer has already sent, and the composer's own picker fetches
+ * a provider's models as it is browsed. Found by the names of the providers
+ * with none listed. The chord is the picker's, not the page's.
+ */
+function buildAllModelsItem(
+  shortcut: ChordString | null,
+  unlisted: ReadonlyArray<HarnessOption>,
+): CommandItem {
+  const names = unlisted.map((provider) => provider.label);
+  return {
+    id: "composer:all-models",
+    label: "Browse all models…",
+    description: names.length === 0 ? null : names.join(", "),
+    keywords: ["model", "picker", "harness", "provider", "reasoning", ...names],
+    group: "suggested",
+    scope: "actions",
+    shortcut,
+    actionId: "composer.model-picker.toggle",
+    subpage: null,
+    // Never reached: `runCommandItem` dispatches a row's `actionId`.
+    run: () => undefined,
   };
 }
 
@@ -419,15 +423,25 @@ function useProviderSubpageItems(): ReadonlyArray<CommandItem> {
  * running on its model whether or not it is listed here.
  */
 function useModelSubpageItems(): ReadonlyArray<CommandItem> {
+  // A composer whose model cannot change yet registers its controls and no
+  // picker, and the chord does nothing there.
+  const hasPicker =
+    useSyncExternalStore(
+      subscribeActiveModelPicker,
+      getActiveModelPicker,
+      getActiveModelPicker,
+    ) !== null;
+  const pickerShortcut = useShownChord("composer.model-picker.toggle");
   const catalog = useFocusedComposerCatalog();
   const selection = useFocusedComposerEntry()?.catalogSelection;
   const providers = useProvidersListForClient(useFocusedComposerClient(), {
     enabled: true,
     subscribed: true,
   }).data?.providers;
-  return useMemo(
-    () =>
-      paletteProviderOrder(catalog.harnesses, providers).flatMap((provider) => {
+  return useMemo(() => {
+    const offered = paletteProviderOrder(catalog.harnesses, providers);
+    return [
+      ...offered.flatMap((provider) => {
         const hidden = hiddenModelProvidersForHarness(providers, provider.id);
         const profiles = profilesOfHarness(providers, provider);
         return provider.models
@@ -439,8 +453,16 @@ function useModelSubpageItems(): ReadonlyArray<CommandItem> {
               model.slug === selection.modelSlug,
           }));
       }),
-    [catalog.harnesses, providers, selection],
-  );
+      ...(hasPicker
+        ? [
+            buildAllModelsItem(
+              pickerShortcut ?? null,
+              offered.filter((provider) => provider.models.length === 0),
+            ),
+          ]
+        : []),
+    ];
+  }, [catalog.harnesses, hasPicker, pickerShortcut, providers, selection]);
 }
 
 /**

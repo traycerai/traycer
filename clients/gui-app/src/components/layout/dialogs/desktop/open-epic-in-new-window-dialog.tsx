@@ -2,7 +2,6 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ExternalLink, Pin } from "lucide-react";
 import { MatchedText } from "@/components/matched-text";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -31,7 +30,10 @@ import {
 } from "@/lib/history-search";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
 import { basenameOfPath } from "@/lib/path";
-import { formatRelativeTimestamp } from "@/lib/relative-time";
+import {
+  formatAbsoluteDateTime,
+  formatRelativeTimestamp,
+} from "@/lib/relative-time";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { epicDisplayTitle } from "@/lib/display-title";
@@ -223,6 +225,22 @@ interface OpenEpicPickerPagination {
   readonly isFetchingNextPage: boolean;
 }
 
+/** What a row says of its task under the title, which another may share. */
+function rowDetail(
+  row: OpenEpicPickerRow,
+  rows: readonly OpenEpicPickerRow[],
+): string {
+  const shared = rows.some(
+    (other) =>
+      other.epicId !== row.epicId &&
+      other.title === row.title &&
+      other.place === row.place,
+  );
+  if (!shared) return row.place;
+  const exact = formatAbsoluteDateTime(row.updatedAt);
+  return row.place === "" ? exact : `${row.place} · ${exact}`;
+}
+
 function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
   const [now] = useState(Date.now);
   if (props.state.kind === "unavailable") {
@@ -300,13 +318,14 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
       />
     );
   }
+  const { rows } = props.state;
   return (
     <CommandList
       aria-label="Tasks"
-      className="max-h-90"
+      className="max-h-90 pt-1"
       data-testid="open-epic-new-window-rows"
     >
-      {props.state.rows.map((row) => (
+      {rows.map((row) => (
         <CommandItem
           key={row.epicId}
           value={row.epicId}
@@ -325,16 +344,16 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
                 part={null}
               />
             </span>
-            {row.place === "" ? null : (
+            {rowDetail(row, rows) === "" ? null : (
               <span className="truncate text-ui-xs text-muted-foreground">
-                {row.place}
+                {rowDetail(row, rows)}
               </span>
             )}
           </span>
           {row.open ? (
-            <Badge variant="muted" size="sm">
-              Open
-            </Badge>
+            <span className="shrink-0 text-ui-xs text-muted-foreground">
+              Open in a tab ·
+            </span>
           ) : null}
           <span className="shrink-0 text-ui-xs text-muted-foreground">
             {formatRelativeTimestamp(row.updatedAt, now)}

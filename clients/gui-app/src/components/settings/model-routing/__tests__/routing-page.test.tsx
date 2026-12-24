@@ -1326,7 +1326,7 @@ describe("Test a model", () => {
     expect(tierRow(/^Flagship/).getAttribute("aria-current")).not.toBe("true");
 
     await userEvent.click(
-      screen.getByRole("button", { name: "Show Flagship below" }),
+      screen.getByRole("button", { name: "Edit Flagship" }),
     );
 
     expect(tierRow(/^Flagship/).getAttribute("aria-current")).toBe("true");
@@ -1350,7 +1350,7 @@ describe("Test a model's Show tier button", () => {
     await openTest(policyWith(tiers));
 
     await userEvent.click(
-      screen.getByRole("button", { name: "Show Flagship below" }),
+      screen.getByRole("button", { name: "Edit Flagship" }),
     );
 
     await waitFor(() =>
@@ -1367,7 +1367,7 @@ describe("Test a model's Show tier button", () => {
     await openTest(policyWith({ ...tiers, ...off }));
 
     expect(
-      screen.queryByRole("button", { name: /^Show .* below$/ }),
+      screen.queryByRole("button", { name: /^Edit (Flagship|light)$/i }),
     ).toBeNull();
   });
 });

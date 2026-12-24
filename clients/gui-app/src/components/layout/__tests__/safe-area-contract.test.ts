@@ -107,6 +107,7 @@ const ANCHORED_PRIMITIVES = [
   "components/ui/select.tsx",
   "components/ui/context-menu.tsx",
   "components/ui/hover-card.tsx",
+  "components/ui/menubar.tsx",
 ];
 
 /**
@@ -234,13 +235,13 @@ describe("safe-area token contract", () => {
   it("defaults every anchored primitive to inset-aware collision padding and a width cap", () => {
     // The other half of the contract above: the allowlist is only meaningful
     // while the primitives actually carry the default a call site opts out of.
-    // Radix measures its available width inside the collision padding, so a cap
-    // on that width already leaves the insets out.
     const uncovered = ANCHORED_PRIMITIVES.filter((suffix) => {
       const source = stripComments(findSource(suffix));
       return (
         !source.includes("useSafeAreaCollisionPadding") ||
-        !/max-w-(?:safe-dvw|\S*-content-available-width\))/.test(source)
+        !/max-w-(?:safe-dvw|\[min\([^\s"]*var\(--safe-area-width\))/.test(
+          source,
+        )
       );
     });
 
@@ -249,7 +250,48 @@ describe("safe-area token contract", () => {
       "an anchored primitive collides against the viewport, which includes the " +
         "strips the app never paints into: default collisionPadding to " +
         "useSafeAreaCollisionPadding() and cap the portalled content with " +
-        "max-w-safe-dvw or Radix's available width (tooltip.tsx reads the insets inline and is exempt)",
+        "max-w-safe-dvw or a min() against var(--safe-area-width) " +
+        "(tooltip.tsx reads the insets inline and is exempt)",
+    ).toEqual([]);
+  });
+
+  it("never caps an anchored surface by Radix's available width alone", () => {
+    const offenders = ANCHORED_PRIMITIVES.flatMap((suffix) =>
+      (
+        stripComments(findSource(suffix)).match(/(?<![\w-])max-w-[^\s"]+/g) ??
+        []
+      )
+        .filter(
+          (token) =>
+            token.includes("-content-available-width") &&
+            !token.includes("var(--safe-area-width)"),
+        )
+        .map((token) => `${suffix}: ${token}`),
+    );
+
+    expect(
+      offenders,
+      "a caller's own collision padding can leave that width running into the " +
+        "insets: take the min() of it and var(--safe-area-width)",
+    ).toEqual([]);
+  });
+
+  it("passes a caller's collision padding through callerCollisionPadding", () => {
+    // Hover cards take none from their callers.
+    const offenders = ANCHORED_PRIMITIVES.filter(
+      (suffix) => suffix !== "components/ui/hover-card.tsx",
+    ).filter((suffix) => {
+      const source = stripComments(findSource(suffix));
+      const passed = source.match(/collisionPadding=\{/g) ?? [];
+      const widened =
+        source.match(/collisionPadding=\{callerCollisionPadding\(/g) ?? [];
+      return passed.length === 0 || passed.length !== widened.length;
+    });
+
+    expect(
+      offenders,
+      "a caller's gutter must not give the device insets back: pass it through " +
+        "callerCollisionPadding (components/ui/safe-area-collision-padding.ts)",
     ).toEqual([]);
   });
 

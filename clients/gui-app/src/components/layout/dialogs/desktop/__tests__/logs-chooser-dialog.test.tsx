@@ -75,6 +75,15 @@ function renderDialog(support: DesktopSupportBridge | null): void {
 }
 
 describe("<LogsChooserDialog />", () => {
+  it("draws a log's path on its own line, outside the row's toggle", async () => {
+    renderDialog(supportWithFailingTail());
+
+    const toggle = await screen.findByRole("button", { name: "Desktop" });
+
+    expect(toggle.textContent).not.toContain("/tmp/desktop.log");
+    expect(document.body.textContent).toContain("/tmp/desktop.log");
+  });
+
   it("gates the failed-snapshot report action on capability and never forwards the raw error", async () => {
     renderDialog(unavailableSupport());
 

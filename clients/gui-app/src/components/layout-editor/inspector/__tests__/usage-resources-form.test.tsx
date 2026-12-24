@@ -227,10 +227,10 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
 
     expect(drawn("usageLimits")).toEqual({
       density: "disabled",
-      percentShows: "disabled",
-      resetTime: "disabled",
+      percentShows: "absent",
+      resetTime: "absent",
       metrics: "absent",
-      readingStyle: "disabled",
+      readingStyle: "absent",
     });
     expect(drawn("resourceMonitor")).toEqual({
       density: "live",
@@ -239,9 +239,18 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
       metrics: "live",
       readingStyle: "absent",
     });
+
+    // Location = Tab strip brings the rows under Density back.
+    setArrangement({ usageHost: "header", tabStripPlacement: "top" });
+    expect(drawn("usageLimits")).toMatchObject({
+      density: "live",
+      percentShows: "disabled",
+      resetTime: "disabled",
+      readingStyle: "disabled",
+    });
   });
 
-  it("keeps desktop footer controls disabled when Compact was saved", () => {
+  it("says once why the desktop footer's Density is off when Compact was saved", () => {
     act(() => {
       useLayoutStore.getState().setRegionValues("usageLimits", {
         density: "compact",
@@ -251,29 +260,12 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
 
     expect(drawn("usageLimits")).toEqual({
       density: "disabled",
-      percentShows: "disabled",
-      resetTime: "disabled",
+      percentShows: "absent",
+      resetTime: "absent",
       metrics: "absent",
-      readingStyle: "disabled",
+      readingStyle: "absent",
     });
-    const reasons = reasonsIn("usageLimits", DESKTOP_REASON);
-    expect(reasons).toHaveLength(3);
-    for (const reason of reasons) {
-      expect(reason.getAttribute("data-row-availability")).toBe("disabled");
-    }
-    // Each row's control is really off, and described by its own reason.
-    const percent = within(section("usageLimits"))
-      .getByText("Percent shows")
-      .closest("[data-layout-form-row]")
-      ?.querySelector("fieldset");
-    expect(percent instanceof HTMLFieldSetElement && percent.disabled).toBe(
-      true,
-    );
-    expect(
-      within(section("usageLimits"))
-        .getByRole("switch", { name: "Reset time" })
-        .matches(":disabled"),
-    ).toBe(true);
+    expect(reasonsIn("usageLimits", DESKTOP_REASON)).toHaveLength(1);
   });
 
   it("disables Metrics once the monitor's Compact resolves and agent rows print nothing, and keeps it live, with a note, while they print", () => {
@@ -369,30 +361,33 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
     expect(drawn("usageLimits").readingStyle).toBe("disabled");
 
     setArrangement({ usageHost: "status-bar" });
-    expect(drawn("usageLimits").readingStyle).toBe("disabled");
-    expect(reasonsIn("usageLimits", STATUS_BAR_REASON)).toHaveLength(1);
-    expect(reasonsIn("usageLimits", DESKTOP_REASON)).toHaveLength(3);
+    expect(drawn("usageLimits").readingStyle).toBe("absent");
+    expect(reasonsIn("usageLimits", DESKTOP_REASON)).toHaveLength(1);
   });
 
-  it("preserves a saved Reading style when desktop footer controls are disabled", () => {
+  it("preserves a saved Reading style while desktop footer controls are off", () => {
     useLayoutStore
       .getState()
       .setRegionValues("usageLimits", { readingStyle: "full" });
     render(<StatusBarSurface />);
-    const group = within(section("usageLimits")).getByRole("radiogroup", {
-      name: "Reading style",
-    });
+
     expect(
-      within(group)
-        .getByRole("radio", { name: "Everything" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-    expect(
-      within(group).getByRole("radio", { name: "Bar" }).matches(":disabled"),
-    ).toBe(true);
+      within(section("usageLimits")).queryByRole("radiogroup", {
+        name: "Reading style",
+      }),
+    ).toBeNull();
+    expect(useLayoutStore.getState().overrides.usageLimits?.readingStyle).toBe(
+      "full",
+    );
   });
 
   it("draws a different sample on each Reading style card", () => {
+    // Only a Detailed phone footer has a Reading style to pick.
+    setMobileApp(true);
+    setPhoneLayoutOnly(true);
+    useLayoutStore
+      .getState()
+      .setRegionValues("usageLimits", { density: "detailed" });
     // The cards draw the watched host's providers, so name some.
     render(
       <LayoutUsageContext
@@ -432,7 +427,7 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
 
   it("names what Auto resolves to at the current spot", () => {
     render(<StatusBarSurface />);
-    expect(reasonsIn("usageLimits", DESKTOP_REASON)).toHaveLength(3);
+    expect(reasonsIn("usageLimits", DESKTOP_REASON)).toHaveLength(1);
 
     setArrangement({ usageHost: "header", tabStripPlacement: "top" });
     expect(
@@ -483,7 +478,9 @@ describe("each reading's Show switch", () => {
     expect(profilesGroup().disabled).toBe(true);
     expect(profilesGroup().getAttribute("aria-describedby")).toContain(hint.id);
     expect(
-      usage.getByRole("switch", { name: "Reset time" }).matches(":disabled"),
+      within(usage.getByRole("radiogroup", { name: "Density" }))
+        .getByRole("radio", { name: "Compact" })
+        .matches(":disabled"),
     ).toBe(true);
     // The other reading is untouched.
     expect(

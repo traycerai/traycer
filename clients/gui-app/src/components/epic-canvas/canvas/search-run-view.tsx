@@ -326,7 +326,9 @@ function SearchRun({
     // they finish.
     const files = new Map(
       [...Map.groupBy(data.results, (match) => match.relPath)].toSorted(
-        ([left], [right]) => left.localeCompare(right),
+        ([left], [right]) =>
+          // Two spellings of one name compare equal, but are two files.
+          left.localeCompare(right) || (left < right ? -1 : 1),
       ),
     );
     return (

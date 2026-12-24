@@ -648,7 +648,7 @@ describe("the Variables empty state", () => {
     await pageIsReady();
     expect(
       screen.getByText(
-        "Variables are plain values every computer and sandbox running Personal gets.",
+        /^Variables are plain values every computer and sandbox running Personal gets\./,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/Add a variable\.$/)).toBeNull();
@@ -662,9 +662,11 @@ describe("the Variables empty state", () => {
     renderShellPage(READY_HOST, undefined);
     expect(
       await screen.findByText(
-        "No variables yet. Values you add here reach this host and the agents it runs, once the host restarts.",
+        /^No variables yet\. Values you add here reach this host and the agents it runs, once the host restarts\./,
       ),
     ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Secrets" }));
+    expect(navigateToSettingsSectionMock).toHaveBeenCalledWith("secrets");
   });
 });
 

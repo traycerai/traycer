@@ -117,7 +117,7 @@ afterEach(() => {
 });
 
 describe("the stack link as its own Position-list row (L-166, L-168)", () => {
-  it("sits between the Bots row and the Artifacts row, with no grip, listing both as Unstack chips (L-181)", () => {
+  it("sits between the Bots row and the Artifacts row, with no grip, listing both as chips under one Unstack (L-181)", () => {
     render(section("railBots", vi.fn()));
     const linkId = railStackId(["railBots", "railArtifacts"]);
 
@@ -138,21 +138,24 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
         chip.getAttribute("data-stack-member"),
       ),
     ).toEqual(["railBots", "railArtifacts"]);
+    // A pair comes apart one way, so its chips carry no remove of their own.
     expect(
-      within(linkRow).getByRole("button", { name: "Unstack Bots" }),
-    ).toBeDefined();
+      within(linkRow).queryByRole("button", {
+        name: /^Unstack (Bots|Artifacts)$/,
+      }),
+    ).toBeNull();
     expect(
-      within(linkRow).getByRole("button", { name: "Unstack Artifacts" }),
+      within(linkRow).getByRole("button", { name: "Unstack" }),
     ).toBeDefined();
   });
 
-  it("removes the link on 'Remove stack', leaving both panels where they were", () => {
+  it("removes the link on 'Unstack', leaving both panels where they were", () => {
     render(section("railBots", vi.fn()));
     const linkId = railStackId(["railBots", "railArtifacts"]);
     const before = rail();
 
     fireEvent.click(
-      within(row(linkId)).getByRole("button", { name: "Remove stack" }),
+      within(row(linkId)).getByRole("button", { name: "Unstack" }),
     );
 
     const after = rail();
@@ -305,7 +308,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
     fireEvent.click(
       within(row(railStackId(["railBots", "railArtifacts"]))).getByRole(
         "button",
-        { name: "Remove stack" },
+        { name: "Unstack" },
       ),
     );
 

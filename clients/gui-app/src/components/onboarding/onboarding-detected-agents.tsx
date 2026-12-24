@@ -88,6 +88,19 @@ function installStateFor(state: ProviderCliState | undefined): InstallState {
   return "missing";
 }
 
+function notInstalled(
+  providers: ReadonlyArray<ProviderCliState> | undefined,
+  providerId: ProviderId,
+): boolean {
+  const state = providerStateFor(providers, providerId);
+  // Traycer's own needs no program. Not known yet is not "not installed".
+  return (
+    providerId !== "traycer" &&
+    state !== undefined &&
+    installStateFor(state) === "missing"
+  );
+}
+
 const INSTALL_LABELS: Record<InstallState, string> = {
   detected: "Installed",
   missing: "Not installed",
@@ -345,7 +358,6 @@ function providerStatusLine(
       <span className="flex min-w-0 items-start gap-2">
         <span
           aria-hidden="true"
-          data-account-ready={tone === "good" ? "" : undefined}
           className={cn(
             "mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full",
             ACCOUNT_DOT_CLASS[tone],
@@ -1408,8 +1420,14 @@ export function OnboardingDetectedAgents() {
 
   const orderedProviders =
     pinnedOrder ??
+    // What this computer does not have goes last, turned on or not: there is
+    // nothing to choose about it here.
     orderProvidersByEnablement((providerId) =>
       enabledForProvider(providerStateFor(providers, providerId)),
+    ).toSorted(
+      (left, right) =>
+        Number(notInstalled(providers, left.providerId)) -
+        Number(notInstalled(providers, right.providerId)),
     );
   const handleSetEnabled = (providerId: ProviderId, enabled: boolean): void => {
     if (setEnabled.isPending) return;

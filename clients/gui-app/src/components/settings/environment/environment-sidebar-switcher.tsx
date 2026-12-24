@@ -204,9 +204,9 @@ function EnvironmentGroup(
         "flex flex-col gap-1",
         // Held at the sidebar's bottom edge while its own place is further
         // down the list: which environment the pages are about is never out of
-        // reach.
+        // reach. Its line is where the rows above it end.
         !mobile &&
-          "sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-1 shadow-[0_-0.75rem_0.75rem_-0.25rem_var(--background)]",
+          "sticky bottom-0 z-10 -mx-4 mt-3 border-t border-border/60 bg-background px-4 pt-3 pb-2 shadow-[0_-0.75rem_0.75rem_-0.25rem_var(--background)]",
       )}
     >
       <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-x-1 px-3">
@@ -519,7 +519,12 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       >
         <SwitcherTileIcon tileKind={target.kind} />
         <span className="flex min-w-0 flex-col">
-          <span className="wrap-anywhere">
+          <span
+            className={cn(
+              "wrap-anywhere",
+              selected === id && "font-medium text-primary",
+            )}
+          >
             <ChoiceName
               name={name}
               fullName={target.kind === "local" ? target.hostName : name}
@@ -550,6 +555,8 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       variant="embedded"
       selection="flat"
       label="Switch environment"
+      // Enter on opening keeps the environment the pages are about.
+      defaultValue={selected}
       filter={(_value, search, keywords) =>
         keywords?.some((text) =>
           text.toLowerCase().includes(search.trim().toLowerCase()),

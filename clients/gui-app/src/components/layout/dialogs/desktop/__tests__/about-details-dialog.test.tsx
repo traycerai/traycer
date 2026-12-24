@@ -76,6 +76,20 @@ function readySupport(): DesktopSupportBridge {
 }
 
 describe("<AboutDetailsDialog />", () => {
+  it("shows the support address as a detail row", async () => {
+    render(
+      <AboutDetailsDialog
+        open
+        onOpenChange={() => {}}
+        support={readySupport()}
+      />,
+    );
+
+    expect((await screen.findByText("Support")).nextSibling?.textContent).toBe(
+      "support@traycer.ai",
+    );
+  });
+
   it("copies every detail row as label/value lines", async () => {
     const writeText = vi.fn(() => Promise.resolve());
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });

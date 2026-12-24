@@ -184,6 +184,10 @@ describe("LocalMovePageOr", () => {
       expect(page.textContent).toContain(gain);
       expect(page.textContent).toContain(afterMove);
       expect(within(page).getAllByRole("button")).toHaveLength(1);
+      // Filled where it is the page's one way on; an extra stays outlined.
+      expect(
+        screen.getByTestId("local-move-page-move").getAttribute("data-variant"),
+      ).toBe(section === "sandboxes" ? "outline" : "default");
       fireEvent.click(screen.getByTestId("local-move-page-move"));
       expect(useOnePlanMoveStore.getState().request).toEqual({
         hostId: HOST_ID,

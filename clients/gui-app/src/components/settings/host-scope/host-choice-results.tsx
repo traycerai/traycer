@@ -34,13 +34,34 @@ export function HostChoiceResults(props: {
     return () => observer.disconnect();
   }, [list, rows]);
   useLayoutEffect(() => {
-    if (list.current === null || typeof ResizeObserver === "undefined") return;
-    return fitWholeRows(list.current, '[data-slot="host-choice-row"]');
+    const viewport = list.current;
+    if (viewport === null || typeof ResizeObserver === "undefined") return;
+    const fit = (): (() => void) =>
+      fitWholeRows(viewport, '[data-slot="host-choice-row"]');
+    let stop = fit();
+    // The panel moving to its trigger's other side changes the room for the
+    // list and the size of nothing.
+    const panel = viewport.closest("[data-side]");
+    const moved = new MutationObserver(() => {
+      stop();
+      stop = fit();
+    });
+    if (panel !== null)
+      moved.observe(panel, {
+        attributes: true,
+        attributeFilter: ["data-side"],
+      });
+    return () => {
+      moved.disconnect();
+      stop();
+    };
   }, [list]);
 
   return (
     <>
-      <div className="flex min-h-12 flex-col">
+      {/* Takes what the whole list's panel has spare, which is what tells the
+          list to fit its rows again when the panel moves to a roomier side. */}
+      <div className="flex min-h-12 flex-col in-data-host-browse:grow">
         <div
           role="listbox"
           ref={list}

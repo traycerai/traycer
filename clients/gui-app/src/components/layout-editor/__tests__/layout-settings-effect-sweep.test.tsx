@@ -733,7 +733,7 @@ function nameOf(node: Element): string {
 }
 
 const RAIL_VERBS =
-  /^(Stack .* with the panel below|Unstack .*|Remove stack|Remove divider)$/;
+  /^(Stack .* with the panel below|Unstack( .*)?|Remove divider)$/;
 
 /** The Profiles list's eyes: a provider's and a profile's, "Hide Codex" or "Show team". */
 const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;

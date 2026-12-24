@@ -154,9 +154,8 @@ describe("a hidden region's detail rows stay live only where their rule outlives
         .querySelectorAll<HTMLButtonElement>("[role='radio']"),
     ];
     for (const radio of radios) expect(radio.matches(":disabled")).toBe(true);
-    expect(
-      usage.getByRole("switch", { name: "Reset time" }).matches(":disabled"),
-    ).toBe(true);
+    // A row under an off row is not drawn: that row's reason covers it.
+    expect(usage.queryByRole("switch", { name: "Reset time" })).toBeNull();
     expect(
       screen.getByText("Show Usage limits to change these settings."),
     ).not.toBeNull();
@@ -386,23 +385,15 @@ describe("Context usage's Chip style follows Pin breakdown (C1)", () => {
     expect(screen.queryByText(REASON)).toBeNull();
   });
 
-  it("greys Chip style in place once pinned, with the reason linked to its group", () => {
+  it("draws Chip style's reason in place of its pictures once pinned", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
     renderContextUsage();
 
-    expect(
-      chipStyleOptions().every((option) => option.matches(":disabled")),
-    ).toBe(true);
-    const reason = screen.getByText(REASON);
-    expect(reason.getAttribute("data-row-availability")).toBe("disabled");
-    expect(
-      screen
-        .getByRole("radiogroup", { name: "Chip style" })
-        .closest("fieldset")
-        ?.getAttribute("aria-describedby")
-        ?.split(" "),
-    ).toContain(reason.id);
+    expect(screen.getByText(REASON).getAttribute("data-row-availability")).toBe(
+      "disabled",
+    );
+    expect(screen.queryByRole("radiogroup", { name: "Chip style" })).toBeNull();
   });
 });

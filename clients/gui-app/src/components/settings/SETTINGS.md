@@ -2435,6 +2435,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     `availability` is a pure rule over ONE context (`{ values, arrangement, shell, facts }`, built by `inspector/use-layout-form-context.ts`) answering a closed union.
     `live` may carry a NOTE for a runtime fact the form cannot know (how many effort levels a model has), and never disables for one.
     `disabled` carries a REASON that names the controller and the value to pick ("Set Placement to Left or Right to use this.") and an optional link that lands on the controller where it is out of sight.
+    A row that is off under a controller that is itself off is not drawn: the controller's reason says it once (Usage limits in the status bar shows Density alone, off).
+    An off style row draws its reason and none of its pictures.
     `absent` means nothing on this device can ever make the row apply.
     For a region's own row that is never its rule's answer (`RegionRule` cannot say it): the region declares a `shellGate`, and the form's lists and settings search both read that one predicate, so the Microphone and the Minimap leave both together.
     A layout row keys on the PHONE LAYOUT (`shell.phoneLayout`, the renderer's own `useIsMobileViewport()`), never on the product alone - see Responsive Behavior above.
@@ -2870,8 +2872,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       target icon from that answer; a `same` drop commits nothing.
       A member leaves its stack by dragging its section header out of the
       body onto the rail, from the stack icon's menu ("Unstack 'Name'" per
-      member), or from the Sidebar area's stack row, which lists every member
-      with its own Unstack beside "Remove stack"; each is one write and one
+      member), or from the Sidebar area's stack row, which names its members
+      and undoes the whole with "Unstack"; from three panels up each member has
+      an Unstack of its own too. Each is one write and one
       undo step, and the first or last member stays where it stands while a
       middle one steps out to just after the stack.
       A drop on the open sidebar BODY means INTO the stack it draws (L-182):
@@ -5412,9 +5415,10 @@ min`): "Auto mode ran out of time on this, so it's asking you instead."
   - **Test a model** (`routing-test-model.ts`, pure) computes the account and
     wait steps here, from the answering computer's `providers.list`; the tier
     step is that computer's walk, with full access. The outcome leads: "Goes
-    to …", "Waits for the reset, up to …" or "Stops and notifies you". **Show
-    {tier} below** selects the tier it used, closes the test where the pane is
-    too short for both, and focuses the tier. It is offered only when the walk
+    to …", "Waits for the reset, up to …" or "Stops and notifies you". The test
+    takes the whole tab where the pane is too short to edit a tier beside it.
+    **Edit {tier}** selects the tier it used, closes a test that covers the
+    tab, and focuses the tier. It is offered only when the walk
     reaches a tier.
   - **Read-only:** a team Viewer, and a team-owned computer
     (`source === "team"`). An unreadable saved policy

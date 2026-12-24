@@ -1593,6 +1593,61 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     );
   });
 
+  it("offers Add host beside an empty Local heading, and not while searching", () => {
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: { defaultPick: PERSONAL_PICK, localRows: [] },
+    };
+    useAddHostDialogStore.getState().closeDialog();
+    renderWithProviders(<EnvironmentsPage />);
+
+    fireEvent.click(screen.getByTestId("environments-list-add-host"));
+    expect(useAddHostDialogStore.getState().open).toBe(true);
+    useAddHostDialogStore.getState().closeDialog();
+
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "Studio" },
+    });
+    expect(screen.queryByTestId("environments-list-add-host")).toBeNull();
+  });
+
+  it("opens the switcher on the current environment, so Enter keeps it", async () => {
+    const localRows = ["desk-alpha", "desk-beta"].map((hostId) =>
+      makeLocalRow({
+        hostId,
+        name: hostId,
+        verb: "move_to_personal",
+        defaultsToLocal: true,
+      }),
+    );
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: { defaultPick: PERSONAL_PICK, localRows },
+    };
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "desk-beta", hostName: "desk-beta" },
+    });
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "providers", onSelect: vi.fn() }}
+        variant="rail"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch environment" }));
+    const current = await screen.findByRole("option", { name: /desk-beta/ });
+
+    expect(current.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByPlaceholderText("Find an environment"), {
+      key: "Enter",
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toMatchObject({
+      hostId: "desk-beta",
+    });
+  });
+
   it("offers Retry for an incomplete search and shows the only match when the team answers", () => {
     const retryFailed = vi.fn();
     harnessState.hostLists = {

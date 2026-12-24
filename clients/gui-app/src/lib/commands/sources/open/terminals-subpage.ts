@@ -564,10 +564,13 @@ export function useTerminalsOpenerItems(
     ctx.activeEpicId,
   );
   const noComputer = usePoolComputerUnavailable(resolvedHostId);
+  const hostOptions = useHostOptions();
   const otherHosts = useOtherTerminalWorkspaceHosts(
     resolvedHostId,
-    useHostOptions().hosts,
+    hostOptions.hosts,
   );
+  // Another computer may still turn up until both lists have answered.
+  const everyHostKnown = hostOptions.listsResolved && !hostOptions.listsFailed;
   const readDisabled = useCallback(
     (noResolvedComputer: boolean) =>
       terminalLaunchBlocked(
@@ -588,7 +591,8 @@ export function useTerminalsOpenerItems(
     resolvedHostId ?? UNKNOWN_HOST_PLACEHOLDER,
     resolvedHostId !== null,
   );
-  const onlyFolder = otherHosts.length === 0 ? soleReadyFolder(folders) : null;
+  const onlyFolder =
+    everyHostKnown && otherHosts.length === 0 ? soleReadyFolder(folders) : null;
   const defaultHostId = activeEpicHostId ?? UNKNOWN_HOST_PLACEHOLDER;
   const hostClient = useHostClientForHostId(activeEpicHostId);
   const scope = { kind: "epic" as const, epicId: ctx.activeEpicId ?? "" };

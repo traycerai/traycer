@@ -11,7 +11,10 @@ import {
 } from "@/providers/dialog-overlay-boundary-context";
 import { useSurfaceOverlayContainerEl } from "@/providers/surface-overlay-container-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
-import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import {
+  callerCollisionPadding,
+  useSafeAreaCollisionPadding,
+} from "@/components/ui/safe-area-collision-padding";
 import {
   DisabledReasonText,
   disabledReasonProps,
@@ -107,7 +110,11 @@ function DropdownMenuContent({
           data-appearance={appearance}
           sideOffset={sideOffset}
           align={align}
-          collisionPadding={collisionPadding ?? safeAreaInsets}
+          collisionPadding={callerCollisionPadding(
+            safeAreaInsets,
+            collisionPadding,
+            props.collisionBoundary,
+          )}
           className={cn(
             // As wide as its longest item, up to a width a name typed by
             // someone cannot stretch past, and never wider than the room it was
@@ -117,7 +124,7 @@ function DropdownMenuContent({
             // `max-w-*` displaces it - CSS allows one width clamp per element,
             // so it is a default, not a floor. A menu as wide as its trigger
             // says so with a width and a cap of its own.
-            "group/dropdown-menu-content z-50 max-h-(--radix-dropdown-menu-content-available-height) w-max max-w-[min(var(--container-sm),var(--radix-dropdown-menu-content-available-width))] min-w-[min(8rem,var(--radix-dropdown-menu-content-available-width))] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-raised-surface p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 dark:ring-foreground/20 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            "group/dropdown-menu-content z-50 max-h-(--radix-dropdown-menu-content-available-height) w-max max-w-[min(var(--container-sm),var(--radix-dropdown-menu-content-available-width),var(--safe-area-width))] min-w-[min(8rem,var(--radix-dropdown-menu-content-available-width))] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-raised-surface p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 dark:ring-foreground/20 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
             touchMenu &&
               "pointer-coarse:touch-chrome w-auto min-w-[min(14rem,var(--radix-dropdown-menu-content-available-width))] max-w-[min(18rem,var(--radix-dropdown-menu-content-available-width),var(--safe-area-width))] rounded-3xl p-1.5 shadow-2xl ring-foreground/12 dark:ring-foreground/15",
             className,
@@ -456,13 +463,17 @@ function DropdownMenuSubContent({
         ref={ref}
         data-slot="dropdown-menu-sub-content"
         data-layout={layout}
-        collisionPadding={collisionPadding ?? safeAreaInsets}
+        collisionPadding={callerCollisionPadding(
+          safeAreaInsets,
+          collisionPadding,
+          props.collisionBoundary,
+        )}
         className={cn(
           // Same available-height cap as `DropdownMenuContent`, and the room
           // beside its parent for a width. SubContent sets the same custom
           // properties. The closed-state overflow matches the
           // parent so the exit animation does not flash a scrollbar.
-          "z-50 max-h-(--radix-dropdown-menu-content-available-height) max-w-(--radix-dropdown-menu-content-available-width) min-h-0 min-w-[min(6rem,var(--radix-dropdown-menu-content-available-width))] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-raised-surface text-popover-foreground shadow-lg ring-1 ring-foreground/10 dark:ring-foreground/20 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "z-50 max-h-(--radix-dropdown-menu-content-available-height) max-w-[min(var(--radix-dropdown-menu-content-available-width),var(--safe-area-width))] min-h-0 min-w-[min(6rem,var(--radix-dropdown-menu-content-available-width))] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-raised-surface text-popover-foreground shadow-lg ring-1 ring-foreground/10 dark:ring-foreground/20 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           layout === "panel" ? "p-3 text-ui-sm" : "p-1",
           className,
         )}

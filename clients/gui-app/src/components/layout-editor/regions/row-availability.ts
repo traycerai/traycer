@@ -268,8 +268,18 @@ export function orderedRows<
         .join(", ")}`,
     );
   }
+  // A controller that is itself off says why once: the rows under it that are
+  // off with it would only repeat it.
+  const offRoots = new Set<string | null>(
+    rows
+      .filter((row) => row.depends.availability(context).kind === "disabled")
+      .map((row) => row.id),
+  );
   return placed.flatMap(({ row, depth }) => {
     const availability = row.depends.availability(context);
-    return availability.kind === "absent" ? [] : [{ row, depth, availability }];
+    if (availability.kind === "absent") return [];
+    return availability.kind === "disabled" && offRoots.has(row.depends.under)
+      ? []
+      : [{ row, depth, availability }];
   });
 }

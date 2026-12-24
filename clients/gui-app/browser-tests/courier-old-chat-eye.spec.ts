@@ -314,5 +314,27 @@ test("Show reply opens the hidden reply, wherever Detailed view was last left", 
   await page.keyboard.press("Enter");
 
   await expect(note).toHaveCount(0);
-  await expect(lastLine).toBeInViewport();
+  // The reply is read from its top, not from where the chat ends.
+  await expect(
+    page.getByText("Line 1 of the report.", { exact: true }),
+  ).toBeInViewport();
+  await expect(lastLine).not.toBeInViewport();
+});
+
+test("Show reply finds a short reply above a pane of tool activity, and the eye keeps the place", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 770, height: 310 });
+  await openOldChat(page, "new", null, "&unsent=tools&w=480");
+  const reply = page.getByText("The answer is 42.", { exact: true });
+
+  await page.getByRole("button", { name: "Show reply" }).click();
+  await expect(reply).toBeInViewport();
+
+  await eye(page).click();
+  await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
+  await eye(page).click();
+  await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
+
+  await expect(reply).toBeInViewport();
 });

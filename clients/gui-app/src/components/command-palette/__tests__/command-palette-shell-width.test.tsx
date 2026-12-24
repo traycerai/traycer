@@ -17,6 +17,7 @@ import {
   type PaletteRootListProps,
 } from "@/components/command-palette/command-palette-shell";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
 
@@ -140,5 +141,85 @@ describe("CommandPaletteShell", () => {
     expect(hint.className).toContain("truncate");
     hover(hint);
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+describe("CommandPaletteShell after a search", () => {
+  function task(id: string, label: string): CommandItem {
+    return { ...longTask, id, label, keywords: [], hint: undefined };
+  }
+  // Newest first. "layout" matches the older one better.
+  const tasks = [
+    task("task:1", "Unlayout sides"),
+    task("task:2", "Sidebar layout"),
+  ];
+  function TaskRootList(props: PaletteRootListProps) {
+    return <RootView {...props} items={tasks} loading={false} />;
+  }
+
+  it.each([
+    ["is cleared", ["layout"]],
+    ["that ties them follows, and both are cleared", ["layout", "task:"]],
+  ])("lists tasks newest first again once a search %s", (_what, searches) => {
+    render(
+      <TooltipProvider delayDuration={0}>
+        <CommandPaletteShell ctx={ctx} RootList={TaskRootList} />
+      </TooltipProvider>,
+    );
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+    const input = screen.getByRole("combobox");
+    const labels = () =>
+      screen.getAllByRole("option").map((option) => option.textContent);
+
+    for (const [index, value] of searches.entries()) {
+      fireEvent.change(input, { target: { value } });
+      // The first search must move the rows, or clearing proves nothing.
+      if (index === 0)
+        expect(labels()).toEqual(["Sidebar layout", "Unlayout sides"]);
+    }
+    fireEvent.change(input, { target: { value: "" } });
+
+    expect(labels()).toEqual(["Unlayout sides", "Sidebar layout"]);
+    expect(screen.getByRole("option", { selected: true }).textContent).toBe(
+      "Unlayout sides",
+    );
+  });
+});
+
+describe("CommandPaletteShell sub-page", () => {
+  it("draws a sub-page row's shortcut", () => {
+    const leaf: CommandItem = {
+      ...longTask,
+      id: "leaf",
+      label: "Browse all models…",
+      shortcut: "mod+s",
+    };
+    const page: CommandItem = {
+      ...longTask,
+      id: "page",
+      label: "Change model…",
+      keywords: [],
+      hint: undefined,
+      subpage: { id: "models", title: "Models", useItems: () => [leaf] },
+    };
+    function PageRootList(props: PaletteRootListProps) {
+      return <RootView {...props} items={[page]} loading={false} />;
+    }
+    render(
+      <TooltipProvider delayDuration={0}>
+        <CommandPaletteShell ctx={ctx} RootList={PageRootList} />
+      </TooltipProvider>,
+    );
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+
+    fireEvent.click(screen.getByRole("option", { name: /Change model/ }));
+
+    expect(
+      screen.getByRole("option", { name: /Browse all models/ }).textContent,
+    ).toContain(formatChordForDisplay("mod+s"));
   });
 });

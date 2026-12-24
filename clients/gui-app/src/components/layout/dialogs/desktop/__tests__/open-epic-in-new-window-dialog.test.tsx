@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenEpicInNewWindowDialog } from "@/components/layout/dialogs/desktop/open-epic-in-new-window-dialog";
+import { formatAbsoluteDateTime } from "@/lib/relative-time";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const list = vi.hoisted(() => ({
@@ -152,7 +153,7 @@ describe("<OpenEpicInNewWindowDialog /> keyboard", () => {
     ]);
   });
 
-  it("names a task's repositories, else its folders, and badges one open in this window", () => {
+  it("names a task's repositories, else its folders, and says which is open in this window", () => {
     const task = (
       title: string,
       repos: { repoIdentifier: { repo: string } | null }[],
@@ -174,10 +175,34 @@ describe("<OpenEpicInNewWindowDialog /> keyboard", () => {
     const repo = screen.getByRole("option", { name: /Repo task/ });
     expect(repo.textContent).toContain("web");
     expect(repo.textContent).not.toContain("scratch");
-    expect(within(repo).queryByText("Open")).toBeNull();
+    expect(within(repo).queryByText("Open in a tab ·")).toBeNull();
     const folder = screen.getByRole("option", { name: /Folder task/ });
     expect(within(folder).getByText("scratch")).toBeTruthy();
-    expect(within(folder).getByText("Open")).toBeTruthy();
+    expect(within(folder).getByText("Open in a tab ·")).toBeTruthy();
+  });
+
+  it("adds the exact time to rows that share a title and a place", () => {
+    const twin = (id: string, updatedAt: number) => ({
+      pinned: false,
+      epic: {
+        repos: [{ repoIdentifier: { repo: "web" } }],
+        workspaces: [],
+        light: { id, title: "Twin", initialUserPrompt: "", updatedAt },
+      },
+    });
+    list.extra = [twin("t1", 60_000), twin("t2", 120_000)];
+    renderDialog();
+
+    const twins = screen.getAllByRole("option", { name: /Twin/ });
+    expect(twins[0]?.textContent).toContain(
+      `web · ${formatAbsoluteDateTime(120_000)}`,
+    );
+    expect(twins[1]?.textContent).toContain(
+      `web · ${formatAbsoluteDateTime(60_000)}`,
+    );
+    expect(
+      screen.getByRole("option", { name: /Alpha/ }).textContent,
+    ).not.toContain(formatAbsoluteDateTime(1));
   });
 
   it("offers no row while the last search's rows stand in", async () => {

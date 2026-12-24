@@ -377,25 +377,20 @@ function WorktreesToolbar(props: {
           >
             <WorktreesUpdatedAgoLabel updatedAt={lastUpdatedAt} />
           </span>
-          <TooltipWrapper
-            label="Refresh worktrees"
-            side="top"
-            sideOffset={undefined}
-            align={undefined}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!canRefresh || refresh.refreshing}
+            onClick={refresh.trigger}
+            aria-label="Refresh worktrees"
           >
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              disabled={!canRefresh || refresh.refreshing}
-              onClick={refresh.trigger}
-              aria-label="Refresh worktrees"
-            >
-              <RefreshCw
-                className={cn("size-4", refresh.refreshing && "animate-spin")}
-              />
-            </Button>
-          </TooltipWrapper>
+            <RefreshCw
+              aria-hidden
+              className={cn(refresh.refreshing && "animate-spin")}
+            />
+            Refresh
+          </Button>
         </div>
       </div>
       {filters !== null ? <WorktreesFilterControls filters={filters} /> : null}
@@ -1871,7 +1866,8 @@ export function WorktreesList(props: {
           <div
             ref={scrollParentRef}
             data-testid="worktrees-virtual-scroll"
-            className="absolute inset-0 overflow-y-auto"
+            // A row the keyboard reaches stops under its pinned heading.
+            className="absolute inset-0 scroll-pt-10 overflow-y-auto"
             style={
               actionBarClearancePx > 0
                 ? { paddingBottom: actionBarClearancePx }

@@ -42,6 +42,7 @@ export function LayoutFormRow(props: {
   readonly label: string;
   /** Text, or text carrying an inline link; `null` for none. */
   readonly description: ReactNode;
+  /** `null` for a stacked control with nothing to draw while the row is off. */
   readonly control: ReactNode;
   /** Present only while the row differs from what shipped: the revert after its label. */
   readonly onRevert: (() => void) | null;
@@ -58,6 +59,9 @@ export function LayoutFormRow(props: {
   // any other Settings page. The columns are the lists', which a row a list
   // discloses (no icon) keeps, to line up under the row that opened it.
   const icon = page && props.icon !== null ? "no-column" : props.icon;
+  // Its card's other rows can have a chevron after the control, so this one
+  // ends where they do.
+  const alone = props.icon === "no-column";
   const gutter = useSortableRowPadding();
   const labelId = useId();
   const lineId = useId();
@@ -99,22 +103,28 @@ export function LayoutFormRow(props: {
           page={page}
         />
       </div>
-      <RowControlGroup
-        disabled={disabled}
-        labelId={described ? labelId : null}
-        lineId={described ? lineId : null}
-        className={
-          stacked
-            ? cn("basis-full", controlInsetClass(icon, depth))
-            : cn(
-                "flex shrink-0 items-center",
-                page ? "max-md:ml-auto" : "ml-auto",
-              )
-        }
-      >
-        {control}
-      </RowControlGroup>
-      {stacked || icon === "no-column" ? null : (
+      {control === null ? null : (
+        <RowControlGroup
+          disabled={disabled}
+          labelId={described ? labelId : null}
+          lineId={described ? lineId : null}
+          className={
+            stacked
+              ? cn(
+                  "basis-full",
+                  controlInsetClass(icon, depth),
+                  page && !alone && "pr-5.5",
+                )
+              : cn(
+                  "flex shrink-0 items-center",
+                  page ? "max-md:ml-auto" : "ml-auto",
+                )
+          }
+        >
+          {control}
+        </RowControlGroup>
+      )}
+      {stacked || alone ? null : (
         <span aria-hidden className="size-3.5 shrink-0" />
       )}
     </div>
@@ -132,7 +142,7 @@ function labelWidthClass(stacked: boolean, page: boolean): string {
 
 /** Where a stacked control starts: under the label, past any columns. */
 function controlInsetClass(icon: RowIcon, depth: 0 | 1): string | null {
-  if (icon === "no-column") return null;
+  if (icon === "no-column") return depth === 1 ? "pl-5" : null;
   return depth === 1 ? "pl-16" : "pl-11";
 }
 

@@ -989,6 +989,7 @@ function EnvironmentsListPane(props: {
           thisMacValue={thisMacValue}
           isRowSelected={isRowSelected}
           onPreviewEnvironment={props.onPreviewEnvironment}
+          onOpenAddHost={props.onOpenAddHost}
           onOpenMoveSheet={props.onOpenMoveSheet}
           onFinishMoving={props.onFinishMoving}
         />
@@ -1306,11 +1307,12 @@ function LocalComputersListSection(props: {
   readonly thisMacValue: string | null;
   readonly isRowSelected: (pick: EnvironmentPick) => boolean;
   readonly onPreviewEnvironment: (pick: EnvironmentPick) => void;
+  readonly onOpenAddHost: () => void;
   readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
   readonly onFinishMoving: (hostId: string) => void;
 }): ReactNode {
   const showFailed = props.personalFailed && !props.isSearching;
-  if (props.matchingLocal.length === 0 && !showFailed) return null;
+  if (props.matchingLocal.length === 0 && props.isSearching) return null;
 
   const shownLocal = selectShownLocalItems(
     props.matchingLocal,
@@ -1326,11 +1328,25 @@ function LocalComputersListSection(props: {
 
   return (
     <section className="flex min-w-0 flex-col gap-1">
-      <h3 className="px-2 pt-1 font-medium text-ui-xs text-muted-foreground">
-        {props.matchingLocal.length > 0
-          ? `Local · ${props.matchingLocal.length}`
-          : "Local"}
-      </h3>
+      <div className="flex min-w-0 items-center justify-between gap-2 px-2 pt-1">
+        <h3 className="min-w-0 truncate font-medium text-ui-xs text-muted-foreground">
+          {props.matchingLocal.length > 0
+            ? `Local · ${props.matchingLocal.length}`
+            : "Local"}
+        </h3>
+        {props.isSearching ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="inline-xs"
+            data-testid="environments-list-add-host"
+            onClick={props.onOpenAddHost}
+          >
+            <Plus className="size-3 shrink-0" aria-hidden />
+            Add host
+          </Button>
+        )}
+      </div>
       {shownLocal.map((item) => {
         const localPick: EnvironmentPick = {
           kind: "local",

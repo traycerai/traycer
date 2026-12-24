@@ -256,26 +256,21 @@ function LogEntryPanel(props: LogEntryPanelProps): ReactNode {
 
   return (
     <div className="grid gap-2 rounded-lg border border-border/70 p-3">
-      <div className="flex min-w-0 items-start justify-between gap-3">
+      <div className="flex min-w-0 items-center justify-between gap-3">
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className="grid min-w-0 flex-1 gap-1 text-left"
+          className="inline-flex min-w-0 flex-1 items-center gap-2 text-left text-ui-sm font-medium"
         >
-          <span className="inline-flex min-w-0 items-center gap-2 text-ui-sm font-medium">
-            <ChevronRight
-              aria-hidden
-              className={cn(
-                "size-3.5 shrink-0 text-muted-foreground transition-transform",
-                open && "rotate-90",
-              )}
-            />
-            <span className="truncate">{props.entry.label}</span>
-          </span>
-          <StartTruncatedText className="block min-w-0 font-mono text-code-xs text-muted-foreground">
-            {props.entry.path}
-          </StartTruncatedText>
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground transition-transform",
+              open && "rotate-90",
+            )}
+          />
+          <span className="truncate">{props.entry.label}</span>
         </button>
         <Button
           type="button"
@@ -289,6 +284,9 @@ function LogEntryPanel(props: LogEntryPanelProps): ReactNode {
           {props.revealPending ? "Opening…" : "Show in folder"}
         </Button>
       </div>
+      <StartTruncatedText className="block min-w-0 font-mono text-code-xs text-muted-foreground">
+        {props.entry.path}
+      </StartTruncatedText>
       {open ? <LogTailView state={tail} /> : null}
     </div>
   );

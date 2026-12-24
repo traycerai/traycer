@@ -34,6 +34,7 @@
   /* The end padding is as deep as the fade, so the last row clears it. */
   padding-bottom: 1.25rem;
   scroll-padding-block: 0.25rem 1.5rem;
+  scroll-snap-type: y proximity;
   mask-image: linear-gradient(
     to bottom,
     black calc(100% - 1.25rem),
@@ -52,6 +53,9 @@
 /* ---------------------------------------------------------- act 2: cards */
 
 .onboarding-provider-card {
+  /* With the grid's proximity snap: a scroll that settles near a row's top
+     settles on it, so no card starts mid-sentence. */
+  scroll-snap-align: start;
   min-height: 8.5rem;
   border-radius: 14px;
   background: color-mix(in srgb, var(--foreground) 3%, transparent);
@@ -153,26 +157,14 @@
   opacity: 1;
   transform: scale(1);
 }
-/* On, but not known to work: the tick says the choice, without the accent that
-   says it is ready. */
-.onboarding-provider-card[data-enabled="true"]:not(:has([data-account-ready])) {
-  box-shadow: 0 0 0 1px var(--border);
-}
-.onboarding-provider-card[data-enabled="true"]:not(:has([data-account-ready]))
-  .onboarding-provider-check {
-  background: transparent;
-  color: var(--muted-foreground);
-  box-shadow: inset 0 0 0 1.5px var(--control-border);
-}
+/* The tick is the choice alone, on every card that is on: whether it works is
+   the status line's to say. */
 
 @media (hover: hover) and (pointer: fine) {
-  .onboarding-provider-card:has(.onboarding-provider-toggle:enabled:hover),
-  .onboarding-provider-card[data-enabled="true"]:not(
-      :has([data-account-ready])
-    ):has(.onboarding-provider-toggle:enabled:hover) {
+  .onboarding-provider-card:has(.onboarding-provider-toggle:enabled:hover) {
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 22%, transparent);
   }
-  .onboarding-provider-card[data-enabled="true"]:has([data-account-ready]):has(
+  .onboarding-provider-card[data-enabled="true"]:has(
       .onboarding-provider-toggle:enabled:hover
     ) {
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 75%, transparent);

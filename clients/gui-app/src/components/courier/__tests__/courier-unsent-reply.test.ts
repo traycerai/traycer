@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { endsOnUnsentReply } from "@/components/courier/courier-unsent-reply";
+import { unsentReplyPlace } from "@/components/courier/courier-unsent-reply";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 
-describe("endsOnUnsentReply", () => {
+describe("unsentReplyPlace", () => {
   const asked: ChatMessage = makeMessage(0, "user");
   const answered: ChatMessage = {
     ...makeMessage(1, "assistant"),
@@ -13,17 +13,29 @@ describe("endsOnUnsentReply", () => {
     completedAt: 2,
   };
 
-  it("says so for a finished answer the conversation does not draw", () => {
-    expect(endsOnUnsentReply([asked, answered], [asked])).toBe(true);
+  it("places it at the last text of a finished answer the conversation does not draw", () => {
+    const longer: ChatMessage = {
+      ...answered,
+      segments: [
+        { id: "first", kind: "text", markdown: "Looking.", isStreaming: false },
+        ...answered.segments,
+        { id: "blank", kind: "text", markdown: "  ", isStreaming: false },
+      ],
+    };
+
+    expect(unsentReplyPlace([asked, longer], [asked])).toEqual({
+      messageId: longer.id,
+      blockId: "plan",
+    });
   });
 
   it("stays quiet while the bot works, once it sent something, and with no answer", () => {
     expect(
-      endsOnUnsentReply([asked, { ...answered, completedAt: null }], [asked]),
-    ).toBe(false);
-    expect(endsOnUnsentReply([asked, answered], [asked, answered])).toBe(false);
+      unsentReplyPlace([asked, { ...answered, completedAt: null }], [asked]),
+    ).toBeNull();
+    expect(unsentReplyPlace([asked, answered], [asked, answered])).toBeNull();
     expect(
-      endsOnUnsentReply([asked, { ...answered, segments: [] }], [asked]),
-    ).toBe(false);
+      unsentReplyPlace([asked, { ...answered, segments: [] }], [asked]),
+    ).toBeNull();
   });
 });

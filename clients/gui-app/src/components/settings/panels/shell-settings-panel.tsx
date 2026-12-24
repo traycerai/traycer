@@ -68,6 +68,7 @@ import { HostRuntimeContext } from "@/lib/host";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useOpenLink } from "@/lib/links/open-link";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
@@ -136,10 +137,24 @@ const OS_LABELS = {
   windows: "Windows",
 } as const;
 
-function variablesEmptyLabel(personal: boolean): string {
-  return personal
-    ? "Variables are plain values every computer and sandbox running Personal gets."
-    : "No variables yet. Values you add here reach this host and the agents it runs, once the host restarts.";
+function variablesEmptyLabel(personal: boolean): ReactNode {
+  return (
+    <>
+      {personal
+        ? "Variables are plain values every computer and sandbox running Personal gets."
+        : "No variables yet. Values you add here reach this host and the agents it runs, once the host restarts."}{" "}
+      Keep passwords and keys in{" "}
+      <Button
+        type="button"
+        variant="link"
+        size="inline"
+        onClick={() => navigateToSettingsSection("secrets")}
+      >
+        Secrets
+      </Button>
+      .
+    </>
+  );
 }
 type ShellSaveTarget = "program" | "flags";
 
