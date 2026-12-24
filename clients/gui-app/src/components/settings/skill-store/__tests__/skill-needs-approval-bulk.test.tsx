@@ -541,6 +541,25 @@ describe("Needs approval rows and Variation A header", () => {
 });
 
 describe("Needs approval bulk Accept and Decline", () => {
+  it("keeps the keyboard on the box for all as it ticks and unticks them", async () => {
+    const shell = shellWithSettlement([
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+      ordinaryChangeSkill("notes", "notes-w1", "Keep notes.", minutesAgo(90)),
+    ]);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await openNeedsApproval();
+    const box = (name: string) =>
+      within(strip).getByRole("checkbox", { name });
+    act(() => box("Select all waiting changes").focus());
+
+    await user.keyboard(" ");
+    expect(document.activeElement).toBe(box("Clear selection"));
+
+    await user.keyboard(" ");
+    expect(document.activeElement).toBe(box("Select all waiting changes"));
+  });
+
   it.each(["Accept", "Decline"])(
     "keeps the keyboard on %s once it has settled, and hands it to the Needs approval tab when nothing is left",
     async (choice) => {
