@@ -498,6 +498,30 @@ function focusedRef(layout: PersistedTabStripLayout): TabRef | null {
   return side.kind === "tab" ? side.ref : null;
 }
 
+/**
+ * Whether `ref` is one tab of its own, in no split, and each item that was in
+ * the strip when it was put at `index` is still on the same side of it. Every
+ * transaction makes the strip's items anew, so none is known by its object.
+ */
+function tabLeftInPlace(
+  ref: TabRef,
+  placedAmong: ReadonlyArray<StripItem>,
+  index: number,
+): boolean {
+  const { items } = currentLayout();
+  const own = items.filter((item) =>
+    flattenStripItemRefs(item).some(
+      (held) => tabRefKey(held) === tabRefKey(ref),
+    ),
+  );
+  if (own.length !== 1 || own[0].kind !== "tab") return false;
+  const at = items.indexOf(own[0]);
+  return placedAmong.every(({ id }, before) => {
+    const now = items.findIndex((item) => item.id === id);
+    return before === index || now === -1 || now < at === before < index;
+  });
+}
+
 function coordinatedSelection(
   layout: PersistedTabStripLayout,
 ): CoordinatedTabSelection {
@@ -1723,9 +1747,7 @@ export class TabCommandCoordinator {
             useEpicCanvasStore.getState().canvasByTabId[command.epicTabId];
           return canvas !== undefined &&
             Object.keys(canvas.tilesByInstanceId).length === 0 &&
-            result.normalized !== null &&
-            findStripItemForRef(currentLayout(), nextRef) ===
-              result.normalized &&
+            tabLeftInPlace(nextRef, original.items, originalIndex) &&
             sourceOpen() &&
             authorized()
             ? canvas
