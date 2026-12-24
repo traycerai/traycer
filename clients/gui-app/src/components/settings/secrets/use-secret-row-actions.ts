@@ -107,9 +107,10 @@ export function useSecretRemove() {
         );
       } catch (error) {
         if (!mayHaveLanded(error)) throw error;
-        const list = await listNow.readNow(environmentId, () =>
-          send("environment.secrets.list", { environmentId }),
-        );
+        const list =
+          (await listNow.readNow(environmentId, () =>
+            send("environment.secrets.list", { environmentId }),
+          )) ?? listNow.lastRead(environmentId);
         if (list === null || !removedIn(list, secretId)) throw error;
         void invalidateEnvironmentReads(queryClient, [
           "environment.secrets.versions",

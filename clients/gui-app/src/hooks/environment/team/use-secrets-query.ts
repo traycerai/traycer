@@ -16,6 +16,7 @@ import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import {
   anotherDraftInDoubt,
   sendInDoubt,
+  settleCreates,
   type SentSecretCreate,
 } from "@/lib/environment/secret-creates-in-doubt";
 import {
@@ -46,9 +47,11 @@ interface SecretsListNow {
   /**
    * Asks once through `read`, shows the answer on the page and gives the
    * newest list the page then has: a read asked for later, a poll or another
-   * write's, may have answered first. Null when no read since has answered.
-   * It cancels no read, and the page keeps the later ask whichever answers
-   * last (`keepLaterAsked`).
+   * write's, may have answered first. It cancels no read, and the page keeps
+   * the later ask whichever answers last (`keepLaterAsked`).
+   *
+   * Null when no read since has answered. A write whose answer was lost then
+   * goes by `lastRead`, which a poll may have moved since the press.
    */
   readonly readNow: (
     environmentId: string | null,
@@ -62,8 +65,9 @@ interface SecretsListNow {
   ) => Promise<T>;
   /**
    * The key `sent` saved although its answer was lost, from the list its press
-   * was made on and the one read after. Null when they don't say, or when an
-   * earlier press of the name sent something else and may be what landed.
+   * was made on and the newest one since; its name is then no longer in doubt.
+   * Null when they don't say, or when an earlier press of the name sent
+   * something else and may be what landed.
    */
   readonly savedBy: (
     environmentId: string | null,
@@ -108,9 +112,12 @@ export function useSecretsListNow(): SecretsListNow {
       },
       savedBy: (environmentId, sent, before, now) => {
         const entry = entryOf(environmentId);
-        return entry === undefined || anotherDraftInDoubt(entry, sent)
-          ? null
-          : secretSavedSince(before, now, sent.name);
+        if (entry === undefined || anotherDraftInDoubt(entry, sent)) {
+          return null;
+        }
+        const saved = secretSavedSince(before, now, sent.name);
+        if (saved !== null) settleCreates(entry, sent.name);
+        return saved;
       },
     };
   }, [queryClient, viewerId]);

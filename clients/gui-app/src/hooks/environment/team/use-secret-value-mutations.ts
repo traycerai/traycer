@@ -96,9 +96,10 @@ export function useEnvironmentSecretsCreateMutation(
         );
       } catch (error) {
         if (!mayHaveLanded(error)) throw error;
-        const list = await listNow.readNow(environmentId, () =>
-          send("environment.secrets.list", { environmentId }),
-        );
+        const list =
+          (await listNow.readNow(environmentId, () =>
+            send("environment.secrets.list", { environmentId }),
+          )) ?? listNow.lastRead(environmentId);
         const saved =
           list === null
             ? null

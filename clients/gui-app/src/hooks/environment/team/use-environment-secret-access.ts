@@ -564,11 +564,12 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
             return outcome;
           } catch (error) {
             if (input.settle !== null && mayHaveLanded(error)) {
-              const now = await listNow.readNow(envId, () =>
+              const answer = await listNow.readNow(envId, () =>
                 askSecretsList(cloud, envId),
               );
+              if (answer !== null) effect = "listed";
+              const now = answer ?? listNow.lastRead(envId);
               if (now !== null) {
-                effect = "listed";
                 const settled = input.settle(envId, variables, before, now);
                 if (settled !== null) return settled;
               }

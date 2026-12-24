@@ -32,6 +32,14 @@ export async function sendInDoubt<T>(
   }
 }
 
+/** Forgets the creates of a name once the list shows the key one of them saved. */
+export function settleCreates(listEntry: object, name: string): void {
+  const creates = inDoubt.get(listEntry) ?? new Set<SentSecretCreate>();
+  for (const create of creates) {
+    if (create.name === name) creates.delete(create);
+  }
+}
+
 /**
  * Whether a key that now has the name could hold what another press sent: a
  * different value or limits, in a create still in doubt.
