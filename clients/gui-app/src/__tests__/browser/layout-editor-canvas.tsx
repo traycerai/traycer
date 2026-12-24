@@ -912,7 +912,11 @@ if (VARIANT.readings !== "none") {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );
@@ -1409,7 +1413,11 @@ if (VARIANT.settings && VARIANT.surface === "epic") {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );
