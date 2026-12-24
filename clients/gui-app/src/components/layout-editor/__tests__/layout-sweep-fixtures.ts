@@ -599,7 +599,11 @@ export function seedResourceStreams(windowKind: SweepWindow | "panel"): void {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );
@@ -641,7 +645,11 @@ export function seedResourceStreams(windowKind: SweepWindow | "panel"): void {
               restricted: null,
             });
           });
-          return { close: () => undefined, setDemand: () => undefined };
+          return {
+            close: () => undefined,
+            setDemand: () => undefined,
+            refreshNames: () => undefined,
+          };
         },
       }),
     );

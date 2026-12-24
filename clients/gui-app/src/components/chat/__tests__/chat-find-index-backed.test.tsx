@@ -506,6 +506,7 @@ function renderFind(input: {
       requestIndexRead: input.requestIndexRead,
       rowIndexByKeyRef,
       revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
+      openFoldOverRow: () => undefined,
       getScroller,
       scrollToLocation: callbacks.scrollToLocation,
       cancelManualNavigation: callbacks.cancelManualNavigation,
