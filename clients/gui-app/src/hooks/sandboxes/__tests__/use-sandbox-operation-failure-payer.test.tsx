@@ -21,7 +21,10 @@ afterEach(() => {
   resetHostDirectoryRows();
 });
 
-function renderCreditFailureOn(rows: ReadonlyArray<HostDirectoryEntry>): void {
+function renderCreditFailureOn(
+  rows: ReadonlyArray<HostDirectoryEntry>,
+  words: string | null,
+): void {
   installHostDirectoryRows(rows);
   render(
     <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
@@ -42,11 +45,12 @@ function renderCreditFailureOn(rows: ReadonlyArray<HostDirectoryEntry>): void {
               creditSource: "personal",
               newRateMcPerHour: null,
               currentAwakeBurnMcPerHour: null,
-              message: null,
+              message: words,
             }),
             code: SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
             reference: "SBX-0901",
             destroyRequest: undefined,
+            record: 1,
           }}
           busy={false}
           onDetails={null}
@@ -59,12 +63,21 @@ function renderCreditFailureOn(rows: ReadonlyArray<HostDirectoryEntry>): void {
 
 describe("a failed operation's credit line reads whose sandbox it is from the directory", () => {
   it("names the person's own credits and offers the top-up when the row names them as the owner", () => {
-    renderCreditFailureOn([sandboxHostEntry(HOST_ID, null)]);
+    renderCreditFailureOn([sandboxHostEntry(HOST_ID, null)], null);
 
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(
       "Couldn't resume e2e-sbx · your credits are short $1.25. $1.25 more wakes it for an hour.",
     );
+    expect(screen.getByRole("button", { name: "Add credits ↗" })).toBeTruthy();
+  });
+
+  it("keeps the top-up for a refusal the server words itself", () => {
+    renderCreditFailureOn(
+      [sandboxHostEntry(HOST_ID, null)],
+      "Your seat on this team is waiting on payment.",
+    );
+
     expect(screen.getByRole("button", { name: "Add credits ↗" })).toBeTruthy();
   });
 
@@ -77,7 +90,7 @@ describe("a failed operation's credit line reads whose sandbox it is from the di
   ])(
     "tells nothing as the person's own and offers no top-up with %s",
     (_state, rows) => {
-      renderCreditFailureOn(rows);
+      renderCreditFailureOn(rows, null);
 
       const alert = screen.getByRole("alert");
       expect(alert.textContent).toContain(

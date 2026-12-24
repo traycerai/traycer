@@ -1,4 +1,11 @@
-import { useCallback, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefCallback,
+  type RefObject,
+} from "react";
 import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
 
 export interface SandboxRowMenuState {
@@ -58,4 +65,27 @@ export function useSandboxRowMenu(): SandboxRowMenuState {
     startFromRow,
     returnFocus,
   };
+}
+
+/**
+ * For the element of a whole row. One that starts failing has other actions and
+ * is drawn anew around them: focus that was in it goes to its name.
+ */
+export function useRedrawnRowFocus(): RefCallback<HTMLElement> {
+  const dropped = useRef(false);
+  // A row not drawn again in the same commit has left the page.
+  useLayoutEffect(() => {
+    dropped.current = false;
+  });
+  return useCallback((row: HTMLElement | null) => {
+    if (row === null) return;
+    if (dropped.current) {
+      row
+        .querySelector<HTMLElement>("[data-sandbox-row-toggle]")
+        ?.focus({ preventScroll: true });
+    }
+    return () => {
+      dropped.current = row.contains(document.activeElement);
+    };
+  }, []);
 }

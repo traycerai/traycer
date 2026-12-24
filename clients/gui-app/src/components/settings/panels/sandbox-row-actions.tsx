@@ -55,6 +55,7 @@ import {
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
+  creditRefusalOf,
   sandboxOperationFailureReason,
   shortfallRefusalOf,
 } from "@/hooks/sandboxes/use-sandbox-operation-failure";
@@ -95,6 +96,10 @@ import {
   usePublishSandboxRowUse,
   type SandboxRowFactsStore,
 } from "@/stores/sandboxes/sandbox-row-facts-store";
+import {
+  noteSandboxCreditsPressed,
+  useSandboxesPageStore,
+} from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 type RowDialog = "suspend" | "stop" | "destroy" | "keep" | "rename" | "idle";
@@ -277,7 +282,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
         const groups = sandboxRowMenu({
           actions: row.actions,
           failedVerb: failedVerbOf(operation),
-          addCredits: false,
+          addCredits: null,
           giveAnother: null,
           setupFailed: false,
           runs: {
@@ -630,6 +635,7 @@ function lifecycleMenuGroups(input: {
   readonly actions: SandboxRowActionSet;
   readonly shown: SandboxRowOperation | null;
   readonly frozenOffersAddCredits: boolean;
+  readonly creditsPressedFor: ReadonlySet<number>;
   readonly summary: SandboxSummary;
   readonly now: number;
   readonly settingsFailure: boolean;
@@ -641,7 +647,9 @@ function lifecycleMenuGroups(input: {
   return sandboxRowMenu({
     actions: input.actions,
     failedVerb: failedVerbOf(shown),
-    addCredits: input.frozenOffersAddCredits && refusedForCredits(shown),
+    addCredits: input.frozenOffersAddCredits
+      ? addCreditsPlace(shown, input.creditsPressedFor)
+      : null,
     giveAnother: sandboxGiveAnotherLabel(input.summary, input.now),
     setupFailed: settingsFailure && terminal === null,
     runs: input.runs,
@@ -669,6 +677,9 @@ function SandboxLifecycleRowActions(
   const openLink = useOpenLink();
   const runnerHost = useRunnerHost();
   const openOnLanding = useOpenSandboxOnLanding();
+  const creditsPressedFor = useSandboxesPageStore(
+    (state) => state.creditsPressedFor,
+  );
   const terminal = props.automationTerminal;
   const registryState = useRegistryState(summary.hostId);
   const actions = settingsRowActions(props, settings.action);
@@ -734,6 +745,7 @@ function SandboxLifecycleRowActions(
     actions,
     shown,
     frozenOffersAddCredits: props.frozenOffersAddCredits,
+    creditsPressedFor,
     summary,
     now: props.now,
     settingsFailure,
@@ -749,12 +761,14 @@ function SandboxLifecycleRowActions(
       "retry-failed": retryFailed,
       "retry-applying": settings.retryApplying,
       "repair-setup": settings.repairSetup,
-      "add-credits": () =>
+      "add-credits": () => {
+        if (shown?.kind === "failed") noteSandboxCreditsPressed(shown.record);
         void openLink(
           sandboxAddCreditsUrl(runnerHost.signInUrl, configuration),
           "account",
           null,
-        ),
+        );
+      },
       "open-tab": () =>
         openOnLanding(summary, configuration, { terminal: false }),
       "open-terminal": () =>
@@ -812,12 +826,24 @@ function SandboxLifecycleRowActions(
   );
 }
 
-function refusedForCredits(operation: SandboxRowOperation | null): boolean {
-  return (
-    operation?.kind === "failed" &&
-    (operation.code === SANDBOX_REFUSAL_CODE_FROZEN ||
-      shortfallRefusalOf(operation.error) !== null)
-  );
+/**
+ * Where Add credits stands by the Retry of a refused action. A Retry is refused
+ * again until there are credits, so Add credits leads until it was pressed for
+ * this refusal. It never leads where credits lift nothing, such as over a seat
+ * waiting on payment, which is settled on the same page.
+ */
+function addCreditsPlace(
+  operation: SandboxRowOperation | null,
+  pressedFor: ReadonlySet<number>,
+): "before-retry" | "after-retry" | null {
+  if (operation?.kind !== "failed") return null;
+  if (
+    operation.code === SANDBOX_REFUSAL_CODE_FROZEN ||
+    shortfallRefusalOf(operation.error) !== null
+  ) {
+    return pressedFor.has(operation.record) ? "after-retry" : "before-retry";
+  }
+  return creditRefusalOf(operation.error) === null ? null : "after-retry";
 }
 
 function useChooseAnotherHost(sandboxHostId: string | null): () => void {

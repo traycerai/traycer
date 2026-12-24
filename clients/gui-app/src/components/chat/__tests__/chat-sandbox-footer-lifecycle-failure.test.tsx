@@ -308,6 +308,7 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
               code: "sandbox_frozen",
               reference: "SBX-0507",
               destroyRequest: undefined,
+              record: 1,
             }}
             busy={false}
             onDetails={null}

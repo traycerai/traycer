@@ -34,6 +34,7 @@ import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { createSandboxRowFactsStore } from "@/stores/sandboxes/sandbox-row-facts-store";
@@ -201,6 +202,8 @@ beforeEach(() => {
   mocks.environmentListFailed = false;
   setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   mocks.offersAddCredits = false;
+  // Each test's query client numbers its records from the start again.
+  resetSandboxesPage();
   mocks.openLink.mockReset();
   useAuthStore.setState({
     status: "signed-in",

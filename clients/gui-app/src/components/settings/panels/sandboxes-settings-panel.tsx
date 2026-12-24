@@ -34,7 +34,10 @@ import {
 } from "@/components/settings/panels/sandbox-row-layout";
 import { SandboxRowMenu } from "@/components/settings/panels/sandbox-row-menu";
 import { SandboxRowQuickLook } from "@/components/settings/panels/sandbox-row-quick-look";
-import { useSandboxRowMenu } from "@/components/settings/panels/use-sandbox-row-menu";
+import {
+  useRedrawnRowFocus,
+  useSandboxRowMenu,
+} from "@/components/settings/panels/use-sandbox-row-menu";
 import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
@@ -61,6 +64,7 @@ import {
 import { SandboxesSummaryStrip } from "@/components/settings/panels/sandboxes-summary-strip";
 import {
   SANDBOXES_PAGE_SIZE,
+  useReturnToOpenSandboxRow,
   useRevealSandboxRow,
   useSandboxesListPage,
 } from "@/components/settings/panels/sandboxes-list-page";
@@ -130,6 +134,7 @@ import {
   sandboxRowPurpose,
   sandboxRowStatus,
   type SandboxPublicState,
+  type SandboxSessionReport,
   type SandboxRowStatusInput,
   type SandboxRowPod,
   sandboxTeamUsageUrl,
@@ -607,6 +612,8 @@ function idsWhere(
 function usePublishedRowIds(store: SandboxRowFactsStore): {
   /** The awake rows whose host reports, live, that nothing runs on it. */
   readonly nothingRunningIds: ReadonlySet<string>;
+  /** The rows known to be among those or not. */
+  readonly answeredIds: ReadonlySet<string>;
   /** The rows the person is acting on. */
   readonly heldIds: ReadonlySet<string>;
 } {
@@ -615,7 +622,11 @@ function usePublishedRowIds(store: SandboxRowFactsStore): {
     () => ({
       nothingRunningIds: idsWhere(
         published,
-        (facts) => facts.awake && facts.nothingRunning,
+        (facts) => facts.awake && facts.nothingRunning === true,
+      ),
+      answeredIds: idsWhere(
+        published,
+        (facts) => facts.nothingRunning !== null,
       ),
       heldIds: idsWhere(
         published,
@@ -672,7 +683,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const costs = useSandboxCosts();
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const [facts] = useState(createSandboxRowFactsStore);
-  const { nothingRunningIds, heldIds } = usePublishedRowIds(facts);
+  const { nothingRunningIds, answeredIds, heldIds } = usePublishedRowIds(facts);
   const [destroyAllTargets, setDestroyAllTargets] = useState<
     readonly SandboxSummary[] | null
   >(null);
@@ -717,6 +728,14 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     heldIds: listedIds.filter((id) => heldIds.has(id) || id === openRow),
   });
   const { shownIds } = listPage;
+  useReturnToOpenSandboxRow({
+    configurationKey,
+    read: rows !== null,
+    leading,
+    shownIds,
+    listedIds,
+    answeredIds,
+  });
   useRevealSandboxRow({
     configurationKey,
     filter,
@@ -1317,6 +1336,15 @@ function useSandboxRowSetup(props: SandboxListRowProps) {
   };
 }
 
+/** `SandboxRowFacts["nothingRunning"]`. */
+function nothingRunningOn(
+  summary: SandboxSummary,
+  sessions: { readonly report: SandboxSessionReport; readonly failed: boolean },
+): boolean | null {
+  if (sessions.report.kind === "live") return sessions.report.count === 0;
+  return sandboxRowAwake(summary) && !sessions.failed ? null : false;
+}
+
 /** Memoised: a list read, a keystroke or another row's change leaves it be. */
 const SandboxListRow = memo(function SandboxListRow(
   props: SandboxListRowProps,
@@ -1330,8 +1358,7 @@ const SandboxListRow = memo(function SandboxListRow(
   const sessions = useSandboxRowSessionReport(summary);
   usePublishSandboxRowReads(props.facts, summary.id, {
     awake: sandboxRowAwake(summary),
-    nothingRunning:
-      sessions.report.kind === "live" && sessions.report.count === 0,
+    nothingRunning: nothingRunningOn(summary, sessions),
   });
   const unreachable = useSandboxRowUnreachable(
     summary,
@@ -1339,6 +1366,7 @@ const SandboxListRow = memo(function SandboxListRow(
     props.refetchList,
   );
   const quickLookId = useId();
+  const rowElement = useRedrawnRowFocus();
   const drawRow = (use: SandboxRowUse): ReactNode => {
     if (!props.shown) return null;
     const status: SandboxRowStatusInput = {
@@ -1354,6 +1382,7 @@ const SandboxListRow = memo(function SandboxListRow(
     };
     return (
       <SandboxRowItem
+        ref={rowElement}
         data-sandbox-row={summary.id}
         data-settings-anchor={sandboxSettingsRowAnchor(summary.id)}
         data-state={sandboxPublicState(summary)}

@@ -5,8 +5,11 @@ import { createStore, type StoreApi } from "zustand";
 export interface SandboxRowFacts {
   /** `sandboxRowAwake`. */
   readonly awake: boolean;
-  /** Its host's live report counts no session. */
-  readonly nothingRunning: boolean;
+  /**
+   * Its host's live report counts no session; `null` until an awake one's
+   * host has answered.
+   */
+  readonly nothingRunning: boolean | null;
   /** One of its dialogs is open. */
   readonly dialogOpen: boolean;
   /** Its menu is open. */
@@ -22,7 +25,7 @@ export type SandboxRowFactsStore = StoreApi<
 
 const NOTHING_KNOWN: SandboxRowFacts = {
   awake: false,
-  nothingRunning: false,
+  nothingRunning: null,
   dialogOpen: false,
   menuOpen: false,
   inFlight: false,

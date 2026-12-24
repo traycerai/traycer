@@ -14,6 +14,7 @@ import {
   filterSandboxesList,
   openSandboxesListRow,
   sandboxSettingsRowAnchor,
+  toggleSandboxesListRow,
   useSandboxesPageView,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import {
@@ -83,6 +84,55 @@ export function useSandboxesListPage(input: {
     page,
     onPage: (index) => pageOf(index) === page,
   };
+}
+
+/**
+ * Coming back to the page with a row left open goes to the page that row is on
+ * now, or folds it in where it no longer matches. Once per visit: from then on
+ * the open row holds its place.
+ */
+export function useReturnToOpenSandboxRow(input: {
+  readonly configurationKey: string;
+  /** False until the rows are read. */
+  readonly read: boolean;
+  readonly leading: number;
+  readonly shownIds: readonly string[];
+  readonly listedIds: readonly string[];
+  /** The rows known to match Nothing running or not: their hosts answered. */
+  readonly answeredIds: ReadonlySet<string>;
+}): void {
+  const { configurationKey, read, leading, shownIds, listedIds, answeredIds } =
+    input;
+  const { filter, openRow } = useSandboxesPageView(configurationKey);
+  const leftOpen = useRef(openRow);
+  useLayoutEffect(() => {
+    const row = leftOpen.current;
+    if (row === null || !read) return;
+    if (openRow !== row) {
+      leftOpen.current = null;
+      return;
+    }
+    const index = shownIds.indexOf(row);
+    if (index !== -1) {
+      leftOpen.current = null;
+      openSandboxesListRow(configurationKey, row, pageOf(leading + index));
+      return;
+    }
+    const undecided =
+      filter.nothingRunning && listedIds.includes(row) && !answeredIds.has(row);
+    if (undecided) return;
+    leftOpen.current = null;
+    toggleSandboxesListRow(configurationKey, row);
+  }, [
+    answeredIds,
+    configurationKey,
+    filter,
+    leading,
+    listedIds,
+    openRow,
+    read,
+    shownIds,
+  ]);
 }
 
 /** A link to one row clears what could hide it, then opens it on its page. */

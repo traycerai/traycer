@@ -13,7 +13,10 @@ import {
   RETRY,
   sandboxVerbFailureLine,
 } from "@/lib/sandboxes/sandbox-strings";
-import { SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   SandboxOperationError,
   sandboxFailureMessageFor,
@@ -41,8 +44,8 @@ export interface SandboxOperationFailureProps {
   readonly onDetails: (() => void) | null;
 }
 
-/** The refusal of an action for want of credits, which adding some would lift. */
-function creditRefusalOf(
+/** The refusal of an action over credits, whoever has to act on it. */
+export function creditRefusalOf(
   error: unknown,
 ): Extract<SandboxControlFailure, { kind: "refused" }> | null {
   const failure = error instanceof SandboxOperationError ? error.failure : null;
@@ -65,22 +68,32 @@ export function shortfallRefusalOf(
   return (refusal?.message ?? "") === "" ? refusal : null;
 }
 
-/** Why an action failed, or `null` where the app has no words for it. */
+/**
+ * Why an action failed, for a sandbox at rest, or `null` where the app has no
+ * words for it. A conflict's words are none: the change it met is over.
+ */
 export function sandboxOperationFailureReason(
   error: Error,
   configuration: StageConfiguration | null,
   offersAddCredits: boolean,
 ): string | null {
   if (!(error instanceof SandboxOperationError)) return null;
+  const { failure } = error;
+  if (
+    failure.kind === "refused" &&
+    failure.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT
+  ) {
+    return null;
+  }
   const creditFailure = shortfallRefusalOf(error);
   if (creditFailure !== null) {
     return creditFailureLine(configuration, creditFailure, "sentence");
   }
-  const reason = sandboxFailureReason(error.failure);
+  const reason = sandboxFailureReason(failure);
   return reason === null
     ? null
     : sandboxFailureMessageFor(
-        error.failure,
+        failure,
         reason,
         failureReaderOf(configuration, offersAddCredits),
       );

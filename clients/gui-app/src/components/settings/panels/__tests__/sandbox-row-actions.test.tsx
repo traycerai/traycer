@@ -41,6 +41,9 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
+import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { sandboxMutationKeys } from "@/lib/query-keys";
+import { SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT } from "@traycer/protocol/host/sandbox-control";
 import {
   liveSessionReport,
   sandboxSummaryFixture,
@@ -692,6 +695,55 @@ describe("<SandboxRowActions />", () => {
       within(menu).getByRole("menuitem", { name: "Retry destroy" }),
     );
     expect(destroyMutate).toHaveBeenCalledTimes(1);
+  });
+
+  /** A Stop another surface left refused as the sandbox was changing. */
+  async function leaveConflictedStop(client: QueryClient): Promise<void> {
+    const mutation = client.getMutationCache().build(client, {
+      mutationKey: sandboxMutationKeys.verb("sbx-failed"),
+      mutationFn: () =>
+        Promise.reject(
+          new SandboxOperationError(
+            refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+          ),
+        ),
+      onMutate: () => ({ userId: "u1" }),
+      retry: false,
+    });
+    await act(async () => {
+      await mutation.execute("stop").catch(() => undefined);
+    });
+  }
+
+  it.each([
+    {
+      name: "a Stop it cannot offer again, refused as it was changing",
+      leave: leaveConflictedStop,
+      updating: false,
+    },
+    {
+      name: "a failed Destroy while it updates",
+      leave: (client: QueryClient) =>
+        leaveFailedSandboxOperation(client, "sbx-failed", "destroy", "u1"),
+      updating: true,
+    },
+  ])("tells a failed create's row nothing of $name", async (row) => {
+    const client = new QueryClient();
+    await row.leave(client);
+    renderRowIn(
+      client,
+      <DrawnSandboxRowActions
+        {...SETTINGS_ROW}
+        summary={sandboxSummaryFixture({
+          id: "sbx-failed",
+          state: "failed",
+          updating: row.updating,
+        })}
+        now={Date.now()}
+      />,
+    );
+
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("drops the landing composer's staged New sandbox when a row opens its own sandbox there", async () => {

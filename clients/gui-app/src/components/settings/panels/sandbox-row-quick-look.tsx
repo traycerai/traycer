@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
+import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { HostSessionsPreview } from "@/components/hosts/sandbox-reported-sessions";
 import { Button } from "@/components/ui/button";
 import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
@@ -16,10 +17,14 @@ export interface SandboxRowFix {
   readonly run: () => void;
 }
 
+/** For a row with no live report, so the preview around it stays mounted. */
+const NO_SESSIONS: HostStatusSessions = { agents: [], terminals: [] };
+
 /**
  * What a row folds out to: what it needs from the person and the fix, else the
  * sessions on it, and the way to the rest. It stands on the list's columns, so
- * it starts under the row's name.
+ * it starts under the row's name. "More in Hosts" and "Show all" outlast a
+ * change from one to the other, which happens by itself.
  */
 export function SandboxRowQuickLook(props: {
   readonly id: string;
@@ -31,7 +36,7 @@ export function SandboxRowQuickLook(props: {
   readonly focusRow: () => void;
   readonly sessions: SandboxSessionReport;
 }): ReactNode {
-  const { need, fix, sessions, sandboxId } = props;
+  const { need, fix, sessions, focusRow } = props;
   return (
     <div
       id={props.id}
@@ -39,73 +44,70 @@ export function SandboxRowQuickLook(props: {
       className="col-span-full grid grid-cols-subgrid px-3.5 pb-3 @min-[34rem]/sandboxes:px-4"
     >
       <div className="-col-start-4 -col-end-1 flex min-w-0 flex-col gap-1 @min-[34rem]/sandboxes:-col-start-5">
-        {need === null && sessions.kind === "live" ? (
-          <HostSessionsPreview
-            hostId={props.hostId}
-            sessions={sessions.sessions}
-          >
-            {({ list, showAll }) => (
-              <>
-                {list}
-                <QuickLookFoot sandboxId={sandboxId}>{showAll}</QuickLookFoot>
-              </>
-            )}
-          </HostSessionsPreview>
-        ) : (
-          <>
-            {need === null ? null : (
-              <p className="max-w-160 text-ui-sm text-muted-foreground">
-                {need}
-              </p>
-            )}
-            <QuickLookFoot sandboxId={sandboxId}>
-              {need === null || fix === null ? null : (
-                <FixButton fix={fix} focusRow={props.focusRow} />
-              )}
-            </QuickLookFoot>
-          </>
-        )}
+        <HostSessionsPreview
+          hostId={props.hostId}
+          sessions={sessions.kind === "live" ? sessions.sessions : NO_SESSIONS}
+        >
+          {({ list, showAll }) => (
+            <>
+              {need !== null ? (
+                <p className="max-w-160 text-ui-sm text-muted-foreground">
+                  {need}
+                </p>
+              ) : null}
+              {need === null && list !== null ? (
+                <PassingPart focusRow={focusRow}>{list}</PassingPart>
+              ) : null}
+              <div className="flex min-h-7 items-center gap-3">
+                {need === null && showAll !== null ? (
+                  <PassingPart focusRow={focusRow}>{showAll}</PassingPart>
+                ) : null}
+                {need !== null && fix !== null ? (
+                  <PassingPart focusRow={focusRow}>
+                    <FixButton fix={fix} />
+                  </PassingPart>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="link"
+                  size="inline-xs"
+                  className="ml-auto"
+                  onClick={() =>
+                    requestSandboxPage(props.sandboxId, RETURN_TO_SANDBOXES)
+                  }
+                >
+                  More in Hosts
+                  <ArrowRight aria-hidden />
+                </Button>
+              </div>
+            </>
+          )}
+        </HostSessionsPreview>
       </div>
     </div>
   );
 }
 
-function QuickLookFoot(props: {
-  readonly sandboxId: string;
+/** A part that can go by itself, and would take focus with it: the row gets it. */
+function PassingPart(props: {
+  readonly focusRow: () => void;
   readonly children: ReactNode;
 }): ReactNode {
-  return (
-    <div className="flex min-h-7 items-center justify-between gap-3">
-      <div>{props.children}</div>
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        onClick={() => requestSandboxPage(props.sandboxId, RETURN_TO_SANDBOXES)}
-      >
-        More in Hosts
-        <ArrowRight aria-hidden />
-      </Button>
-    </div>
-  );
-}
-
-function FixButton(props: {
-  readonly fix: SandboxRowFix;
-  readonly focusRow: () => void;
-}): ReactNode {
-  const { fix, focusRow } = props;
-  const ref = useRef<HTMLButtonElement | null>(null);
-  // It goes once there is nothing left to fix, and would take focus with it.
+  const { focusRow } = props;
+  const ref = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    const button = ref.current;
+    const part = ref.current;
     return () => {
-      if (button !== null && document.activeElement === button) focusRow();
+      if (part?.contains(document.activeElement)) focusRow();
     };
   }, [focusRow]);
+  return <div ref={ref}>{props.children}</div>;
+}
+
+function FixButton(props: { readonly fix: SandboxRowFix }): ReactNode {
+  const { fix } = props;
   return (
     <Button
-      ref={ref}
       type="button"
       variant="outline"
       size="sm"

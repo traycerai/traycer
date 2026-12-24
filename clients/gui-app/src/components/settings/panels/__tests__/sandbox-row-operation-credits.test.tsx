@@ -1,5 +1,6 @@
 import {
   CASES,
+  chooseInRow,
   failureOnPage,
   menuButton,
   mocks,
@@ -416,7 +417,63 @@ describe("sandbox row operations", () => {
     },
   );
 
-  it("offers no Add credits for a refusal that credits would not lift", async () => {
+  it("leads with Add credits until it is pressed for that refusal, and again for the next one", async () => {
+    mocks.offersAddCredits = true;
+    const resume = CASES.find((entry) => entry.verb === "resume");
+    if (resume === undefined) throw new Error("Expected the Resume case");
+    const { answer, binding } = setup(resume, null);
+    const row = await press(resume);
+    await act(async () => {
+      answer.resolve(refusal(402, "sandbox_frozen"));
+      await answer.promise;
+    });
+    await within(row).findByRole("alert");
+    expect((await rowMenu(row)).slice(0, 2)).toEqual([
+      "Add credits ↗",
+      "Retry resume",
+    ]);
+
+    await chooseInRow(row, "Add credits ↗");
+
+    expect((await rowMenu(row)).slice(0, 2)).toEqual([
+      "Retry resume",
+      "Add credits ↗",
+    ]);
+
+    await chooseInRow(row, "Retry resume");
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+    );
+    await within(row).findByRole("alert");
+
+    expect((await rowMenu(row)).slice(0, 2)).toEqual([
+      "Add credits ↗",
+      "Retry resume",
+    ]);
+  });
+
+  it("offers no Add credits where the balance could not be confirmed", async () => {
+    mocks.offersAddCredits = true;
+    const resume = CASES.find((entry) => entry.verb === "resume");
+    if (resume === undefined) throw new Error("Expected the Resume case");
+    const { answer } = setup(resume, null);
+    const row = await press(resume);
+    await act(async () => {
+      answer.resolve({
+        ...refusal(402, "insufficient_credit"),
+        reason: "unverified",
+      });
+      await answer.promise;
+    });
+
+    await within(row).findByRole("alert");
+    expect(await rowMenu(row)).toEqual([
+      "Retry resume",
+      ...SUSPENDED_AFTER_RESUME,
+    ]);
+  });
+
+  it("offers Add credits after the Retry for a seat waiting on payment, also once pressed", async () => {
     mocks.configuration = TEAM_CONFIGURATION;
     mocks.offersAddCredits = true;
     const resume = CASES.find((entry) => entry.verb === "resume");
@@ -435,10 +492,17 @@ describe("sandbox row operations", () => {
     });
 
     await within(row).findByRole("alert");
-    expect(await rowMenu(row)).toEqual([
+    const offered = [
       "Retry resume",
+      "Add credits ↗",
       ...SUSPENDED_AFTER_RESUME,
-    ]);
+    ];
+    expect(await rowMenu(row)).toEqual(offered);
+
+    await chooseInRow(row, "Add credits ↗");
+
+    expect(mocks.openLink).toHaveBeenCalledOnce();
+    expect(await rowMenu(row)).toEqual(offered);
   });
 
   it("offers Add credits on a team resume refusal that names no credit source or amount", async () => {

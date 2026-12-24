@@ -507,6 +507,7 @@ function failedResume(): Extract<
     code: "provider_failed",
     reference: "SBX-0507",
     destroyRequest: undefined,
+    record: 1,
   };
 }
 

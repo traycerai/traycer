@@ -1165,7 +1165,7 @@ interface MenuCase {
   readonly setupFailed: boolean;
   readonly failedVerb: "suspend" | "resume" | "destroy" | null;
   readonly suspendAnyway: boolean;
-  readonly addCredits: boolean;
+  readonly addCredits: "before-retry" | "after-retry" | null;
   readonly menu: readonly (readonly string[])[];
 }
 
@@ -1176,7 +1176,7 @@ const MENU_CASE = {
   setupFailed: false,
   failedVerb: null,
   suspendAnyway: false,
-  addCredits: false,
+  addCredits: null,
 } as const;
 
 const AWAKE_GROUPS = [
@@ -1394,9 +1394,22 @@ const MENUS: readonly MenuCase[] = [
     name: "after a Resume refused for credits",
     summary: { state: "suspended" },
     failedVerb: "resume",
-    addCredits: true,
+    addCredits: "before-retry",
     menu: [
       ["Add credits ↗", "Retry resume"],
+      ["Open terminal", "New task here"],
+      RESTING_GROUP,
+      ["Destroy"],
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "after a Resume refused for credits, once Retry leads",
+    summary: { state: "suspended" },
+    failedVerb: "resume",
+    addCredits: "after-retry",
+    menu: [
+      ["Retry resume", "Add credits ↗"],
       ["Open terminal", "New task here"],
       RESTING_GROUP,
       ["Destroy"],
@@ -1452,7 +1465,7 @@ describe("sandboxRowMenu", () => {
       sandboxRowMenu({
         actions,
         failedVerb: null,
-        addCredits: false,
+        addCredits: null,
         giveAnother: null,
         setupFailed: false,
         runs,

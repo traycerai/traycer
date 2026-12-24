@@ -53,6 +53,7 @@ import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   resetSandboxesPage,
   sandboxSettingsRowAnchor,
+  useSandboxesPageStore,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
@@ -60,6 +61,7 @@ import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import { SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT } from "@traycer/protocol/host/sandbox-control";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -1294,13 +1296,290 @@ describe("Settings › Sandboxes with a long list", () => {
           .getAllByRole("button")
           .map((button) => button.textContent),
       ).toEqual(["Add credits ↗", "More in Hosts"]);
+
+      pressButton(
+        within(openFoldOutOf(0)).getByRole("button", { name: "Add credits ↗" }),
+      );
+
+      expect(
+        within(openFoldOutOf(0))
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["Retry resume", "More in Hosts"]);
     });
 
     it.each([
-      { from: "its fold-out", focused: "the row's name" },
-      { from: "its menu", focused: "the menu button" },
+      {
+        refused: "out of credits, to someone who can buy",
+        code: "sandbox_frozen",
+        detail: { status: 402 },
+        says: "This sandbox is out of credits. Add credits to wake it.",
+      },
+      {
+        refused: "while the sandbox was changing state",
+        code: SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+        detail: {},
+        says: "Resume did not finish, so this sandbox is still suspended.",
+      },
+    ])("words a Resume refused $refused", async ({ code, detail, says }) => {
+      const w = world(0);
+      listAllAs(w, "suspended");
+      w.binding.auth.runSandboxVerb.mockResolvedValue(refusal(code, detail));
+      await mountPanel(w);
+      click(within(openMenu(0)).getByRole("menuitem", { name: "Resume" }));
+      await advanceUntil(() => stateOf(0) === "Couldn't resume");
+
+      pressRow(0);
+
+      await advanceUntil(
+        () => within(openFoldOutOf(0)).queryByText(says) !== null,
+      );
+    });
+
+    it("dims the fix while its action is in flight, and does not run it again", async () => {
+      const w = world(0);
+      w.removeHost(hostOf(0));
+      holdSuspend(w);
+      await mountPanel(w);
+      await advanceUntil(() => stateOf(0) === "Can't connect");
+      pressRow(0);
+      const fix = within(openFoldOutOf(0)).getByRole("button", {
+        name: "Stop",
+      });
+      expect(fix.getAttribute("aria-disabled")).toBe("false");
+
+      click(fix);
+      click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Stop",
+        }),
+      );
+      await advanceUntil(() => screen.queryByRole("dialog") === null);
+
+      await advanceUntil(() => fix.getAttribute("aria-disabled") === "true");
+      click(fix);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("sends a failed create again from its fold-out's Retry", async () => {
+      const w = world(0);
+      listAllAs(w, "failed");
+      await mountPanel(w);
+      pressRow(0);
+
+      click(within(openFoldOutOf(0)).getByRole("button", { name: "Retry" }));
+
+      await advanceUntil(
+        () => w.binding.auth.createSandbox.mock.calls.length > 0,
+      );
+      expect(w.binding.auth.createSandbox.mock.calls[0]).toContainEqual(
+        expect.objectContaining({ displayName: "box-0" }),
+      );
+    });
+
+    it("drops a failed create's Destroy failure while the sandbox updates, and gives the row its fix's focus", async () => {
+      const w = world(0);
+      // An agent's: no Retry create, so its only fix is the failed Destroy's.
+      w.state.rows = w.state.rows.map((row) => ({
+        ...row,
+        state: "failed",
+        burst: true,
+      }));
+      w.binding.auth.destroySandbox.mockResolvedValue(
+        refusal("provider_unavailable", { status: 500 }),
+      );
+      await mountPanel(w);
+      click(within(openMenu(0)).getByRole("menuitem", { name: "Destroy" }));
+      const dialog = screen.getByRole("dialog");
+      act(() => {
+        fireEvent.change(within(dialog).getByRole("textbox"), {
+          target: { value: "box-0" },
+        });
+      });
+      click(within(dialog).getByRole("button", { name: "Destroy" }));
+      await advanceUntil(() => stateOf(0) === "Couldn't destroy");
+      pressRow(0);
+      const fix = within(openFoldOutOf(0)).getByRole("button", {
+        name: "Retry destroy",
+      });
+      act(() => fix.focus());
+
+      w.state.rows = w.state.rows.map((row) => ({ ...row, updating: true }));
+      await readList(w);
+
+      expect(stateOf(0)).not.toBe("Couldn't destroy");
+      expect(fix.isConnected).toBe(false);
+      expect(document.activeElement).toBe(nameOf(0));
+    });
+
+    it.each([
+      { from: "its sessions", to: "a need" },
+      { from: "a need", to: "its sessions" },
     ] as const)(
-      "returns focus to $focused after cancelling a dialog opened from $from",
+      "keeps focus on More in Hosts when a row goes by itself from $from to $to",
+      async ({ from }) => {
+        const w = world(0);
+        if (from === "a need") losingSession(w, 0);
+        await mountPanel(w);
+        if (from === "a need") goToPage(LAST_PAGE);
+        pressRow(0);
+        const link = moreInHostsOf(0);
+        act(() => link.focus());
+
+        if (from === "a need") listRowAs(w, 0, "awake");
+        else losingSession(w, 0);
+        await readList(w);
+
+        expect(openFoldOutOf(0).textContent.includes("will be lost")).toBe(
+          from === "its sessions",
+        );
+        expect(document.activeElement).toBe(link);
+      },
+    );
+
+    it.each([
+      { name: "Planner", change: "a need takes its place" },
+      { name: "Show all 5", change: "a need takes its place" },
+      { name: "Show all 5", change: "the row starts suspending" },
+    ] as const)(
+      "gives the row the focus of $name when $change",
+      async ({ name, change }) => {
+        const w = world(0);
+        w.state.hostStatus = () => ({
+          busy: true,
+          busySessionCount: 5,
+          sessions: {
+            agents: [agentSessionFixture({})],
+            terminals: ["one", "two", "three", "four"].map((session) =>
+              terminalSessionFixture({ sessionId: session, name: session }),
+            ),
+          },
+        });
+        await mountPanel(w);
+        pressRow(0);
+        await advanceUntil(() => textsOfList(openFoldOutOf(0)).length > 0);
+        const part = within(openFoldOutOf(0)).getByRole("button", { name });
+        act(() => part.focus());
+
+        if (change === "the row starts suspending") {
+          listRowAs(w, 0, "suspending");
+        } else losingSession(w, 0);
+        await readList(w);
+
+        expect(part.isConnected).toBe(false);
+        expect(document.activeElement).toBe(nameOf(0));
+      },
+    );
+
+    it.each(["More in Hosts", "box-0"])(
+      "moves focus from %s to the row's name when the row starts failing",
+      async (name) => {
+        const w = world(0);
+        await mountPanel(w);
+        pressRow(0);
+        const focused = within(rowOf(0)).getByRole("button", { name });
+        act(() => focused.focus());
+
+        listRowAs(w, 0, "failed");
+        await readList(w);
+
+        // The row is drawn anew, so what had focus is gone.
+        expect(focused.isConnected).toBe(false);
+        expect(document.activeElement).toBe(nameOf(0));
+      },
+    );
+
+    it("takes no focus when a row that left the page with it is drawn again", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      act(() => nameOf(0).focus());
+
+      goToPage(2);
+      expect(queryRow(0)).toBeNull();
+      goToPage(1);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("still shows every session after a need came and went", async () => {
+      const w = world(0);
+      const terminals = ["one", "two", "three", "four"];
+      w.state.hostStatus = () => ({
+        busy: true,
+        busySessionCount: 4,
+        sessions: {
+          agents: [],
+          terminals: terminals.map((name) =>
+            terminalSessionFixture({ sessionId: name, name }),
+          ),
+        },
+      });
+      w.binding.auth.runSandboxVerb.mockResolvedValue(
+        refusal("a_refusal_with_no_words", {}),
+      );
+      await mountPanel(w);
+      pressRow(0);
+      await advanceUntil(() => textsOfList(openFoldOutOf(0)).length > 0);
+      click(
+        within(openFoldOutOf(0)).getByRole("button", { name: "Show all 4" }),
+      );
+      await suspendRow(w, 0);
+      await advanceUntil(() => stateOf(0) === "Couldn't suspend");
+      expect(textsOfList(openFoldOutOf(0))).toEqual([]);
+
+      holdSuspend(w);
+      click(
+        within(openFoldOutOf(0)).getByRole("button", { name: "Retry suspend" }),
+      );
+      await advanceUntil(() => textsOfList(openFoldOutOf(0)).length > 0);
+
+      expect(textsOfList(openFoldOutOf(0))).toEqual(terminals.map(containing));
+    });
+
+    it.each([
+      {
+        press: "that ends a selection of the row's text",
+        selected: 0,
+        on: "the row",
+        folds: false,
+      },
+      {
+        press: "on the name, with the row's text still selected",
+        selected: 0,
+        on: "the name",
+        folds: true,
+      },
+      {
+        press: "on the row, with another row's text selected",
+        selected: 1,
+        on: "the row",
+        folds: true,
+      },
+    ] as const)(
+      "folds out for a press $press: $folds",
+      async ({ selected, on, folds }) => {
+        const w = world(0);
+        await mountPanel(w);
+        window
+          .getSelection()
+          ?.selectAllChildren(
+            within(rowOf(selected)).getByTestId("sandboxes-row-state"),
+          );
+
+        if (on === "the name") click(nameOf(0));
+        else pressRow(0);
+
+        expect(foldOutOf(0) !== null).toBe(folds);
+        window.getSelection()?.removeAllRanges();
+      },
+    );
+
+    it.each([
+      { from: ["its fold-out"], focused: "the row's name" },
+      { from: ["its menu"], focused: "the menu button" },
+      { from: ["its fold-out", "its menu"], focused: "the menu button" },
+    ] as const)(
+      "returns focus to $focused after cancelling dialogs opened from $from",
       async ({ from }) => {
         const w = world(0);
         w.removeHost(hostOf(0));
@@ -1310,28 +1589,27 @@ describe("Settings › Sandboxes with a long list", () => {
         const stopDialog = (): HTMLElement | null =>
           screen.queryByRole("dialog", { name: "Stop box-0?" });
 
-        if (from === "its menu") {
-          click(within(openMenu(0)).getByRole("menuitem", { name: "Stop" }));
-        } else {
-          const fix = within(openFoldOutOf(0)).getByRole("button", {
-            name: "Stop",
+        for (const route of from) {
+          if (route === "its menu") {
+            click(within(openMenu(0)).getByRole("menuitem", { name: "Stop" }));
+          } else {
+            pressButton(
+              within(openFoldOutOf(0)).getByRole("button", { name: "Stop" }),
+            );
+          }
+          const dialog = stopDialog();
+          if (dialog === null) throw new Error("no Stop dialog");
+          // The menu gives focus back as it closes; let that pass first.
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(10);
           });
-          // As a browser does for the button it presses.
-          act(() => fix.focus());
-          click(fix);
-        }
-        const dialog = stopDialog();
-        if (dialog === null) throw new Error("no Stop dialog");
-        // The menu gives focus back as it closes; let that pass first.
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(10);
-        });
-        expect(dialog.contains(document.activeElement)).toBe(true);
-        click(within(dialog).getByRole("button", { name: "Cancel" }));
-        await advanceUntil(() => stopDialog() === null);
+          expect(dialog.contains(document.activeElement)).toBe(true);
+          click(within(dialog).getByRole("button", { name: "Cancel" }));
+          await advanceUntil(() => stopDialog() === null);
 
-        const target = from === "its menu" ? menuButtonOf(0) : nameOf(0);
-        await advanceUntil(() => document.activeElement === target);
+          const target = route === "its menu" ? menuButtonOf(0) : nameOf(0);
+          await advanceUntil(() => document.activeElement === target);
+        }
       },
     );
 
@@ -1478,5 +1756,132 @@ describe("Settings › Sandboxes with a long list", () => {
       expect(foldOutOf(PAGE_ROWS)).not.toBeNull();
       expect(nameOf(PAGE_ROWS).getAttribute("aria-expanded")).toBe("true");
     });
+  });
+
+  describe("coming back with a row left open", () => {
+    /** Leaves the page; the list is read again before it is next shown. */
+    async function leaveAndChange(w: World, change: () => void) {
+      cleanup();
+      change();
+      await readList(w);
+    }
+
+    async function showList(w: World): Promise<void> {
+      act(() => {
+        render(<SandboxesSettingsPanel />, { wrapper: w.harness.Wrapper });
+      });
+      await advanceUntil(
+        () => screen.queryAllByTestId("sandboxes-row").length > 0,
+      );
+    }
+
+    it("goes to the page the row is on now", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      goToPage(2);
+      pressRow(PAGE_ROWS);
+
+      await leaveAndChange(w, () => {
+        w.state.rows = w.state.rows.map((row) =>
+          row.id === rowId(PAGE_ROWS)
+            ? { ...row, lastActivityAt: Date.now() + 60_000 }
+            : row,
+        );
+      });
+      await mountPanel(w);
+
+      expect(drawnRows()[0]).toBe(rowId(PAGE_ROWS));
+      expect(foldOutOf(PAGE_ROWS)).not.toBeNull();
+    });
+
+    it.each(["segment", "search", "list"] as const)(
+      "folds it in once it has left the %s, so it returns folded in",
+      async (left) => {
+        const w = world(0);
+        const rows = w.state.rows;
+        await mountPanel(w);
+        if (left === "segment") {
+          click(screen.getByRole("button", { name: /^Awake/ }));
+        }
+        if (left === "search") {
+          act(() => {
+            fireEvent.change(screen.getByTestId("sandboxes-search"), {
+              target: { value: "box-" },
+            });
+          });
+        }
+        pressRow(0);
+
+        await leaveAndChange(w, () => {
+          if (left === "segment") listRowAs(w, 0, "suspended");
+          else if (left === "list") w.state.rows = rows.slice(1);
+          else {
+            w.state.rows = rows.map((row) =>
+              row.id === rowId(0) ? { ...row, displayName: "renamed" } : row,
+            );
+          }
+        });
+        await showList(w);
+        expect(queryRow(0)).toBeNull();
+        w.state.rows = rows;
+        await readList(w);
+        await advanceUntil(() => queryRow(0) !== null);
+
+        expect(foldOutOf(0)).toBeNull();
+      },
+    );
+
+    it.each([
+      { answers: "nothing running", terminals: 0, open: true },
+      { answers: "a terminal running", terminals: 1, open: false },
+    ])(
+      "waits under Nothing running for the row's host, which answers $answers",
+      async ({ terminals, open }) => {
+        const w = world(0);
+        await mountPanel(w);
+        await advanceUntil(() => stateOf(0) === "Nothing running");
+        await advanceUntil(
+          () => screen.queryByRole("button", { name: "Review" }) !== null,
+        );
+        click(screen.getByRole("button", { name: "Review" }));
+        pressRow(0);
+        const idle = w.state.hostStatus;
+        const answer = Promise.withResolvers<unknown>();
+
+        await leaveAndChange(w, () => {
+          w.harness.queryClient.removeQueries({
+            predicate: (query) => query.queryKey.includes("host.status"),
+          });
+          w.state.hostStatus = () => answer.promise;
+        });
+        const asked = readsOf(w, "host.status", hostOf(0));
+        act(() => {
+          render(<SandboxesSettingsPanel />, { wrapper: w.harness.Wrapper });
+        });
+        await advanceUntil(() => readsOf(w, "host.status", hostOf(0)) > asked);
+        expect(queryRow(0)).toBeNull();
+        await act(async () => {
+          answer.resolve(terminals === 0 ? idle() : ONE_TERMINAL);
+          await answer.promise;
+        });
+
+        if (!open) {
+          // Its host goes quiet later: the row is listed again.
+          await advanceUntil(() =>
+            [...useSandboxesPageStore.getState().views.values()].every(
+              (view) => view.openRow === null,
+            ),
+          );
+          w.state.hostStatus = idle;
+          await act(async () => {
+            await w.harness.queryClient.refetchQueries({
+              predicate: (query) => query.queryKey.includes("host.status"),
+            });
+          });
+        }
+        await advanceUntil(() => queryRow(0) !== null);
+        expect(foldOutOf(0) !== null).toBe(open);
+      },
+    );
   });
 });

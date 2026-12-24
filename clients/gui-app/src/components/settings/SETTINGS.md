@@ -1106,12 +1106,13 @@ kept for the session, each configuration's its own
 (`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
 longer reaches it: the last page then takes its place for good. **Nothing
 running** can therefore reopen on page 1, since its rows match only once their
-hosts have answered. A host picker's **Manage sandboxes in Settings** opens the
-list whichever tab was last used, with the rest kept. A dot on **Setup** says a
-script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
-when idle for** and **Destroy when asleep for** rows with **Save defaults**;
-viewers see the same rows read-only. Viewers see the named editors and admins,
-with loading, failure and retry states, plus **Members**.
+hosts have answered. A row left open takes the person to the page it is on now,
+or is folded in where it no longer matches. A host picker's **Manage sandboxes
+in Settings** opens the list whichever tab was last used, with the rest kept. A
+dot on **Setup** says a script there is unsaved. On **Defaults**, editors see the
+**Size**, **Suspend when idle for** and **Destroy when asleep for** rows with
+**Save defaults**; viewers see the same rows read-only. Viewers see the named
+editors and admins, with loading, failure and retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
@@ -1159,8 +1160,8 @@ idle rule and cost range fit on one line, what it is for has a line of its own
 under the name, and the two status lines become one under that.
 
 Pressing a row folds it out in place, one row at a time
-(`panels/sandbox-row-quick-look.tsx`); its name is the button for the keyboard
-and assistive technology. A row that needs the person says why in one sentence
+(`panels/sandbox-row-quick-look.tsx`), unless the press selects text on it; its
+name is the button for the keyboard and assistive technology. A row that needs the person says why in one sentence
 (`lib/sandboxes/sandbox-row-need.ts`), for a failed action the reason the server
 gave where the app has words for it, over the first item of its **⋯** menu,
 where that item is the fix. Any other row lists the sessions on it that have a
@@ -1178,10 +1179,12 @@ after **Stop**, and **Add credits** on a frozen row for whoever can add them,
 **Resume** for everyone else. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
-the menu, after **Add credits** where the action was refused for credits this
-person can add, while the sandbox rests in the state it was pressed from; while
-the sandbox is moving the row shows the movement instead, and once it comes to
-rest in any other state the failure is dropped. A dialog opened from a row's menu
+the menu, while the sandbox rests in the state it was pressed from; while the
+sandbox is moving the row shows the movement instead, and once it comes to rest
+in any other state the failure is dropped. Where the action was refused for
+credits this person can add, **Add credits** leads until it is pressed for that
+refusal, and then follows the Retry; where the refusal is over their seat's
+payment, it follows from the start. A dialog opened from a row's menu
 returns focus to that row's **⋯** when it closes without the row leaving, one
 opened by the fix in its fold-out returns it to the row, and the one from **More
 in Hosts** returns it to that link. A state with nothing to offer has no **⋯**.

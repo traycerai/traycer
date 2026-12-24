@@ -1,9 +1,4 @@
-import type {
-  ComponentPropsWithoutRef,
-  MouseEvent,
-  ReactNode,
-  Ref,
-} from "react";
+import type { ComponentPropsWithRef, MouseEvent, ReactNode, Ref } from "react";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import type {
   SandboxRowCost,
@@ -42,9 +37,7 @@ export function SandboxRowList(props: {
 }
 
 /** A row and what it folds out to, on the same columns. */
-export function SandboxRowItem(
-  props: ComponentPropsWithoutRef<"li">,
-): ReactNode {
+export function SandboxRowItem(props: ComponentPropsWithRef<"li">): ReactNode {
   return (
     <li
       {...props}
@@ -68,7 +61,9 @@ export interface SandboxRowFold {
 /**
  * Whether a press is the row's own. One in a `data-sandbox-row-control` cell is
  * not, nor one in the menu that cell opened, which reaches the row only
- * through React.
+ * through React. Nor is one that ends a selection of the row's text. One on the
+ * name ends none: a button's text is not selected by dragging, and an older
+ * selection outlasts the press.
  */
 function pressesRow({
   target,
@@ -77,7 +72,18 @@ function pressesRow({
   return (
     target instanceof Element &&
     currentTarget.contains(target) &&
-    target.closest("[data-sandbox-row-control]") === null
+    target.closest("[data-sandbox-row-control]") === null &&
+    (target.closest("[data-sandbox-row-toggle]") !== null ||
+      !textSelectedIn(currentTarget))
+  );
+}
+
+function textSelectedIn(element: Element): boolean {
+  const selection = window.getSelection();
+  return (
+    selection !== null &&
+    !selection.isCollapsed &&
+    selection.getRangeAt(0).intersectsNode(element)
   );
 }
 

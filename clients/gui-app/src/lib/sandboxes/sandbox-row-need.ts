@@ -9,6 +9,7 @@ import {
   sandboxImageVerificationStoppedMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxSessionNotice } from "@/components/hosts/sandbox-card-model";
+import { countWord } from "@/lib/count-word";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
   sandboxCreateFailureReason,
@@ -64,11 +65,15 @@ function unfinishedSentence(
 
 function frozenSentence(input: SandboxRowStatusInput): string {
   const { summary, now } = input;
-  const rest = summary.state === "stopped" ? "stopped" : "suspended";
-  const cause = `${creditsOf(input.credits)} ran out, so this sandbox is ${rest}.`;
+  const cause = `${creditsOf(input.credits)} ran out`;
+  // It can still be awake, or on its way to rest.
+  const [lead, subject] =
+    summary.state === "suspended"
+      ? [`${cause}, so this sandbox is suspended.`, "It"]
+      : [`${cause}.`, "This sandbox"];
   return summary.frozenAt === null
-    ? cause
-    : `${cause} It is removed ${sandboxRemovalDay(frozenDestroyAt(summary.frozenAt), now)} if it stays that way.`;
+    ? lead
+    : `${lead} ${subject} is removed ${sandboxRemovalDay(frozenDestroyAt(summary.frozenAt), now)} if it stays that way.`;
 }
 
 function creditsOf(credits: SandboxPageConfiguration | null): string {
@@ -86,25 +91,9 @@ function awakeSentence(input: SandboxRowStatusInput): string | null {
   const { applied, total } = input.setupFailed;
   const missing = total - applied;
   const whose = input.credits?.kind === "team" ? "the team's" : "your";
-  return `${countWord(missing)} of ${whose} settings did not reach this sandbox. It is awake, and work on it may be missing ${missing === 1 ? "it" : "them"}.`;
-}
-
-const COUNT_WORDS = [
   // A host that reports no settings gives no count.
-  "Some",
-  "One",
-  "Two",
-  "Three",
-  "Four",
-  "Five",
-  "Six",
-  "Seven",
-  "Eight",
-  "Nine",
-];
-
-function countWord(count: number): string {
-  return COUNT_WORDS.at(count) ?? String(count);
+  const some = missing === 0 ? "Some" : countWord(missing);
+  return `${some} of ${whose} settings did not reach this sandbox. It is awake, and work on it may be missing ${missing === 1 ? "it" : "them"}.`;
 }
 
 function restingSentence(summary: SandboxSummary, now: number): string | null {

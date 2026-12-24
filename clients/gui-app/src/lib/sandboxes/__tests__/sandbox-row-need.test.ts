@@ -5,9 +5,11 @@ import {
 } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
+  sandboxGiveAnotherLabel,
   sandboxRowActions,
   sandboxRowMenu,
   sandboxRowStatus,
+  sandboxWaitMenu,
   type SandboxPageConfiguration,
   type SandboxRowStatusInput,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -125,7 +127,19 @@ const NEEDS: readonly NeedCase[] = [
     name: "a team's credits spent on a stopped sandbox",
     summary: { state: "stopped", frozen: true },
     input: { credits: PLATFORM },
-    need: "Platform's credits ran out, so this sandbox is stopped.",
+    need: "Platform's credits ran out.",
+  },
+  {
+    name: "credits spent on a stopped sandbox, with the day it is removed",
+    summary: { state: "stopped", frozen: true, frozenAt: FROZEN_AT },
+    input: {},
+    need: "Your credits ran out. This sandbox is removed on Nov 8 if it stays that way.",
+  },
+  {
+    name: "credits spent on a sandbox still awake, with the day it is removed",
+    summary: { state: "awake", frozen: true, frozenAt: FROZEN_AT },
+    input: {},
+    need: "Your credits ran out. This sandbox is removed on Nov 8 if it stays that way.",
   },
   {
     name: "credits spent by a payer not yet known",
@@ -212,6 +226,21 @@ const NEEDS: readonly NeedCase[] = [
     need: "Your paused session will be lost on Oct 28, 2026. Resume your sandbox before then to keep it.",
   },
   {
+    name: "a session about to be lost on a sandbox removed tomorrow",
+    summary: {
+      ...removedAt(TOMORROW_MORNING),
+      suspendedSessionEndsAt: new Date(2026, 9, 28, 12, 0).getTime(),
+    },
+    input: {},
+    need: "This sandbox and the files on it are removed tomorrow.",
+  },
+  {
+    name: "a sandbox that is updating",
+    summary: { state: "awake", updating: true },
+    input: { unreachable: true },
+    need: null,
+  },
+  {
     name: "a healthy awake sandbox",
     summary: { state: "awake" },
     input: {},
@@ -264,35 +293,111 @@ describe("sandboxRowNeed", () => {
   });
 });
 
+const run = (): void => undefined;
+
 /** The row's "⋯" as it is built, with every item it could run. */
-function menuOf(summary: Partial<SandboxSummary>) {
-  const run = (): void => undefined;
+function menuOf(row: {
+  readonly summary: Partial<SandboxSummary>;
+  readonly unreachable: boolean;
+  readonly settings: "retry-applying" | "repair-setup" | null;
+  readonly failedVerb: "resume" | null;
+  readonly addCredits: "before-retry" | null;
+}) {
+  const summary = sandboxSummaryFixture(row.summary);
+  const actions = sandboxRowActions({
+    summary,
+    unreachable: row.unreachable,
+    frozenOffersAddCredits: row.addCredits !== null,
+    settingsFailed: row.settings !== null,
+  });
   return sandboxRowMenu({
-    actions: sandboxRowActions({
-      summary: sandboxSummaryFixture(summary),
-      unreachable: false,
-      frozenOffersAddCredits: false,
-      settingsFailed: false,
-    }),
-    failedVerb: null,
-    addCredits: false,
-    giveAnother: null,
-    setupFailed: false,
+    actions:
+      row.settings === null
+        ? actions
+        : { primary: row.settings, menu: actions.menu },
+    failedVerb: row.failedVerb,
+    addCredits: row.addCredits,
+    giveAnother: sandboxGiveAnotherLabel(summary, LATE_EVENING),
+    setupFailed: row.settings !== null,
     runs: {
       suspend: run,
       resume: run,
+      start: run,
+      stop: run,
+      retry: run,
+      "retry-failed": run,
+      "retry-applying": run,
+      "repair-setup": run,
+      "add-credits": run,
+      "give-another": run,
       destroy: run,
       "open-tab": run,
     },
   });
 }
 
+const PLAIN_ROW = {
+  unreachable: false,
+  settings: null,
+  failedVerb: null,
+  addCredits: null,
+} as const;
+
 describe("sandboxRowFix", () => {
-  it("is the menu's first item where that puts the row right", () => {
-    expect(sandboxRowFix(menuOf({ state: "suspended" }))?.label).toBe("Resume");
+  it.each([
+    {
+      ...PLAIN_ROW,
+      summary: { state: "suspended" } as const,
+      fix: "Resume",
+    },
+    { ...PLAIN_ROW, summary: { state: "stopped" } as const, fix: "Start" },
+    {
+      ...PLAIN_ROW,
+      summary: { state: "awake" } as const,
+      unreachable: true,
+      fix: "Stop",
+    },
+    { ...PLAIN_ROW, summary: { state: "failed" } as const, fix: "Retry" },
+    {
+      ...PLAIN_ROW,
+      summary: { state: "suspended" } as const,
+      failedVerb: "resume" as const,
+      fix: "Retry resume",
+    },
+    {
+      ...PLAIN_ROW,
+      summary: { state: "suspended", frozen: true } as const,
+      addCredits: "before-retry" as const,
+      fix: "Add credits ↗",
+    },
+    {
+      ...PLAIN_ROW,
+      summary: removedAt(TOMORROW_MORNING),
+      fix: "Give it another 7 days",
+    },
+    {
+      ...PLAIN_ROW,
+      summary: { state: "awake" } as const,
+      settings: "retry-applying" as const,
+      fix: "Retry applying",
+    },
+    {
+      ...PLAIN_ROW,
+      summary: { state: "awake" } as const,
+      settings: "repair-setup" as const,
+      fix: "Repair setup",
+    },
+  ])("is the menu's first item where that puts the row right: $fix", (row) => {
+    expect(sandboxRowFix(menuOf(row))?.label).toBe(row.fix);
+  });
+
+  it("is Cancel for a row waiting for a machine", () => {
+    expect(sandboxRowFix(sandboxWaitMenu(run))?.label).toBe("Cancel");
   });
 
   it("is nothing where the menu's first item is not a fix", () => {
-    expect(sandboxRowFix(menuOf({ state: "awake" }))).toBeNull();
+    expect(
+      sandboxRowFix(menuOf({ ...PLAIN_ROW, summary: { state: "awake" } })),
+    ).toBeNull();
   });
 });

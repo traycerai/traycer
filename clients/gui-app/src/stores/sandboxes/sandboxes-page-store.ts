@@ -57,12 +57,18 @@ interface SandboxesPageStore {
   readonly requestedAct: number;
   /** By configuration, for this session only. */
   readonly views: ReadonlyMap<string, SandboxesPageView>;
+  /**
+   * The refused actions, by record, whose Add credits the person has pressed.
+   * For this session only.
+   */
+  readonly creditsPressedFor: ReadonlySet<number>;
 }
 
 const INITIAL: SandboxesPageStore = {
   requestedConfiguration: null,
   requestedAct: 0,
   views: new Map(),
+  creditsPressedFor: new Set(),
 };
 
 export const useSandboxesPageStore = create<SandboxesPageStore>(() => INITIAL);
@@ -150,6 +156,13 @@ export function toggleSandboxesListRow(
 ): void {
   changeView(configurationKey, ({ openRow }) => ({
     openRow: openRow === sandboxId ? null : sandboxId,
+  }));
+}
+
+/** The person went to add credits for one refused action. */
+export function noteSandboxCreditsPressed(record: number): void {
+  useSandboxesPageStore.setState(({ creditsPressedFor }) => ({
+    creditsPressedFor: new Set(creditsPressedFor).add(record),
   }));
 }
 

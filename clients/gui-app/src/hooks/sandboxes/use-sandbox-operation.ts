@@ -36,6 +36,8 @@ export type SandboxRowOperation =
   | { readonly kind: "skipped"; readonly message: string }
   | {
       readonly kind: "failed";
+      /** Its own for each press. */
+      readonly record: number;
       readonly verb: SandboxRowVerb;
       readonly error: Error;
       readonly code: string | null;
@@ -147,6 +149,7 @@ function useLatestSandboxOperation(
     pressedFrom: latest.pressedFrom,
     operation: {
       kind: "failed",
+      record: latest.order,
       verb: latest.verb,
       error: latest.error,
       code,

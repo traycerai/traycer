@@ -1844,8 +1844,11 @@ export function sandboxRowMenu(input: {
   readonly actions: SandboxRowActions;
   /** The verb whose failure the row shows: its Retry takes its place. */
   readonly failedVerb: SandboxLifecycleVerb | "destroy" | null;
-  /** The verb was refused for credits this viewer can add. */
-  readonly addCredits: boolean;
+  /**
+   * Where Add credits stands by the Retry of a verb refused over credits this
+   * viewer can add; `null` for any other row.
+   */
+  readonly addCredits: "before-retry" | "after-retry" | null;
   /** `sandboxGiveAnotherLabel`. */
   readonly giveAnother: string | null;
   readonly setupFailed: boolean;
@@ -1864,7 +1867,7 @@ export function sandboxRowMenu(input: {
     left.delete(failedVerb);
     left.set("retry-failed", `${RETRY} ${failedVerb}`);
   }
-  if (input.addCredits)
+  if (input.addCredits !== null)
     left.set("add-credits", sandboxRowActionLabel("add-credits"));
   if (giveAnother !== null) left.set("give-another", giveAnother);
   const take = (items: readonly SandboxRowMenuItem[]): SandboxRowMenuGroup =>
@@ -1876,9 +1879,11 @@ export function sandboxRowMenu(input: {
     });
   return [
     take([
-      // A Retry is refused again until there are credits.
-      ...(input.addCredits ? (["add-credits"] as const) : []),
+      ...(input.addCredits === "before-retry"
+        ? (["add-credits"] as const)
+        : []),
       "retry-failed",
+      ...(input.addCredits === "after-retry" ? (["add-credits"] as const) : []),
       "suspend-anyway",
       "give-another",
       "retry-applying",
