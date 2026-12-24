@@ -135,8 +135,7 @@
                       "settings/opening-behavior",
                       "settings/alerts",
                       "settings/keybindings",
-                      "settings/diagnostics",
-                      "settings/layout"
+                      "settings/diagnostics"
                     ]
                   },
                   {
@@ -218,6 +217,10 @@
     ]
   },
   "redirects": [
+    {
+      "source": "/settings/layout",
+      "destination": "/settings/appearance"
+    },
     {
       "source": "/concepts/terminal-agents-vs-terminals",
       "destination": "/panels/terminals"

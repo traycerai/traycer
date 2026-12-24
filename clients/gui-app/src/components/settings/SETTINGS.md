@@ -32,7 +32,6 @@ SettingsLayout
         ├── GettingStartedSettingsPanel
         ├── GeneralSettingsPanel
         ├── AppearanceSettingsPanel
-        ├── LayoutSettingsPanel
         ├── OpeningBehaviorPanel
         ├── ProvidersSettingsPanel
         ├── AgentsSettingsPanel
@@ -86,7 +85,7 @@ content, not by taste.
   Browser, Alerts, Opening behavior and most others.
 - **The rail** (`settings-master-detail.tsx`) is for a page that is a
   collection of like things (Providers, Model routing) or too long to scan in one scroll
-  (Layout, Appearance). It shows one area at a time, so it costs a click per
+  (Customization). It shows one area at a time, so it costs a click per
   area and a third column beside the settings sidebar. On a short page that is
   all cost: General on a rail would be a rail entry per row.
 
@@ -103,7 +102,7 @@ One rule for a rail page, and it has two callers. **Whatever points at a
 control has to pick that control's area first**, because only the picked area
 is on screen (`settings-master-detail-area.ts`):
 
-- **A search result** picks the area of its anchor (`useSettingsAnchorArea`).
+- **A search result** picks the area of its anchor (`useSettingsLandingArea`).
   A row with no anchor of its own contributes its name to its GROUP, never to
   the page: a page result opens the page on its first area, so the page's own
   keywords name only what that first area holds.
@@ -199,7 +198,7 @@ Six parts:
 | ------------ | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | Definitions  | `components/settings/panels/*.definitions.ts`                                                       | One collection per section: every row, group and page           |
 | Model        | `lib/settings-search/settings-definitions.ts`                                                       | `defineSettingsSection`, folding, the entry type                |
-| Assembly     | `lib/settings-search/settings-search-entries.ts`                                                    | The list of collections, then the layout launch results         |
+| Assembly     | `lib/settings-search/settings-search-entries.ts`                                                    | The list of collections, then the layout region results         |
 | Availability | `lib/settings/settings-availability.ts`                                                             | One predicate per row gate, shared with panels                  |
 | Ranking      | `lib/settings-search/settings-search.ts`                                                            | Fuse pass, field weights, kind tie-break                        |
 | Reveal       | `stores/settings/settings-search-store.ts`, `use-settings-anchor-reveal.ts` + `settings-search.css` | The pending "scroll here" handoff; finding, scrolling, flashing |
@@ -286,29 +285,13 @@ predicates; it never imports the assembled index or the search consumer.
   it for the switch's accessible name, so the result and the row print the
   same chord.
 
-**Launch results (Layout regions).** A query for a piece of chrome offers one
-result per layout REGION rather than per row: `components/layout-editor/layout-search.definitions.ts`
-generates one `SettingsSearchEntry` from every entry of the region registry
-(the region's name, where it lives and its keywords, `group` = its surface, so
-the two "Usage limits" results are told apart) and `settings-search-entries.ts`
-appends them after every collection's entries. The entry type carries `launch:
-RegionId | null`; a launch entry has `anchor: null` and its result key is
-`<section>:launch:<id>`. Generated rather than written out, because the
-registry already IS the one description of a region - a second copy in a
-`*.definitions.ts` collection could only drift from it, and a region added
-without one would be unfindable. A launch entry is not an anchor, so the
-exact-target invariant does not apply to it; `launch-placement.test.ts` asserts
-instead that each one names an existing region. (There is deliberately no third
-placement form on `defineSettingsSection`: nothing hand-writes a launch
-member - the registry is already the one list.) The result row wears a
-"Layout" badge.
-
-Selecting one does not navigate: it calls `openLayoutEditor` with that region
-as `target`, so the editor opens on that section (L-07, 5.3). The door owns
-what a narrow window means - below its threshold it lands on `Settings ▸
-Layout`, which is where an ordinary result would have gone. `entry` is
-`"keyboard"` for Enter and `"pointer"` for a click, because it gates the entry
-motion as well as being reported (L-30, L-54).
+**Region results (Layout).** `components/layout-editor/layout-search.definitions.ts`
+generates a search entry for each region from the region registry, with its
+surface as group. `settings-search-entries.ts` appends these entries to the
+collections. A region result carries a region target rather than an anchor;
+selecting it opens Customization's Layout tab, selects the corresponding
+section, opens the row and reveals it. Only **Customize layout** opens the
+editor. `region-entries.test.ts` checks the targets against the registry.
 
 **What is guaranteed, and by what.**
 
@@ -378,7 +361,7 @@ name.
 
 **Anchors.** `SettingsRow`, `SettingsGroup` and `SettingsSubgroup` take an
 `anchor` prop and emit `data-settings-anchor`; a hand-built target writes the attribute directly (see
-`OpenEditorAction` in `panels/layout-settings-panel.tsx`). `LogDetailGroup` takes its anchor as a
+`CustomizeLayoutButton` in `appearance/customize-layout-button.tsx`). `LogDetailGroup` takes its anchor as a
 required `string | null` prop because the same card is the "Log detail" group
 on two different pages, and only the app's is indexed — the host page passes
 `null`.
@@ -527,10 +510,12 @@ already showing would otherwise move nothing. The pane is the
 `settings-modal-content.tsx`) wraps its panel in, not anything a panel renders,
 so a bespoke panel cannot fall outside it.
 
-The deadline is measured from the request's `requestedAt`, not from when a
-watcher started looking, so a request that outlives its surface cannot fire
-when Settings is next opened. Closing the surface also clears whatever request
-is pending — deferred one tick and cancelled by the watcher's next mount.
+The anchor deadline is measured from the request's `requestedAt`, excluding
+time when a mounted surface cannot land, such as a handover or a hidden pane.
+Region-place landings have no deadline: they wait for the target or watched
+host, and a newer request, a manual selection or leaving the page ends the wait.
+Closing the last surface clears its request, deferred one tick and cancelled by
+the watcher's next mount; a surface handover preserves it.
 React's development double-mount unmounts and remounts synchronously, so its
 clear never runs and a request armed just before the panel existed (the
 phone's section list navigating into it) survives; a real unmount has nothing
@@ -541,13 +526,13 @@ ancestor**, not on the surface's pane: a fill-height panel such as Agent
 selection scrolls inside its own body, where moving the outer pane cannot
 center anything. It is never `scrollIntoView`, which moves every scrollable
 ancestor and in the modal dragged the whole dialog (header, rail and all) up
-with the panel pane. The deadline covers a cold host RPC; giving up clears
+with the panel pane. For an anchor, the deadline covers a cold host RPC; giving up clears
 the request, so a stale one never fires at a user who has since navigated
 somewhere else. The flash is attribute-driven, not class-driven, because the
 element is marked from outside React — and it is an alpha of `--foreground`,
 never `var(--muted)`, which collapses into the card on most preset themes.
 
-**The mark's lifetime is held in refs, deliberately.** Finding the element ends
+**The mark's lifetime is held independently of the effect.** Finding the element ends
 the REQUEST — the watcher clears it immediately so a never-resolved one cannot
 fire later — but the mark has to outlive that by most of two seconds. Those two
 lifetimes shared one effect once, and because clearing the request mutates a
@@ -604,9 +589,9 @@ to join.
   browser tile only views a host's browser and carries none of the user's
   sign-ins, so "In Traycer" vs "In default browser" would decide nothing. The
   modifier legend under the page goes with it. Tile placement stays.
-- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Chat's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
+- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Conversation's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
-  A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Layout, below).
+  A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Customization, below).
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
   It is the switch the phone layout's footer mounts from (`useStatusBarVisible`), so it exists wherever that layout is drawn - the installed app, and a browser tab below 768px - and the desktop app (window floor 960px) never shows it.
   `SettingsAvailabilityContext.phoneLayout` is `useIsMobileViewport()`, so the row, its search entry and the footer read one predicate.
@@ -711,10 +696,11 @@ Supporting pieces, all viewport-agnostic where possible:
   declares `controlSpansLine`, because there the flex item is the row's
   control wrapper and the control is one level down - a percentage width
   there has no definite containing block and shrink-wraps to the content it
-  was meant to widen. Settings > Appearance's light and dark theme rows are
-  the `SettingsRow` case: the picker is a share of the panel beside the
-  label and the whole line once the row has stacked, so a theme's name
-  reads instead of breaking one or two letters per line.
+  was meant to widen.
+  Customization's theme tiles use a container query: at `md` and up, two
+  columns begin at 28.75rem; phones and narrower sections use one. The tile's
+  picker truncates long names; its list wraps names between words and truncates
+  a single unbroken word.
   The worktree branch-prefix
   row is the worked example of the bespoke case: below `md` its cluster spans
   the line, the input flexes into it, and its description drops to
@@ -811,8 +797,8 @@ name, endpoint route and active byte counters inline with wrapping rows.
   own line below the card when the active pick differs.
 - `panels/*.definitions.ts` One section's search collection each - see Search.
 - `panels/*.tsx` Route-mounted settings sections.
-- `src/components/layout-editor/layout-search.definitions.ts` The layout launch results,
-  generated from the region registry (see Search ▸ Launch results).
+- `src/components/layout-editor/layout-search.definitions.ts` The layout region results,
+  generated from the region registry (see Search ▸ Region results).
 - `src/components/layout-editor/region-quick-verbs.tsx` The right-click menu on
   the app's own chrome (L-19) - a region's quick verbs with their Undo toast,
   plus the way in. `customize-layout-menu-item.tsx` is that last item alone,
@@ -1004,8 +990,8 @@ computer it sits under the host picker; if it follows you it sits under
 Personal; if it is about your account rather than your settings it sits under
 Account; the rest is the app itself.
 
-- **Application** - General, Appearance, Browser, Opening behavior, Sounds
-  (only in a build with a soundtrack), Alerts, Keybindings, Layout,
+- **Application** - General, Customization, Browser, Opening behavior, Sounds
+  (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
@@ -1806,7 +1792,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     reply on text selection, Steer with Cmd/Ctrl+Enter (toggles the fixed
     chord's mid-turn-steering semantics - stays out of Keybindings, which is
     for rebinding). `Pin context usage breakdown` used to sit here and now
-    lives in **Layout › Chat** - it places a panel rather than changing what
+    lives in **Customization › Layout › Conversation** - it places a panel rather than changing what
     the composer does.
     - **Default permission mode** is no longer here: the row moved to
       Permissions ▸ Modes; its search vocabulary moved with it. General keeps
@@ -1823,7 +1809,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`,
       hidden in the mobile app - see "Two different mobile questions"). The
       two resource-visibility toggles that used to sit beside it are gone. Both
-      answers now come from ONE switch, Layout ▸ Status bar ▸ Resource monitor
+      answers now come from ONE switch, Customization ▸ Layout ▸ Usage and resources ▸ Resource monitor
       ▸ Shown (L-48, L-60): off means no status-bar segment, no header button,
       no sidebar or task-navigator chips, and no `resources.subscribe` stream
       at all. The sidebar chips have no control of their own and never moved
@@ -2164,32 +2150,51 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   to all categories, including browsers; browser-specific controls live in
   Browser. `settings-enum-select.tsx` supplies the shared accessible select.
   Existing store keys and their legacy migrations remain unchanged.
-- `Appearance` (`panels/appearance-settings-panel.tsx`): seven areas in the
-  master-detail card Providers and Layout use (`settings-master-detail.tsx`):
-  **Themes**, **Start page**, **Interface**, **Fonts and text**,
-  **Terminal**, **Diff viewer** and **Tasks**. It was one scroll of nine
-  titled groups; at thirty rows it is the long page of the Application group,
-  which is what the rail is for (see "Page shapes").
-  - **The rail.** A vertical Radix tab list beside the picked area from `md`
-    up, a select above it below `md`. Each area has a pinned header (its
-    group's label and one line) over a body that owns the scroll. Every area
-    stays mounted, hidden while another is picked, so a search result that
-    picks an area finds its row in the same commit. The pick and the
-    scroll-to-top on a new area are the hooks Layout uses
-    (`settings-master-detail-area.ts`).
-  - **An area is a group of the definitions**, so its label and anchor come
-    from there and a search result finds its area by the group its row sits
-    in (`appearanceAreaForAnchor`). The area header names the group, so no
-    group card draws its own `<h2>` (`showTitle={false}`).
-  - **Interface** holds zoom, the pointer cursor, panel animations, animation
-    duration and contrast. Motion and readability was a group of its own;
-    both were app-wide chrome and neither was long.
-  - **Tasks** holds the worker office default view and Color icons by type.
-    Worker office and Icon colors were each a heading over one row.
-    Settings apply immediately; the theme editor previews a draft until Save
-    theme or Cancel. `themes/appearance-details.tsx` supplies the prompt font
-    and ligature rows of Fonts and text, and the motion and contrast rows of
-    Interface.
+- `Customization` (`panels/appearance-settings-panel.tsx`, `/settings/appearance`)
+  has three tabs and a master-detail section list (`settings-master-detail.tsx`).
+  Look holds Theme, Text and size, Motion and pointer, and Icon colors;
+  Layout holds Layout presets, Task tabs, Sidebar, Conversation, Composer, and
+  Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
+  and Worker office. Each list item and tab has a second line. The card's width
+  controls when the list becomes a select and the tab details hide; below `md`
+  the pane scrolls as one page. Visited tabs stay mounted; an unvisited tab's
+  body mounts on first visit. Only the selected section is visible.
+  - **Registry and navigation.** `appearance/appearance-sections.ts` holds the
+    tab/section order and maps definition anchors to sections; the page and
+    landing logic read it. `appearance/appearance-section-views.tsx` supplies
+    the section bodies, icons and descriptions. `APPEARANCE` combines the
+    Look, tools and layout definitions for search. The layout inspector shares
+    its surface definitions and form with the Layout tab.
+  - **Page state and landings.** `stores/settings/appearance-page-store.ts`
+    holds the selected section; its tab is derived. A normal close resets it to
+    Theme, while a modal-to-tab handover preserves it. The search store has one
+    pending landing for all Settings: the newest request wins. The visible
+    destination picks the section before revealing its anchor or region, and
+    a manual pick, abandoned navigation or leaving the page clears the request.
+    A provider-row landing waits for the watched host's provider list; if the
+    list is unavailable or lacks that provider, it lands on the region instead.
+    A handover or hidden surface also waits until it can receive the landing.
+  - **Retired Layout.** `/settings/layout`, the palette's Layout settings and a
+    remembered `layout` id open Layout presets here. `use-adopt-retired-layout.ts`
+    adopts a remembered id once and saves `appearance` in its place. The
+    editor returns to the section it was opened from.
+  - **Theme tiles and scope.** `themes/theme-scope.tsx` scopes each tile's
+    theme tokens to its subtree. The light and dark `[data-theme-scope]` CSS
+    rules set `color-scheme`; app background, canvas and shell tokens are also
+    declared on the scope. This lets `light-dark()` resolve in each miniature,
+    including on the phone build. `layout-editor/inspector/app-miniature.tsx`
+    shares the drawing with preset cards. A picture toggles its theme picker;
+    it does not change the mode.
+  - **Changed marks.** `appearance/appearance-changes.ts` compares Look and
+    tools values with the settings store's initial state and the empty theme
+    library; layout sections use `layoutAreaChanged` against the applied preset
+    and shipped arrangement. Section lists and the narrow select show a dot;
+    Look and tools count changed rows available in the current shell. Revert
+    arrows follow the last word of the row's name, even when it wraps, and
+    call its setter or reset; shared
+    `components/ui/revert-button.tsx` moves focus to another control in the row. Theme mode,
+    theme picks and wallpaper are picks, not changes. Zoom has no mark because
+    it is the computer's zoom, not a settings-store value.
   - **Theme**: light/dark/system mode (`theme`/`setTheme`) plus the theme
     library - selection, editing, import/export - lives in `ThemeGallery`,
     backed by `stores/settings/theme-library-store.ts` and applied by
@@ -2233,8 +2238,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Curated wallpapers.** A small set we host, catalogued by a remote
       manifest (`lib/appearance/curated-wallpapers.ts`) so adding one needs no
       app release.
-      The row's control is a fluid tile grid plus a `RefreshCw` ghost icon
-      button; the manifest is a `useQuery` held at `staleTime: Infinity` and
+      The row's details hold a fluid tile grid and its control is a `RefreshCw`
+      ghost icon button; the manifest is a `useQuery` held at `staleTime: Infinity` and
       refetched only by that button, and nothing about it is persisted.
       Tiles show the manifest's thumbnails through a plain `<img>`; only an
       apply downloads the full image, verifies its SHA-256, and stores it in
@@ -2254,17 +2259,17 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       `curatedId` is what rings the applied tile; an id whose entry has since
       left the manifest simply rings nothing, and the Wallpaper row keeps
       showing the title it was applied under.
-  - **Interface**: Zoom (`DesktopZoomSettingsRow` - desktop-only, renders
+  - **Text and size and Motion and pointer**: Zoom (`DesktopZoomSettingsRow` - desktop-only, renders
     nothing without a zoom bridge; backed by
     `useRunnerZoomPercentQuery`/`SetMutation`/`ResetMutation` against host/OS
     state, not a settings-store field) and Show a hand cursor over clickable controls
     (`pointerCursors` `Switch`, default on).
-  - **Fonts and text.** Two structurally identical rows - `Interface font` and
-    `Code font` - each pairing a font picker with its size input stacked
-    directly below. `Terminal font` moved out to its own **Terminal** group
-    below (it pairs with the cursor rows and the live preview, not with UI/Code
-    sizing) - the three fonts still share one storage/resolution model, only
-    the grouping changed. Backing state lives in `settings-store.ts`:
+  - **Text and size.** Interface, Code and Prompt font each pair a picker with
+    its size beside it, each with its own reset gutter; a narrow row or a long
+    font name can make the controls wrap.
+    `Terminal font` lives in its own **Terminal** group
+    below, pairing with cursor rows and the live preview. UI, Code and Terminal
+    backing state lives in `settings-store.ts`:
     `uiFontFamily` / `codeFontFamily` / `terminalFontFamily` (`string | null`)
     and `terminalFontSize` (`number | null`) - `null` means "use the default"
     (UI: Figtree, Code: the system mono stack) or, for the two terminal
@@ -2338,7 +2343,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       visually distinct. `TerminalPreview` reflects the chosen shape/blink with a
       CSS-only cursor (reads the store directly, no xterm instance) so the effect
       is visible without spawning a real terminal.
-  - **Worker office default view** (a row of the Tasks area; a `Select` over
+  - **Worker office default view** (in Worker office; a `Select` over
     `agentOfficeDefaultView`, `"auto"` plus every id in `OFFICE_VIEW_IDS`,
     default `"auto"`) - which office view an epic's comm-graph tile opens on
     when nobody has picked one for that tile. The options are read from the
@@ -2346,15 +2351,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     appears in this row and in the tile's own picker together; `merge`
     re-derives the persisted value against that registry and falls back to
     Auto. A tile with its own `officeView` ignores this row.
-  - **Artifact icons** (group). One row, `Artifact icon colors`
-    (`EpicNodeIconColorPicker`, `controls/node-icon-color-picker.tsx`) - a "Use
-    type colors" `Switch` (`artifactIconColorMode`, `"byType" | "none"`,
-    **default `"byType"`** - the palette is visible out of the box, this is an
-    opt-out toggle, not an opt-in-from-collapsed one) that reveals a 2-column
-    swatch grid (one native color input per `EpicNodeKind`) plus a Reset only
-    while enabled. Turning type colors off hides the grid but keeps
-    `artifactIconColors` in the store untouched, so turning it back on restores
-    the same custom colors instead of resetting them.
+  - **Icon colors.** `EpicNodeIconColorPicker` (`controls/node-icon-color-picker.tsx`)
+    puts the Color icons by type switch on the row and a fluid swatch grid in
+    its details. Reset restores the shipped colors; switching them off retains
+    the choices for the next time they are enabled.
   - **Installed-font enumeration.** Desktop-only, following the same chain as
     `systemPreferencesAppearance`: `RunnerHostInvoke.fontsList` IPC channel →
     `listInstalledFonts()` (`electron-main/app/installed-fonts.ts`, backed by
@@ -2366,28 +2366,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`lib/desktop-installed-fonts.ts`, mirrors `desktop-log-levels.ts`) via
     `useRunnerInstalledFontsQuery` (`staleTime: Infinity`; resolves `[]` on
     shells without the bridge instead of erroring).
-- `Layout` (`panels/layout-settings-panel.tsx`, `/settings/layout`, seventh and
-  last in the Application group, leader digit 7) Where the app's own chrome
-  SITS and how much of it shows.
-  - **The way into the editor (5.1)** is the page header's action, where
-    Providers keeps its refresh (H2), and it is the only entry in Settings:
-    this page is the editor's other half, and the place the door itself lands
-    when the window is too narrow for a canvas (L-64). Below that threshold the
-    button is withheld rather than disabled - pressing it would navigate to the
-    page already on screen - and a line says why in its place, because it is
-    the guide's final coachmark target (L-50). Everywhere else the entries are
-    the palette's "Customize layout", the five chrome context menus and a
-    Settings-search launch result.
-  - **Master-detail, the Providers pattern (H2).** The page draws its areas -
-    Presets, then one per SURFACE - in the same `SettingsMasterDetail` card
-    Providers uses (`settings-master-detail.tsx`): a rail of areas beside the
-    picked one from `md` up, a select above it below `md`. The rail is a
-    vertical Radix tab list, so the arrow keys walk it. Each area has a pinned
-    header (title and one line) over a body that owns the scroll, and a changed
-    area (`regions/surface-diff.ts`) carries the same blue dot a changed row
-    does. Every
-    area stays mounted, hidden while another is picked, so a search result or
-    a region landing that picks an area finds its row in the same commit.
+  - **The editor entry.** Customize layout sits at the right of the Layout
+    tab row. Below the editor's width threshold it gives a wider-window line;
+    the installed mobile app shows neither. The palette and chrome context
+    menus also open the editor. Search results land on Settings rows instead.
   - **One form, two hosts, two levels (L-03; L-06/08/09 partly overturned).**
     Both hosts draw All settings - the Presets block and the areas - and one
     area's form, `SurfaceSection`, whose rows disclose their details in place.
@@ -2448,7 +2430,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     eye on each profile (`shownProfiles` for the watched host, never emptied:
     the last drawn profile stays, and says "One profile stays shown. Hide the
     provider instead.").
-    On Settings > Providers the provider's limits grey with a reason and an "Open Layout" link while Usage limits or that provider is hidden here (U5).
+    On Settings > Providers the provider's limits grey with a reason and an "Open Usage and resources" link while Usage limits or that provider is hidden here (U5).
     The link lands on the controller itself: Usage limits' Show switch, or that provider's own row in the Profiles list (`navigateToLayoutRegionRow`).
   - **Presets and resets.** The Presets block (`inspector/presets-block.tsx`)
     applies a preset in one click, replacing display and style values and
@@ -2464,15 +2446,13 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     of those lines, and the applied card is described by it. `Reset layout…`
     confirms in both hosts (L-108 overturned); on this page it is the Presets
     area's last card, `tone="danger"`. Every row and order list has its own
-    revert. A row's dot and revert cover its own values, host and side, never
-    its place in a list (T2): one drag moves the index of every row below it,
-    so the order is the list header's dot and revert alone, for the rail, the
-    dock, both toolbar lists and Profiles. Context usage's breakdown order is
-    not a list's: it is a detail of that row, so the row's dot and revert
-    cover it (C2). A value kept in one region's bag but set by an area row
-    (`isOffRegionValue` in `regions/surface-diff.ts`: the readings on agent
-    rows, Toolbar style) counts on that area's dot and is left out of the
-    region row's dot and revert (T4).
+    revert.
+    A row's revert covers its values, host and side, never its place
+    in a list: the list header's revert covers order. Context usage's breakdown
+    order is a detail of that row and is covered by its revert. A value kept in
+    one region's bag but set by an area row (`isOffRegionValue` in
+    `regions/surface-diff.ts`) counts on that area's dot and is left out of the
+    region row's revert.
   - **Landing on a region.** Below the editor's width threshold the door
     redirects here, and `navigateToLayoutRegion` (`lib/settings-navigation.ts`)
     carries the target through: the page takes the pending region, opens that
@@ -2480,25 +2460,23 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     flash a settings-search result leaves. The row is found by
     `layoutRegionRowSelector` - `[data-sortable-id="<regionId>"]`, scoped to
     this panel - and NOT by a `data-settings-anchor`, because a region's search
-    result is a LAUNCH entry (below) rather than an anchor on this page.
+    result carries a region target rather than an anchor on this page.
   - **One store.** `stores/layout/layout-store.ts` holds
     `{ basePreset, overrides, arrangement }` - a density preset, the user's own
     per-region delta, and where things live - and every chrome surface reads it
     through the override seam (`lib/layout-overrides.ts`), never directly.
-    **Choosing a preset changes `basePreset` alone** (L-133): the delta is what
-    a person PICKED, so it survives a change of density and is theirs again the
-    moment they switch back, and `Reset to <preset>` is what clears it. Which
+    **Choosing a preset changes `basePreset` and clears the display overrides**,
+    while preserving the arrangement. Which
     picks are CHANGES is asked of the current base and answered by difference
-    in `lib/layout/layout-diff.ts` - the row's dot, its revert, the header
+    in `lib/layout/layout-diff.ts` - the row's revert, the header
     count and the analytics snapshot all read it there, so a pick that the
     current preset already makes shows up nowhere.
     The four values that shipped before it (minimap side, the pinned context
     breakdown, the resource-monitor switch, the sidebar's panel groups) are
     carried into it once on first launch (L-49).
-    `components/settings/panels/layout-settings.definitions.ts` carries only
-    what search has to land on - the page, the presets block, one anchor per
-    surface group, and the rows that belong to a surface rather than to a
-    region. The per-region search results are generated from the region
+    `components/settings/panels/layout-settings.definitions.ts` supplies layout
+    members to the `APPEARANCE` search collection and retains the retired page
+    definition, which is never offered. The per-region search results are generated from the region
     registry (`components/layout-editor/layout-search.definitions.ts`), so a region added
     without a hand-written entry is still findable.
   - **Surface rows.**
@@ -5161,7 +5139,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
         the page and keeps the edit and the drafts already taken:
         - leaving Permissions for another section, as Judge's own "Open
           Providers" link does
-        - the theme editor (Appearance ▸ Create theme), which flips the
+        - the theme editor (Customization ▸ Look ▸ Theme ▸ Create theme), which flips the
           modal to non-modal, and Radix remounts the modal's content
         - widening a window past the phone width, which turns the phone's
           Settings page into the modal
@@ -5717,7 +5695,7 @@ aria-live="polite"` carrying the equivalent text for
       renders with `role="alert"`, so the failure state reaches assistive tech
       the same instant it reaches the eye. A ghost `RotateCcw` reset button
       occupies the same reserved `size-7` left gutter as the font-size rows in
-      Appearance, appears whenever the ACTIVE DRAFT differs from the default -
+      Customization, appears whenever the ACTIVE DRAFT differs from the default -
       not just the saved value, so it stays available to cancel a pending or
       invalid in-progress edit even before anything has been committed - and
       on click cancels any pending debounce, writes the default immediately,
