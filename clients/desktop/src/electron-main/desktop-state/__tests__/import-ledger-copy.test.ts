@@ -127,6 +127,14 @@ async function type({ service }: Launch, words: string): Promise<void> {
   });
 }
 
+async function reset({ service }: Launch): Promise<void> {
+  await service.removeItem({
+    requestId: requestId(),
+    id: { key: DRAFTS_KEY, accountId: null },
+    clearRevision: service.publishedClearRevision(),
+  });
+}
+
 async function addPicture({ service, images }: Launch): Promise<void> {
   const bytes = new TextEncoder().encode("a picture in the draft");
   await images.put(
@@ -158,6 +166,22 @@ async function leaveDraft(): Promise<void> {
   await type(app, "words");
   await addPicture(app);
   await quit(app);
+}
+
+/**
+ * An earlier version, which does not write the copy, reset the draft and saved
+ * newer words under that deletion's number; then import.json was damaged.
+ */
+async function leaveCopyBehind(): Promise<void> {
+  await leaveDraft();
+  const copy = await textOf(COPY);
+  const app = await launch(readable, []);
+  await shownDraft(app);
+  await reset(app);
+  await type(app, "typed since");
+  await quit(app);
+  await writeFile(join(folder, COPY), copy);
+  await writeFile(join(folder, INDEX), DAMAGED);
 }
 
 beforeEach(async () => {
@@ -272,6 +296,40 @@ describe("the import ledger's copy", () => {
     expect(await readdir(folder)).not.toContain(DRAFTS_FILE);
     expect(await readdir(folder)).not.toContain(STAGE);
     expect(await pictures()).toEqual([]);
+  });
+
+  it.each(["the start", "the Clear"])(
+    "clears words saved under a number it lacks, first read at %s",
+    async (first) => {
+      await leaveCopyBehind();
+      let locked = first === "the Clear";
+      const app = await launch(
+        (name) => (locked && name === COPY ? errno("EBUSY") : null),
+        [],
+      );
+      expect(await shownDraft(app)).toEqual(
+        locked ? null : draft("typed since"),
+      );
+      locked = false;
+      await clear(app);
+      await quit(app);
+
+      expect(await shownDraft(await launch(readable, []))).toBeNull();
+      expect(await readdir(folder)).not.toContain(DRAFTS_FILE);
+    },
+  );
+
+  it("keeps a draft away that was reset under a number it lacks", async () => {
+    await leaveCopyBehind();
+    const saved = await textOf(DRAFTS_FILE);
+    const app = await launch(readable, []);
+    await shownDraft(app);
+    await reset(app);
+    await quit(app);
+    // The app stopped before the file was deleted.
+    await writeFile(join(folder, DRAFTS_FILE), saved);
+
+    expect(await shownDraft(await launch(readable, []))).toBeNull();
   });
 
   it("stays when an earlier version's Clear listed it", async () => {

@@ -711,6 +711,8 @@ export class DesktopStateService {
   private loaded: Promise<void> | null = null;
   private loadDone = false;
   private tmpCounter = 0;
+  /** The highest `generation` read from a file. */
+  private highestGeneration = 0;
   private readonly accountRetirementCleanups =
     new Set<AccountRetirementCleanup>();
   private readonly scopedDeletes: ScopedDelete[] = [];
@@ -1927,6 +1929,9 @@ export class DesktopStateService {
     if (recovered !== null) {
       this.rememberLedgerRead(recovered);
       await this.readLegacyStages();
+      // No record has been read yet, and the Clear's number must pass theirs.
+      for (const name of files)
+        await this.readEnvelope(join(this.options.directory, name));
     }
     const keys = this.options.routes.map((route) =>
       route.scope === "device" ? route.key : everyAccountRetireKey(route),
@@ -1938,7 +1943,7 @@ export class DesktopStateService {
       for (const unit of deletion.units) keys.push(unit.retireKey);
     }
     const previous = this.ledger.cutoffs;
-    const generation = previous.clearGeneration + 1;
+    const generation = this.nextGeneration();
     const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
     const covered: ScopedDelete[] = [];
     for (const deletion of [...this.scopedDeletes]) {
@@ -2218,7 +2223,7 @@ export class DesktopStateService {
       )
         return false;
       const previous = this.ledger.cutoffs;
-      const generation = previous.clearGeneration + 1;
+      const generation = this.nextGeneration();
       const recordCutoffs = new Map(previous.recordCutoffs);
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
       const keys: string[] = [];
@@ -3130,6 +3135,17 @@ export class DesktopStateService {
     }
   }
 
+  /**
+   * The number of the next deletion, above every file's: a deletion keeps each
+   * file that has its own number or a later one, and an index read from its
+   * copy can lack the last ones.
+   */
+  private nextGeneration(): number {
+    return (
+      Math.max(this.ledger.cutoffs.clearGeneration, this.highestGeneration) + 1
+    );
+  }
+
   private cutoffFor(unit: RecordUnit): number {
     const cutoffs = this.ledger.cutoffs;
     return Math.max(
@@ -3289,7 +3305,13 @@ export class DesktopStateService {
       if (errorCode(error) === "ENOENT") return { kind: "missing" };
       return { kind: "error", error };
     }
-    return parseEnvelope(raw);
+    const result = parseEnvelope(raw);
+    if (result.kind === "ok" || result.kind === "newer")
+      this.highestGeneration = Math.max(
+        this.highestGeneration,
+        result.generation,
+      );
+    return result;
   }
 
   /**
