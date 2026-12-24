@@ -277,6 +277,8 @@ export interface EpicSessionControllerEnvironment {
   readonly resolveHostClient: (
     hostId: string,
   ) => HostClient<HostRpcRegistry> | null;
+  /** Whether the host directory lists this host, so a transport can open. */
+  readonly hostListed: (hostId: string) => boolean;
   /**
    * The host terminated the epic stream with `UNAUTHORIZED`. Re-validate the
    * live RequestContext; single-flight and idempotent.
@@ -496,6 +498,7 @@ interface ReconcileInputs {
   readonly ownerIdentityKey: string | null;
   readonly ownerIdentityKeyHostId: string | null;
   readonly ownerFloorAdmitted: boolean;
+  readonly awaitsHostListing: boolean;
 }
 
 /** The inputs a run was started for. */
@@ -2253,7 +2256,30 @@ function createEpicSessionController(): EpicSessionController {
       ownerIdentityKey: readOwnerIdentityKey(entry.sessionHostClient),
       ownerIdentityKeyHostId: sessionOrTargetHostId,
       ownerFloorAdmitted: readOwnerFloorAdmitted(entry.sessionHostClient),
+      awaitsHostListing:
+        entry.session === null && awaitsHostListing(targetHostId),
     };
+  }
+
+  /**
+   * A computer still starting or being installed is the window's host before
+   * the directory lists it. No session can open on it yet, and that is no
+   * failure to load the task: the page stays loading until the authority
+   * settles the lease, which reconciles every entry.
+   */
+  function awaitsHostListing(targetHostId: string | null): boolean {
+    return (
+      targetHostId !== null &&
+      targetHostId !== POOL_HOST_ID &&
+      environment !== null &&
+      useSelectionAuthorityStore
+        .getState()
+        .leases.some(
+          (lease) =>
+            lease.hostId === targetHostId && lease.status === "connecting",
+        ) &&
+      !environment.hostListed(targetHostId)
+    );
   }
 
   /**
@@ -2326,6 +2352,7 @@ function createEpicSessionController(): EpicSessionController {
     // No acquisition, and so no construction failure to arm a ladder with,
     // after a sign-out and before the next identity.
     if (signedOutFence) return null;
+    if (inputs.awaitsHostListing) return null;
     return [
       inputs.userId ?? "",
       inputs.targetHostId,
@@ -2399,6 +2426,8 @@ function createEpicSessionController(): EpicSessionController {
     if (inputs.targetHostId !== POOL_HOST_ID) entry.poolRetry = null;
     syncBackoffScope(entry, inputs);
     syncGapPresentation(entry, inputs);
+    if (inputs.awaitsHostListing)
+      present(entry, "establishing", inputs.targetHostId);
     resumeSurfacedIfInputsMoved(entry, inputs);
 
     const runKey = computeRunKey(entry, inputs);

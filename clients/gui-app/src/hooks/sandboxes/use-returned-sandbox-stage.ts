@@ -16,7 +16,10 @@ import {
   releaseTerminalRequestLive,
   swapTerminalRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
-import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import {
+  confirmSandboxPick,
+  suggestionIsEditable,
+} from "@/components/composer/use-pool-sandbox-default";
 import { stageIsRestingPick } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { sandboxSetupStageTarget } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import {
@@ -289,6 +292,8 @@ function useReturnedSandboxStage(
       return;
     }
     if (!sameReturnedSandbox(read(), returned)) return;
+    // The draft's own choice from here on, also where it began as a suggestion.
+    confirmSandboxPick(returned.target);
     staged.stage(surfaceKey, returned.target);
     if (returned.clientRequestId !== null)
       staged.report(surfaceKey, {

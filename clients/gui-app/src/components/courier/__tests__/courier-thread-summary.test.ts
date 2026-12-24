@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { courierThreadSummary } from "@/components/courier/courier-thread-summary";
 import type { CourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
@@ -105,5 +106,14 @@ describe("courierThreadSummary and a person's reaction", () => {
 
     expect(result.count).toBe(3);
     expect(result.newest?.text).toBe("Thanks!");
+  });
+});
+
+describe("courierThreadSummary and a failed worktree setup", () => {
+  it("neither counts the setup line nor makes it the newest message", () => {
+    const withSetup = summary([PERSON, setupRow(true, ["failed"])]);
+
+    expect(withSetup.count).toBe(1);
+    expect(withSetup.newest).toEqual(summary([PERSON]).newest);
   });
 });

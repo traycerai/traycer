@@ -88,6 +88,7 @@ function baseInput(
     targetHostId: null,
     leases: [],
     hasBeenServed: false,
+    servedByComputer: false,
     // Desktop is this module's population: the pre-serve ∅ grace is gated on
     // a shell that can actually boot a local host, and every case below that
     // does not say otherwise is describing a desktop launch.
@@ -1184,7 +1185,7 @@ describe("useWindowNarration door states through the real stores", () => {
       kind: "narrating",
       cause: "cold-start",
       variant: { kind: "offline" },
-      keepConnectingCard: true,
+      noPeerWait: true,
     });
 
     publishPoolNarration("offline", false, 2);
@@ -1196,6 +1197,43 @@ describe("useWindowNarration door states through the real stores", () => {
 
     publishPoolNarration(null, true, 3);
     expect(result.current.narration).toEqual({ kind: "silent" });
+  });
+
+  it("is silent while another computer serves and this machine's own still starts, and keeps a cover that needs a person", () => {
+    const servingHostId = "host-serving-meanwhile";
+    act(() => {
+      useSelectionAuthorityStore.getState().applyKernelSnapshot({
+        attached: true,
+        targetHostId: WINDOW_NARRATION_HOST_ID,
+        effectiveHostId: WINDOW_NARRATION_HOST_ID,
+        servingPeer: { kind: "computer", hostId: servingHostId },
+        noPeerPresentation: null,
+        leases: [
+          {
+            hostId: WINDOW_NARRATION_HOST_ID,
+            status: "connecting",
+            dead: null,
+          },
+          { hostId: servingHostId, status: "ready", dead: null },
+        ],
+        selectionRevision: 1,
+      });
+    });
+    const { result } = renderPoolWindowNarration();
+    expect(result.current.narration).toEqual({ kind: "silent" });
+
+    act(() => {
+      noteHostDoorState({
+        hostId: WINDOW_NARRATION_HOST_ID,
+        kind: "not-a-member",
+        detail: null,
+      });
+    });
+    expect(result.current.narration).toEqual({
+      kind: "narrating",
+      cause: "door-state",
+      variant: { kind: "team-membership-required" },
+    });
   });
 
   it("covers a not-admitted target while no host serves", () => {
@@ -1503,7 +1541,7 @@ describe("useWindowNarration when Traycer cloud refuses this app's version", () 
       kind: "narrating",
       cause: "cold-start",
       variant: { kind: "offline" },
-      keepConnectingCard: true,
+      noPeerWait: true,
     });
 
     publishPoolNarration("offline", false, 2);

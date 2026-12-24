@@ -498,7 +498,10 @@ function assistantToolTree(client: QueryClient, segment: ToolSegment) {
 
 /** What the stamped call's place draws: never neither, never both. */
 function stampedDrawing(): "card" | "tool row" | "neither" | "both" {
-  const card = screen.queryByText(/^Setup for /) !== null;
+  // A saved setup's card is not drawn until its line opens.
+  const card =
+    screen.queryByText(/^Setup for /) !== null ||
+    screen.queryByText(/^Setup saved/) !== null;
   const tool = screen.queryByText("Propose the setup script") !== null;
   if (card && tool) return "both";
   if (card) return "card";
@@ -747,6 +750,15 @@ async function openSavedSetup(): Promise<HTMLElement> {
   return screen.getByRole("region", { name: /^Setup for / });
 }
 
+/** A failed current setup's card, which its line opens by itself. */
+async function failedSavedSetup(): Promise<HTMLElement> {
+  const line = await screen.findByRole("button", {
+    name: /Image (did not build|failed while )/,
+  });
+  expect(line.getAttribute("aria-expanded")).toBe("true");
+  return screen.getByRole("region", { name: /^Setup for / });
+}
+
 function stampedProposal() {
   return (
     <StampedSandboxSetupProposal
@@ -870,6 +882,7 @@ function proposalBuild(input: ProposalBuildSpec): SandboxSetupBuild {
     imageCreatedAt: 1_795_824_000_000,
     costMillicredits: 0,
     payer: null,
+    stage: null,
   };
   if (input.state === "failed")
     return {
@@ -877,6 +890,8 @@ function proposalBuild(input: ProposalBuildSpec): SandboxSetupBuild {
       state: "failed",
       failedStep: "install",
       failureKind: input.failureKind,
+      failedStage: null,
+      failureMessage: null,
     };
   return {
     ...common,
@@ -1400,8 +1415,8 @@ describe("sandbox setup Settings boundary", () => {
     renderSettings(client);
     renderStampedProposal(client);
 
+    await screen.findByRole("button", { name: /Image ready/ });
     const card = await openSavedSetup();
-    expect(await within(card).findByText("Image ready")).toBeTruthy();
     expect(
       within(card).queryByRole("button", { name: "Fix with an agent" }),
     ).toBeNull();
@@ -1485,11 +1500,11 @@ describe("sandbox setup Settings boundary", () => {
         sandboxSetupQueryKeys.builds(state.auth, "setup-user", environmentId),
       ),
     ).toEqual([failed]);
-    const proposalCard = await openSavedSetup();
+    const proposalCard = await failedSavedSetup();
     expect(
       await within(proposalCard).findByRole("button", { name: "Open log" }),
     ).toBeTruthy();
-    expect(within(proposalCard).getByText("Build failed")).toBeTruthy();
+    expect(within(proposalCard).getByText("Image did not build")).toBeTruthy();
     expect(
       within(proposalCard).getByRole("button", { name: "Fix with an agent" }),
     ).toBeTruthy();
@@ -2163,7 +2178,9 @@ describe("sandbox setup Settings boundary", () => {
       });
       const client = queryClient();
       const view = renderAssistantTool(client, stampedProposeTool);
-      expect(await screen.findByText("Building")).toBeTruthy();
+      expect(
+        await screen.findByRole("button", { name: /Image: queued/ }),
+      ).toBeTruthy();
       expect(stampedDrawing()).toBe("card");
 
       state.signedIn = false;
@@ -2174,7 +2191,9 @@ describe("sandbox setup Settings boundary", () => {
 
       state.signedIn = true;
       view.rerender(assistantToolTree(client, stampedProposeTool));
-      expect(await screen.findByText("Building")).toBeTruthy();
+      expect(
+        await screen.findByRole("button", { name: /Image: queued/ }),
+      ).toBeTruthy();
       expect(stampedDrawing()).toBe("card");
       client.clear();
     });
@@ -2190,7 +2209,9 @@ describe("sandbox setup Settings boundary", () => {
       });
       const client = queryClient();
       renderAssistantTool(client, stampedProposeTool);
-      expect(await screen.findByText("Building")).toBeTruthy();
+      expect(
+        await screen.findByRole("button", { name: /Image: queued/ }),
+      ).toBeTruthy();
       expect(stampedDrawing()).toBe("card");
 
       state.accountResponses.set("version", {
@@ -2206,7 +2227,9 @@ describe("sandbox setup Settings boundary", () => {
       });
 
       expect(stampedDrawing()).toBe("card");
-      expect(screen.getByText("Building")).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: /Image: queued/ }),
+      ).toBeTruthy();
       expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
       client.clear();
     });
@@ -2308,7 +2331,7 @@ describe("sandbox setup Settings boundary", () => {
       client.clear();
     });
 
-    it("draws an approved card without a build pill when the builds route is missing", async () => {
+    it("draws an approved card without an image status when the builds route is missing", async () => {
       state.accountResponses.set("version", {
         status: 200,
         body: approvedVersionRead(),
@@ -2333,7 +2356,7 @@ describe("sandbox setup Settings boundary", () => {
       });
 
       expect(stampedDrawing()).toBe("card");
-      expect(screen.queryByText("Building")).toBeNull();
+      expect(screen.queryByText(/^Image/)).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
       client.clear();
     });
@@ -2471,7 +2494,9 @@ describe("sandbox setup Settings boundary", () => {
       body: approvedVersionRead(),
     });
     await refetchAndRender(client, { queryKey: versionKey, exact: true });
-    expect(await screen.findByText("Building")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /Image: queued/ }),
+    ).toBeTruthy();
 
     state.accountResponses.set("version", {
       status: 500,
@@ -2675,7 +2700,9 @@ describe("sandbox setup Settings boundary", () => {
     });
     renderStampedProposal(client);
 
-    expect(await screen.findByText("Build failed")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /Image did not build/ }),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open log" })).toBeTruthy();
 
     state.accountResponses.set("settings", {
@@ -2712,8 +2739,7 @@ describe("sandbox setup Settings boundary", () => {
     await refetchAndRender(client, { queryKey: versionKey, exact: true });
 
     expect(stampedDrawing()).toBe("card");
-    expect(screen.getByText("Build failed")).toBeTruthy();
-    const card = await openSavedSetup();
+    const card = await failedSavedSetup();
     fireEvent.click(within(card).getByRole("button", { name: "Open log" }));
     expect(
       await screen.findByText("failure from before the switch"),
@@ -3167,7 +3193,9 @@ describe("sandbox setup Settings boundary", () => {
       versionId,
     );
     await waitFor(() => {
-      expect(screen.getAllByText("Image ready")).toHaveLength(1);
+      expect(
+        screen.getAllByRole("button", { name: /^Setup saved/ }),
+      ).toHaveLength(1);
     });
     expect(secondClient.getQueryData(secondVersionKey)).toMatchObject({
       version: { state: "approved" },
@@ -3216,7 +3244,9 @@ describe("sandbox setup Settings boundary", () => {
       }),
     });
     await waitFor(() => {
-      expect(screen.getAllByText("Image ready")).toHaveLength(2);
+      expect(
+        screen.getAllByRole("button", { name: /^Setup saved/ }),
+      ).toHaveLength(2);
       expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     });
     expect(firstClient.getQueryData(secondVersionKey)).toMatchObject({
@@ -3288,12 +3318,13 @@ describe("sandbox setup Settings boundary", () => {
     ];
     renderStampedProposal(queryClient());
 
-    expect(await screen.findByText("Image ready")).toBeTruthy();
-    expect(screen.queryByText("Build failed")).toBeNull();
+    const card = await openSavedSetup();
+    expect(await within(card).findByText(/^Ready/)).toBeTruthy();
+    expect(screen.queryByText("Image did not build")).toBeNull();
     expect(screen.queryByText("Replaced")).toBeNull();
   });
 
-  it("draws a build failure of a kind this app does not know as Build failed", async () => {
+  it("draws a build failure of a kind this app does not know as an image that did not build", async () => {
     state.accountResponses.set("version", {
       status: 200,
       body: approvedVersionRead(),
@@ -3310,12 +3341,13 @@ describe("sandbox setup Settings boundary", () => {
     ];
     renderStampedProposal(queryClient());
 
-    expect(await screen.findByText("Build failed")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open log" })).toBeTruthy();
+    const card = await openSavedSetup();
+    expect(await within(card).findByText("Image did not build")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Open log" })).toBeTruthy();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
   });
 
-  it("shows Building before the currently approved version has a build row", async () => {
+  it("shows the image as queued before the currently approved version has a build row", async () => {
     state.accountResponses.set("version", {
       status: 200,
       body: approvedVersionRead(),
@@ -3326,7 +3358,9 @@ describe("sandbox setup Settings boundary", () => {
     });
     renderStampedProposal(queryClient());
 
-    expect(await screen.findByText("Building")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /Image: queued/ }),
+    ).toBeTruthy();
   });
 
   it("shows the pre-cycle current approval image as ready after Setup turns on again", async () => {
@@ -3351,11 +3385,13 @@ describe("sandbox setup Settings boundary", () => {
     state.builds = [preCycleImage];
     renderStampedProposal(queryClient());
 
-    expect(await screen.findByText("Image ready")).toBeTruthy();
-    expect(screen.queryByText("Building")).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: /Image ready/ }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Image: (queued|building)/)).toBeNull();
   });
 
-  it("moves a rebuilt current approval from Building to Image ready on the same card", async () => {
+  it("moves a rebuilt current approval from building to ready on the same line", async () => {
     state.accountResponses.set("version", {
       status: 200,
       body: {
@@ -3384,7 +3420,9 @@ describe("sandbox setup Settings boundary", () => {
     state.builds = [rebuilding, older];
     const client = queryClient();
     renderStampedProposal(client);
-    expect(await screen.findByText("Building")).toBeTruthy();
+    const line = await screen.findByRole("button", {
+      name: /Image: building/,
+    });
 
     state.builds = [
       { ...rebuilding, state: "built", failedStep: null, failureKind: null },
@@ -3399,8 +3437,10 @@ describe("sandbox setup Settings boundary", () => {
       exact: true,
     });
 
-    expect(await screen.findByText("Image ready")).toBeTruthy();
-    expect(screen.queryByText("Building")).toBeNull();
+    expect(await screen.findByRole("button", { name: /Image ready/ })).toBe(
+      line,
+    );
+    expect(screen.queryByText(/Image: building/)).toBeNull();
     client.clear();
   });
 
@@ -3432,7 +3472,7 @@ describe("sandbox setup Settings boundary", () => {
       await refetchAndRender(client, { queryKey, exact: true });
   }
 
-  it("shows no build pill for a previous approval without a matching row", async () => {
+  it("shows no image for a previous approval without a matching row", async () => {
     state.accountResponses.set("version", {
       status: 200,
       body: approvedVersionRead(),
@@ -3452,11 +3492,12 @@ describe("sandbox setup Settings boundary", () => {
     renderStampedProposal(client);
     await approvedCardReadsRendered(client);
 
+    const card = await openSavedSetup();
     expect(
-      screen.getByText("Setup for traycer and traycer-website"),
+      within(card).getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
-    expect(screen.queryByText("Building")).toBeNull();
-    expect(screen.queryByText("Image ready")).toBeNull();
+    expect(within(card).queryByText("Image")).toBeNull();
+    expect(screen.queryByText(/^Image/)).toBeNull();
     client.clear();
   });
 
@@ -3471,7 +3512,9 @@ describe("sandbox setup Settings boundary", () => {
     });
     const client = queryClient();
     renderStampedProposal(client);
-    expect(await screen.findByText("Building")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /Image: queued/ }),
+    ).toBeTruthy();
 
     state.accountResponses.set("settings", {
       status: 200,
@@ -3488,14 +3531,12 @@ describe("sandbox setup Settings boundary", () => {
     });
 
     await waitFor(() => {
-      expect(
-        screen.queryByText("Setup for traycer and traycer-website"),
-      ).toBeNull();
+      expect(screen.queryByText(/^Setup saved/)).toBeNull();
     });
   });
 
   it.each([false, true])(
-    "shows Image ready for a newest nothing-new build (older built row: %s)",
+    "shows Ready for a newest nothing-new build (older built row: %s)",
     async (hasOlderBuild) => {
       state.accountResponses.set("version", {
         status: 200,
@@ -3521,7 +3562,8 @@ describe("sandbox setup Settings boundary", () => {
       }
       renderStampedProposal(queryClient());
 
-      expect(await screen.findByText("Image ready")).toBeTruthy();
+      const card = await openSavedSetup();
+      expect(await within(card).findByText("Ready")).toBeTruthy();
     },
   );
 
@@ -3535,7 +3577,8 @@ describe("sandbox setup Settings boundary", () => {
         state: "queued",
         failureKind: null,
       },
-      pill: "Building",
+      badge: "Saved",
+      row: /^Queued$/,
     },
     {
       label: "pre-flip built image",
@@ -3546,7 +3589,8 @@ describe("sandbox setup Settings boundary", () => {
         state: "built",
         failureKind: null,
       },
-      pill: "Image ready",
+      badge: "Saved",
+      row: /^Ready/,
     },
     {
       label: "running",
@@ -3557,7 +3601,8 @@ describe("sandbox setup Settings boundary", () => {
         state: "running",
         failureKind: null,
       },
-      pill: "Building",
+      badge: "Saved",
+      row: /^Building/,
     },
     {
       label: "script failure",
@@ -3568,7 +3613,8 @@ describe("sandbox setup Settings boundary", () => {
         state: "failed",
         failureKind: "script",
       },
-      pill: "Build failed",
+      badge: "Image did not build",
+      row: /^Failed$/,
     },
     {
       label: "platform failure",
@@ -3579,7 +3625,8 @@ describe("sandbox setup Settings boundary", () => {
         state: "failed",
         failureKind: "platform",
       },
-      pill: "Build failed",
+      badge: "Image did not build",
+      row: /^Failed$/,
     },
     {
       label: "replacement failure",
@@ -3590,11 +3637,12 @@ describe("sandbox setup Settings boundary", () => {
         state: "failed",
         failureKind: "replaced",
       },
-      pill: "Replaced",
+      badge: "Replaced",
+      row: /^Not built: a newer build took its place$/,
     },
   ] as const)(
-    "maps the newest $label build for the version to its public pill across setup turns",
-    async ({ build, pill }) => {
+    "maps the newest $label build for the version to its pill and Image row across setup turns",
+    async ({ build, badge, row }) => {
       state.accountResponses.set("version", {
         status: 200,
         body: approvedVersionRead(),
@@ -3603,7 +3651,12 @@ describe("sandbox setup Settings boundary", () => {
       const client = queryClient();
       renderStampedProposal(client);
 
-      expect(await screen.findByText(pill)).toBeTruthy();
+      const card = await openSavedSetup();
+      // The row's own words, not the progress step of the same name.
+      expect(
+        await within(card).findByText(row, { selector: "span" }),
+      ).toBeTruthy();
+      expect(within(card).getByText(badge)).toBeTruthy();
       client.clear();
     },
   );
@@ -3620,7 +3673,7 @@ describe("sandbox setup Settings boundary", () => {
           failureKind: "stopped",
         }),
       ],
-      pill: "Building",
+      status: /Image: queued/,
     },
     {
       label: "over an older built image",
@@ -3640,9 +3693,9 @@ describe("sandbox setup Settings boundary", () => {
           failureKind: null,
         }),
       ],
-      pill: "Image ready",
+      status: /Image ready/,
     },
-  ])("skips a stopped build $label", async ({ builds, pill }) => {
+  ])("skips a stopped build $label", async ({ builds, status }) => {
     state.accountResponses.set("version", {
       status: 200,
       body: approvedVersionRead(),
@@ -3654,7 +3707,8 @@ describe("sandbox setup Settings boundary", () => {
     state.builds = builds;
     renderStampedProposal(queryClient());
 
-    expect(await screen.findByText(pill)).toBeTruthy();
+    await screen.findByRole("button", { name: status });
+    await openSavedSetup();
     expect(screen.queryByText("Replaced")).toBeNull();
     expect(screen.queryByRole("button", { name: "Open log" })).toBeNull();
   });
@@ -4162,6 +4216,7 @@ function setupBuild(input: {
     failureKind: null,
     costMillicredits: 0,
     payer: null,
+    stage: null,
   };
 }
 
@@ -4762,7 +4817,7 @@ describe("sandbox setup Settings through failed checks", () => {
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     await settle();
     expect(stampedDrawing()).toBe("card");
-    expect(screen.getByText("Building")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Image: queued/ })).toBeTruthy();
     client.clear();
   });
 
@@ -5566,15 +5621,18 @@ describe("the compact proposal card's decision", () => {
     { replaced: false, line: "Setup discarded" },
     { replaced: true, line: "Setup replaced" },
   ])("keeps a $line line shut", async ({ replaced, line }) => {
+    const proposal = contentProposal("ready");
+    state.userId = proposal.version.author.userId;
     state.accountResponses.set("version", {
       status: 200,
       body: {
-        setup: { enabled: true, turnOnCount: 4 },
+        ...proposal,
         version: {
-          ...approvedVersionStatus(),
+          ...proposal.version,
           state: "discarded",
           current: false,
           replaced,
+          discarder: { userId: state.userId, displayName: "Me" },
         },
       },
     });
@@ -6974,5 +7032,465 @@ describe("the setup's repositories", () => {
     await regain(client);
     expect((await addButton()).disabled).toBe(false);
     expect(picker()).toBeNull();
+  });
+});
+
+describe("a setup version past deciding", () => {
+  const alex = {
+    userId: "22222222-2222-4222-8222-222222222222",
+    displayName: "Alex",
+  };
+  const viewer = {
+    userId: "55555555-5555-4555-8555-555555555555",
+    displayName: "Me",
+  };
+  const newer = {
+    versionId: "44444444-4444-4444-8444-444444444444",
+    versionNumber: 5,
+  };
+
+  beforeEach(() => {
+    state.userId = viewer.userId;
+  });
+
+  function twoHoursAgo(): string {
+    return new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  }
+
+  /** v4, discarded, with what `status` says became of it. */
+  function pastRead(status: object) {
+    const proposal = contentProposal("ready");
+    return {
+      ...proposal,
+      version: {
+        ...proposal.version,
+        state: "discarded",
+        current: false,
+        versionNumber: 4,
+        ...status,
+      },
+    };
+  }
+
+  function answerVersion(body: object): void {
+    state.accountResponses.set("version", { status: 200, body });
+  }
+
+  /** The whole line that says `verdict`, without the control beside it. */
+  async function lineSaying(verdict: string): Promise<string | null> {
+    const said = await screen.findByText(verdict);
+    return said.parentElement?.textContent ?? null;
+  }
+
+  it("leaves a replaced proposal as a line that opens to what it was, with nothing to decide", async () => {
+    const read = pastRead({
+      versionNumber: 3,
+      replacedBy: { ...newer, versionNumber: 4 },
+      discardedAt: twoHoursAgo(),
+    });
+    const { content } = read.version;
+    answerVersion({
+      ...read,
+      version: {
+        ...read.version,
+        content: {
+          ...content,
+          card: { ...content.card, changeSummary: "adds infra" },
+        },
+      },
+    });
+    renderStampedProposal(queryClient());
+
+    const line = await screen.findByRole("button", { name: /^Setup v3/ });
+    expect(line.textContent).toBe("Setup v3 · replaced by v4 · adds infra");
+    const region = { name: /^Setup for /, hidden: true };
+    expect(screen.queryByRole("region", region)).toBeNull();
+    fireEvent.click(line);
+
+    const card = within(screen.getByRole("region", { name: /^Setup for / }));
+    expect(card.getByText("v3")).toBeTruthy();
+    expect(card.getByText("Replaced by v4")).toBeTruthy();
+    expect(
+      card.getByText(
+        "Personal · v4 took its place, so it can no longer be saved.",
+      ),
+    ).toBeTruthy();
+    for (const name of [/^Save/, "Discard", "Undo"])
+      expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
+  it("names the repositories of a replaced proposal the viewer cannot read, and opens to nothing", async () => {
+    answerVersion({
+      setup: { enabled: true, turnOnCount: 4 },
+      version: {
+        ...approvedVersionStatus(),
+        state: "discarded",
+        current: false,
+        versionNumber: 3,
+        replacedBy: { ...newer, versionNumber: 4 },
+      },
+    });
+    renderStampedProposal(queryClient());
+
+    expect(await lineSaying("Setup v3 · replaced by v4")).toBe(
+      "Setup v3 · replaced by v4 · traycer and traycer-website",
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it.each([
+    {
+      saver: "Alex",
+      approver: alex,
+      verdict: "Setup v4 · saved, then replaced by v5",
+      line: "Setup v4 · saved, then replaced by v5 · Alex · 2h ago",
+    },
+    {
+      saver: "the viewer",
+      approver: viewer,
+      verdict: "Setup v4 · saved by you, then replaced by v5",
+      line: "Setup v4 · saved by you, then replaced by v5 · 2h ago",
+    },
+  ])(
+    "says that $saver saved a proposal later replaced, and when",
+    async ({ approver, verdict, line }) => {
+      answerVersion(
+        pastRead({
+          state: "approved",
+          replacedBy: newer,
+          approver,
+          approvedAt: twoHoursAgo(),
+        }),
+      );
+      renderStampedProposal(queryClient());
+
+      expect(await lineSaying(verdict)).toBe(line);
+    },
+  );
+
+  it.each([
+    { answered: "succeeds", status: 200 },
+    { answered: "fails although it took effect", status: 500 },
+  ])(
+    "brings the viewer's own discarded proposal back when Undo $answered",
+    async ({ status }) => {
+      answerVersion(
+        pastRead({ discarder: viewer, discardedAt: twoHoursAgo() }),
+      );
+      state.accountResponses.set("restore", {
+        status,
+        body: { versionId, state: "ready" },
+      });
+      const client = queryClient();
+      renderStampedProposal(client);
+      expect(await lineSaying("Setup v4 · discarded by you")).toBe(
+        "Setup v4 · discarded by you · 2h ago",
+      );
+      answerVersion(pastRead({ state: "ready", current: true }));
+      const undo = screen.getByRole("button", { name: "Undo" });
+      notifyInline();
+
+      // Both presses land before the card draws the first one as pending.
+      act(() => {
+        fireEvent.click(undo);
+        fireEvent.click(undo);
+      });
+
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(await screen.findByRole("button", { name: "Save" })).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(
+        state.accountCalls
+          .filter(({ operation }) => operation === "restore")
+          .map(({ body }) => body),
+      ).toEqual([
+        {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          versionId: sandboxSetupProposalStamp.versionId,
+          turnOnCount: 4,
+        },
+      ]);
+    },
+  );
+
+  it("offers no Undo on a proposal somebody else discarded", async () => {
+    answerVersion(pastRead({ discarder: alex, discardedAt: twoHoursAgo() }));
+    renderStampedProposal(queryClient());
+
+    expect(await lineSaying("Setup v4 · discarded")).toBe(
+      "Setup v4 · discarded · Alex · 2h ago",
+    );
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("gives Undo back when the viewer discards the later version that had replaced a discard", async () => {
+    const earlierId = "66666666-6666-4666-8666-666666666666";
+    const laterId = newer.versionId;
+    const discarded = { discarder: viewer, discardedAt: twoHoursAgo() };
+    const earlier = { ...discarded, versionId: earlierId, versionNumber: 3 };
+    const reads = new Map<unknown, object>([
+      [
+        earlierId,
+        pastRead({
+          ...earlier,
+          replacedBy: { versionId: laterId, versionNumber: 4 },
+        }),
+      ],
+      [
+        laterId,
+        pastRead({ versionId: laterId, state: "ready", current: true }),
+      ],
+    ]);
+    const cloud = makeCloud();
+    state.auth = makeAuth({
+      ...cloud,
+      transport: (request) => {
+        const { body } = request;
+        return request.url.endsWith("/version") &&
+          typeof body === "object" &&
+          body !== null &&
+          "versionId" in body
+          ? Promise.resolve({
+              status: 200,
+              text: JSON.stringify(reads.get(body.versionId)),
+            })
+          : cloud.transport(request);
+      },
+    });
+    state.accountResponses.set("discard", {
+      status: 200,
+      body: { versionId: laterId, state: "discarded" },
+    });
+    const client = queryClient();
+    render(
+      <QueryClientProvider client={client}>
+        {[earlierId, laterId].map((id) => (
+          <StampedSandboxSetupProposal
+            key={id}
+            stamp={{ ...sandboxSetupProposalStamp, versionId: id }}
+            nextStepActions={null}
+            findUnitId={id}
+          />
+        ))}
+      </QueryClientProvider>,
+    );
+    expect(await lineSaying("Setup v3 · replaced by v4")).toBe(
+      "Setup v3 · replaced by v4 · Install tools",
+    );
+    const discard = await screen.findByRole("button", { name: "Discard" });
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    reads.set(earlierId, pastRead(earlier));
+    reads.set(laterId, pastRead({ ...discarded, versionId: laterId }));
+
+    fireEvent.click(discard);
+
+    const said = await screen.findByText("Setup v3 · discarded by you");
+    const line = said.closest("button")?.parentElement;
+    if (!line) throw new Error("Expected the line and its control");
+    expect(within(line).getByRole("button", { name: "Undo" })).toBeTruthy();
+  });
+
+  it.each([
+    {
+      answer: "a newer version took its place",
+      status: 409,
+      body: {
+        statusCode: 409,
+        error: "Conflict",
+        code: "setup_wrong_state",
+        versionStatus: {
+          versionId,
+          os: "linux",
+          state: "discarded",
+          current: false,
+          replaced: false,
+          sender: null,
+          approver: null,
+          discarder: null,
+          versionNumber: 4,
+          replacedBy: newer,
+        },
+      },
+      // Only the refusal's own status can say so while no read answers.
+      reread: false,
+      shown: {
+        verdict: "Setup v4 · replaced by v5",
+        alert: null,
+        undo: false,
+      },
+    },
+    {
+      answer: "the proposal is gone",
+      status: 404,
+      body: { code: "setup_version_unavailable" },
+      reread: true,
+      shown: {
+        verdict: "Setup v4 · discarded by you",
+        alert:
+          "Not restored. This proposal is no longer available. Nothing changed.",
+        undo: true,
+      },
+    },
+    {
+      answer: "it failed",
+      status: 500,
+      body: {},
+      reread: true,
+      shown: {
+        verdict: "Setup v4 · discarded by you",
+        alert: "Could not bring the setup back.",
+        undo: true,
+      },
+    },
+    {
+      answer: "the service has no Undo",
+      status: 404,
+      body: {},
+      reread: true,
+      shown: {
+        verdict: "Setup v4 · discarded by you",
+        alert: null,
+        undo: false,
+      },
+    },
+  ])(
+    "answers Undo truthfully when $answer",
+    async ({ status, body, reread, shown }) => {
+      answerVersion(
+        pastRead({ discarder: viewer, discardedAt: twoHoursAgo() }),
+      );
+      state.accountResponses.set("restore", { status, body });
+      renderStampedProposal(queryClient());
+      const undo = await screen.findByRole("button", { name: "Undo" });
+      if (!reread) state.heldOperations.add("version");
+
+      fireEvent.click(undo);
+
+      await waitFor(() =>
+        expect({
+          verdict: screen.getByText(/^Setup v4 · /).textContent,
+          alert: screen.queryByRole("alert")?.textContent ?? null,
+          undo: screen.queryByRole("button", { name: "Undo" }) !== null,
+        }).toEqual(shown),
+      );
+    },
+  );
+
+  it("drops why Undo did nothing once another version takes its place", async () => {
+    const discarded = { discarder: viewer, discardedAt: twoHoursAgo() };
+    answerVersion(pastRead(discarded));
+    state.accountResponses.set("restore", {
+      status: 404,
+      body: { code: "setup_version_unavailable" },
+    });
+    const client = queryClient();
+    renderStampedProposal(client);
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Not restored.",
+    );
+    answerVersion(pastRead({ ...discarded, replacedBy: newer }));
+
+    await refetchAndRender(client, { type: "active" });
+
+    expect(screen.getByText("Setup v4 · replaced by v5")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  const changedSince =
+    "v4 was written before that, so it cannot be saved as it is.";
+
+  it.each([
+    {
+      stale: "another editor's save",
+      approver: alex,
+      versionNumber: 4,
+      baseScript: "echo base\n",
+      see: "See what they saved",
+      note: `Alex saved a different setup 2h ago. ${changedSince} The rows still compare with the older setup.`,
+    },
+    {
+      stale: "the viewer's own save",
+      approver: viewer,
+      versionNumber: 4,
+      baseScript: "echo base\n",
+      see: "See what you saved",
+      note: `You saved a different setup 2h ago. ${changedSince} The rows still compare with the older setup.`,
+    },
+    {
+      stale: "a first save",
+      approver: alex,
+      versionNumber: 4,
+      baseScript: null,
+      see: "See what they saved",
+      note: `Alex saved a different setup 2h ago. ${changedSince}`,
+    },
+    {
+      stale: "a save, for a proposal with no number",
+      approver: alex,
+      versionNumber: undefined,
+      baseScript: "echo base\n",
+      see: "See what they saved",
+      note: "The setup changed since this was written, so it cannot be saved as it is.",
+    },
+  ])(
+    "says why a proposal is stale after $stale",
+    async ({ approver, versionNumber, baseScript, see, note }) => {
+      answerVersion(
+        pastRead({
+          state: "ready",
+          versionNumber,
+          baseScript,
+        }),
+      );
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: {
+          ...approvedSettings,
+          approved: {
+            ...approvedSettings.approved,
+            versionId: newer.versionId,
+            approvedAt: twoHoursAgo(),
+            approver,
+          },
+        },
+      });
+      renderStampedProposal(queryClient());
+
+      expect(await screen.findByText(`Personal · ${note}`)).toBeTruthy();
+      expect(screen.getByRole("button", { name: see })).toBeTruthy();
+    },
+  );
+
+  it("names a saved line's repository with its owner where the setup has another of that name", async () => {
+    const read = approvedVersionRead();
+    answerVersion({
+      ...read,
+      version: {
+        ...read.version,
+        content: {
+          ...read.version.content,
+          repositories: [
+            { owner: "a", repo: "web", path: "/workspace/a" },
+            { owner: "b", repo: "web", path: "/workspace/b" },
+          ],
+        },
+      },
+    });
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <StampedSandboxSetupProposal
+          stamp={{
+            ...sandboxSetupProposalStamp,
+            repositories: [{ owner: "b", repo: "web" }],
+          }}
+          nextStepActions={null}
+          findUnitId="proposal-unit"
+        />
+      </QueryClientProvider>,
+    );
+
+    const line = await screen.findByRole("button", { name: /^Setup saved/ });
+    expect(line.textContent).toBe("Setup saved b/web");
   });
 });

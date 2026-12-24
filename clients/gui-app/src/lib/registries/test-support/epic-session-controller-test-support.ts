@@ -58,6 +58,7 @@ export interface TestEpicSessionEnvironment {
   readonly resolveHostClient: (
     hostId: string,
   ) => HostClient<HostRpcRegistry> | null;
+  readonly hostListed: (hostId: string) => boolean;
   readonly revalidateAuth: () => void;
   readonly queryClient: QueryClient | null;
   readonly attemptSharedSession:
@@ -109,6 +110,7 @@ export function defaultTestEpicSessionEnvironment(): TestEpicSessionEnvironment 
   return {
     openTransport: (hostId) => fakeDurableStreamTransports().opener(hostId),
     resolveHostClient: () => null,
+    hostListed: () => true,
     revalidateAuth: () => undefined,
     queryClient: null,
     attemptSharedSession: null,
@@ -116,10 +118,15 @@ export function defaultTestEpicSessionEnvironment(): TestEpicSessionEnvironment 
   };
 }
 
+/** A suite that names no directory gets one that lists every host. */
 export function installTestEpicSessionEnvironment(
-  environment: TestEpicSessionEnvironment,
+  environment: Omit<TestEpicSessionEnvironment, "hostListed"> &
+    Partial<Pick<TestEpicSessionEnvironment, "hostListed">>,
 ): void {
-  installEpicSessionControllerEnvironment(environment);
+  installEpicSessionControllerEnvironment({
+    hostListed: () => true,
+    ...environment,
+  });
 }
 
 /**

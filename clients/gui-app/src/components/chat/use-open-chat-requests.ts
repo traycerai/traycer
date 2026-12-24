@@ -41,11 +41,13 @@ import {
 
 type BarSessionSlice = Pick<
   ChatSessionState,
-  "pendingRequests" | "worktreeBinding"
+  "pendingRequests" | "worktreeBinding" | "messages" | "liveAssistantMessage"
 >;
 const noSessionSlice = create<BarSessionSlice>()(() => ({
   pendingRequests: [],
   worktreeBinding: null,
+  messages: [],
+  liveAssistantMessage: null,
 }));
 
 /** This tile's chat's session store, or an empty one while it has none. */

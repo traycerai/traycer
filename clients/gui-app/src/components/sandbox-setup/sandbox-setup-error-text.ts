@@ -6,12 +6,14 @@ export const setupErrorText = {
   save: "Could not save setup.",
   addAgain: "The setup changed. Pick the repository again.",
   removeAgain: "The setup changed. Try again.",
+  restore: "Could not bring the setup back.",
 } as const;
 
 export const setupNotDoneText: Record<SandboxSetupVersionIntent, string> = {
   approve: "Not saved.",
   send: "Not sent.",
   discard: "Not discarded.",
+  restore: "Not restored.",
 };
 
 const refusalReasons = new Map([
