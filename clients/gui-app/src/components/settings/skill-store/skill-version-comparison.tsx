@@ -5,7 +5,10 @@ import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-ma
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillFileTextQuery,
+  type SkillFileRef,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import { statusBadgeStyle } from "@/lib/git/status-icon";
 import type {
   SkillOwner,
@@ -19,6 +22,7 @@ import {
   type DiffHeadings,
 } from "./skill-dialog-words";
 import type { ChangedSkillFile } from "./skill-files";
+import { SkillFileText } from "./skill-files-tab";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillTextDiff } from "./skill-text-diff";
 import {
@@ -144,7 +148,7 @@ function ReadComparison(props: {
       )}
       {chosen === undefined ? null : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <ChangedFileDiff
+          <ChosenFile
             key={chosen.path}
             environmentId={props.environmentId}
             skillId={props.skill.skillId}
@@ -280,7 +284,7 @@ function ChangedFileMark(props: {
   readonly file: ChangedSkillFile;
 }): ReactNode {
   const { before, after } = props.file;
-  if (before?.sha256 === after?.sha256) return null;
+  if (sameOnBothSides(props.file) !== null) return null;
   const changed = after === null ? "deleted" : "modified";
   return (
     <GitStatusBadge
@@ -290,8 +294,15 @@ function ChangedFileMark(props: {
   );
 }
 
-/** A file's two sides, each read by its fingerprint; a side the file does not exist on is empty. */
-function ChangedFileDiff(props: {
+/** The file as both sides have it; null for one that changed. */
+function sameOnBothSides({
+  before,
+  after,
+}: ChangedSkillFile): SkillFileRef | null {
+  return before?.sha256 === after?.sha256 ? after : null;
+}
+
+interface ChosenFileProps {
   readonly environmentId: string;
   readonly skillId: string;
   readonly file: ChangedSkillFile;
@@ -299,7 +310,25 @@ function ChangedFileDiff(props: {
   readonly whole: boolean;
   readonly readFailed: string;
   readonly onDrawn: (() => void) | undefined;
-}): ReactNode {
+}
+
+/** Two sides of a file that changed; the text once of one that did not, which only History offers. */
+function ChosenFile(props: ChosenFileProps): ReactNode {
+  const { path } = props.file;
+  const unchanged = sameOnBothSides(props.file);
+  if (unchanged === null) return <ChangedFileDiff {...props} />;
+  return (
+    <SkillFileText
+      environmentId={props.environmentId}
+      skillId={props.skillId}
+      version={unchanged.version}
+      file={{ path, sha256: unchanged.sha256 }}
+    />
+  );
+}
+
+/** A file's two sides, each read by its fingerprint; a side the file does not exist on is empty. */
+function ChangedFileDiff(props: ChosenFileProps): ReactNode {
   const before = useSkillFileTextQuery(
     props.environmentId,
     props.skillId,
