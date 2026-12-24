@@ -63,7 +63,10 @@ import {
 import { LocalHostRestartFlow } from "@/components/host/local-host-restart-flow";
 import { useReactiveLocalHostEntry } from "@/hooks/host/use-reactive-local-host-entry";
 import { UpdateProgressBar } from "@/components/host/update-progress-bar";
-import { HOST_STORE_FORMAT_FLOOR_CODE } from "@traycer/protocol/config/host-update-attempt";
+import {
+  HOST_DISK_FULL_CODE,
+  HOST_STORE_FORMAT_FLOOR_CODE,
+} from "@traycer/protocol/config/host-update-attempt";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 
 interface HostUpdateBannerProps {
@@ -971,8 +974,29 @@ function isLandingDismissed(
   dismissedAttemptIds: ReadonlyArray<string>,
 ): boolean {
   if (view.kind !== "failed") return false;
-  const attemptId = view.attemptId;
-  return attemptId !== null && dismissedAttemptIds.includes(attemptId);
+  return [view.attemptId, landingDismissalIds(view).at(0)].some(
+    (id) => typeof id === "string" && dismissedAttemptIds.includes(id),
+  );
+}
+
+/**
+ * What closing a failed attempt's banner stores. The first id is the one that
+ * keeps it closed.
+ *
+ * An update the disk has no room for is tried again automatically, each try a
+ * new attempt, so its banner is remembered by reason and version. A try the
+ * person starts shows its answer all the same. Neither stores the bare attempt
+ * id: Settings reads this list too, and goes on showing the attempt.
+ */
+function landingDismissalIds(view: FleetUpdateView): ReadonlyArray<string> {
+  if (view.kind !== "failed" || view.attemptId === null) return [];
+  if (view.errorCode !== HOST_DISK_FULL_CODE || view.targetVersion === null) {
+    return [view.attemptId];
+  }
+  const reason = `${HOST_DISK_FULL_CODE}:${view.targetVersion}`;
+  return view.trigger === "manual"
+    ? [`${HOST_DISK_FULL_CODE}:${view.attemptId}`, reason]
+    : [reason];
 }
 
 interface OperationContentProps {
@@ -1049,7 +1073,7 @@ function OperationContent(props: OperationContentProps) {
   const percent = operationProgressPercent(view);
   const bytes = operationProgressBytes(view);
   const showProgress = showsProgressBar(view);
-  const failedAttemptId = view.kind === "failed" ? view.attemptId : null;
+  const dismissalIds = landingDismissalIds(view);
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1140,7 +1164,7 @@ function OperationContent(props: OperationContentProps) {
           Failed attempts are dismissed on the landing page only; Settings
           retains the failure. Active and parked operations stay visible.
         */}
-        {failedAttemptId === null ? null : (
+        {dismissalIds.length === 0 ? null : (
           <Button
             type="button"
             variant="destructive-ghost"
@@ -1148,7 +1172,7 @@ function OperationContent(props: OperationContentProps) {
             aria-label="Dismiss"
             className="text-current hover:text-current"
             onClick={() => {
-              props.onDismiss(failedAttemptId);
+              dismissalIds.forEach(props.onDismiss);
             }}
             data-testid="host-update-banner-operation-dismiss"
           >

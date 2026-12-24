@@ -50,6 +50,20 @@ vi.mock("../../logger", () => ({
     value instanceof Error ? value : new Error(String(value)),
 }));
 
+// What the volume says is free; `null` leaves the real answer.
+const diskMock = vi.hoisted(() => ({ freeBytes: null as number | null }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    statfs: async (path: string) =>
+      diskMock.freeBytes === null
+        ? actual.statfs(path)
+        : { bavail: diskMock.freeBytes, bsize: 1 },
+  };
+});
+
 vi.mock("../manifest-url", () => ({
   resolveManifestUrl: () => ({ url: manifestUrlMock.url }),
 }));
@@ -118,6 +132,7 @@ beforeEach(() => {
   loggerMock.info.mockClear();
   loggerMock.warn.mockClear();
   manifestUrlMock.url = "https://registry.example.test/versions.signed.json";
+  diskMock.freeBytes = null;
 });
 
 afterAll(async () => {
@@ -748,6 +763,90 @@ describe("registry client", () => {
       // expected: no signature provided by the fake transport
     }
     expect(receivedProgress).toBe(true);
+  });
+});
+
+describe("registry client on a full disk", () => {
+  // The archive of `MANIFEST_DATA` is 16 bytes, so a whole try needs 100.
+  async function download(
+    transfer: (destPath: string) => void,
+  ): Promise<{ archivePath: string; transfers: number; error: unknown }> {
+    let archivePath = "";
+    let transfers = 0;
+    const client = await createRegistryClient({
+      environment: "production",
+      transport: {
+        fetchText: async () => MANIFEST_BODY,
+        downloadToFile: async (opts) => {
+          archivePath = opts.destPath;
+          transfers += 1;
+          transfer(opts.destPath);
+          return { downloadedBytes: 0, sha256: "" };
+        },
+      },
+      onProgress: null,
+      requireTrustedKeys: false,
+    });
+    const { entry, asset } = await client.resolveAsset(
+      "latest",
+      "darwin-arm64",
+    );
+    const error = await client
+      .downloadAndVerify(entry, asset, () => undefined)
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+    return { archivePath, transfers, error };
+  }
+
+  // Ten bytes land and the connection drops, which keeps them.
+  async function leavePartialDownload(): Promise<string> {
+    const dropped = await download((destPath) => {
+      writeFileSync(destPath, Buffer.alloc(10));
+      throw cliError({
+        code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+        message: "connection reset",
+        details: null,
+        exitCode: 1,
+      });
+    });
+    expect(dropped.error).toMatchObject({ code: "E_REGISTRY_UNAVAILABLE" });
+    expect(statSync(dropped.archivePath).size).toBe(10);
+    return dropped.archivePath;
+  }
+
+  it("starts no transfer without the room, and removes the partial download", async () => {
+    const archivePath = await leavePartialDownload();
+    diskMock.freeBytes = 89;
+
+    const refused = await download(() => undefined);
+
+    expect(refused.error).toMatchObject({ code: "E_HOST_DISK_FULL" });
+    expect(refused.transfers).toBe(0);
+    expect(existsSync(archivePath)).toBe(false);
+  });
+
+  it("needs less room for a download that is partly there", async () => {
+    await leavePartialDownload();
+    diskMock.freeBytes = 90;
+
+    const resumed = await download(() => undefined);
+
+    expect(resumed.transfers).toBe(1);
+  });
+
+  it("refuses a transfer that fills the disk and keeps none of it", async () => {
+    diskMock.freeBytes = 100;
+
+    const full = await download((destPath) => {
+      writeFileSync(destPath, Buffer.alloc(10));
+      throw Object.assign(new Error("ENOSPC: simulated"), { code: "ENOSPC" });
+    });
+
+    expect(full.transfers).toBe(1);
+    expect(full.error).toMatchObject({ code: "E_HOST_DISK_FULL" });
+    expect(existsSync(full.archivePath)).toBe(false);
   });
 });
 
