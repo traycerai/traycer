@@ -1087,8 +1087,14 @@ function CanvasEditorSurface({
       setInteractions((previous) => {
         const next = { ...previous };
         for (const change of changes) {
-          if (change.type === "select" && change.id !== playingNode)
-            next[change.id] = { ...next[change.id], selected: change.selected };
+          // React Flow has already marked its own copy of the board selected,
+          // and reads ours again only from a new node. So a refused selection
+          // is stored too: skipped, dragging the others would move the board.
+          if (change.type === "select")
+            next[change.id] = {
+              ...next[change.id],
+              selected: change.id !== playingNode && change.selected,
+            };
           // Resize positions have no dragging flag. Keep them until the resize
           // commits; measurement-only dimensions must not clear that origin.
           if (change.type === "position" && change.position !== undefined)

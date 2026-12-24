@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -39,7 +40,11 @@ import {
   realBridge,
   useReportedSource,
 } from "./canvas-edit-test-support";
-import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
+import {
+  ARTIFACT_ID,
+  storeFromFixture,
+  type FixtureCanvasStore,
+} from "./canvas-fixtures";
 
 const drawn = vi.hoisted((): string[] => []);
 /** Each board's page by the board's name, to play its part. */
@@ -164,6 +169,7 @@ function sourceForBoard(entryPath: string): SandboxSource {
 }
 
 interface Mounted {
+  readonly store: FixtureCanvasStore;
   readonly onCanvasView: Mock<(view: CanvasCommentView | null) => void>;
 }
 
@@ -238,7 +244,7 @@ function mountEditor({
   act(() => {
     vi.advanceTimersByTime(1);
   });
-  return { onCanvasView };
+  return { store, onCanvasView };
 }
 
 function element(selector: string): HTMLElement {
@@ -465,5 +471,40 @@ describe("a move to another page in the middle of a zoom", () => {
     moveWhileZooming(go);
 
     expect(drawnCamera()).toContain(`scale(${ON_SCREEN.zoom})`);
+  });
+});
+
+describe("dragging a box selection drawn over the playing board", () => {
+  it("moves and saves the other board, and leaves the playing one in place", () => {
+    const { store } = mountEditor({
+      boards: [HOME, CHECKOUT],
+      liveSlotBudget: 2,
+    });
+    const before = store.getLatestLayout().boards;
+    press("Play home on canvas");
+
+    const pane = element(".react-flow__pane");
+    const mouse = { button: 0, isPrimary: true, pointerId: 1 };
+    fireEvent.pointerDown(pane, { ...mouse, clientX: 50, clientY: 140 });
+    fireEvent.pointerMove(pane, { ...mouse, clientX: 900, clientY: 460 });
+    fireEvent.pointerUp(pane, { ...mouse, clientX: 900, clientY: 460 });
+
+    const selection = element(".react-flow__nodesselection-rect");
+    const inWindow = (event: Event): Event =>
+      // The drag reads the event's window, and jsdom's constructor refuses one.
+      Object.defineProperty(event, "view", { value: window });
+    const grab = { clientX: 600, clientY: 300 };
+    const start = { clientX: 630, clientY: 330 };
+    const drop = { clientX: 660, clientY: 360 };
+    fireEvent(selection, inWindow(createEvent.mouseDown(selection, grab)));
+    // The first move only starts the drag.
+    fireEvent(document, inWindow(createEvent.mouseMove(document, start)));
+    fireEvent(document, inWindow(createEvent.mouseMove(document, drop)));
+    fireEvent(document, inWindow(createEvent.mouseUp(document, drop)));
+
+    // 30 px on the screen after the drag began, on a canvas drawn at 60%.
+    const after = store.getLatestLayout().boards;
+    expect(after[CHECKOUT]).toEqual({ ...before[CHECKOUT], x: 750, y: 50 });
+    expect(after[HOME]).toEqual(before[HOME]);
   });
 });
