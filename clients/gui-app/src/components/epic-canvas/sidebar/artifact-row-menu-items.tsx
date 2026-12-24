@@ -1,3 +1,5 @@
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useContext } from "react";
 import { FileDown, Pencil, Trash2 } from "lucide-react";
 import { RowMenuOpenContext } from "@/components/epic-canvas/sidebar/row-menu-open-context";
@@ -275,6 +277,11 @@ function LaneArtifactRowMenuItems(
  */
 export function ArtifactRowMenuItems(props: RowMenuItemsProps) {
   const session = useArtifactIndexSession();
+  const projected = useMaybeEpicStore(
+    projectionHasArtifactRecords,
+    projectionHasArtifactRecords(null),
+  );
+  if (session === null && !projected) return null;
   return session === null ? (
     <TreeArtifactRowMenuItems {...props} />
   ) : (
