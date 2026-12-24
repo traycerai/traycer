@@ -533,6 +533,7 @@ export function BotsPane(): ReactNode {
               isActive={isFront}
               sendDisabled={false}
               sendDisabledHint={null}
+              sendDisabledNotice="toast"
               mentionRoots={[]}
               runWorkingDirectory={null}
               fallbackToGlobalMentionRoots={false}

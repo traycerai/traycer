@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -1479,6 +1479,155 @@ describe("useHostQuery fixed cadence wiring", () => {
   });
 });
 
+// A kept chat's readers turn off and on with its tab: `enabled` and
+// `subscribed` change in one render. `@tanstack/react-query` is patched so that
+// each change is one render (see the patch's note). `patchedDependencies` is
+// keyed by the exact version: at any other, Bun prints "no longer applies",
+// installs without the patch and exits 0, so the first two cases are what
+// notices. They fail on the published 5.101.4 and should pass from 5.105.2,
+// which has the fix. Remove the patch when the pin reaches it.
+describe("a reader switched off and on with its surface", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    resetHostConnectionRegistryForTest();
+  });
+
+  async function renderReader(staleTime: number) {
+    const fixture = createHostQueryFixture(undefined);
+    fixture.client.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    );
+    const client = fixture.client.createRequester(mockLocalHostEntry);
+    /** `busySessionCount` as each render saw it. */
+    const drawn: (number | null | undefined)[] = [];
+    const rendered = renderHook(
+      (props: { readonly shown: boolean }) => {
+        const status = useHostQuery({
+          cacheKeyIdentity: undefined,
+          client,
+          method: "host.status",
+          params: {},
+          options: {
+            enabled: props.shown,
+            subscribed: props.shown,
+            staleTime,
+            gcTime: Infinity,
+          },
+        });
+        drawn.push(status.data?.busySessionCount);
+        return status;
+      },
+      { wrapper: fixture.Wrapper, initialProps: { shown: true } },
+    );
+    const advance = async (ms: number): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+    await advance(0);
+    expect(rendered.result.current.data?.ready).toBe(true);
+    return {
+      ...fixture,
+      advance,
+      drawn,
+      show: async (shown: boolean): Promise<void> => {
+        rendered.rerender({ shown });
+        await advance(0);
+      },
+    };
+  }
+
+  it("renders once when it is switched off and once when it is switched on", async () => {
+    const reader = await renderReader(Infinity);
+
+    reader.drawn.length = 0;
+    await reader.show(false);
+    expect(reader.drawn).toHaveLength(1);
+
+    reader.drawn.length = 0;
+    await reader.show(true);
+    expect(reader.drawn).toHaveLength(1);
+    expect(reader.requestCount.value).toBe(1);
+  });
+
+  it("draws an answer that arrived while it was off in its first render back on", async () => {
+    const reader = await renderReader(Infinity);
+    await reader.show(false);
+    const query = queryForMethod(reader.queryClient, "host.status");
+    act(() => {
+      reader.queryClient.setQueryData(query.queryKey, {
+        ...STATUS_RESPONSE,
+        busySessionCount: 9,
+      });
+    });
+
+    reader.drawn.length = 0;
+    await reader.show(true);
+
+    expect(reader.drawn).toEqual([9]);
+  });
+
+  it("asks nothing when it is switched off and once, if stale, when it is switched on", async () => {
+    const reader = await renderReader(0);
+
+    await reader.show(false);
+    expect(reader.requestCount.value).toBe(1);
+
+    await reader.show(true);
+    expect(reader.requestCount.value).toBe(2);
+  });
+
+  // Condition-polled, as the provider and harness lists a chat reads are: the
+  // cadence is an episode that starts again when a reader comes back.
+  it("stops polling while it is off and starts a new episode when it is back on", async () => {
+    const fixture = createConditionHostQueryFixture();
+    const { rerender } = renderHook(
+      (props: { readonly shown: boolean }) =>
+        useHostQuery({
+          cacheKeyIdentity: undefined,
+          client: fixture.client,
+          method: "agent.gui.listHarnesses",
+          params: {},
+          options: {
+            enabled: props.shown,
+            subscribed: props.shown,
+            staleTime: Infinity,
+          },
+        }),
+      { wrapper: fixture.Wrapper, initialProps: { shown: true } },
+    );
+    /** When each read went out in the next `spanMs`, to 100 ms. */
+    const readsWithin = async (spanMs: number): Promise<number[]> => {
+      const reads: number[] = [];
+      for (let atMs = 0; atMs <= spanMs; atMs += 100) {
+        const before = fixture.requestCount.value;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(atMs === 0 ? 0 : 100);
+        });
+        if (fixture.requestCount.value > before) reads.push(atMs);
+      }
+      return reads;
+    };
+    expect(fixture.requestCount.value).toBe(1);
+    expect(await readsWithin(6_000)).toEqual([800, 2_400, 5_600]);
+
+    rerender({ shown: false });
+    expect(await readsWithin(60_000)).toEqual([]);
+
+    rerender({ shown: true });
+    expect(await readsWithin(12_000)).toEqual([
+      800, 1_600, 3_200, 6_400, 11_400,
+    ]);
+  });
+});
+
 describe("host.status pollers", () => {
   afterEach(() => {
     focusManager.setFocused(undefined);
@@ -1746,8 +1895,27 @@ function createConditionHostQueryFixture(): {
       hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
-      requestId: () => "req-speech-1",
+      requestId: () => "req-condition-1",
       handlers: {
+        "agent.gui.listHarnesses": () => {
+          requestCount.value += 1;
+          return {
+            harnesses: [
+              {
+                id: "claude",
+                label: "Claude Code",
+                enabled: true,
+                available: false,
+                error: null,
+                modes: ["gui"],
+                requiresApiKey: false,
+                supportedPermissionModes: ["supervised"],
+                nativeAutoJudge: false,
+                availabilityPending: true,
+              },
+            ],
+          };
+        },
         "speech.getModelStatus": () => {
           requestCount.value += 1;
           return {

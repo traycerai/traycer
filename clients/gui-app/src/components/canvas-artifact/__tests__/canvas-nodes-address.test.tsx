@@ -96,6 +96,7 @@ function actions(): CanvasNodeActions {
     navigation: {},
     resize: () => undefined,
     setNoteText: () => undefined,
+    removeNote: () => undefined,
     updateNote: () => undefined,
     editingNote: null,
     setEditingNote: () => undefined,

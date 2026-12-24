@@ -79,6 +79,7 @@ import {
   type IdleHandoffOutcome,
 } from "./pending-activation-idle-monitor";
 import { OlderHostUpdateRetry } from "./older-host-update-retry";
+import { currentBootId } from "@traycer/protocol/config/boot-id";
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
@@ -1686,6 +1687,7 @@ export class HostController {
       holder,
       nowMs,
       stalenessMs: RECOMMENDED_ATTEMPT_STALENESS_MS,
+      bootId: await currentBootId(),
     });
     // `live` is minted from the PROBE, never from the derivation's `active`
     // arm. That arm is also reached for a recent — or future-dated — record

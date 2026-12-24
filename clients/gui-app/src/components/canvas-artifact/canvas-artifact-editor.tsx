@@ -1532,6 +1532,10 @@ function CanvasEditorSurface({
         if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
+      removeNote: (id) => {
+        if (viewOnly || activeStore.current !== store) return;
+        if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
+      },
       updateNote: (id, patch) => {
         if (Object.hasOwn(snapshot.notes, id))
           store.updateNote(id, patch, false);

@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import {
   useSandboxSetupVersionAction,
-  type SandboxSetupRefusal,
   type SandboxSetupVersionIntent,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import type { AskSandboxSetupBot } from "@/hooks/sandbox-setup/use-ask-bot-to-fix-setup";
@@ -19,32 +18,50 @@ import type {
   SandboxSetupSettings,
   SandboxSetupTarget,
   SandboxSetupVersion,
+  SandboxSetupVersionDecision,
   SandboxSetupVersionStatus,
 } from "./sandbox-setup-account";
-import { SandboxSetupError, SandboxSetupRefused } from "./sandbox-setup-cards";
+import {
+  sandboxSetupActionFailure,
+  type SandboxSetupLastPress,
+} from "./sandbox-setup-action-failure";
+import { SandboxSetupError } from "./sandbox-setup-cards";
 import {
   SandboxSetupCardFooter,
   type SandboxSetupFooterAction,
   type SandboxSetupFooterActions,
+  type SandboxSetupMessageKind,
 } from "./sandbox-setup-card-footer";
 import {
   sandboxSetupChecksNotRun,
   sandboxSetupFailingChecks,
+  sandboxSetupSaverWords,
+  sandboxSetupSentWords,
   sandboxSetupStaleNote,
   sandboxSetupVersionName,
   setupFixPrompt,
   setupUpdatePrompt,
   type SandboxSetupCheck,
 } from "./sandbox-setup-card-model";
+import { SandboxSetupMessageForm } from "./sandbox-setup-message-form";
 import { SandboxSetupPastVersion } from "./sandbox-setup-past-version";
 import { SavedSandboxSetup } from "./sandbox-setup-saved-setup";
+import { SandboxSetupSentVersion } from "./sandbox-setup-sent-version";
+import {
+  SandboxSetupWithSourceChat,
+  type SandboxSetupSourceChat,
+} from "./sandbox-setup-source-chat";
 import {
   SandboxSetupFailingBadge,
   SandboxSetupNotRunBadge,
   SandboxSetupVersionBadge,
   SandboxSetupVersionCard,
+  type SandboxSetupVersionPill,
 } from "./sandbox-setup-version-card";
-import { useSandboxSetupSaveFacts } from "./use-sandbox-setup-save-facts";
+import {
+  useSandboxSetupSaveFacts,
+  type SandboxSetupSaveFacts,
+} from "./use-sandbox-setup-save-facts";
 
 interface SandboxSetupProposalCardProps {
   readonly environmentId: string;
@@ -194,27 +211,97 @@ function ReadProposalCard(
   if (version.state === "ready" && source.kind === "review") return failure;
   return (
     <>
-      <SandboxSetupProposalDecision
+      <OpenProposal
         {...props}
         repositories={repositories}
         view={version}
         evidence={evidence}
-        canEdit={settings.canEdit}
-        approved={settings.approved}
         expectedState={version.state}
-        turnOnCount={setup.turnOnCount}
-        decidable={setup.turnOnCount === settings.setup.turnOnCount}
-        inUseId={settings.running?.versionId ?? null}
       />
       {failure}
     </>
   );
 }
 
+/** A proposal that can still be saved, by the viewer or by somebody else. */
+function OpenProposal(
+  props: SandboxSetupProposalCardProps & {
+    readonly read: SandboxSetupProposalRead;
+    readonly settings: SandboxSetupSettings;
+    readonly view: SandboxSetupVersionStatus;
+    readonly evidence: SandboxSetupVersion | null;
+    readonly expectedState: "ready" | "sent";
+  },
+) {
+  const { settings, source, view, evidence } = props;
+  const { turnOnCount } = props.read.setup;
+  const decidable = turnOnCount === settings.setup.turnOnCount;
+  const part = sendingPart(settings, view);
+  // Once the setup has changed nobody can save it, so it waits for no one.
+  if (part === "waits" && source.kind === "transcript" && view.current)
+    return (
+      <SandboxSetupSentVersion
+        environmentId={props.environmentId}
+        version={view}
+        evidence={evidence}
+        repositories={props.repositories}
+        turnOnCount={turnOnCount}
+        decidable={decidable}
+        savers={settings.savers}
+      />
+    );
+  const decision = (sourceChat: SandboxSetupSourceChat | null) => (
+    <SandboxSetupProposalDecision
+      {...props}
+      canEdit={settings.canEdit}
+      part={part}
+      savers={settings.savers}
+      sourceChat={sourceChat}
+      approved={settings.approved}
+      turnOnCount={turnOnCount}
+      decidable={decidable}
+      inUseId={settings.running?.versionId ?? null}
+    />
+  );
+  // In the transcript the reader is in that chat already.
+  return part === "receives" &&
+    source.kind === "review" &&
+    evidence !== null ? (
+    <SandboxSetupWithSourceChat version={evidence}>
+      {decision}
+    </SandboxSetupWithSourceChat>
+  ) : (
+    decision(null)
+  );
+}
+
+/**
+ * The viewer's part in sending a proposal on: they can send it (`sends`), it
+ * waits for somebody else (`waits`), or it waits for them (`receives`). `null`
+ * where they can save it themselves, and under an account service that takes
+ * no note and no decline, whose answers lack both fields read here.
+ */
+type SendingPart = "sends" | "waits" | "receives" | null;
+
+function sendingPart(
+  settings: SandboxSetupSettings,
+  version: SandboxSetupVersionStatus,
+): SendingPart {
+  if (version.state === "sent" && version.sentAt !== undefined)
+    return settings.canEdit ? "receives" : "waits";
+  return version.state === "ready" && settings.savers !== undefined
+    ? "sends"
+    : null;
+}
+
 interface ProposalDecisionProps extends SandboxSetupProposalCardProps {
   readonly view: SandboxSetupVersionStatus;
   readonly evidence: SandboxSetupVersion | null;
   readonly canEdit: boolean;
+  readonly part: SendingPart;
+  readonly savers: SandboxSetupSettings["savers"];
+  /** The chat a proposal sent to the viewer comes from, if they can open it. */
+  readonly sourceChat: SandboxSetupSourceChat | null;
   /** The setup that is saved now. */
   readonly approved: SandboxSetupSettings["approved"];
   readonly expectedState: "ready" | "sent";
@@ -232,7 +319,7 @@ interface ProposalDecisionProps extends SandboxSetupProposalCardProps {
 }
 
 function SandboxSetupProposalDecision(props: ProposalDecisionProps) {
-  const { environmentId, view, evidence } = props;
+  const { environmentId, view, evidence, part } = props;
   const action = useSandboxSetupVersionAction(
     environmentId,
     props.versionId,
@@ -241,13 +328,19 @@ function SandboxSetupProposalDecision(props: ProposalDecisionProps) {
   const mine = props.canEdit && evidence !== null;
   const standing = proposalStanding({
     current: view.current,
-    refused: cardPress(action).refusal?.code ?? null,
+    refused: cardPress(action, view)?.refusal?.code ?? null,
     sent: props.expectedState === "sent",
-    // A sent proposal is decided where it is reviewed, not where it was made.
-    decidesHere: props.source.kind === "review" && mine,
+    // Without a decline, a sent proposal is decided where it is reviewed, not
+    // where it was made.
+    decidesHere:
+      mine && (part === "receives" || props.source.kind === "review"),
   });
   const changed = standing === "changed";
   const stale = useStaleReason(changed ? evidence : null, props.approved);
+  const sentNote = useSentNote(
+    part === "receives" ? evidence : null,
+    props.sourceChat,
+  );
   const failing =
     evidence === null ? [] : sandboxSetupFailingChecks(evidence.content);
   return (
@@ -265,15 +358,10 @@ function SandboxSetupProposalDecision(props: ProposalDecisionProps) {
               ? 0
               : sandboxSetupChecksNotRun(evidence.content).length
           }
-          mine={mine}
+          decision={decisionPill(mine, part)}
         />
       }
-      note={
-        changed
-          ? (stale?.note ??
-            "The setup changed since this was written, so it cannot be saved as it is.")
-          : null
-      }
+      note={changed ? changedNote(stale?.note ?? null, sentNote) : sentNote}
       message={null}
       past={false}
       lastRow={null}
@@ -298,7 +386,7 @@ function ProposalFooter(
   },
 ) {
   const { environmentId, versionId, turnOnCount, view, evidence } = props;
-  const { source, expectedState, changed } = props;
+  const { source, expectedState, changed, part } = props;
   const { userId } = useSandboxSetupIdentity();
   const { openSetup } = useSandboxSetupEnvironment(environmentId);
   const action = useSandboxSetupVersionAction(
@@ -310,32 +398,30 @@ function ProposalFooter(
     environmentId,
     os: view.os,
   });
+  const onSave = useSaveFacts(props, changed);
+  const [form, setForm] = useState<{
+    readonly kind: SandboxSetupMessageKind;
+    readonly open: boolean;
+  } | null>(null);
   const isTranscript = source.kind === "transcript";
   const onDecided = isTranscript ? undefined : source.onDecided;
-  const decide = (intent: SandboxSetupVersionIntent) => {
-    action.mutate(
-      { action: intent, versionId, turnOnCount, expectedState },
-      {
-        onSuccess: (outcome) => {
-          if (outcome.kind === "approved" || outcome.kind === "discarded")
-            onDecided?.();
-        },
+  const act = (decision: SandboxSetupVersionDecision) => {
+    const press = { ...decision, sentAt: view.sentAt };
+    action.mutate(press, {
+      onSuccess: ({ kind }) => {
+        if (kind === "approved" || kind === "discarded" || kind === "declined")
+          onDecided?.();
       },
-    );
+    });
   };
-  const offered = isOffered({
-    changed,
-    decidable: props.decidable,
-    editable: props.canEdit,
-    ready: expectedState === "ready",
-  });
-  const onSave = useSandboxSetupSaveFacts({
-    environmentId,
-    os: view.os,
-    proposed: offered ? evidence : null,
-    inUseId: props.inUseId,
-    saves: props.canEdit,
-  });
+  const version = { versionId, turnOnCount };
+  const send = (note: string) =>
+    act({
+      ...version,
+      action: "send",
+      expectedState: "ready",
+      note: note === "" ? undefined : note,
+    });
   const actions =
     evidence === null
       ? noActions
@@ -353,19 +439,129 @@ function ProposalFooter(
           failing: props.failing,
           pending: action.isPending,
           pendingAction: action.pendingAction,
-          decide,
+          decide: (intent) =>
+            intent === "send"
+              ? send("")
+              : act({ ...version, action: intent, expectedState }),
+          part,
+          openForm: (kind) => setForm({ kind, open: true }),
+          sourceChat: props.sourceChat,
           ask,
           asked,
           openSetup: onDecided === undefined ? openSetup : null,
           savedByViewer: props.savedByViewer,
         });
+  const to = offersForm(actions, "send")
+    ? sandboxSetupSaverWords(props.savers)
+    : null;
   return (
     <SandboxSetupCardFooter
       actions={actions}
-      message={decisionFailure(cardPress(action))}
+      message={decisionFailure(cardPress(action, view), part)}
       onSave={onSave}
+      to={to}
+      closedForm={form?.open === false ? form.kind : null}
+      onFocusReturned={() => setForm(null)}
+      form={
+        form?.open === true && offersForm(actions, form.kind) ? (
+          <ProposalMessageForm
+            kind={form.kind}
+            to={to}
+            sender={view.sender?.displayName ?? null}
+            working={action.isPending}
+            onSend={send}
+            onDecline={(reason) =>
+              act({ ...version, action: "decline-version", reason })
+            }
+            onCancel={() => setForm({ kind: form.kind, open: false })}
+          />
+        ) : null
+      }
     />
   );
+}
+
+/** What saving the proposal sets off; `null` while it cannot be saved or sent. */
+function useSaveFacts(
+  props: ProposalDecisionProps,
+  changed: boolean,
+): SandboxSetupSaveFacts | null {
+  const { view, canEdit } = props;
+  const { userId } = useSandboxSetupIdentity();
+  const offered = isOffered({
+    changed,
+    decidable: props.decidable,
+    editable: canEdit,
+    ready: props.expectedState === "ready",
+  });
+  const received =
+    props.part === "receives" &&
+    (userId === null || view.sender?.userId !== userId);
+  return useSandboxSetupSaveFacts({
+    environmentId: props.environmentId,
+    os: view.os,
+    proposed: offered ? props.evidence : null,
+    inUseId: props.inUseId,
+    saves: canEdit,
+    receivedFrom: received ? (view.sender?.displayName ?? "the sender") : null,
+  });
+}
+
+function ProposalMessageForm(props: {
+  readonly kind: SandboxSetupMessageKind;
+  readonly to: string | null;
+  readonly sender: string | null;
+  readonly working: boolean;
+  readonly onSend: (note: string) => void;
+  readonly onDecline: (reason: string) => void;
+  readonly onCancel: () => void;
+}) {
+  const { working, onCancel } = props;
+  return props.kind === "send" ? (
+    <SandboxSetupMessageForm
+      label={`Note to ${props.to ?? "the people who can save this setup"} (optional)`}
+      hint={null}
+      submit="Send"
+      optional
+      working={working}
+      onSubmit={props.onSend}
+      onCancel={onCancel}
+    />
+  ) : (
+    <SandboxSetupMessageForm
+      label="Reason for declining"
+      hint={`${props.sender ?? "The sender"} will see it. You cannot undo this.`}
+      submit="Decline"
+      optional={false}
+      working={working}
+      onSubmit={props.onDecline}
+      onCancel={onCancel}
+    />
+  );
+}
+
+/** What the sender of a proposal says of it, or `null` for no such proposal. */
+function useSentNote(
+  sent: SandboxSetupVersion | null,
+  chat: SandboxSetupSourceChat | null,
+): string | null {
+  const { userId } = useSandboxSetupIdentity();
+  const when = useSetupTime(sent?.sentAt);
+  return sent === null
+    ? null
+    : sandboxSetupSentWords({
+        version: sent,
+        mine: userId !== null && sent.sender?.userId === userId,
+        when,
+        chat: chat?.name ?? null,
+      });
+}
+
+function changedNote(stale: string | null, sent: string | null): string {
+  const changed =
+    stale ??
+    "The setup changed since this was written, so it cannot be saved as it is.";
+  return sent === null ? changed : `${changed}\n${sent}`;
 }
 
 /**
@@ -419,7 +615,11 @@ function useAskSetupBot(
     ask:
       ask === undefined
         ? undefined
-        : (prompt) => setAsked(ask.send(prompt, null) === "taken"),
+        : (prompt) => {
+            const answer = ask.send(prompt, null);
+            if (typeof answer === "string") setAsked(answer === "taken");
+            else void answer.then((given) => setAsked(given === "taken"));
+          },
     asked,
   };
 }
@@ -451,46 +651,74 @@ function isOffered(input: {
 const noActions: SandboxSetupFooterActions = {
   primary: null,
   secondary: null,
+  openChat: null,
   discard: null,
 };
 
-interface CardPress {
-  readonly refusal: SandboxSetupRefusal | null;
-  readonly isError: boolean;
+function offersForm(
+  { primary, secondary, discard }: SandboxSetupFooterActions,
+  kind: SandboxSetupMessageKind,
+): boolean {
+  return [primary, secondary, discard].some((action) => action?.opens === kind);
 }
 
 /**
- * What became of the last press made on this card. The version's line shares
- * the state of its actions, and says itself what became of an Undo.
+ * The last press, where it was made on this card. A version's line shares the
+ * state of its actions, and says itself what became of an Undo or a Take back.
+ * A press about an earlier Send of the version says nothing of this one.
  */
 function cardPress(
-  action: CardPress & {
-    readonly lastAction: SandboxSetupVersionIntent | undefined;
-  },
-): CardPress {
-  return action.lastAction === "restore"
-    ? { refusal: null, isError: false }
+  action: SandboxSetupLastPress & { readonly lastSentAt: string | undefined },
+  { sentAt }: SandboxSetupVersionStatus,
+): SandboxSetupLastPress | null {
+  return action.lastAction === "restore" ||
+    action.lastAction === "take-back" ||
+    action.lastSentAt !== sentAt
+    ? null
     : action;
 }
 
-function decisionFailure({ refusal, isError }: CardPress): ReactNode {
-  if (refusal !== null) return <SandboxSetupRefused {...refusal} />;
-  return isError ? <SandboxSetupError operation="save" /> : null;
+function decisionFailure(
+  press: SandboxSetupLastPress | null,
+  part: SendingPart,
+): ReactNode {
+  if (press === null) return null;
+  switch (press.lastAction) {
+    case "decline-version":
+      return sandboxSetupActionFailure(press, "decline");
+    case "send":
+      return sandboxSetupActionFailure(
+        press,
+        part === "sends" ? "send" : "save",
+      );
+    default:
+      return sandboxSetupActionFailure(press, "save");
+  }
+}
+
+function decisionPill(
+  mine: boolean,
+  part: SendingPart,
+): SandboxSetupVersionPill | null {
+  if (mine) return "decide";
+  return part === "sends" ? "sendable" : null;
 }
 
 function DecisionBadge(props: {
   readonly standing: ProposalStanding;
   readonly failing: number;
   readonly notRun: number;
-  /** Whether the viewer is the one to decide. */
-  readonly mine: boolean;
+  /** Whose decision it waits for, or `null` where that is not said. */
+  readonly decision: SandboxSetupVersionPill | null;
 }) {
   if (props.standing !== null)
     return <SandboxSetupVersionBadge pill={props.standing} />;
   if (props.failing > 0)
     return <SandboxSetupFailingBadge count={props.failing} />;
   if (props.notRun > 0) return <SandboxSetupNotRunBadge count={props.notRun} />;
-  return props.mine ? <SandboxSetupVersionBadge pill="decide" /> : null;
+  return props.decision === null ? null : (
+    <SandboxSetupVersionBadge pill={props.decision} />
+  );
 }
 
 function canDiscardProposal(
@@ -515,22 +743,36 @@ function proposalActions(input: {
   readonly failing: readonly SandboxSetupCheck[];
   readonly pending: boolean;
   readonly pendingAction: SandboxSetupVersionIntent | undefined;
-  readonly decide: (intent: SandboxSetupVersionIntent) => void;
+  readonly decide: (intent: "approve" | "send" | "discard") => void;
+  readonly part: SendingPart;
+  readonly openForm: (kind: SandboxSetupMessageKind) => void;
+  readonly sourceChat: SandboxSetupSourceChat | null;
   readonly ask: ((prompt: string) => void) | undefined;
   /** The bot has been asked, and one message is enough. */
   readonly asked: boolean;
   readonly openSetup: (() => void) | null;
   readonly savedByViewer: boolean;
 }): SandboxSetupFooterActions {
-  const { changed, failing, pending, ask, openSetup } = input;
+  const { changed, failing, pending, ask, openSetup, sourceChat } = input;
   const decision = (
     label: string,
-    intent: SandboxSetupVersionIntent,
+    intent: "approve" | "send" | "discard",
   ): SandboxSetupFooterAction => ({
     label,
     onPress: () => input.decide(intent),
     working: input.pendingAction === intent,
     disabled: pending,
+    opens: null,
+  });
+  const formFor = (
+    label: string,
+    kind: SandboxSetupMessageKind,
+  ): SandboxSetupFooterAction => ({
+    label,
+    onPress: () => input.openForm(kind),
+    working: false,
+    disabled: pending,
+    opens: kind,
   });
   const askFor = (
     label: string,
@@ -543,40 +785,57 @@ function proposalActions(input: {
           onPress: () => ask(prompt),
           working: false,
           disabled: pending || input.asked,
+          opens: null,
         };
-  const discard =
-    input.mayDiscard && input.decidable ? decision("Discard", "discard") : null;
+  const go = (
+    label: string,
+    onPress: () => void,
+  ): SandboxSetupFooterAction => ({
+    label,
+    onPress,
+    working: false,
+    disabled: false,
+    opens: null,
+  });
+  const openChat =
+    sourceChat === null ? null : go("Open the chat", sourceChat.open);
+  const turnDown =
+    input.part === "receives"
+      ? formFor("Decline", "decline-version")
+      : decision("Discard", "discard");
+  const discard = input.mayDiscard && input.decidable ? turnDown : null;
   if (changed)
     return {
       primary: askFor("Ask the bot to update", setupUpdatePrompt),
       secondary:
         openSetup === null
           ? null
-          : {
-              label: input.savedByViewer
+          : go(
+              input.savedByViewer
                 ? "See what you saved"
                 : "See what they saved",
-              onPress: openSetup,
-              working: false,
-              disabled: false,
-            },
+              openSetup,
+            ),
+      openChat,
       discard,
     };
   if (!input.decidable || !(input.editable || input.ready))
-    return { primary: null, secondary: null, discard };
+    return { primary: null, secondary: null, openChat, discard };
+  const send =
+    input.part === "sends"
+      ? formFor("Send for saving", "send")
+      : decision("Send", "send");
   if (failing.length === 0)
     return {
-      primary: input.editable
-        ? decision("Save", "approve")
-        : decision("Send", "send"),
+      primary: input.editable ? decision("Save", "approve") : send,
       secondary: null,
+      openChat,
       discard,
     };
   return {
     primary: askFor("Ask the bot to fix", setupFixPrompt(failing)),
-    secondary: input.editable
-      ? decision("Save anyway", "approve")
-      : decision("Send", "send"),
+    secondary: input.editable ? decision("Save anyway", "approve") : send,
+    openChat,
     discard,
   };
 }

@@ -57,6 +57,8 @@ const versionActionOutcomeSchema = z.discriminatedUnion("kind", [
       "sent",
       "discarded",
       "restored",
+      "taken-back",
+      "declined",
       // An account service with no such action.
       "unsupported",
     ]),
@@ -77,24 +79,35 @@ const versionActionOutcomes = {
   send: "sent",
   discard: "discarded",
   restore: "restored",
+  "take-back": "taken-back",
+  "decline-version": "declined",
 } as const;
 
 const versionActionPressSchema = z.object({
-  action: z.enum(["approve", "send", "discard", "restore"]),
+  action: z.enum([
+    "approve",
+    "send",
+    "discard",
+    "restore",
+    "take-back",
+    "decline-version",
+  ]),
+  sentAt: z.string().optional(),
 });
 export type SandboxSetupVersionIntent = z.infer<
   typeof versionActionPressSchema
 >["action"];
+
+/** `sentAt` is the Send of the version a press is about, kept in this app. */
+type SandboxSetupVersionPress = SandboxSetupVersionDecision & {
+  readonly sentAt?: string | undefined;
+};
 
 /** A press the service refused, so that it changed nothing. */
 export interface SandboxSetupRefusal {
   readonly action: SandboxSetupVersionIntent;
   readonly code: string;
 }
-
-type VersionActionInput = Omit<SandboxSetupVersionDecision, "environmentId"> & {
-  readonly action: SandboxSetupVersionIntent;
-};
 
 export function useSandboxSetupVersionAction(
   environmentId: string,
@@ -118,16 +131,16 @@ export function useSandboxSetupVersionAction(
       mutationKey: key,
       retry: false,
       mutationFn: async (
-        input: VersionActionInput,
+        input: SandboxSetupVersionPress,
         cloud,
       ): Promise<VersionActionOutcome> => {
+        const { sentAt: _sentAt, ...decision } = input;
         try {
-          const version = await actOnSandboxSetupVersion(cloud, input.action, {
+          const version = await actOnSandboxSetupVersion(
+            cloud,
             environmentId,
-            versionId: input.versionId,
-            turnOnCount: input.turnOnCount,
-            expectedState: input.expectedState,
-          });
+            decision,
+          );
           return version === null
             ? { kind: versionActionOutcomes[input.action] }
             : { kind: "wrong-state", version };
@@ -224,6 +237,7 @@ function useSharedSetupAction<TData, TError, TVariables>(
     mutate,
     isPending: last?.status === "pending",
     lastAction,
+    lastSentAt: press.success ? press.data.sentAt : undefined,
     pendingAction: last?.status === "pending" ? lastAction : undefined,
     isError: last?.status === "error",
     error: last?.error ?? null,

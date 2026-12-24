@@ -1603,6 +1603,78 @@ describe("CanvasArtifactEditor placing items", () => {
     );
   });
 
+  function textsOf(
+    store: FixtureCanvasStore,
+    type: "sticky" | "title",
+  ): (string | undefined)[] {
+    return Object.values(store.getSnapshot().layout.notes)
+      .filter((note) => note.type === type)
+      .map((note) => note.text);
+  }
+
+  function openNewText(): void {
+    fireEvent.keyDown(screen.getByLabelText("Canvas"), { code: "KeyT" });
+    drawWith("title");
+  }
+
+  function openWrittenText(store: FixtureCanvasStore): void {
+    act(() => store.addNote("title-1", { type: "title", text: "Total" }));
+    fireEvent.doubleClick(screen.getByRole("button", { name: "Edit title" }));
+  }
+
+  // A Text is its words and nothing else: left without any, it would stay on
+  // the canvas as a placeholder nobody wrote.
+  it.each([
+    { left: "a new one untyped", open: openNewText, typed: null, texts: [] },
+    {
+      left: "a new one typed into",
+      open: openNewText,
+      typed: "Checkout",
+      texts: ["Checkout"],
+    },
+    {
+      left: "one cleared down to a space",
+      open: openWrittenText,
+      typed: " ",
+      texts: [],
+    },
+    {
+      left: "one opened and not changed",
+      open: openWrittenText,
+      typed: null,
+      texts: ["Total"],
+    },
+  ])(
+    "keeps a Text only while it has words: $left",
+    ({ open, typed, texts }) => {
+      const { store } = mountEditor();
+      open(store);
+      const field = screen.getByRole("textbox", { name: "Title text" });
+      if (typed !== null) fireEvent.change(field, { target: { value: typed } });
+
+      fireEvent.keyDown(field, { code: "Escape" });
+
+      expect(screen.queryByRole("textbox", { name: "Title text" })).toBeNull();
+      expect(textsOf(store, "title")).toEqual(texts);
+    },
+  );
+
+  it("keeps a sticky note left empty", () => {
+    const { store } = mountEditor();
+    fireEvent.keyDown(screen.getByLabelText("Canvas"), { code: "KeyN" });
+    drawWith("sticky");
+
+    fireEvent.keyDown(
+      screen.getByRole("textbox", { name: "Sticky note text" }),
+      { code: "Escape" },
+    );
+
+    expect(
+      screen.queryByRole("textbox", { name: "Sticky note text" }),
+    ).toBeNull();
+    expect(textsOf(store, "sticky")).toEqual(["start here", ""]);
+  });
+
   it("leaves only a mark's ink to take the pointer, and a note its whole box", () => {
     const { store } = mountEditor();
 
