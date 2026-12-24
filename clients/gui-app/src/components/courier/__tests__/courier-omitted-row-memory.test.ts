@@ -17,6 +17,9 @@ import {
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+
+const NO_WORKER_CHANGES: WorkerSkillChangesByTurn = new Map();
 
 function assistantSkeleton(
   rowId: string,
@@ -66,6 +69,7 @@ describe("createCourierOmittedRowMemory", () => {
       messages: [visible, hidden, tail],
       keptBeforeJoin: [visible],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
 
@@ -82,6 +86,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: entry1,
         transcript: evictedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(true);
 
@@ -91,6 +96,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: { ...entry1, bodyDigest: "digest-b" },
         transcript: evictedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
 
@@ -104,6 +110,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: entry1,
         transcript: fencedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
     const withheldAbsenceWindow = {
@@ -115,6 +122,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: entry1,
         transcript: withheldAbsenceWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
   });
@@ -156,6 +164,7 @@ describe("createCourierOmittedRowMemory", () => {
       messages,
       keptBeforeJoin: [],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
 
@@ -164,7 +173,12 @@ describe("createCourierOmittedRowMemory", () => {
     ]);
     expect(
       skeleton.map((entry) =>
-        memory.isOmitted({ entry, transcript, exchangePeers }),
+        memory.isOmitted({
+          entry,
+          transcript,
+          exchangePeers,
+          workerChanges: NO_WORKER_CHANGES,
+        }),
       ),
     ).toEqual([true, true, false]);
   });
@@ -242,6 +256,7 @@ describe("createCourierOmittedRowMemory", () => {
       ],
       keptBeforeJoin: [userAfterGreeting],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
 
@@ -250,6 +265,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: skeleton[1],
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
     expect(
@@ -257,6 +273,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: skeleton[3],
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
     expect(
@@ -264,6 +281,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: skeleton[4],
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
     expect(
@@ -271,6 +289,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: skeleton[5],
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(true);
   });
@@ -312,6 +331,7 @@ describe("createCourierOmittedRowMemory", () => {
       messages: [reply, reaction],
       keptBeforeJoin: [reply],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
 
@@ -327,6 +347,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: reactionEntry,
         transcript: coldWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
 
@@ -354,6 +375,7 @@ describe("createCourierOmittedRowMemory", () => {
       messages: [reply, reaction],
       keptBeforeJoin: [reply],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
     expect(
@@ -367,6 +389,7 @@ describe("createCourierOmittedRowMemory", () => {
           invalidated: false,
         }),
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
   });

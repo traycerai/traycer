@@ -3,6 +3,7 @@ import {
   taskAppearanceSchema,
   taskKindSchema,
 } from "@traycer/protocol/host/epic/task-kind";
+import { toolCallSkillChangeSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { savedBotAppearanceSchema } from "./skills-pick";
 
 /**
@@ -922,3 +923,24 @@ export const skillRepositoryFollowAnswerSchema = z.object({
 export type SkillRepositoryFollowAnswer = z.infer<
   typeof skillRepositoryFollowAnswerSchema
 >;
+
+/**
+ * What the workers of a bot, or of its thread, changed, oldest first: each
+ * change as the card in that worker's own chat tells it.
+ */
+export const workerSkillChangesSchema = z.object({
+  changes: z.array(
+    z.object({
+      at: z.number(),
+      change: toolCallSkillChangeSchema,
+      worker: z.object({
+        chatId: z.string(),
+        name: z.string(),
+        deleted: z.boolean(),
+      }),
+    }),
+  ),
+});
+export type WorkerSkillChange = z.infer<
+  typeof workerSkillChangesSchema
+>["changes"][number];

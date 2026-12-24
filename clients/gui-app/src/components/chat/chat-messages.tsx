@@ -300,6 +300,11 @@ import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
+import {
+  workerSkillChangesByTurn,
+  type WorkerSkillChangesByTurn,
+} from "@/components/chat/worker-skill-changes";
+import { useWorkerSkillChanges } from "@/hooks/skill-store/use-worker-skill-changes";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
@@ -670,6 +675,7 @@ function courierRowView({
   fetchStart,
   saved,
   exchangePeers,
+  workerChanges,
   omittedRowMemory,
 }: {
   readonly messages: readonly ChatMessageModel[];
@@ -681,6 +687,7 @@ function courierRowView({
   readonly fetchStart: number;
   readonly saved: SavedChatTabScrollState | null;
   readonly exchangePeers: CourierExchangePeers;
+  readonly workerChanges: WorkerSkillChangesByTurn;
   readonly omittedRowMemory: CourierOmittedRowMemory;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
@@ -719,7 +726,12 @@ function courierRowView({
     (entry.rowId !== greetingEndRowId &&
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
   const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
-    omittedRowMemory.isOmitted({ entry, transcript, exchangePeers });
+    omittedRowMemory.isOmitted({
+      entry,
+      transcript,
+      exchangePeers,
+      workerChanges,
+    });
   const isSilentLiveRow = (rowId: string): boolean => {
     if (silentLiveRowIds.has(rowId)) return true;
     // The index can name the slices of a turn whose live copy is still whole.
@@ -3377,6 +3389,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
   const exchangePeers = useCourierExchangePeers();
+  // The tile reads them and lays them into `messages`; which turns they are in
+  // is asked here for the rows that are not loaded.
+  const workerSkillChanges = useWorkerSkillChanges({
+    taskId: epicId,
+    chatId: taskId,
+    reading: false,
+  });
+  const workerChanges = useMemo(
+    () =>
+      workerSkillChangesByTurn(workerSkillChanges, messages, transcriptWindow),
+    [messages, transcriptWindow, workerSkillChanges],
+  );
   // An old chat's cut: its old part is drawn classic, whole until the person
   // writes again and folded after. The fold is closed whenever the chat opens.
   const oldHistory = useCourierOldHistory();
@@ -3492,6 +3516,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       messages,
       keptBeforeJoin: viewMessages,
       exchangePeers,
+      workerChanges,
       cut: oldHistoryCutNow,
     });
   }, [
@@ -3502,6 +3527,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     projectBotRows,
     transcriptWindow,
     viewMessages,
+    workerChanges,
   ]);
   const dependentOmittedRowIds = useMemo((): ReadonlySet<string> => {
     if (!projectBotRows || renderedMessages.length === viewMessages.length) {
@@ -3533,6 +3559,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             fetchStart,
             saved: savedForView,
             exchangePeers,
+            workerChanges,
             omittedRowMemory,
           })
         : null,
@@ -3547,6 +3574,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       savedForView,
       tailStart,
       transcriptWindow,
+      workerChanges,
     ],
   );
   const followOmittedOrdinals = useMemo(

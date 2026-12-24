@@ -283,6 +283,8 @@ import { CourierReactionsContext } from "@/components/courier/courier-reactions-
 import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
+import { withWorkerSkillChanges } from "@/components/chat/worker-skill-changes";
+import { useWorkerSkillChanges } from "@/hooks/skill-store/use-worker-skill-changes";
 import {
   ChatQuoteJumpContext,
   useChatQuoteJumpValue,
@@ -5891,9 +5893,24 @@ function useChatTileSessionViewModel(
   // turn boundary) leaves the list here, so `transcriptListRows` omits its ordinal instead of
   // the timeline framing an empty row. `useRenderedMessages` still enumerates
   // it, because that list is held to the host's projection row for row.
+  // The skill changes of a bot's workers go in before anything folds: a silent
+  // turn that holds one has something to draw, and is no longer folded away.
+  const workerSkillChanges = useWorkerSkillChanges({
+    taskId: currentEpicId,
+    chatId: node.id,
+    reading: courierChat && surfaceVisible,
+  });
+  const foldWindow = windowedTranscript ? transcript.transcriptWindow : null;
   const unfoldedPaintedMessages = useMemo(
-    () => withholdUnpaintedRows(displayedMessages),
-    [displayedMessages],
+    () =>
+      withholdUnpaintedRows(
+        withWorkerSkillChanges(
+          displayedMessages,
+          workerSkillChanges,
+          foldWindow,
+        ),
+      ),
+    [displayedMessages, foldWindow, workerSkillChanges],
   );
   // Reactions are paired from the chat's rows: a person's reaction is a row
   // the view never draws (it withholds it after its projection), read here as
@@ -5909,7 +5926,6 @@ function useChatTileSessionViewModel(
   // omitted the same way. So do notices from Traycer, into the newest of each
   // run, once the background rows between them are gone. Their neighbours are proven against the window's
   // ordinals, which only the windowed line has.
-  const foldWindow = windowedTranscript ? transcript.transcriptWindow : null;
   const paintedMessages = useMemo(
     () =>
       foldTraycerNoticeRows(
