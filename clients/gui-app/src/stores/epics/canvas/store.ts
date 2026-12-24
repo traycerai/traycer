@@ -26,12 +26,12 @@ import {
 // - `canvas-selectors.ts`  the selector/hook layer (re-exported below)
 import { create } from "zustand";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { finishClosedDraft } from "@/lib/bots-in-tasks/finish-closed-draft";
 import {
   closeChatDraft,
   keepClosedDraft,
   sweepClosedChatDrafts,
   useChatDrafts,
+  type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import {
   createJSONStorage,
@@ -294,9 +294,7 @@ function trackClosedCanvasTiles(
       );
       if (userId && !open)
         void closeChatDraft(userId, tile.id)
-          .then((kept) =>
-            kept === undefined ? undefined : finishClosedDraft(kept),
-          )
+          .then((kept) => finishClosedDrafts(kept === undefined ? [] : [kept]))
           .catch(() =>
             appLogger.warn("[chat-draft] local cleanup failed", {
               operation: "close",
@@ -4721,11 +4719,21 @@ function openChatDraftTileIds(): Set<string> {
   return ids;
 }
 
+/** Loaded only when a draft needs it, so that loading the canvas does not open the composer's and the handoff's stores. */
+async function finishClosedDrafts(
+  drafts: ReadonlyArray<ChatDraft>,
+): Promise<void> {
+  if (drafts.length === 0) return;
+  const { finishClosedDraft } =
+    await import("@/lib/bots-in-tasks/finish-closed-draft");
+  await Promise.all(drafts.map(finishClosedDraft));
+}
+
 export function reconcileLocalChatDrafts(): void {
   const userId = useAuthStore.getState().profile?.userId;
   if (!userId || typeof indexedDB === "undefined") return;
   void sweepClosedChatDrafts(userId, openChatDraftTileIds)
-    .then((owed) => Promise.all(owed.map(finishClosedDraft)))
+    .then(finishClosedDrafts)
     .catch(() =>
       appLogger.warn("[chat-draft] local cleanup failed", {
         operation: "hydrate",

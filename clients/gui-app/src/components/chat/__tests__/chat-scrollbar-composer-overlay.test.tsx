@@ -427,6 +427,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
 
     it("keeps full-width wrappers as edge lanes; centered children own bg-canvas, spacing, and the main 1px seal", () => {
       const source = sourceOf("components/chat/composer/chat-composer.tsx");
+      const frame = sourceOf("components/chat/composer/composer-frame.ts");
 
       // Rate-limit banner: outer edge-lane only; centered owns paint + pt-4,
       // width from the reading-width style token rather than a hardcoded
@@ -444,16 +445,19 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       );
       // Centered backplate: relative, paint, pointer-free 1px seal with
       // after:content-[''] so the pseudo-element actually renders.
-      expect(source).toContain(
+      expect(frame).toContain(
         `pointer-events-auto relative mx-auto w-full bg-canvas ${BOTTOM_SEAL_CLASSES}`,
       );
       // Vertical spacing stays on the centered child, not the outer: pb-4 always
       // with pt-4 for normal spacing and pt-2 for close, or the focus layout's
       // row; the gutter never carries any.
       expect(source).toMatch(
-        /frame\.block,[\s\S]*function composerFrame\([\s\S]*gutter: "px-2", block: topJoin === null \? "py-0\.5" : "pb-0\.5"[\s\S]*gutter: "px-4",\s*block: COMPOSER_TOP_PADDING\[topSpacing\]/,
+        /COMPOSER_COLUMN_CLASS,\s*readingWidth\.className,\s*frame\.block,/,
       );
-      expect(source).toMatch(
+      expect(frame).toMatch(
+        /function composerFrame\([\s\S]*gutter: "px-2", block: topJoin === null \? "py-0\.5" : "pb-0\.5"[\s\S]*gutter: "px-4",\s*block: COMPOSER_TOP_PADDING\[topSpacing\]/,
+      );
+      expect(frame).toMatch(
         /const COMPOSER_TOP_PADDING\b[^=]*=[^{]*\{\s*normal: "pt-4 pb-4",\s*close: "pt-2 pb-4",\s*connected: "pb-4",\s*\};/,
       );
 
