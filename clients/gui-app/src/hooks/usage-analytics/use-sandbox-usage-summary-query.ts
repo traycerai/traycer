@@ -1,9 +1,7 @@
 import { useMemo } from "react";
-import {
-  infiniteQueryOptions,
-  useInfiniteQuery,
-  type InfiniteData,
-  type UseInfiniteQueryResult,
+import type {
+  InfiniteData,
+  UseInfiniteQueryResult,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -15,14 +13,8 @@ import type {
   HostSandboxUsageSummaryResponse,
   UsageOwnerScope,
 } from "@traycer/protocol/host/usage-analytics/schemas";
-import {
-  hostClientUnavailableError,
-  useHostQuery,
-} from "@/hooks/host/use-host-query";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { queryKeys } from "@/lib/query-keys";
-import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
+import { useHostInfiniteQuery } from "@/hooks/host/use-host-infinite-query";
+import { useHostQuery } from "@/hooks/host/use-host-query";
 import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-summary-timing";
 import {
@@ -97,10 +89,9 @@ export function useTaskSandboxUsage(input: {
   readonly enabled: boolean;
   readonly membershipKey: string | null;
 }): UseInfiniteQueryResult<HostSandboxUsageSummaryResponse, HostRpcError> {
-  const { client, epicId, windowDays, membershipKey } = input;
+  const { epicId, windowDays, membershipKey } = input;
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
-  const readiness = useReactiveHostReadiness(client);
   const params = useMemo(
     (): SandboxUsageRequest => ({
       epicId,
@@ -112,61 +103,27 @@ export function useTaskSandboxUsage(input: {
     }),
     [epicId, windowDays],
   );
-  const readPage = ({
-    pageParam,
-    signal,
-  }: {
-    readonly pageParam: string | null;
-    readonly signal: AbortSignal;
-  }): Promise<HostSandboxUsageSummaryResponse> =>
-    withHostQueryErrorBoundary(METHOD, async () => {
-      if (client === null) throw hostClientUnavailableError(METHOD);
-      refuseWithoutVerdict();
-      const page = await client.requestWithOptions(
-        METHOD,
-        {
-          ...params,
-          page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor: pageParam },
-        },
-        {
-          responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
-          idempotencyKey: null,
-          requiredHostMethodVersion: null,
-          signal,
-        },
-      );
-      // It has no rows and no cursor, so it would end the list early.
-      if (pageParam !== null && page.coverage === "unavailable")
-        throw laterPageUnavailable();
-      return page;
-    });
-  return useInfiniteQuery(
-    infiniteQueryOptions<
-      HostSandboxUsageSummaryResponse,
-      HostRpcError,
-      HostSandboxUsageSummaryResponse,
-      readonly unknown[],
-      string | null
-    >({
-      queryKey: [
-        ...queryKeys.hostMethod<HostRpcRegistry, typeof METHOD>(
-          readiness.hostId,
-          METHOD,
-          params,
-        ),
-        viewerId,
-        membershipKey,
-      ],
-      queryFn: readPage,
-      initialPageParam: null,
-      getNextPageParam: (page) => page.nextCursor,
-      select: joinedPages,
-      meta: stampHostRpcMethod(undefined, METHOD),
-      enabled:
-        input.enabled && authorized && client !== null && readiness.canExecute,
-      ...membershipFreshness(membershipKey),
+  return useHostInfiniteQuery<
+    HostRpcRegistry,
+    typeof METHOD,
+    HostSandboxUsageSummaryResponse
+  >({
+    cacheKeyIdentity: [viewerId, membershipKey],
+    client: input.client,
+    method: METHOD,
+    params,
+    pageRequest: (cursor) => ({
+      ...params,
+      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor },
     }),
-  );
+    nextCursor: (page) => page.nextCursor,
+    checkPage: refuseUnavailableLaterPage,
+    select: joinedPages,
+    preflight: refuseWithoutVerdict,
+    responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    enabled: input.enabled && authorized,
+    freshness: membershipFreshness(membershipKey),
+  });
 }
 
 /**
@@ -177,8 +134,13 @@ function membershipFreshness(membershipKey: string | null) {
   return membershipKey === null ? {} : { staleTime: 0 };
 }
 
-function laterPageUnavailable(): HostRpcError {
-  return new HostRpcError({
+/** It has no rows and no cursor, so it would end the list early. */
+function refuseUnavailableLaterPage(
+  page: HostSandboxUsageSummaryResponse,
+  cursor: string | null,
+): void {
+  if (cursor === null || page.coverage !== "unavailable") return;
+  throw new HostRpcError({
     code: "RPC_ERROR",
     message: "The next page of sandbox usage is unavailable.",
     requestId: "sandbox-usage-page",
