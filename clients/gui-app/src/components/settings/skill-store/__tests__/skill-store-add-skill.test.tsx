@@ -1017,6 +1017,30 @@ describe("Add skill, whatever the store answers to Add", () => {
     expect(await findNotice("Couldn't add deploy-notes.")).toBeTruthy();
   });
 
+  it("leaves the keyboard on Add after a refusal", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () => ({ status: 409, body: { code: "skill_name_held" } });
+    const release = shell.hold("write");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+    const add = within(dialog).getByRole("button", { name: "Add" });
+    await waitFor(() => {
+      expect(add.hasAttribute("disabled")).toBe(false);
+    });
+    add.focus();
+    await user.keyboard("{Enter}");
+    // A browser takes the keyboard off a button that is turned off; jsdom does not.
+    act(() => dialog.focus());
+
+    release();
+
+    await within(dialog).findByRole("alert");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(add);
+    });
+  });
+
   it("says the repository cannot be read, and leaves Open pull request off", async () => {
     const shell = shellRaisingNewSkills();
     shell.failing.set("repository/list", {

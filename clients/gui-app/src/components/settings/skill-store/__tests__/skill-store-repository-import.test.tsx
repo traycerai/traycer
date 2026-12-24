@@ -808,6 +808,51 @@ describe("Add skill from a repository", () => {
     expect(ticked()).toBe(64);
   });
 
+  it.each<{
+    readonly answer: string;
+    readonly leftOut: { readonly tooLarge?: readonly string[] };
+    readonly said: string | null;
+  }>([
+    {
+      answer: "names some",
+      leftOut: { tooLarge: ["big", "huge"] },
+      said: "Not added, too large for a skill: big, huge.",
+    },
+    { answer: "names none", leftOut: { tooLarge: [] }, said: null },
+    { answer: "is from a server that does not say", leftOut: {}, said: null },
+  ])(
+    "says with what came which skills were too large, where the answer $answer",
+    async ({ leftOut, said }) => {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () => answered(SCANNED_DEPLOY_CHECKS);
+      shell.onRepositoryImport = () =>
+        answered({
+          outcome: "imported",
+          skills: ["deploy", "review"].map((name) => ({
+            skillId: name,
+            name,
+            version: `${name}-v1`,
+            status: "live",
+          })),
+          skipped: [],
+          ...leftOut,
+        });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+      await submitRepoInput(user, dialog, "acme/skills");
+
+      await user.click(
+        await within(dialog).findByRole("button", { name: "Add 1 skill" }),
+      );
+
+      const notice = await findNotice("Imported 2 skills.");
+      expect(within(notice).queryByText(/too large/)?.textContent ?? null).toBe(
+        said,
+      );
+    },
+  );
+
   it("imports the skills here, with no pull request, while new skills made in Traycer become pull requests", async () => {
     const shell = new SkillStoreShell();
     shell.newSkillsIn = { sourceId: "source-1" };
