@@ -212,6 +212,16 @@ export function isLayoutEditorAvailable(
   return !context.mobileApp;
 }
 
+/**
+ * Start page & tools › Diff viewer ▸ Diff layout: the phone layout draws every
+ * diff in one column whatever is chosen, so there the row would decide nothing.
+ */
+export function isDiffLayoutRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return !context.phoneLayout;
+}
+
 /** General › Agent feedback — the desktop feature-settings bridge. */
 export function isAgentFeedbackRowAvailable(
   context: SettingsAvailabilityContext,

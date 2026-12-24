@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { LayoutAreaId } from "@/components/layout-editor/inspector/layout-areas";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { Button } from "@/components/ui/button";
 import { LAYOUT_EDITOR_HELD_ELSEWHERE_REASON } from "@/lib/layout/editor-lease";
 import { openLayoutEditor } from "@/lib/layout/editor-session";
@@ -10,20 +10,19 @@ import { useLayoutEditorDoor } from "@/lib/layout/use-layout-editor-door";
 import { activateTabIntent } from "@/lib/tab-navigation";
 
 /**
- * The way from this page into the canvas editor (5.1), and the only entry in
- * Settings: the page header's action, where Providers keeps its refresh (H2).
+ * The way from the page into the canvas editor (5.1), and the only entry in
+ * Settings: at the end of the tab row, on the Layout tab.
  *
- * It lives HERE rather than on Appearance because this page is the editor's own
- * other half: the same components, drawn full width, and the place the door
- * itself lands when the window is too narrow for a canvas (L-03, L-64).
- * Below that threshold the button is withheld rather than disabled - pressing
- * it would navigate to the page the user is already reading - and says so in
- * its place, because it is still the guide's final coachmark target (L-50)
- * and the search result "Customize layout" lands on it.
+ * On that tab only, because it is the editor's own other half: the same
+ * components, drawn full width, and the place the door itself lands when the
+ * window is too narrow for a canvas (L-03, L-64). Below that threshold the
+ * button is withheld rather than disabled - pressing it would navigate to the
+ * page the user is already reading - and says so in its place, because the
+ * search result "Customize layout" lands on it.
  *
  * In the installed app it is nothing at all: no window there is ever wide
  * enough, so "needs a wider window" names a remedy that does not exist. The
- * search result and the guide's step are withheld by the same predicate.
+ * search result is withheld by the same predicate.
  * While another window holds the editor it is disabled and says so under
  * itself, through the same door every other entry reads (T6).
  */
@@ -39,7 +38,7 @@ export function CustomizeLayoutButton(props: {
   const heldElsewhere = door === "held-elsewhere";
   return (
     <div
-      data-settings-anchor={LAYOUT.definitions.customizeEntry.anchor}
+      data-settings-anchor={APPEARANCE.definitions.customizeEntry.anchor}
       className="flex flex-col items-end gap-1"
     >
       {fits ? (

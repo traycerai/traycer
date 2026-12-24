@@ -96,7 +96,7 @@ function setViewChangesOpen(open: boolean): void {
  * with its View changes list, and the helper saying what Apply keeps.
  *
  * `reveal` brings the block on screen, for the apply toast's View changes: the
- * page picks its Presets area, the editor goes back to All settings.
+ * page picks its Layout presets section, the editor goes back to All settings.
  */
 export function PresetsBlock(props: {
   readonly reveal: () => void;

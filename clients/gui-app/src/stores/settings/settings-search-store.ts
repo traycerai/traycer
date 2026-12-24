@@ -4,10 +4,10 @@ import type { RegionId } from "@/lib/layout/region-id";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
 /**
- * A place inside the Layout page that no search anchor names: a region's row,
- * a list row inside a region's own section by its `data-sortable-id` (a
- * provider in Usage limits' Profiles list), or an area, where `null` is the
- * Presets area.
+ * A place on Appearance & layout's Layout tab that no search anchor names: a
+ * region's row, a list row inside a region's own section by its
+ * `data-sortable-id` (a provider in Usage limits' Profiles list), or an area,
+ * where `null` is Layout presets.
  */
 export type LayoutLandingTarget =
   | { readonly kind: "region"; readonly regionId: RegionId }
@@ -17,6 +17,9 @@ export type LayoutLandingTarget =
       readonly row: string;
     }
   | { readonly kind: "area"; readonly area: SurfaceGroupId | null };
+
+/** Where the retired Layout page opened, and every plain way in to it lands. */
+export const LAYOUT_PRESETS: LayoutLandingTarget = { kind: "area", area: null };
 
 /**
  * One pending "scroll here and say so" request, handed from the search result

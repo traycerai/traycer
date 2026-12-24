@@ -17,6 +17,8 @@ interface SettingsPanelShellProps {
   description?: ReactNode;
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
+  /** The page's own tab row, between the header and the body card. */
+  tabs?: ReactNode;
   /**
    * Stretch the panel to the settings scroll container's height so its body can
    * own an internal scroll instead of growing the outer settings overlay scroll.
@@ -41,6 +43,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     titleInfo,
     description,
     headerAction,
+    tabs,
     fillHeight,
     wide,
     bodyClassName,
@@ -93,6 +96,9 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           <div className="shrink-0">{headerAction}</div>
         )}
       </header>
+      {tabs === undefined ? null : (
+        <div className={cn("shrink-0", compact ? "mb-4" : "mb-6")}>{tabs}</div>
+      )}
       <div
         data-settings-panel-body
         className={cn(

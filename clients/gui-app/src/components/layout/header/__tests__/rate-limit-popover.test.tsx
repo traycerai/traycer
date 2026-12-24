@@ -4181,13 +4181,13 @@ describe("<RateLimitPopover /> rail settings", () => {
     pressGear();
 
     expect(openSettings).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ section: "layout" }),
+      expect.objectContaining({ section: "appearance" }),
     );
     // The anchor cannot ride on `openSettings`, which carries a section and
     // nothing finer - it travels in the reveal store the Layout panel's
     // watcher polls, exactly as a settings search result's does.
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
-      section: "layout",
+      section: "appearance",
       anchor: "layout-surface-status-bar",
     });
     expect(onClose).toHaveBeenCalledTimes(1);

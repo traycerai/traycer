@@ -19,7 +19,6 @@ import { BrowserSettingsPanel } from "@/components/settings/panels/browser-setti
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindings-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
@@ -52,6 +51,7 @@ import { MembersSettingsPanel } from "@/components/settings/environment/members-
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
+import { useAdoptRetiredLayout } from "@/components/settings/appearance/use-adopt-retired-layout";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { SettingsRetiredHostTabContext } from "@/components/settings/panels/host-overview-tab-state";
@@ -83,6 +83,7 @@ export function SettingsModalContent(
     ? shown
     : "general";
   useSkillReviewEndsWithSkills(section);
+  useAdoptRetiredLayout(props.section, setSection);
   const held = useOpenSettingsHost();
   const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (
@@ -131,7 +132,8 @@ const SETTINGS_PANELS = {
   // (`shownSettingsSection`), as their routes redirect there.
   "browser-agent-access": PermissionsSettingsPanel,
   appearance: AppearanceSettingsPanel,
-  layout: LayoutSettingsPanel,
+  // Retired: a tab of Appearance & layout, opened by its route.
+  layout: AppearanceSettingsPanel,
   "opening-behavior": OpeningBehaviorPanel,
   "app-notifications": AppNotificationsSettingsPanel,
   alerts: AlertsSettingsPanel,

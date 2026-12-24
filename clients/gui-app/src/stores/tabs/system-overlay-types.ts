@@ -54,6 +54,8 @@ export interface OpenSettingsModalOpts {
    * that left something behind for the page to pick up.
    */
   readonly onRejected?: () => void;
+  /** Settings is up on the page asked for: the other end of `onRejected`. */
+  readonly onShown?: () => void;
 }
 
 /**

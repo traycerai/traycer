@@ -4,7 +4,7 @@ import { APPEARANCE } from "@/components/settings/panels/appearance-settings.def
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Switch } from "@/components/ui/switch";
-import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
+import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { trackSettingChanged } from "@/lib/analytics";
 import {
   GIT_DIFF_INDICATOR_STYLE_LABELS,
@@ -13,6 +13,7 @@ import {
   type GitDiffIndicatorStyle,
   type GitDiffViewMode,
 } from "@/lib/diff/diff-viewer-preferences";
+import { isDiffLayoutRowAvailable } from "@/lib/settings/settings-availability";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 const MODE_OPTIONS: ReadonlyArray<{
@@ -38,13 +39,10 @@ const INDICATOR_OPTIONS: ReadonlyArray<{
  */
 export function DiffViewerSettingsSection(): ReactNode {
   // The stored choice, not the rendered one: this door edits what a window
-  // wide enough for two columns shows. The Layout row is withheld while the
-  // window is narrower than that, where every diff renders one column
-  // regardless (`useDiffViewerPreferences`). Width is read here rather than
-  // through the row's `availableWhen`, which keys on shell facts: the row
-  // stays searchable, and it is back the moment the window is widened or
-  // the device rotated.
-  const narrowWindow = useIsNarrowWindow();
+  // wide enough for two columns shows (`useDiffViewerPreferences`).
+  const showsLayout = isDiffLayoutRowAvailable(
+    useSettingsAvailabilityContext(),
+  );
   const preferences = useSettingsStore((state) => state.diffViewerPreferences);
   const patchPreferences = useSettingsStore(
     (state) => state.patchDiffViewerPreferences,
@@ -62,7 +60,7 @@ export function DiffViewerSettingsSection(): ReactNode {
       dataTestId={undefined}
       fill={false}
     >
-      {narrowWindow ? null : (
+      {!showsLayout ? null : (
         <SettingsRow
           row={APPEARANCE.definitions.diffLayout}
           control={

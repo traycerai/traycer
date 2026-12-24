@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect } from "react";
 import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import type { SettingsSectionId } from "@/lib/settings-sections";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
+  useSettingsSearchStore,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 
 /**
  * The behaviour a master-detail settings page (`settings-master-detail.tsx`)
- * needs once it draws one AREA at a time: a search result has to pick its
- * area before its target can be seen, and a newly picked area starts at its
- * top. Shared by Settings ▸ Layout and Settings ▸ Appearance.
+ * needs once it draws one AREA at a time: a landing has to pick its area
+ * before its target can be seen, and a newly picked area starts at its top.
  */
 
 /**
@@ -19,27 +21,28 @@ export const SETTINGS_AREA_BODY_PROPS = {
 } as const;
 
 /**
- * A Settings search result for a row on a master-detail page, taken to its
- * area.
+ * A landing on a master-detail page, taken to its area.
  *
- * The reveal watcher (`useSettingsAnchorReveal`) finds the anchor and flashes
- * it, and polls until it can - but only the picked area is visible, so the row
- * cannot be seen until this has picked its area. `areaForAnchor` answers
- * `null` for an anchor that is on no area, or not this page's; it is an effect
- * dependency, so pass a module-level function.
+ * Whoever lands it (`useSettingsAnchorReveal` for a row or the page,
+ * `useLayoutRegionLanding` for a place) waits until it can be seen, and only
+ * the picked area is visible, so this picks it, and picks it again if the page
+ * is put back to another one while the landing still waits. A pick by hand ends
+ * the landing first. `areaForLanding` answers `null` for a landing that is on
+ * no area, or not this page's; it is an effect dependency, so pass a
+ * module-level function.
  */
-export function useSettingsAnchorArea<Area extends string>(
+export function useSettingsLandingArea<Area extends string>(
   section: SettingsSectionId,
-  areaForAnchor: (anchor: string) => Area | null,
-  setArea: (area: Area) => void,
+  areaForLanding: (landing: SettingsRevealRequest) => Area | null,
+  area: Area,
+  landOnArea: (landing: SettingsRevealRequest, area: Area) => void,
 ): void {
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
   useEffect(() => {
     if (pendingReveal === null || pendingReveal.section !== section) return;
-    if (pendingReveal.anchor === null) return;
-    const target = areaForAnchor(pendingReveal.anchor);
-    if (target !== null) setArea(target);
-  }, [pendingReveal, section, areaForAnchor, setArea]);
+    const target = areaForLanding(pendingReveal);
+    if (target !== null && target !== area) landOnArea(pendingReveal, target);
+  }, [pendingReveal, section, areaForLanding, area, landOnArea]);
 }
 
 /**

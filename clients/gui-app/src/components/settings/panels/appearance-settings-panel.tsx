@@ -1,205 +1,282 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import {
-  AppWindow,
-  FileDiff,
-  Image,
-  Palette,
-  Shapes,
-  SquareTerminal,
-  Type,
-  type LucideIcon,
-} from "lucide-react";
+  LAYOUT_AREAS,
+  layoutAreaChanged,
+  type LayoutAreaId,
+} from "@/components/layout-editor/inspector/layout-areas";
+import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
+import { LayoutUsageProvider } from "@/components/layout-editor/inspector/provider-limit-windows";
+import { APPEARANCE_SECTION_VIEWS } from "@/components/settings/appearance/appearance-section-views";
 import {
-  ContrastRow,
-  FontRows,
-  IconColorsRow,
-  PanelAnimationRows,
-  PointerCursorsRow,
-  ZoomRow,
-} from "@/components/settings/appearance/look-sections";
+  APPEARANCE_TABS,
+  appearanceSectionForAnchor,
+  appearanceTabOf,
+  type AppearanceSectionId,
+  type AppearanceTab,
+  type AppearanceTabId,
+} from "@/components/settings/appearance/appearance-sections";
+import { CustomizeLayoutButton } from "@/components/settings/appearance/customize-layout-button";
+import { LayoutTabContext } from "@/components/settings/appearance/layout-tab-context";
 import {
-  TerminalSection,
-  WorkerOfficeViewRow,
-} from "@/components/settings/appearance/tools-sections";
-import { DiffViewerSettingsSection } from "@/components/settings/diff-viewer-settings-section";
+  layoutAreaForPlace,
+  useLayoutRegionLanding,
+} from "@/components/settings/appearance/use-layout-region-landing";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
-import { SettingsGroup } from "@/components/settings/settings-group";
 import {
-  useSettingsAnchorArea,
   useSettingsAreaStartsAtTop,
+  useSettingsLandingArea,
 } from "@/components/settings/settings-master-detail-area";
 import { MasterDetailSections } from "@/components/settings/settings-master-detail-sections";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { StartPageSettingsSection } from "@/components/settings/start-page-settings-section";
-import { ThemeGallery } from "@/components/settings/themes/theme-gallery";
+import { isVisible } from "@/components/settings/use-settings-anchor-reveal";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { cn } from "@/lib/utils";
+import { useLayoutSnapshot } from "@/stores/layout/layout-store";
+import {
+  useAppearancePageStore,
+  type AppearancePageState,
+} from "@/stores/settings/appearance-page-store";
+import {
+  useSettingsSearchStore,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 
 /**
- * The page's areas, in the order the rail lists them. Each is one group of the
- * page's definitions, so its label and its search anchor come from there, and
- * a search result finds its area by the group its row sits in.
+ * Appearance & layout: three tabs, and in each a list of sections beside the
+ * open one (`MasterDetailSections`), so a person goes to the few settings they
+ * came to change.
  */
-type AppearanceAreaId =
-  | "themes"
-  | "startPage"
-  | "interface"
-  | "typography"
-  | "terminal"
-  | "diffViewer"
-  | "tasks";
-
-interface AppearanceArea {
-  readonly id: AppearanceAreaId;
-  readonly icon: LucideIcon;
-  readonly description: string;
-}
-
-const APPEARANCE_AREAS: ReadonlyArray<AppearanceArea> = [
-  {
-    id: "themes",
-    icon: Palette,
-    description: "Light and dark themes, and which one is in use.",
-  },
-  {
-    id: "startPage",
-    icon: Image,
-    description: "The wallpaper behind a new task.",
-  },
-  {
-    id: "interface",
-    icon: AppWindow,
-    description: "Zoom, motion and contrast across the app.",
-  },
-  {
-    id: "typography",
-    icon: Type,
-    description: "Fonts and sizes for the interface, code and prompts.",
-  },
-  {
-    id: "terminal",
-    icon: SquareTerminal,
-    description: "The terminal's font and cursor.",
-  },
-  {
-    id: "diffViewer",
-    icon: FileDiff,
-    description: "How diffs and file edits in messages are drawn.",
-  },
-  {
-    id: "tasks",
-    icon: Shapes,
-    description: "The worker office view a task opens in, and its icon colors.",
-  },
-];
-
-/**
- * The area a settings-search anchor lives in, or `null` for one that is not
- * this page's.
- */
-function appearanceAreaForAnchor(anchor: string): AppearanceAreaId | null {
-  const definition = Object.values(APPEARANCE.definitions).find(
-    (entry) => entry.anchor === anchor,
-  );
-  if (definition === undefined) return null;
-  const groupKey =
-    definition.kind === "row" ? definition.group : definition.key;
-  return APPEARANCE_AREAS.find((area) => area.id === groupKey)?.id ?? null;
-}
-
-/**
- * Appearance, one area at a time (`MasterDetailSections`): the long page of
- * the Application group - thirty rows - so its rail lets a person go to the
- * one area they came to change.
- */
-export function AppearanceSettingsPanel() {
+export function AppearanceSettingsPanel(): ReactNode {
+  useAppearancePageLifecycle();
   const isMobile = useIsMobileViewport();
-  const [area, setArea] = useState<AppearanceAreaId>("themes");
+  const section = useAppearancePageStore((state) => state.section);
+  const setSection = useAppearancePageStore((state) => state.setSection);
+  const landOn = useAppearancePageStore((state) => state.landOn);
+  const tab = appearanceTabOf(section);
+  // A tab mounts on its first visit, so opening the page starts no read that a
+  // tab nobody opened would make, and stays mounted, so leaving it drops
+  // nothing it was in the middle of.
+  const [visited, setVisited] = useState<ReadonlySet<AppearanceTabId>>(
+    () => new Set([tab]),
+  );
+  if (!visited.has(tab)) setVisited(new Set([...visited, tab]));
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  useSettingsAnchorArea("appearance", appearanceAreaForAnchor, setArea);
-  useSettingsAreaStartsAtTop(rootRef, area);
+  useSettingsLandingArea("appearance", sectionForLanding, section, landOn);
+  useSettingsAreaStartsAtTop(rootRef, section);
+
+  // A pick by hand is the newest ask, so a landing still waiting on this page
+  // gives way.
+  const pickSection = (next: AppearanceSectionId): void => {
+    const { pendingReveal, clearReveal } = useSettingsSearchStore.getState();
+    if (pendingReveal?.section === "appearance") clearReveal(pendingReveal);
+    setSection(next);
+  };
+  const showPresets = (): void => {
+    // The toast this comes from outlives the page it was raised on.
+    const root = rootRef.current;
+    if (root !== null && isVisible(root)) pickSection("presets");
+  };
+  const layoutArea = layoutAreaOf(section);
+
+  const renderTab = (entry: AppearanceTab): ReactNode =>
+    entry.id === "layout" ? (
+      // Every row in it reads its density and its "where does a deeper level
+      // open" from here, once, rather than from a prop threaded through each
+      // list (L-89).
+      <LayoutUsageProvider>
+        <LayoutFormHostContext value="page">
+          <LayoutTabSections
+            tab={entry}
+            section={section}
+            onPick={pickSection}
+            showPresets={showPresets}
+          />
+        </LayoutFormHostContext>
+      </LayoutUsageProvider>
+    ) : (
+      <TabSections
+        ref={null}
+        tab={entry}
+        section={section}
+        onPick={pickSection}
+        isChanged={neverChanged}
+      />
+    );
 
   return (
-    <SettingsPanelShell
-      title={APPEARANCE.page.label}
-      description={APPEARANCE.page.description}
-      // Desktop only, as on Providers and Layout: the card fills the settings
-      // pane and the picked area's body owns the scroll. A phone has one
-      // scroll container already, so there the card is sized by its contents.
-      fillHeight={!isMobile}
+    <Tabs
+      ref={rootRef}
+      value={tab}
+      onValueChange={(value) => {
+        const next = APPEARANCE_TABS.find((entry) => entry.id === value);
+        if (next !== undefined) pickSection(next.sections[0]);
+      }}
+      className={cn(!isMobile && "h-full")}
     >
-      <MasterDetailSections
-        ref={rootRef}
-        listLabel="Appearance areas"
-        selectLabel="Appearance area"
-        sections={APPEARANCE_AREAS.map((entry) => ({
-          ...entry,
-          label: APPEARANCE.definitions[entry.id].label,
-          changed: false,
-        }))}
-        open={area}
-        onPick={setArea}
-        renderBody={(id) => <AppearanceAreaBody area={id} />}
-      />
-    </SettingsPanelShell>
+      <SettingsPanelShell
+        title={APPEARANCE.page.label}
+        description={APPEARANCE.page.description}
+        tabs={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <TabsList
+              variant="line"
+              size="wrap"
+              aria-label={APPEARANCE.page.label}
+            >
+              {APPEARANCE_TABS.map((entry) => (
+                <TabsTrigger key={entry.id} value={entry.id}>
+                  {entry.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            {layoutArea === null ? null : (
+              <CustomizeLayoutButton area={layoutArea} />
+            )}
+          </div>
+        }
+        // Desktop only, as on Providers: the card fills the settings pane and
+        // the open section's body owns the scroll. A phone has one scroll
+        // container already, so there the card is sized by its contents.
+        fillHeight={!isMobile}
+      >
+        {APPEARANCE_TABS.map((entry) => (
+          <TabsContent
+            key={entry.id}
+            value={entry.id}
+            // Radix drops its own `hidden` for a panel it is told to keep.
+            forceMount
+            hidden={entry.id !== tab}
+            className="md:h-full"
+          >
+            {visited.has(entry.id) ? renderTab(entry) : null}
+          </TabsContent>
+        ))}
+      </SettingsPanelShell>
+    </Tabs>
   );
 }
 
+let mountedAppearancePages = 0;
+
 /**
- * One area's rows. The area's header already names it, so no group here draws
- * its own title.
+ * A close forgets the open section, so the next open starts on Theme. A move to
+ * another Settings surface is not a close: the closing surface leaves the
+ * section, and the one that takes over ends the hand-over as it mounts.
  */
-function AppearanceAreaBody(props: {
-  readonly area: AppearanceAreaId;
+function useAppearancePageLifecycle(): void {
+  // React's development double mount closes and reopens the page at once.
+  const replayRef = useRef<AppearancePageState | null>(null);
+  useEffect(() => {
+    mountedAppearancePages += 1;
+    const page = useAppearancePageStore.getState();
+    if (replayRef.current !== null) {
+      useAppearancePageStore.setState(replayRef.current);
+      replayRef.current = null;
+    } else if (page.handoffPending) {
+      page.endHandoff();
+    }
+    return () => {
+      mountedAppearancePages -= 1;
+      const closing = useAppearancePageStore.getState();
+      if (closing.handoffPending || mountedAppearancePages > 0) return;
+      replayRef.current = closing;
+      closing.reset();
+    };
+  }, []);
+}
+
+interface TabSectionsProps {
+  readonly tab: AppearanceTab;
+  /** The page's open section, which can be another tab's. */
+  readonly section: AppearanceSectionId;
+  readonly onPick: (section: AppearanceSectionId) => void;
+}
+
+/** One tab's list and sections. While another tab is open it rests on its first. */
+function TabSections({
+  ref,
+  tab,
+  section,
+  onPick,
+  isChanged,
+}: TabSectionsProps & {
+  readonly ref: Ref<HTMLDivElement>;
+  /** Something in the section differs from its baseline: the item's dot. */
+  readonly isChanged: (section: AppearanceSectionId) => boolean;
 }): ReactNode {
-  switch (props.area) {
-    case "themes":
-      return <ThemeGallery />;
-    case "startPage":
-      return <StartPageSettingsSection />;
-    case "interface":
-      return (
-        <SettingsGroup
-          group={APPEARANCE.definitions.interface}
-          showTitle={false}
-          tone="default"
-          dataTestId={undefined}
-          fill={false}
-        >
-          <ZoomRow />
-          <PointerCursorsRow />
-          <PanelAnimationRows />
-          <ContrastRow />
-        </SettingsGroup>
-      );
-    case "typography":
-      return (
-        <SettingsGroup
-          group={APPEARANCE.definitions.typography}
-          showTitle={false}
-          tone="default"
-          dataTestId={undefined}
-          fill={false}
-        >
-          <FontRows />
-        </SettingsGroup>
-      );
-    case "terminal":
-      return <TerminalSection />;
-    case "diffViewer":
-      return <DiffViewerSettingsSection />;
-    case "tasks":
-      return (
-        <SettingsGroup
-          group={APPEARANCE.definitions.tasks}
-          showTitle={false}
-          tone="default"
-          dataTestId={undefined}
-          fill={false}
-        >
-          <WorkerOfficeViewRow />
-          <IconColorsRow />
-        </SettingsGroup>
-      );
-  }
+  return (
+    <MasterDetailSections
+      ref={ref}
+      listLabel={`${tab.label} sections`}
+      selectLabel={`${tab.label} section`}
+      sections={tab.sections.map((id) => ({
+        id,
+        label: APPEARANCE.definitions[id].label,
+        icon: APPEARANCE_SECTION_VIEWS[id].icon,
+        description: APPEARANCE_SECTION_VIEWS[id].description,
+        changed: isChanged(id),
+      }))}
+      open={tab.sections.includes(section) ? section : tab.sections[0]}
+      onPick={onPick}
+      renderBody={(id) => APPEARANCE_SECTION_VIEWS[id].body}
+    />
+  );
+}
+
+/** The Layout tab, below the watched host's usage that a landing can wait for. */
+function LayoutTabSections(
+  props: TabSectionsProps & { readonly showPresets: () => void },
+): ReactNode {
+  const { tab, section, onPick, showPresets } = props;
+  const snapshot = useLayoutSnapshot();
+  const [openRows, setOpenRows] = useState<ReadonlyArray<string>>([]);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useLayoutRegionLanding({
+    rootRef,
+    area: layoutAreaOf(section),
+    openRows,
+    setOpenRows,
+  });
+  const toggleRow = (rowId: string): void => {
+    setOpenRows((current) =>
+      current.includes(rowId)
+        ? current.filter((entry) => entry !== rowId)
+        : [...current, rowId],
+    );
+  };
+  return (
+    <LayoutTabContext value={{ openRows, toggleRow, showPresets }}>
+      <TabSections
+        ref={rootRef}
+        tab={tab}
+        section={section}
+        onPick={onPick}
+        isChanged={(id) => {
+          const area = layoutAreaOf(id);
+          return area !== null && layoutAreaChanged(area, snapshot);
+        }}
+      />
+    </LayoutTabContext>
+  );
+}
+
+/** `section` as one of the layout form's areas, or `null` on another tab. */
+function layoutAreaOf(section: AppearanceSectionId): LayoutAreaId | null {
+  return LAYOUT_AREAS.find((area) => area.id === section)?.id ?? null;
+}
+
+/** Look and Start page & tools show no dot. */
+function neverChanged(): boolean {
+  return false;
+}
+
+/** The section a landing on this page is in. */
+function sectionForLanding(
+  landing: SettingsRevealRequest,
+): AppearanceSectionId | null {
+  return landing.place === null
+    ? appearanceSectionForAnchor(landing.anchor)
+    : layoutAreaForPlace(landing.place);
 }

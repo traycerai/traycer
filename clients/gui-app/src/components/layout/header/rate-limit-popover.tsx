@@ -181,7 +181,7 @@ import { useLayoutStore } from "@/stores/layout/layout-store";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 
@@ -1392,11 +1392,14 @@ function RateLimitRail({
   );
   // The rail gear is about THIS SURFACE, not about the providers on it: every
   // control over what the popover and the footer strip show - which limits,
-  // bars, timers, placement - lives in Layout's Status bar group. Per-provider
+  // bars, timers, placement - lives in Settings' Usage and resources. Per-provider
   // administration is one "Manage provider" link away, beside each name.
   const openStatusBarSettings = (): void => {
     onClose();
-    navigateToSettingsAnchor("layout", LAYOUT.definitions.statusBar.anchor);
+    navigateToSettingsAnchor(
+      "appearance",
+      APPEARANCE.definitions.statusBar.anchor,
+    );
   };
   return (
     <div className="flex min-h-0 flex-col items-center border-r bg-foreground/3 p-1.5">

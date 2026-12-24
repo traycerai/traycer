@@ -4,7 +4,7 @@
  * watcher, and the one the page closes with must leave the request for the
  * one the modal opens with.
  */
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -36,7 +36,7 @@ import {
   watchedHostClient,
   watchedScope,
 } from "@/components/settings/panels/__tests__/held-provider-list";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -52,6 +52,7 @@ import {
 import { epicPathname } from "@/lib/routes";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -90,21 +91,12 @@ function PermissionsModal() {
   );
 }
 
-/** The phone page in a tab that stays mounted, hidden, while another shows. */
-function RetainedPermissionsPage(props: { readonly shown: boolean }) {
-  return (
-    <div data-testid="retained" hidden={!props.shown}>
-      <PermissionsModal />
-    </div>
-  );
-}
-
-/** The real Layout page, as either surface draws it. */
-function LayoutSurface(props: { readonly name: "page" | "modal" }) {
+/** The real Appearance & layout page, as either surface draws it. */
+function AppearanceSurface(props: { readonly name: "page" | "modal" }) {
   return (
     <div data-testid={props.name}>
-      <SettingsPane section="layout">
-        <LayoutSettingsPanel />
+      <SettingsPane section="appearance">
+        <AppearanceSettingsPanel />
       </SettingsPane>
     </div>
   );
@@ -136,9 +128,9 @@ const useModalHost = create<{ readonly ready: boolean }>(() => ({
 
 const shell: {
   modal: SystemTabModalApi | null;
-  /** Whether the page is a tab the app keeps mounted, not its route's. */
-  retainsPage: boolean;
-} = { modal: null, retainsPage: false };
+  /** The page as a tab the app keeps mounted, hidden while another shows. */
+  retained: ReactNode;
+} = { modal: null, retained: null };
 
 function Shell() {
   useSystemPageBecomesModal();
@@ -159,14 +151,16 @@ function Shell() {
   return (
     <>
       <TabNavigationRouteBridge />
-      {showModal && section === "layout" ? (
-        <LayoutSurface name="modal" />
+      {showModal && section === "appearance" ? (
+        <AppearanceSurface name="modal" />
       ) : null}
-      {showModal && section !== "layout" ? <PermissionsModal /> : null}
-      {shell.retainsPage ? (
-        <RetainedPermissionsPage shown={onPage} />
-      ) : (
+      {showModal && section !== "appearance" ? <PermissionsModal /> : null}
+      {shell.retained === null ? (
         <Outlet />
+      ) : (
+        <div data-testid="retained" hidden={!onPage}>
+          {shell.retained}
+        </div>
       )}
     </>
   );
@@ -189,8 +183,8 @@ function buildRouter(history: RouterHistory) {
   });
   const layoutRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/settings/layout",
-    component: () => <LayoutSurface name="page" />,
+    path: "/settings/appearance",
+    component: () => <AppearanceSurface name="page" />,
   });
   return createRouter({
     routeTree: rootRoute.addChildren([epicRoute, settingsRoute, layoutRoute]),
@@ -246,6 +240,7 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
+  useAppearancePageStore.getState().reset();
   useSettingsSearchStore.setState({
     pendingReveal: null,
     handoffPending: false,
@@ -258,7 +253,7 @@ afterEach(() => {
   order.modalMountsBeforePageUnmounts = true;
   useModalHost.setState({ ready: true });
   shell.modal = null;
-  shell.retainsPage = false;
+  shell.retained = null;
   watched.scope = null;
   clearModalApi();
   restoreWindowWidth();
@@ -267,6 +262,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
+  useAppearancePageStore.getState().reset();
   useSettingsSearchStore.setState({
     pendingReveal: null,
     handoffPending: false,
@@ -340,7 +336,9 @@ describe("a pending reveal across the phone page becoming the modal", () => {
         watchedHostClient(queryClient, () => held.promise),
       );
       const epicPath = seedEpicTab();
-      const router = buildRouter(createHistory([epicPath, "/settings/layout"]));
+      const router = buildRouter(
+        createHistory([epicPath, "/settings/appearance"]),
+      );
       render(
         <QueryClientProvider client={queryClient}>
           <HostRuntimeTestProvider>
@@ -388,7 +386,7 @@ describe("a pending reveal across the phone page becoming the modal", () => {
   );
 
   it("leaves a retained page free to land what is asked for after the window narrows again", async () => {
-    shell.retainsPage = true;
+    shell.retained = <PermissionsModal />;
     const epicPath = seedEpicTab();
     const router = buildRouter(
       desktopHistory([epicPath, "/settings/permissions"]),
@@ -455,5 +453,46 @@ describe("a pending reveal across the phone page becoming the modal", () => {
       expect(row?.hasAttribute("data-settings-anchor-flash")).toBe(true);
     });
     expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
+  });
+
+  it("shows a newer landing's section on a retained page whose hand-over was taken back", async () => {
+    shell.retained = <AppearanceSurface name="page" />;
+    const router = buildRouter(
+      desktopHistory([seedEpicTab(), "/settings/appearance"]),
+    );
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <HostRuntimeTestProvider>
+          <RouterProvider router={router} />
+        </HostRuntimeTestProvider>
+      </QueryClientProvider>,
+    );
+    const retained = await screen.findByTestId("retained");
+    act(() => {
+      setSystemTabModalApi(shell.modal);
+      navigateToSettingsAnchor("appearance", "appearance-typography");
+    });
+    await waitFor(() => {
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+    });
+
+    for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
+      act(() => {
+        setWindowWidth(width);
+        window.dispatchEvent(new Event("resize"));
+      });
+    }
+    act(() => {
+      navigateToSettingsAnchor("appearance", "appearance-motion");
+    });
+
+    await waitFor(() => {
+      const row = retained.querySelector(
+        '[data-settings-anchor="appearance-motion"]',
+      );
+      expect(row?.hasAttribute("data-settings-anchor-flash")).toBe(true);
+      expect(row?.closest("[hidden]")).toBeNull();
+    });
+    expect(useAppearancePageStore.getState().handoffPending).toBe(false);
   });
 });

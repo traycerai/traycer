@@ -19,9 +19,8 @@ import { BrowserSettingsPanel } from "@/components/settings/panels/browser-setti
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
-import { LAYOUT_LAUNCH_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
+import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
 import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
@@ -35,6 +34,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
@@ -190,7 +190,6 @@ const MOUNTS: {
   "getting-started": <GettingStartedSettingsPanel />,
   general: <GeneralSettingsPanel />,
   appearance: <AppearanceSettingsPanel />,
-  layout: <LayoutSettingsPanel />,
   "opening-behavior": <OpeningBehaviorPanel />,
   permissions: <PermissionsSettingsPanel />,
   browser: <BrowserSettingsPanel />,
@@ -216,6 +215,7 @@ afterEach(() => {
     pendingReveal: null,
     handoffPending: false,
   });
+  useAppearancePageStore.getState().reset();
 });
 
 describe("settings search fixtures", () => {
@@ -241,12 +241,12 @@ describe("settings search fixtures", () => {
         // each is checked after navigating to it, the way a real search
         // result would.
         const assert =
-          fixture.section === "layout" || fixture.section === "appearance"
+          fixture.section === "appearance"
             ? assertSettingsSearchTargetsByNavigation
             : assertSettingsSearchTargets;
         assert(fixture.section, shell.context, container);
-        if (fixture.section === "layout") {
-          assertLayoutLaunchMatchesForm(shell.context, container);
+        if (fixture.section === "appearance") {
+          assertLayoutRegionMatchesForm(shell.context, container);
         }
         executed.add(`${fixture.section} / ${shell.name}`);
       });
@@ -269,15 +269,15 @@ describe("settings search fixtures", () => {
  * region ids count. Access is checked by name: read off its gate alone, both
  * sides of the comparison would move together.
  */
-function assertLayoutLaunchMatchesForm(
+function assertLayoutRegionMatchesForm(
   context: SettingsAvailabilityContext,
   container: HTMLElement,
 ): void {
   const regionIds = new Set<string>(
     LAYOUT_REGION_LIST.map((region) => region.id),
   );
-  const offered = LAYOUT_LAUNCH_ENTRIES.flatMap((entry) =>
-    entry.launch !== null && entry.availableWhen(context) ? [entry.launch] : [],
+  const offered = LAYOUT_REGION_ENTRIES.flatMap((entry) =>
+    entry.region !== null && entry.availableWhen(context) ? [entry.region] : [],
   );
   const drawn = [
     ...container.querySelectorAll("[data-sortable-id], [data-region-section]"),

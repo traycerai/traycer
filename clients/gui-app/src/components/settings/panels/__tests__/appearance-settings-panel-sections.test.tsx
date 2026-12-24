@@ -1,0 +1,321 @@
+import {
+  resetSettingsPage,
+  restoreSettingsPage,
+} from "@/components/settings/__tests__/settings-page-test-mocks";
+import { letLandingsEnd } from "@/components/settings/__tests__/settings-surface-fixture";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { StrictMode, useState, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { LAYOUT_AREAS } from "@/components/layout-editor/inspector/layout-areas";
+import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
+import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
+import {
+  LAYOUT_PRESETS,
+  useSettingsSearchStore,
+} from "@/stores/settings/settings-search-store";
+
+function Page(): ReactNode {
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  );
+  return (
+    <QueryClientProvider client={queryClient}>
+      <SettingsPane section="appearance">
+        <AppearanceSettingsPanel />
+      </SettingsPane>
+    </QueryClientProvider>
+  );
+}
+
+function renderPage(): void {
+  render(<Page />);
+}
+
+function topTab(name: string): HTMLElement {
+  return within(
+    screen.getByRole("tablist", { name: "Appearance & layout" }),
+  ).getByRole("tab", { name });
+}
+
+function sectionList(name: string): HTMLElement {
+  return screen.getByRole("tablist", { name });
+}
+
+function pickSection(tab: string, name: string): void {
+  fireEvent.mouseDown(
+    within(sectionList(`${tab} sections`)).getByRole("tab", { name }),
+  );
+}
+
+function expectOpen(tab: string, section: string): void {
+  expect(topTab(tab).getAttribute("aria-selected")).toBe("true");
+  expect(
+    within(sectionList(`${tab} sections`))
+      .getByRole("tab", { name: section })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
+}
+
+function customizeButton(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Customize layout" });
+}
+
+function sectionPanel(label: string): HTMLElement {
+  const panel = document.querySelector(
+    `[role="tabpanel"][aria-label="${label}"]:not([hidden])`,
+  );
+  if (!(panel instanceof HTMLElement)) {
+    throw new Error(`no visible section panel for ${label}`);
+  }
+  return panel;
+}
+
+/** The section's own scroll box, which is there while the section is not open. */
+function areaBody(label: string): Element {
+  const body = document.querySelector(
+    `[role="tabpanel"][aria-label="${label}"] [data-settings-area-body]`,
+  );
+  if (body === null) throw new Error(`no scroll box for ${label}`);
+  return body;
+}
+
+function labeled(scope: HTMLElement, label: string): HTMLElement {
+  return (
+    within(scope).queryByRole("button", { name: label }) ??
+    within(scope).getAllByText(label)[0]
+  );
+}
+
+function expectDocumentOrder(
+  scope: HTMLElement,
+  labels: ReadonlyArray<string>,
+): void {
+  const nodes = labels.map((label) => labeled(scope, label));
+  for (let index = 1; index < nodes.length; index += 1) {
+    const earlier = nodes[index - 1];
+    const later = nodes[index];
+    expect(
+      earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING,
+      labels[index],
+    ).not.toBe(0);
+  }
+}
+
+describe("Appearance & layout sections", () => {
+  beforeEach(() => {
+    resetSettingsPage();
+    letLandingsEnd();
+  });
+
+  afterEach(() => {
+    cleanup();
+    restoreSettingsPage();
+  });
+
+  it("opens each tab on its first section, and draws a tab from its first visit on", () => {
+    renderPage();
+    expectOpen("Look", "Theme");
+    expect(customizeButton()).toBeNull();
+    expect(screen.queryByLabelText("Layout sections")).toBeNull();
+
+    fireEvent.mouseDown(topTab("Layout"));
+    expectOpen("Layout", "Layout presets");
+    expect(customizeButton()).not.toBeNull();
+    const layoutList = sectionList("Layout sections");
+
+    fireEvent.mouseDown(topTab("Start page & tools"));
+    expectOpen("Start page & tools", "Start page");
+    expect(customizeButton()).toBeNull();
+    expect(layoutList.isConnected).toBe(true);
+    expect(layoutList.closest("[hidden]")).not.toBeNull();
+  });
+
+  it.each([
+    {
+      tab: "Look",
+      section: "Theme",
+      description: "Light and dark themes, and which one is in use.",
+      rows: [
+        "Follow device",
+        "Light theme",
+        "Dark theme",
+        "Create theme",
+        "Import theme",
+        "Manage themes",
+        "Text and border contrast",
+      ],
+    },
+    {
+      tab: "Look",
+      section: "Text and size",
+      description: "Fonts and sizes for the interface, code and prompts.",
+      rows: [
+        "Interface font",
+        "Code font",
+        "Prompt font",
+        "Use font ligatures",
+      ],
+    },
+    {
+      tab: "Look",
+      section: "Motion and pointer",
+      description: null,
+      rows: [
+        "Panel animations",
+        "Animation duration",
+        "Show a hand cursor over clickable controls",
+      ],
+    },
+    {
+      tab: "Look",
+      section: "Icon colors",
+      description: "Icon colors for agents, terminals and artifacts.",
+      rows: ["Color icons by type"],
+    },
+    {
+      tab: "Start page & tools",
+      section: "Start page",
+      description: "The start page's wallpaper, greeting and tasks.",
+      rows: [
+        "Wallpaper",
+        "Traycer team curated wallpapers",
+        "Show greeting",
+        "Show tasks on the start page",
+      ],
+    },
+    {
+      tab: "Start page & tools",
+      section: "Terminal",
+      description: null,
+      rows: ["Terminal font", "Terminal cursor", "Blink cursor"],
+    },
+    {
+      tab: "Start page & tools",
+      section: "Diff viewer",
+      description: null,
+      rows: [
+        "Diff layout",
+        "Line numbers",
+        "Backgrounds",
+        "Gutter marks",
+        "Word wrap",
+        "Ignore whitespace",
+      ],
+    },
+    {
+      tab: "Start page & tools",
+      section: "Worker office",
+      description: "The view a task's worker office opens in.",
+      rows: ["Worker office default view"],
+    },
+  ])(
+    "lists the rows of $tab, $section in order",
+    ({ tab, section, description, rows }) => {
+      renderPage();
+      fireEvent.mouseDown(topTab(tab));
+      pickSection(tab, section);
+      const panel = sectionPanel(section);
+      expectDocumentOrder(panel, rows);
+      expect(within(panel).queryByRole("heading", { level: 2 })).toBeNull();
+      if (description !== null) {
+        expect(within(panel).getByText(description)).toBeTruthy();
+      }
+    },
+  );
+
+  it("lists the Layout sections as the layout areas, in order", () => {
+    renderPage();
+    fireEvent.mouseDown(topTab("Layout"));
+    const tabs = within(sectionList("Layout sections")).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(
+      LAYOUT_AREAS.map((area) => area.label),
+    );
+  });
+
+  // Phones draw a select instead, which `layout-settings.spec.ts` picks from.
+  it.each([
+    { tab: "Look", from: "Theme", to: "Text and size" },
+    { tab: "Layout", from: "Layout presets", to: "Task tabs" },
+    { tab: "Start page & tools", from: "Start page", to: "Terminal" },
+  ])(
+    "an arrow key moves within the $tab list, to the top of $to",
+    async ({ tab, from, to }) => {
+      renderPage();
+      fireEvent.mouseDown(topTab(tab));
+
+      const pane = document.querySelector("[data-settings-panel-pane]");
+      const body = areaBody(to);
+      if (pane === null) throw new Error("the page has no settings pane");
+      pane.scrollTop = 80;
+      body.scrollTop = 80;
+
+      const current = within(sectionList(`${tab} sections`)).getByRole("tab", {
+        name: from,
+      });
+      act(() => current.focus());
+      fireEvent.keyDown(current, { key: "ArrowDown" });
+
+      await waitFor(() => expectOpen(tab, to));
+      expect(areaBody(to).scrollTop).toBe(0);
+      expect(pane.scrollTop).toBe(0);
+    },
+  );
+
+  it("takes a landing to its tab and section, one after another", async () => {
+    renderPage();
+    const { requestReveal, requestPlace } = useSettingsSearchStore.getState();
+
+    act(() => {
+      requestReveal("appearance", "appearance-motion");
+    });
+    expectOpen("Look", "Motion and pointer");
+
+    act(() => {
+      requestPlace("appearance", { kind: "area", area: "composer" });
+    });
+    expectOpen("Layout", "Composer");
+
+    act(() => {
+      requestReveal("appearance", "appearance-wallpaper");
+    });
+    expectOpen("Start page & tools", "Start page");
+    await waitFor(() => {
+      expect(
+        sectionPanel("Start page")
+          .querySelector('[data-settings-anchor="appearance-wallpaper"]')
+          ?.hasAttribute("data-settings-anchor-flash"),
+      ).toBe(true);
+    });
+
+    act(() => {
+      requestPlace("appearance", LAYOUT_PRESETS);
+    });
+    expectOpen("Layout", "Layout presets");
+  });
+
+  it("stays where a landing took it through React's development double mount", () => {
+    useSettingsSearchStore
+      .getState()
+      .requestPlace("appearance", { kind: "area", area: "composer" });
+
+    render(
+      <StrictMode>
+        <Page />
+      </StrictMode>,
+    );
+
+    expectOpen("Layout", "Composer");
+    // Its move is still the landing's own, so a refusal can take it back.
+    expect(useAppearancePageStore.getState().moves).toHaveLength(1);
+  });
+});

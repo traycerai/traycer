@@ -36,7 +36,7 @@ import {
   type LayoutFormContext,
   type ShownRowAvailability,
 } from "@/components/layout-editor/regions/row-availability";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import {
   DEFAULT_ARRANGEMENT,
   WIDE_READING_WIDTH_MAX_PX,
@@ -79,14 +79,15 @@ import {
  * under what and with what reason is `regions/area-rows.ts`'s (P1).
  */
 
-const TAB_STRIP_PLACEMENT_ROW = LAYOUT.definitions.tabStripPlacement;
-const TAB_OVERFLOW_ROW = LAYOUT.definitions.taskTabLayout;
-const SIDEBAR_SIDE_ROW = LAYOUT.definitions.sidebarSide;
-const SIDEBAR_START_COLLAPSED_ROW = LAYOUT.definitions.sidebarStartCollapsed;
-const READING_WIDTH_ROW = LAYOUT.definitions.readingWidth;
-const RESOURCE_READINGS_ROW = LAYOUT.definitions.resourceReadings;
-const TOOLBAR_STYLE_ROW = LAYOUT.definitions.toolbarStyle;
-const MOBILE_FOOTER_ROW = LAYOUT.definitions.mobileFooter;
+const TAB_STRIP_PLACEMENT_ROW = APPEARANCE.definitions.tabStripPlacement;
+const TAB_OVERFLOW_ROW = APPEARANCE.definitions.taskTabLayout;
+const SIDEBAR_SIDE_ROW = APPEARANCE.definitions.sidebarSide;
+const SIDEBAR_START_COLLAPSED_ROW =
+  APPEARANCE.definitions.sidebarStartCollapsed;
+const READING_WIDTH_ROW = APPEARANCE.definitions.readingWidth;
+const RESOURCE_READINGS_ROW = APPEARANCE.definitions.resourceReadings;
+const TOOLBAR_STYLE_ROW = APPEARANCE.definitions.toolbarStyle;
+const MOBILE_FOOTER_ROW = APPEARANCE.definitions.mobileFooter;
 
 /** What every area row takes from where the registry places it. */
 interface AreaRowPlacement {

@@ -10,7 +10,7 @@ import {
 
 /**
  * The master-detail body a settings panel draws inside its shell card:
- * Settings ▸ Providers' layout, shared with Settings ▸ Layout (H2).
+ * Settings ▸ Providers' layout, shared with Appearance & layout (H2).
  *
  * From `md` up a rail column sits beside the detail column, both filling the
  * card, so switching the selection never resizes the box and the detail - not

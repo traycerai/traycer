@@ -1323,7 +1323,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
         <EnvironmentSidebarGroupTop
           label="Environment"
           globalScope={harnessState.hostScope}
-          mode={{ kind: "route" }}
+          mode={{ kind: "route", activeSection: "providers" }}
           variant="rail"
         />
       ),

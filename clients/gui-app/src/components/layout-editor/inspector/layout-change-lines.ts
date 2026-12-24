@@ -14,7 +14,7 @@ import {
 import { orderGroupListLabel } from "@/components/layout-editor/regions/surface-groups";
 import { isOffRegionValue } from "@/components/layout-editor/regions/surface-diff";
 import { TOOLBAR_STYLE_EXAMPLES } from "@/components/layout-editor/regions/composer-regions";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
 import {
   providerLimitKeys,
@@ -313,8 +313,8 @@ const PINNED_FIELD_ORDER_LABEL = "Context usage: Breakdown order";
 function offGrammarLabel(region: RegionId, key: string): string | null {
   if (!isOffRegionValue(region, key)) return null;
   return key === "agentRows"
-    ? LAYOUT.definitions.resourceReadings.label
-    : LAYOUT.definitions.toolbarStyle.label;
+    ? APPEARANCE.definitions.resourceReadings.label
+    : APPEARANCE.definitions.toolbarStyle.label;
 }
 
 /** A detail or style row's label, found by the key its control writes. */

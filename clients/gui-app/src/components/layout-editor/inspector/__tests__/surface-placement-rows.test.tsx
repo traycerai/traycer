@@ -721,7 +721,7 @@ describe("<ResourceReadingsRow /> Choose metrics link (L-174)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Choose metrics" }));
 
-    expect(setSection).toHaveBeenCalledExactlyOnceWith("layout");
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("appearance");
     expect(useSettingsSearchStore.getState().pendingReveal?.place).toEqual({
       kind: "region",
       regionId: "resourceMonitor",

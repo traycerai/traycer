@@ -147,9 +147,9 @@ describe("a link to a row in the layout form", () => {
       screen.getByRole("button", { name: "Go to Context usage" }),
     );
 
-    expect(setSection).toHaveBeenCalledExactlyOnceWith("layout");
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("appearance");
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
-      section: "layout",
+      section: "appearance",
       anchor: null,
       place: { kind: "region", regionId: "contextUsage" },
     });
@@ -162,7 +162,7 @@ describe("a link to a row in the layout form", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Go to Codex" }));
 
-    expect(setSection).toHaveBeenCalledExactlyOnceWith("layout");
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("appearance");
     expect(useSettingsSearchStore.getState().pendingReveal?.place).toEqual({
       kind: "region-row",
       regionId: "usageLimits",

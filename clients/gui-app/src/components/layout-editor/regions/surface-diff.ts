@@ -26,7 +26,7 @@ import type { RegionId } from "@/lib/layout/region-id";
 
 /**
  * One surface of the layout measured against what shipped: the changed dot on
- * a Settings ▸ Layout area (H2).
+ * a section of Settings' Layout tab (H2).
  *
  * A surface is its regions - their values against the last-applied preset, and their
  * Position rows against the shipped arrangement, the same two questions a

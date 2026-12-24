@@ -1,16 +1,17 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
-import { assertSettingsSearchTargetsByNavigation } from "@/components/settings/__tests__/settings-search-targets";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
-import {
-  isZoomRowAvailable,
-  type SettingsAvailabilityContext,
-} from "@/lib/settings/settings-availability";
 import type { DesktopZoomBridge } from "@/lib/windows/types";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 
@@ -77,7 +78,7 @@ describe("<AppearanceSettingsPanel /> zoom control", () => {
   it("renders the desktop Display zoom row and reflects live changes", async () => {
     const bridge = zoomState.bridge;
     renderWithQueryClient(<AppearanceSettingsPanel />);
-    await userEvent.click(screen.getByRole("tab", { name: "Interface" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Text and size" }));
 
     const zoomSelect = await screen.findByRole("combobox", {
       name: "Display zoom",
@@ -100,32 +101,12 @@ describe("<AppearanceSettingsPanel /> zoom control", () => {
     });
   });
 
-  it("hides the Display zoom row without the desktop bridge", async () => {
+  it("hides the Display zoom row without the desktop bridge", () => {
     zoomState.bridge = null;
     renderWithQueryClient(<AppearanceSettingsPanel />);
-    await userEvent.click(screen.getByRole("tab", { name: "Interface" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Text and size" }));
 
     expect(screen.queryByLabelText("Display zoom")).toBeNull();
-  });
-
-  // The search index offers Zoom exactly where this row renders. Both halves:
-  // an entry left always-available fails the bridge-absent case. Appearance
-  // shows one area at a time, so each anchor is judged after navigating to it.
-  it("matches the search index with the zoom bridge present", () => {
-    const container = renderWithQueryClient(<AppearanceSettingsPanel />);
-
-    const context = currentAvailabilityContext();
-    expect(isZoomRowAvailable(context)).toBe(true);
-    assertSettingsSearchTargetsByNavigation("appearance", context, container);
-  });
-
-  it("matches the search index with the zoom bridge absent", () => {
-    zoomState.bridge = null;
-    const container = renderWithQueryClient(<AppearanceSettingsPanel />);
-
-    const context = currentAvailabilityContext();
-    expect(isZoomRowAvailable(context)).toBe(false);
-    assertSettingsSearchTargetsByNavigation("appearance", context, container);
   });
 
   // A host-less shell has no runner host at all, and every hook the Zoom row
@@ -145,19 +126,6 @@ describe("<AppearanceSettingsPanel /> zoom control", () => {
 });
 
 let mountedRunnerHost: IRunnerHost | null = null;
-
-function currentAvailabilityContext(): SettingsAvailabilityContext {
-  return {
-    runnerHost: mountedRunnerHost,
-    featureSettings: null,
-    mobileApp: false,
-    phoneLayout: false,
-    soundtrackOffered: false,
-    soundtrackRecordingOffered: false,
-    soundtrackSetPiecesOffered: false,
-    soundtrackOn: false,
-  };
-}
 
 function createQueryClient(): QueryClient {
   return new QueryClient({

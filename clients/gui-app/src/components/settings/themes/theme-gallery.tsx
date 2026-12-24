@@ -15,6 +15,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { ContrastRow } from "@/components/settings/appearance/look-sections";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
@@ -48,6 +49,7 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { THEME_PRESETS, findThemePreset } from "@/lib/theme-presets";
@@ -96,6 +98,7 @@ export function ThemeGallery() {
   const [manageOpen, setManageOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const manageTrigger = useRef<HTMLButtonElement>(null);
+  const compact = useSettingsDensity() === "compact";
   const beginCreate = () => {
     if (library.draft) return;
     const active = getActiveThemeDefinition();
@@ -149,60 +152,70 @@ export function ThemeGallery() {
         />
         <ThemeSlot appearance="light" active={getResolvedTheme() === "light"} />
         <ThemeSlot appearance="dark" active={getResolvedTheme() === "dark"} />
-      </SettingsGroup>
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center gap-1 pt-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={beginCreate}
-            disabled={library.draft !== null}
-          >
-            <Plus />
-            Create theme
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setImportOpen(true)}>
-            <Upload />
-            Import theme
-          </Button>
-          <Button
-            ref={manageTrigger}
-            variant="muted"
-            size="sm"
-            onClick={() => setManageOpen(true)}
-          >
-            Manage themes
-          </Button>
-        </div>
-        {library.error ? (
-          <div className="space-y-2">
-            <p role="alert" className="text-ui-xs text-destructive">
-              {library.error}
-            </p>
+        <div
+          className={cn(
+            "space-y-2 border-b border-border/40",
+            compact ? "px-4 py-2.5" : "px-5 py-4",
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-1">
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
-              onClick={() => setResetOpen(true)}
+              onClick={beginCreate}
+              disabled={library.draft !== null}
             >
-              Reset theme library…
+              <Plus />
+              Create theme
             </Button>
-            <ConfirmDestructiveDialog
-              open={resetOpen}
-              onOpenChange={setResetOpen}
-              title="Reset theme library?"
-              description="This deletes all saved custom and imported themes and resets your light and dark theme choices, prompt font and size, font ligatures, panel animations and duration, and text and border contrast. Built-in themes remain available. This cannot be undone."
-              cascadeSummary={null}
-              actionLabel="Reset library"
-              isPending={false}
-              blockedReason={null}
-              onConfirm={() => {
-                void library.resetLibrary();
-                setResetOpen(false);
-              }}
-            />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setImportOpen(true)}
+            >
+              <Upload />
+              Import theme
+            </Button>
+            <Button
+              ref={manageTrigger}
+              variant="muted"
+              size="sm"
+              onClick={() => setManageOpen(true)}
+            >
+              Manage themes
+            </Button>
           </div>
-        ) : null}
-      </div>
+          {library.error ? (
+            <div className="space-y-2">
+              <p role="alert" className="text-ui-xs text-destructive">
+                {library.error}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setResetOpen(true)}
+              >
+                Reset theme library…
+              </Button>
+              <ConfirmDestructiveDialog
+                open={resetOpen}
+                onOpenChange={setResetOpen}
+                title="Reset theme library?"
+                description="This deletes all saved custom and imported themes and resets your light and dark theme choices, prompt font and size, font ligatures, panel animations and duration, and text and border contrast. Built-in themes remain available. This cannot be undone."
+                cascadeSummary={null}
+                actionLabel="Reset library"
+                isPending={false}
+                blockedReason={null}
+                onConfirm={() => {
+                  void library.resetLibrary();
+                  setResetOpen(false);
+                }}
+              />
+            </div>
+          ) : null}
+        </div>
+        <ContrastRow />
+      </SettingsGroup>
       {manageOpen ? (
         <ThemeManager
           onOpenChange={setManageOpen}

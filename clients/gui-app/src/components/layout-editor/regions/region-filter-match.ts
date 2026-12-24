@@ -9,7 +9,7 @@ import {
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
 import type { LayoutFacts } from "@/components/layout-editor/regions/row-availability";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import type { HighlightRange } from "@/lib/git/path-highlight";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
@@ -96,7 +96,7 @@ export function layoutFindResults(
       label: area.label,
       detail: null,
     });
-    const rows = Object.values(LAYOUT.definitions).filter(
+    const rows = Object.values(APPEARANCE.definitions).filter(
       (definition) => definition.kind === "row" && definition.group === area.id,
     );
     for (const row of rows) {

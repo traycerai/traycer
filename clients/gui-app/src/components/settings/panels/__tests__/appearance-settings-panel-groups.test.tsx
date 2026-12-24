@@ -5,7 +5,6 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
@@ -59,16 +58,13 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     resetAppearanceSettings();
   });
 
-  it("renders the Worker office default view row in the Tasks area, wired to the store", async () => {
+  it("renders the Worker office default view row in the Worker office section, wired to the store", () => {
     renderPanel(queryClient);
-    await goToArea("Tasks");
+    goToArea("Worker office");
 
-    const panel = activeTabPanel();
-    expect(panel.getAttribute("aria-label")).toBe("Tasks");
+    const panel = areaPanel("Worker office");
+    expect(panel.getAttribute("aria-label")).toBe("Worker office");
     expect(within(panel).getByText("Worker office default view")).toBeTruthy();
-    expect(
-      within(panel).getByRole("switch", { name: "Color icons by type" }),
-    ).toBeTruthy();
 
     const select = screen.getByRole("combobox", {
       name: "Worker office default view",
@@ -89,14 +85,14 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     expect(useSettingsStore.getState().agentOfficeDefaultView).toBe("floor");
   });
 
-  it("sizes the Worker office default view selector as a fluid width with a tokenized cap (Finding 16)", async () => {
+  it("sizes the Worker office default view selector as a fluid width with a tokenized cap (Finding 16)", () => {
     // A fixed `w-[min(40vw,8rem)]` caps a new layout surface at an arbitrary
     // rem, which the GUI fluid-sizing rule forbids - `w-[40vw]` (fluid)
     // plus a tokenized `max-w-32` ceiling replaces it. Scoped to the
     // Worker office default view trigger only: "Display zoom" carries the same
     // `w-[min(40vw,8rem)]` shape and is deliberately out of scope here.
     renderPanel(queryClient);
-    await goToArea("Tasks");
+    goToArea("Worker office");
 
     const select = screen.getByRole("combobox", {
       name: "Worker office default view",
@@ -106,22 +102,20 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     expect(select.className).not.toContain("w-[min(40vw,8rem)]");
   });
 
-  // The minimap side control moved to Settings > Layout's Chat group, where it
-  // sits with the other message-pane placement controls; its `settings-store`
-  // key is unchanged.
-  it("no longer renders the minimap side control", () => {
+  it("places representative rows in the section that names them, sharing a card per section", () => {
     renderPanel(queryClient);
+    fireEvent.mouseDown(
+      screen.getByRole("tab", { name: "Start page & tools" }),
+    );
 
-    expect(
-      screen.queryByRole("combobox", { name: "Minimap position" }),
-    ).toBeNull();
-  });
-
-  it("places representative rows in the area that names them, sharing a card per area", () => {
-    renderPanel(queryClient);
-
-    const schemeButton = screen.getByRole("button", { name: "Follow device" });
-    const preset = screen.getByRole("button", { name: "Light theme" });
+    const schemeButton = screen.getByRole("button", {
+      name: "Follow device",
+      hidden: true,
+    });
+    const preset = screen.getByRole("button", {
+      name: "Light theme",
+      hidden: true,
+    });
     const pointerCursors = screen.getByText(
       "Show a hand cursor over clickable controls",
     );
@@ -137,24 +131,31 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     const blinkCursor = screen.getByText("Blink cursor");
     const artifactIconColors = screen.getAllByText("Color icons by type")[0];
 
-    expect(areaPanel("Themes").contains(schemeButton)).toBe(true);
-    expect(areaPanel("Themes").contains(preset)).toBe(true);
+    expect(areaPanel("Theme").contains(schemeButton)).toBe(true);
+    expect(areaPanel("Theme").contains(preset)).toBe(true);
+    expect(areaPanel("Theme").contains(textContrast)).toBe(true);
     expect(schemeButton.closest("div.rounded-lg")).toBe(
       preset.closest("div.rounded-lg"),
     );
+    expect(textContrast.closest("div.rounded-lg")).toBe(
+      preset.closest("div.rounded-lg"),
+    );
 
-    expect(areaPanel("Interface").contains(pointerCursors)).toBe(true);
-    expect(areaPanel("Interface").contains(panelAnimations)).toBe(true);
-    expect(areaPanel("Interface").contains(animationDuration)).toBe(true);
-    expect(areaPanel("Interface").contains(textContrast)).toBe(true);
+    expect(areaPanel("Motion and pointer").contains(pointerCursors)).toBe(true);
+    expect(areaPanel("Motion and pointer").contains(panelAnimations)).toBe(
+      true,
+    );
+    expect(areaPanel("Motion and pointer").contains(animationDuration)).toBe(
+      true,
+    );
     expect(pointerCursors.closest("div.rounded-lg")).toBe(
       panelAnimations.closest("div.rounded-lg"),
     );
 
-    expect(areaPanel("Fonts and text").contains(interfaceFont)).toBe(true);
-    expect(areaPanel("Fonts and text").contains(codeFont)).toBe(true);
-    expect(areaPanel("Fonts and text").contains(promptFont)).toBe(true);
-    expect(areaPanel("Fonts and text").contains(fontLigatures)).toBe(true);
+    expect(areaPanel("Text and size").contains(interfaceFont)).toBe(true);
+    expect(areaPanel("Text and size").contains(codeFont)).toBe(true);
+    expect(areaPanel("Text and size").contains(promptFont)).toBe(true);
+    expect(areaPanel("Text and size").contains(fontLigatures)).toBe(true);
     expect(interfaceFont.closest("div.rounded-lg")).toBe(
       codeFont.closest("div.rounded-lg"),
     );
@@ -175,7 +176,7 @@ describe("<AppearanceSettingsPanel /> groups", () => {
       blinkCursor.closest("div.rounded-lg"),
     );
 
-    expect(areaPanel("Tasks").contains(artifactIconColors)).toBe(true);
+    expect(areaPanel("Icon colors").contains(artifactIconColors)).toBe(true);
 
     // Rows from different areas do NOT share a card.
     expect(preset.closest("div.rounded-lg")).not.toBe(
@@ -192,9 +193,9 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     );
   });
 
-  it("renders the terminal preview inside the Terminal card without a row label", async () => {
+  it("renders the terminal preview inside the Terminal card without a row label", () => {
     renderPanel(queryClient);
-    await goToArea("Terminal");
+    goToArea("Terminal");
 
     const terminalFont = screen.getByText("Terminal font");
     const terminalCursor = screen.getByText("Terminal cursor");
@@ -219,13 +220,13 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     expect(previewRoot).toBe(previewPrompt.closest('[aria-hidden="true"]'));
   });
 
-  it("applies terminal font family override to the terminal preview", async () => {
+  it("applies terminal font family override to the terminal preview", () => {
     useSettingsStore.setState({
       terminalFontFamily: "Custom Term Font",
       codeFontFamily: "Should Not Win",
     });
     renderPanel(queryClient);
-    await goToArea("Terminal");
+    goToArea("Terminal");
 
     const previewRoot = terminalPreviewRoot();
     expect(previewRoot.style.fontFamily).toBe(
@@ -233,19 +234,19 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     );
   });
 
-  it("applies terminal font size override to the terminal preview", async () => {
+  it("applies terminal font size override to the terminal preview", () => {
     useSettingsStore.setState({
       terminalFontSize: 18,
       codeFontSize: 11,
     });
     renderPanel(queryClient);
-    await goToArea("Terminal");
+    goToArea("Terminal");
 
     const previewRoot = terminalPreviewRoot();
     expect(previewRoot.style.fontSize).toBe("18px");
   });
 
-  it("falls back to code font family and size when terminal overrides are null", async () => {
+  it("falls back to code font family and size when terminal overrides are null", () => {
     useSettingsStore.setState({
       terminalFontFamily: null,
       terminalFontSize: null,
@@ -253,7 +254,7 @@ describe("<AppearanceSettingsPanel /> groups", () => {
       codeFontSize: 15,
     });
     renderPanel(queryClient);
-    await goToArea("Terminal");
+    goToArea("Terminal");
 
     const previewRoot = terminalPreviewRoot();
     expect(previewRoot.style.fontFamily).toBe(
@@ -262,21 +263,21 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     expect(previewRoot.style.fontSize).toBe("15px");
   });
 
-  it("falls back to the default mono stack when terminal and code families are null", async () => {
+  it("falls back to the default mono stack when terminal and code families are null", () => {
     useSettingsStore.setState({
       terminalFontFamily: null,
       codeFontFamily: null,
     });
     renderPanel(queryClient);
-    await goToArea("Terminal");
+    goToArea("Terminal");
 
     const previewRoot = terminalPreviewRoot();
     expect(previewRoot.style.fontFamily).toBe(DEFAULT_MONO_FONT_STACK);
   });
 
-  it("toggles icon color palette visibility and preserves colors across re-enable", async () => {
+  it("toggles icon color palette visibility and preserves colors across re-enable", () => {
     renderPanel(queryClient);
-    await goToArea("Tasks");
+    goToArea("Icon colors");
 
     const enableSwitch = screen.getByRole("switch", {
       name: "Color icons by type",
@@ -340,8 +341,20 @@ function colorInput(name: string): HTMLInputElement {
   return el;
 }
 
-async function goToArea(label: string): Promise<void> {
-  await userEvent.click(screen.getByRole("tab", { name: label }));
+const TOOLS_SECTIONS = new Set([
+  "Start page",
+  "Terminal",
+  "Diff viewer",
+  "Worker office",
+]);
+
+function goToArea(label: string): void {
+  if (TOOLS_SECTIONS.has(label)) {
+    fireEvent.mouseDown(
+      screen.getByRole("tab", { name: "Start page & tools" }),
+    );
+  }
+  fireEvent.mouseDown(screen.getByRole("tab", { name: label }));
 }
 
 function areaPanel(label: string): HTMLElement {
@@ -351,12 +364,6 @@ function areaPanel(label: string): HTMLElement {
   if (!(panel instanceof HTMLElement)) {
     throw new Error(`no tabpanel for ${label}`);
   }
-  return panel;
-}
-
-function activeTabPanel(): HTMLElement {
-  const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
-  if (!(panel instanceof HTMLElement)) throw new Error("no active tabpanel");
   return panel;
 }
 

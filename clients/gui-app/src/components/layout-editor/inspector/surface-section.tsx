@@ -86,7 +86,7 @@ import {
 } from "@/stores/layout/layout-store";
 
 /**
- * One area's form, the same in Settings > Layout and the editor inspector
+ * One area's form, the same in Settings' Layout tab and the editor inspector
  * (L-03): the area's own rows, then its regions as rows of one list per order
  * group (L-92, L-95).
  *

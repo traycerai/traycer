@@ -1,45 +1,34 @@
+import { surfaceGroupLabel } from "@/components/layout-editor/regions/region-grammar";
 import {
   alwaysAvailable,
   isDesktopLayoutRowAvailable,
   isLayoutEditorAvailable,
   isMobileFooterRowAvailable,
+  neverOffered,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
 /**
- * Where the app's own chrome sits and how much of it shows.
+ * Where the app's own chrome sits and how much of it shows: the members of the
+ * `appearance` collection its Layout tab draws (`appearance-settings.definitions.ts`
+ * spreads them in). Here because a layout row is added beside its region, and
+ * `keyof typeof LAYOUT_MEMBERS` is what holds the effect sweep to every one.
  *
- * The page is the full-width host for the SAME section tree the inspector
- * docks (L-03), so this collection describes only what search has to land on:
- * the page, the presets block, one anchor per surface group, and the rows
- * that belong to a surface rather than to a region.
+ * The tab is the full-width host for the SAME section tree the inspector
+ * docks (L-03), so this describes only what search has to land on: the presets
+ * block, one anchor per surface group, and the rows that belong to a surface
+ * rather than to a region.
  *
  * The regions themselves are not listed here. They come from
  * `components/layout-editor/layout-search.definitions.ts`, generated from the region
  * registry, because the registry is already the one description of a region's
  * name and its keywords and a second copy here could only drift from it.
  */
-export const LAYOUT = defineSettingsSection("layout", {
-  page: {
-    availableWhen: alwaysAvailable,
-    label: "Layout",
-    description:
-      "Where the app's chrome sits and how much of it shows. Changes apply right away.",
-    keywords: [
-      "chrome",
-      "customize",
-      "footer",
-      "header",
-      "arrange",
-      "position",
-      "visibility",
-    ],
-  },
+export const LAYOUT_MEMBERS = {
   /**
-   * The page header's way into the canvas editor (L-15, L-33, H2), and the
-   * coachmark target the "Appearance and layout" guide ends on (L-50). On no
-   * area, so a search result for it picks none. Withheld where the editor can
-   * never open, with the header action and the guide's step.
+   * The tab row's way into the canvas editor (L-15, L-33, H2). In no group: it
+   * sits above the sections, on the Layout tab only, so a search result for it
+   * opens that tab. Withheld where the editor can never open, with the button.
    */
   customizeEntry: {
     kind: "row",
@@ -63,12 +52,13 @@ export const LAYOUT = defineSettingsSection("layout", {
       "visual",
     ],
   },
-  // First on the page: the coarsest control here, and the one every section's
-  // values are measured against ("Compact · Modified").
+  // First on the tab: the coarsest control here, and the one every section's
+  // values are measured against ("Compact · Modified"). The words for the tab
+  // as a whole are its, because a result for the page opens another tab.
   presets: {
     kind: "group",
     search: { anchor: "layout-presets" },
-    label: "Presets",
+    label: "Layout presets",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -80,12 +70,13 @@ export const LAYOUT = defineSettingsSection("layout", {
       "defaults",
       "density",
       "custom",
+      "chrome",
     ],
   },
   topBar: {
     kind: "group",
     search: { anchor: "layout-surface-top-bar" },
-    label: "Task tabs",
+    label: surfaceGroupLabel("topBar"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -136,7 +127,7 @@ export const LAYOUT = defineSettingsSection("layout", {
   sidebar: {
     kind: "group",
     search: { anchor: "layout-surface-sidebar" },
-    label: "Sidebar",
+    label: surfaceGroupLabel("sidebar"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -204,11 +195,11 @@ export const LAYOUT = defineSettingsSection("layout", {
   chat: {
     kind: "group",
     search: { anchor: "layout-surface-chat" },
-    label: "Agent",
+    label: surfaceGroupLabel("chat"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
-    keywords: ["transcript", "minimap", "context"],
+    keywords: ["agent", "transcript", "minimap", "context"],
   },
   /**
    * How wide chat and artifacts read: a surface-level row, because the
@@ -236,7 +227,7 @@ export const LAYOUT = defineSettingsSection("layout", {
   composer: {
     kind: "group",
     search: { anchor: "layout-surface-composer" },
-    label: "Composer",
+    label: surfaceGroupLabel("composer"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -259,7 +250,7 @@ export const LAYOUT = defineSettingsSection("layout", {
   statusBar: {
     kind: "group",
     search: { anchor: "layout-surface-status-bar" },
-    label: "Usage and resources",
+    label: surfaceGroupLabel("statusBar"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -293,7 +284,7 @@ export const LAYOUT = defineSettingsSection("layout", {
     keywords: ["footer", "phone", "mobile", "small screen", "status bar"],
   },
   /**
-   * Last in the Presets area, and the only card with a tone: `Reset layout…`
+   * Last in Layout presets, and the only card with a tone: `Reset layout…`
    * puts every setting and the whole arrangement back, behind a confirm in
    * both hosts (L-108 overturned).
    */
@@ -317,5 +308,18 @@ export const LAYOUT = defineSettingsSection("layout", {
       "Every setting, and where everything sits, goes back to how the app shipped.",
     availableWhen: alwaysAvailable,
     keywords: [],
+  },
+} as const;
+
+// Retired: its rows are the `appearance` page's Layout tab. Every section keeps
+// its one collection; no shell offers this one, so search never leads to it,
+// and its route opens that tab.
+export const LAYOUT = defineSettingsSection("layout", {
+  page: {
+    availableWhen: neverOffered,
+    label: "Layout",
+    description:
+      "Where the app's chrome sits and how much of it shows. Changes apply right away.",
+    keywords: ["chrome", "customize"],
   },
 });

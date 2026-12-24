@@ -35,6 +35,7 @@ const RETIRED: ReadonlyArray<SettingsSectionId> = [
   "notifications",
   "worktrees",
   "diagnostics",
+  "layout",
 ];
 
 const soundtrackOfferedMock = vi.hoisted(() => ({ value: true }));

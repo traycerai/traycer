@@ -15,7 +15,7 @@ import {
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
 import { surfaceChanged } from "@/components/layout-editor/regions/surface-diff";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
 import { layoutModified } from "@/lib/layout/layout-diff";
 import {
@@ -29,9 +29,9 @@ import {
 } from "@/lib/layout/layout-values";
 
 /**
- * The layout form's areas: the Presets block and the five surfaces, each with
+ * The layout form's areas: Layout presets and the five surfaces, each with
  * its icon, description, changed dot and one-line summary. Both hosts of the
- * form (Settings > Layout and the editor inspector) read them from here.
+ * form (Settings' Layout tab and the editor inspector) read them from here.
  */
 
 export type LayoutAreaId = "presets" | SurfaceGroupId;
@@ -70,14 +70,14 @@ export const SURFACE_AREAS: ReadonlyArray<
   description: AREA_DESCRIPTIONS[group.id],
 }));
 
-/** Presets first - the coarsest control - then the surfaces. */
+/** Layout presets first - the coarsest control - then the surfaces. */
 export const LAYOUT_AREAS: ReadonlyArray<LayoutArea> = [
   {
     id: "presets",
-    label: LAYOUT.definitions.presets.label,
+    label: APPEARANCE.definitions.presets.label,
     icon: LayoutTemplate,
     description:
-      "How much the app shows at once. A preset never moves anything.",
+      "Replaces display and style choices. Keeps your panels and where they sit.",
   },
   ...SURFACE_AREAS,
 ];

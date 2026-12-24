@@ -8,10 +8,13 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRef, type ReactNode } from "react";
 import {
-  useSettingsAnchorArea,
+  useSettingsLandingArea,
   useSettingsAreaStartsAtTop,
 } from "@/components/settings/settings-master-detail-area";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
+  useSettingsSearchStore,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 
 afterEach(() => {
   cleanup();
@@ -22,9 +25,11 @@ afterEach(() => {
   });
 });
 
-function areaForAnchor(anchor: string): "themes" | "interface" | null {
-  if (anchor === "appearance-zoom") return "interface";
-  if (anchor === "appearance-theme-mode") return "themes";
+function areaForAnchor(
+  landing: SettingsRevealRequest,
+): "themes" | "interface" | null {
+  if (landing.anchor === "appearance-zoom") return "interface";
+  if (landing.anchor === "appearance-theme-mode") return "themes";
   return null;
 }
 
@@ -64,41 +69,46 @@ function ScrollHarness(props: { readonly area: string }): ReactNode {
   );
 }
 
-describe("useSettingsAnchorArea", () => {
-  it("calls setArea only for its own section and a resolvable anchor", () => {
-    const setArea = vi.fn<(area: "themes" | "interface") => void>();
+describe("useSettingsLandingArea", () => {
+  it("calls landOnArea only for its own section and a resolvable anchor", () => {
+    const landOnArea =
+      vi.fn<
+        (landing: SettingsRevealRequest, area: "themes" | "interface") => void
+      >();
     renderHook(() =>
-      useSettingsAnchorArea("appearance", areaForAnchor, setArea),
+      useSettingsLandingArea("appearance", areaForAnchor, "themes", landOnArea),
     );
 
-    expect(setArea).not.toHaveBeenCalled();
+    expect(landOnArea).not.toHaveBeenCalled();
 
     act(() => {
       useSettingsSearchStore
         .getState()
         .requestReveal("layout", "appearance-zoom");
     });
-    expect(setArea).not.toHaveBeenCalled();
+    expect(landOnArea).not.toHaveBeenCalled();
 
     act(() => {
       useSettingsSearchStore.getState().requestReveal("appearance", null);
     });
-    expect(setArea).not.toHaveBeenCalled();
+    expect(landOnArea).not.toHaveBeenCalled();
 
     act(() => {
       useSettingsSearchStore
         .getState()
         .requestReveal("appearance", "not-this-page");
     });
-    expect(setArea).not.toHaveBeenCalled();
+    expect(landOnArea).not.toHaveBeenCalled();
 
     act(() => {
       useSettingsSearchStore
         .getState()
         .requestReveal("appearance", "appearance-zoom");
     });
-    expect(setArea).toHaveBeenCalledTimes(1);
-    expect(setArea).toHaveBeenCalledWith("interface");
+    expect(landOnArea).toHaveBeenCalledExactlyOnceWith(
+      useSettingsSearchStore.getState().pendingReveal,
+      "interface",
+    );
   });
 });
 

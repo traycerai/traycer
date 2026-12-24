@@ -323,7 +323,7 @@ export function pinnedFieldOrderChanged(
 
 /**
  * Whether the status reads `<Preset> · Modified` rather than the name alone,
- * which is also what the Presets area's dot draws.
+ * which is also what the Layout presets section's dot draws.
  *
  * Display VALUES only (T5): applying a preset never touches the arrangement or
  * the panels shown, so a change to either counted here would offer the applied

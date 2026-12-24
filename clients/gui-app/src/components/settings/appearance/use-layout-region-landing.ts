@@ -18,19 +18,19 @@ import {
 
 /**
  * Landing on a `place` of the layout form: a region's row (A.5 gap 1), a list
- * row inside a region, or an area. Under the page's `LayoutUsageProvider`.
+ * row inside a region, or an area. Under the tab's `LayoutUsageProvider`.
  *
  * The request OUTLIVES the call that made it, because the page mounts after
  * the navigation commits - so it is read from the store's one slot, and
  * clearing the slot is what ends it.
  *
  * **The request survives the renders that make the row exist** (5.9). Two
- * writes can be what puts the row on the page - picking its surface's area
- * (H2), and opening the row's own disclosure - and both of them re-render, so
- * the row does not exist until React has committed them. The effect therefore
- * makes those writes and RETURNS, leaving the request in the slot; it runs
- * again in the commit they produce, where the page is in the state the row
- * needs and the DOM is laid out.
+ * writes can be what puts the row on the page - picking its section, which the
+ * page does (`useSettingsLandingArea`), and opening the row's own disclosure,
+ * which this does - and both of them re-render, so the row does not exist until
+ * React has committed them. The effect therefore RETURNS, leaving the request
+ * in the slot; it runs again in the commit they produce, where the page is in
+ * the state the row needs and the DOM is laid out.
  *
  * **Two things can hold it longer, and each re-runs the effect when it ends.**
  * The surface can have nothing land in it: hidden behind another tab
@@ -48,14 +48,14 @@ import {
 export function useLayoutRegionLanding(input: {
   /** Scopes the row to this page: the editor draws the same row ids. */
   readonly rootRef: { current: HTMLDivElement | null };
-  readonly area: LayoutAreaId;
-  readonly setArea: (area: LayoutAreaId) => void;
+  /** The area on screen, or `null` while the page shows another tab. */
+  readonly area: LayoutAreaId | null;
   readonly openRows: ReadonlyArray<string>;
   readonly setOpenRows: (
     update: (current: ReadonlyArray<string>) => ReadonlyArray<string>,
   ) => void;
 }): void {
-  const { rootRef, area, setArea, openRows, setOpenRows } = input;
+  const { rootRef, area, openRows, setOpenRows } = input;
   const pending = useSettingsSearchStore((state) => state.pendingReveal);
   const clearReveal = useSettingsSearchStore((state) => state.clearReveal);
   const handoffPending = useSettingsSearchStore(
@@ -69,23 +69,19 @@ export function useLayoutRegionLanding(input: {
     if (root === null || pending === null || pending.place === null) return;
     const { place } = pending;
     const landable = canLandIn(root.closest(PANEL_PANE_SELECTOR) ?? root);
+    if (area !== layoutAreaForPlace(place)) return;
     if (place.kind === "area") {
-      setArea(place.area ?? "presets");
       if (landable) clearReveal(pending);
       return;
     }
     const { regionId } = place;
-    const surface = LAYOUT_REGIONS[regionId].surface;
-    const elsewhere = area !== surface;
     const closed = !openRows.includes(regionId);
-    if (elsewhere) setArea(surface);
     if (closed) setOpenRows((current) => [...current, regionId]);
-    if (elsewhere || closed || !landable) return;
+    if (closed || !landable) return;
     if (landOnPlace(root, place, providerList)) clearReveal(pending);
   }, [
     pending,
     area,
-    setArea,
     openRows,
     setOpenRows,
     rootRef,
@@ -94,6 +90,12 @@ export function useLayoutRegionLanding(input: {
     handoffPending,
     clearReveal,
   ]);
+}
+
+/** The area `place` is in, which the page picks. */
+export function layoutAreaForPlace(place: LayoutLandingTarget): LayoutAreaId {
+  if (place.kind === "area") return place.area ?? "presets";
+  return LAYOUT_REGIONS[place.regionId].surface;
 }
 
 /**

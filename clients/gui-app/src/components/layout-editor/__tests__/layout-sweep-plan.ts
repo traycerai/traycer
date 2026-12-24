@@ -52,7 +52,7 @@ import {
   setRegionShown,
   toggleHiddenProvider,
 } from "@/components/layout-editor/layout-gestures";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { LAYOUT_MEMBERS } from "@/components/settings/panels/layout-settings.definitions";
 import {
   writeArrangement,
   writeArrangementField,
@@ -1442,7 +1442,7 @@ function resourceReadingsEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.resourceReadings.label;
+  const label = LAYOUT_MEMBERS.resourceReadings.label;
   const on = context.values.resourceMonitor.agentRows;
   return [
     {
@@ -1470,7 +1470,7 @@ function toolbarStyleEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.toolbarStyle.label;
+  const label = LAYOUT_MEMBERS.toolbarStyle.label;
   return TOOLBAR_STYLE_EXAMPLES.filter(
     (example) =>
       example.patch.toolbarStyle !== context.values.model.toolbarStyle,
@@ -1498,7 +1498,7 @@ function sidebarStartCollapsedEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.sidebarStartCollapsed.label;
+  const label = LAYOUT_MEMBERS.sidebarStartCollapsed.label;
   return [
     {
       id: "surface-row:sidebarStartCollapsed",
@@ -1523,7 +1523,7 @@ function mobileFooterEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.mobileFooter.label;
+  const label = LAYOUT_MEMBERS.mobileFooter.label;
   return [
     {
       id: "surface-row:mobileFooter",

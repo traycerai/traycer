@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -11,7 +12,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LayoutAreaLevel } from "@/components/layout-editor/inspector/layout-form";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-grammar";
 import { USAGE_PROVIDER_IDS } from "@/lib/layout/layout-arrangement";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
@@ -26,7 +27,7 @@ import {
  * opens (`layout-form-host.ts`), never in which rows exist, what they are
  * called, or what operating one writes. Run through the REAL hosts rather
  * than a bare `<SurfaceSection>` fixture, so the claim covers each host's own
- * navigation wiring too - `LayoutSettingsPanel`'s tabs and `LayoutAreaLevel`'s
+ * navigation wiring too - the Appearance page's tabs and `LayoutAreaLevel`'s
  * back row - not just the shared component underneath it.
  */
 
@@ -104,7 +105,16 @@ function renderInspector(area: SurfaceGroupId): HTMLElement {
 
 async function renderPageArea(areaLabel: string): Promise<HTMLElement> {
   const user = userEvent.setup();
-  render(<LayoutSettingsPanel />);
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <AppearanceSettingsPanel />
+    </QueryClientProvider>,
+  );
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Layout" }));
   await user.click(
     screen.getByRole("tab", { name: new RegExp(`^${areaLabel}`) }),
   );
@@ -176,7 +186,7 @@ interface AreaCase {
 const CASES: ReadonlyArray<AreaCase> = [
   {
     area: "chat",
-    areaLabel: "Agent",
+    areaLabel: "Conversation",
     disclosingRegion: "contextUsage",
     styleLabel: "Chip style",
     optionLabel: "Text",

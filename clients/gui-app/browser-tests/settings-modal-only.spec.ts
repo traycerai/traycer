@@ -238,7 +238,10 @@ test.describe("desktop window", () => {
   test("Settings modal shows the appearance section", async ({ page }) => {
     await open(page, "kind=settings&section=appearance&theme=dark");
     await expect(
-      frame(page).getByRole("heading", { name: "Appearance", exact: true }),
+      frame(page).getByRole("heading", {
+        name: "Appearance & layout",
+        exact: true,
+      }),
     ).toBeVisible();
     await page.screenshot({
       path: test.info().outputPath("settings-section-appearance.png"),

@@ -93,6 +93,7 @@ import {
 import { parseHistoryScope } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -699,10 +700,10 @@ const SYSTEM_MODAL_FLAG = {
 } as const satisfies Record<SystemModalKind, SystemOverlayParamKey>;
 
 function onlySystemOverlayChanged(
-  previous: TabNavigationLocation,
+  previous: TabNavigationLocation | null,
   next: TabNavigationLocation,
 ): boolean {
-  if (previous.pathname !== next.pathname) return false;
+  if (previous?.pathname !== next.pathname) return false;
   const before = parseSystemTabOverlayView(previous.search);
   const after = parseSystemTabOverlayView(next.search);
   if (
@@ -832,6 +833,19 @@ export function openOrFocusEpicIntent(input: {
   return openEpicTabIntent(input);
 }
 
+/** Opens Hosts on the tab a retired page's route redirected to. */
+function takeRetiredHostTab(
+  pathname: string,
+  state: Readonly<Record<string, unknown>>,
+): void {
+  if (pathname !== "/settings/host") return;
+  const tab = state.retiredHostTab;
+  if (tab !== "diagnostics" && tab !== "worktrees") return;
+  const hosts = useHostsPageStore.getState();
+  hosts.selectTab(tab);
+  if (isMobileViewport()) hosts.openMobileDetail();
+}
+
 export class TabNavigationController {
   private sessionId = uuidv4();
   private clock = 0;
@@ -844,6 +858,8 @@ export class TabNavigationController {
   private navigator: NavigateFn | null = null;
   private queuedActivation: QueuedActivation | null = null;
   private queuedExternal: QueuedExternal | null = null;
+  /** Set around a rewrite of the current entry's state, which is no visit. */
+  private rewritingEntry = false;
   private resolutionFailure: TabNavigationResolutionFailure | null = null;
   private readonly pending = new Map<string, PendingNavigation>();
   private readonly latestRouteByRef = new Map<string, RepairRoute>();
@@ -978,6 +994,7 @@ export class TabNavigationController {
     this.clearResolutionFailureFor(location);
     const key = locationKey(location.state);
     this.lastObservedKey = key;
+    if (this.rewritingEntry) return;
 
     if (!this.hydrationReady) {
       this.establishExternalAuthority();
@@ -1004,9 +1021,7 @@ export class TabNavigationController {
     // Opening or closing a system modal over the page changes only its flag:
     // the page, its tab and the focused pane stay what they were, so the
     // commit is not a visit to resolve.
-    if (previous !== null && onlySystemOverlayChanged(previous, location)) {
-      return;
-    }
+    if (onlySystemOverlayChanged(previous, location)) return;
 
     // Bookkeeping commits carry no activation envelope, so they must be told
     // apart BEFORE the external split - and a bookkeeping replace of an entry
@@ -1923,21 +1938,28 @@ export class TabNavigationController {
       return;
     }
     const ref = routed.ref;
-    // Both the phone page and the wide-window modal start at this committed
-    // redirect. Internal activations spread the previous entry's state, so
-    // neither those nor a history step should replay its one-shot tab hint.
+    // Both the phone page and the wide-window modal start at a retired page's
+    // committed redirect. Internal activations spread the previous entry's
+    // state, so neither those nor a history step should replay its one-shot
+    // hint.
     if (
       !historyStep &&
-      location.pathname === "/settings/host" &&
       isRecord(location.state) &&
       !(HISTORY_ENVELOPE_KEY in location.state)
     ) {
-      const tab = location.state.retiredHostTab;
-      if (tab === "diagnostics" || tab === "worktrees") {
-        const hosts = useHostsPageStore.getState();
-        hosts.selectTab(tab);
-        if (isMobileViewport()) hosts.openMobileDetail();
+      if (
+        location.pathname === "/settings/appearance" &&
+        location.state.retiredLayout === true
+      ) {
+        openRetiredLayout();
+        // A Settings tab that still remembers the retired page would follow it
+        // again once another tab has the route.
+        useTabsStore
+          .getState()
+          .rememberSystemTabPath("settings", location.pathname);
+        this.dropLayoutHint(location.state, navigate);
       }
+      takeRetiredHostTab(location.pathname, location.state);
     }
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);
@@ -1948,6 +1970,29 @@ export class TabNavigationController {
       return;
     }
     this.resolveExternalRoutedRef(location, routed, navigate);
+  }
+
+  /**
+   * Rewrites the current entry without its Layout hint: a browser keeps an
+   * entry's state across a reload, which would follow the link again. The visit
+   * is still the one being resolved, with whatever focus a launch asked it to
+   * leave alone, so the rewrite is recorded but resolves nothing of its own.
+   */
+  private dropLayoutHint(
+    { retiredLayout: _taken, ...state }: Readonly<Record<string, unknown>>,
+    navigate: NavigateFn,
+  ): void {
+    this.rewritingEntry = true;
+    try {
+      void navigate({
+        to: "/settings/appearance",
+        state,
+        replace: true,
+        ignoreBlocker: true,
+      });
+    } finally {
+      this.rewritingEntry = false;
+    }
   }
 
   /** The per-kind arm of {@link resolveExternalLocation}. */

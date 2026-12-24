@@ -90,7 +90,7 @@ const SEARCH_KEYS: Array<{ name: string; weight: number }> = [
  * the row is the better answer: it is what the user came to change, and it
  * still carries the page's name in its breadcrumb, so nothing is lost by
  * ranking it first. The factors are tiny on purpose. A page whose own name is
- * the query ("Appearance") outscores its rows by far more than 4%, so it stays
+ * the query ("Providers") outscores its rows by far more than 4%, so it stays
  * on top; these only decide the near-ties.
  */
 const KIND_SCORE_FACTOR: Readonly<Record<SettingsSearchEntryKind, number>> = {
@@ -194,9 +194,9 @@ export function searchSettings(
  * a page (Providers' seven concept rows).
  */
 export function settingsSearchResultKey(entry: SettingsSearchEntry): string {
-  // A launch result is told apart by the setting it launches: two of them can
-  // share a label ("Usage limits" is in the status bar and the header).
-  if (entry.launch !== null) return `${entry.section}:launch:${entry.launch}`;
+  // A region's result is told apart by its region: two of them can share a
+  // label.
+  if (entry.region !== null) return `${entry.section}:region:${entry.region}`;
   return `${entry.section}:${entry.anchor ?? entry.label}`;
 }
 

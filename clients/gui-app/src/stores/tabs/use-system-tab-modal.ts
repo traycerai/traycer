@@ -51,6 +51,7 @@ import {
   abandonRulesEditHandoff,
   beginRulesEditHandoff,
 } from "@/components/settings/panels/permissions/rules-edit-store";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import {
@@ -168,7 +169,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
           opts.section === null
             ? router.navigate({ to: "/settings" })
             : router.navigate(settingsRouteOptions(opts.section));
-        rejectUnlessShown(navigation, opts.onRejected, pageShown);
+        reportOpening(navigation, opts, pageShown);
         return;
       }
       // Settings the person opened as a tab is one instance with the modal:
@@ -179,7 +180,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
             // The controller answers only for a turn it refuses. One it takes
             // can still lose to a newer navigation.
             const navigation = router.navigate(to);
-            rejectUnlessShown(navigation, opts.onRejected, pageShown);
+            reportOpening(navigation, opts, pageShown);
             return navigation;
           },
           resolveSettingsTabIntent({
@@ -214,7 +215,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
           settingsOverlay: true,
         }),
       });
-      rejectUnlessShown(navigation, opts.onRejected, pageShown);
+      reportOpening(navigation, opts, pageShown);
     },
     [router],
   );
@@ -289,19 +290,20 @@ export function useSystemTabModalActions(): SystemTabModalActions {
 }
 
 /**
- * Runs `onRejected` when `navigation` ends with the page asked for not shown:
- * it failed, or a newer navigation took its place.
+ * Tells the caller how `navigation` ended: with the page asked for shown, or
+ * not, because it failed or a newer navigation took its place.
  */
-function rejectUnlessShown(
+function reportOpening(
   navigation: Promise<void>,
-  onRejected: (() => void) | undefined,
+  opts: OpenSettingsModalOpts,
   shown: () => boolean,
 ): void {
-  if (onRejected === undefined) return;
-  const check = (): void => {
-    if (!shown()) onRejected();
+  if (opts.onRejected === undefined && opts.onShown === undefined) return;
+  const report = (): void => {
+    if (shown()) opts.onShown?.();
+    else opts.onRejected?.();
   };
-  void navigation.then(check, check);
+  void navigation.then(report, report);
 }
 
 /**
@@ -597,16 +599,8 @@ export function useSystemPageBecomesModal(): void {
     if (!onSettings && !onHistory) return;
     pendingHandOverRef.current?.();
     pendingHandOverRef.current = null;
-    // Settings' search reveal and unsaved Rules edit belong to the modal the
-    // page becomes: the page unmounting on the way is not a close.
     const landing = useSettingsSearchStore.getState().pendingReveal;
-    if (onSettings) {
-      if (landing !== null)
-        useSettingsSearchStore.getState().beginRevealHandoff();
-      beginRulesEditHandoff();
-      useEnvironmentsPageStore.getState().beginHandoff();
-      useSettingsScopeStore.getState().beginHandoff();
-    }
+    if (onSettings) beginSettingsHandOver(pathname, landing);
     const { location } = router.state;
     const page = {
       pathname: location.pathname,
@@ -689,6 +683,23 @@ function stepsBackBehindSystemPages(history: RouterHistory): number | null {
 }
 
 /**
+ * Settings' search reveal, unsaved Rules edit and open page belong to the modal
+ * the page at `pathname` becomes: the page unmounting on the way is not a
+ * close.
+ */
+function beginSettingsHandOver(
+  pathname: string,
+  landing: SettingsRevealRequest | null,
+): void {
+  if (landing !== null) useSettingsSearchStore.getState().beginRevealHandoff();
+  beginRulesEditHandoff();
+  useEnvironmentsPageStore.getState().beginHandoff();
+  if (pathname === settingsSectionPath("appearance"))
+    useAppearancePageStore.getState().beginHandoff();
+  useSettingsScopeStore.getState().beginHandoff();
+}
+
+/**
  * Ends Settings' hand-over to a modal that will not open (see `abandon`), with
  * the `landing` it carried. A newer landing the slot holds by now stays: it is
  * on its way to a surface of its own.
@@ -704,6 +715,8 @@ function abandonSettingsHandOver(landing: SettingsRevealRequest | null): void {
   if (environmentsPage.handoffPending) {
     environmentsPage.reset();
   }
+  const appearancePage = useAppearancePageStore.getState();
+  if (appearancePage.handoffPending) appearancePage.reset();
   const scope = useSettingsScopeStore.getState();
   if (scope.handoffPending) scope.reset();
 }

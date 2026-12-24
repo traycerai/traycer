@@ -9,6 +9,7 @@ import {
   type LayoutLandingTarget,
   type SettingsRevealRequest,
 } from "@/stores/settings/settings-search-store";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { settingsSectionPath } from "@/stores/tabs/kinds/settings";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -41,18 +42,25 @@ import { useTabsStore } from "@/stores/tabs/store";
 export function navigateToSettingsSection(
   sectionId: SettingsSectionId,
 ): boolean {
-  return moveSettingsTo(sectionId, undefined);
+  return moveSettingsTo(sectionId, null);
 }
 
-/** `onRejected` runs when Settings turns out not to open after all. */
+interface SettingsMoveOutcome {
+  /** Settings is up on the section. */
+  readonly onShown: () => void;
+  /** Settings turned out not to open after all. */
+  readonly onRejected: () => void;
+}
+
 function moveSettingsTo(
   sectionId: SettingsSectionId,
-  onRejected: (() => void) | undefined,
+  outcome: SettingsMoveOutcome | null,
 ): boolean {
   const api = getSystemTabModalApi();
   if (api === null) return false;
   if (api.isOverlayActive("settings")) {
     api.setSection(sectionId);
+    outcome?.onShown();
     return true;
   }
   api.openSettings({
@@ -61,7 +69,7 @@ function moveSettingsTo(
     tab: null,
     draft: null,
     hostId: null,
-    onRejected,
+    ...outcome,
   });
   return true;
 }
@@ -98,8 +106,8 @@ export function navigateToSettingsAnchor(
 }
 
 /**
- * Move the Settings surface to `Layout` AND say where on it to land: a region's
- * row, or an area.
+ * Move the Settings surface to Appearance & layout's Layout tab AND say where on
+ * it to land: a region's row, or an area.
  *
  * The companion to {@link navigateToSettingsAnchor}, for the places no anchor
  * names. Two of its callers are the layout editor's: its width-gate redirect,
@@ -123,14 +131,14 @@ export function navigateToLayoutRegionRow(
   return navigateToLayoutPlace({ kind: "region-row", regionId, row });
 }
 
-/** `null` is the Presets area. */
+/** `null` is Layout presets. */
 export function navigateToLayoutArea(area: SurfaceGroupId | null): boolean {
   return navigateToLayoutPlace({ kind: "area", area });
 }
 
 function navigateToLayoutPlace(place: LayoutLandingTarget): boolean {
   return navigateToRequest(
-    useSettingsSearchStore.getState().requestPlace("layout", place),
+    useSettingsSearchStore.getState().requestPlace("appearance", place),
   );
 }
 
@@ -138,14 +146,25 @@ function navigateToLayoutPlace(place: LayoutLandingTarget): boolean {
  * The navigation half of a landing, once its `request` is in the store. Asked
  * for first, so a page the navigation renders at once already finds it, and
  * dropped when no Settings surface is reached, now or once the navigation has
- * run its course: nothing is coming to land it, and it must not greet whoever
- * opens Settings later.
+ * run its course: nothing is coming to land it, and neither it nor the section
+ * a kept Settings tab already moved to for it may greet whoever opens Settings
+ * later.
  */
 function navigateToRequest(request: SettingsRevealRequest): boolean {
   const drop = (): void => {
     useSettingsSearchStore.getState().clearReveal(request);
+    useAppearancePageStore.getState().takeBack(request);
   };
-  const reached = moveSettingsTo(request.section, drop);
+  const own = (): void => {
+    // The person asked for where the page is now, so no older landing, and no
+    // leaving the retired page's link, takes it back.
+    const page = useAppearancePageStore.getState();
+    if (request.section === "appearance") page.setSection(page.section);
+  };
+  const reached = moveSettingsTo(request.section, {
+    onShown: own,
+    onRejected: drop,
+  });
   if (!reached) drop();
   return reached;
 }

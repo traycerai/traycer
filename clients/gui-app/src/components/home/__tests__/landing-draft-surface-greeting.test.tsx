@@ -257,7 +257,7 @@ describe("Customize start page", () => {
     );
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
       section: "appearance",
-      anchor: APPEARANCE.definitions.startPage.anchor,
+      anchor: APPEARANCE.definitions.wallpaper.anchor,
     });
   });
 

@@ -26,6 +26,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { openHeldHistoryTab } from "@/stores/tabs/__tests__/system-tab-test-support";
 import { tabItemId } from "@/stores/tabs/layout";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import { Route as LayoutRoute } from "@/routes/settings.layout";
 import {
   __resetTabNavigationControllerForTesting,
   __resetTabNavigationHydrationForTesting,
@@ -611,7 +612,16 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     const settingsLayoutRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/settings/layout",
+      // This router runs the Layout route's redirect to Appearance & layout.
+      beforeLoad: LayoutRoute.options.beforeLoad as (args: {
+        preload: boolean;
+      }) => void,
       component: () => <div data-testid="settings-layout-route" />,
+    });
+    const settingsAppearanceRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/settings/appearance",
+      component: () => <div data-testid="settings-appearance-route" />,
     });
     const historyRoute = createRoute({
       getParentRoute: () => rootRoute,
@@ -623,6 +633,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
         indexRoute,
         settingsPermissionsRoute,
         settingsLayoutRoute,
+        settingsAppearanceRoute,
         historyRoute,
       ]),
       history: createMemoryHistory({ initialEntries: ["/"] }),
@@ -985,7 +996,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
         await router.latestLoadPromise;
       });
 
-      expect(router.state.location.pathname).toBe("/settings/layout");
+      expect(router.state.location.pathname).toBe("/settings/appearance");
       expect(pendingPlace()).toBeNull();
     });
 
@@ -998,7 +1009,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
         await router.latestLoadPromise;
       });
 
-      expect(router.state.location.pathname).toBe("/settings/layout");
+      expect(router.state.location.pathname).toBe("/settings/appearance");
       expect(pendingPlace()).toEqual({
         kind: "region",
         regionId: "contextUsage",

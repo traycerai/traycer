@@ -2,15 +2,20 @@ import {
   SettingsDefaultHost,
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useRouterState } from "@tanstack/react-router";
 import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
+import { useAdoptRetiredLayout } from "@/components/settings/appearance/use-adopt-retired-layout";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import {
   SETTINGS_SECTIONS,
+  shownSettingsSection,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
+import { rememberSettingsTabSection } from "@/lib/settings-navigation";
+import { systemTabHeldAsTab } from "@/lib/tab-navigation";
+import { endRetiredLayoutVisit } from "@/stores/settings/appearance-page-store";
 import { settingsOwnsPath } from "@/stores/tabs/kinds/settings";
 import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -19,15 +24,26 @@ import "./settings-touch-targets.css";
 
 /** Route-independent Settings body. The current route selects its section. */
 export function SettingsSurface(props: { readonly lastPath: string | null }) {
-  const sectionPath = useRouterState({
+  const routePath = useRouterState({
     select: (state) =>
       settingsOwnsPath(state.location.pathname)
         ? state.location.pathname
-        : props.lastPath,
+        : null,
   });
   // `null` at `/settings` itself - the index, which is depth 0 of the phone
   // drill-down and NOT a section.
-  const section = settingsSectionFromPath(sectionPath);
+  const section = settingsSectionFromPath(routePath ?? props.lastPath);
+  // Only for the path it remembers: `/settings/layout` in the route redirects.
+  useAdoptRetiredLayout(
+    routePath === null ? section : null,
+    rememberSettingsTabSection,
+  );
+  const left = routePath === null;
+  useEffect(() => {
+    // The phone's page only: a tab the person opened is not left when another
+    // tab is in front of it.
+    if (left && !systemTabHeldAsTab("settings")) endRetiredLayoutVisit();
+  }, [left]);
   // Here and not on the panel: the phone's list of sections unmounts the
   // panel, so only the surface sees Skills left for it.
   useSkillReviewEndsWithSkills(section);
@@ -58,7 +74,15 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
       )}
     >
       {isMobile ? null : (
-        <SettingsSidebar mode={{ kind: "route" }} variant="rail" />
+        <SettingsSidebar
+          // What this surface draws, which is not the route's section while a
+          // task beside it owns the route.
+          mode={{
+            kind: "route",
+            activeSection: shownSettingsSection(section ?? "general"),
+          }}
+          variant="rail"
+        />
       )}
       {/* The pane a page result scrolls to the top: see
           `useSettingsAnchorReveal`. Marked here, by the surface, rather than
@@ -69,7 +93,10 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
         className="relative min-h-0 min-w-0 flex-1 overflow-y-auto"
       >
         {isMobile && section === null ? (
-          <SettingsSidebar mode={{ kind: "route" }} variant="mobile-list" />
+          <SettingsSidebar
+            mode={{ kind: "route", activeSection: null }}
+            variant="mobile-list"
+          />
         ) : (
           <SettingsPaneContext value={paneRef}>
             <SettingsPanelForSection section={section ?? "general"} />

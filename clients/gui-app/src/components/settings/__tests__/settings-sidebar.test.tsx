@@ -255,7 +255,10 @@ vi.mock("@/lib/links/open-link", () => ({
 function buildRouter(initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
-      <SettingsSidebar mode={{ kind: "route" }} variant="rail" />
+      <SettingsSidebar
+        mode={{ kind: "route", activeSection: "general" }}
+        variant="rail"
+      />
     ),
   });
   const settingsRoute = createRoute({
@@ -587,7 +590,10 @@ describe("<SettingsSidebar /> section navigation history", () => {
     const rootRoute = createRootRoute({
       component: () => (
         <>
-          <SettingsSidebar mode={{ kind: "route" }} variant={variant} />
+          <SettingsSidebar
+            mode={{ kind: "route", activeSection: "general" }}
+            variant={variant}
+          />
           <Outlet />
         </>
       ),
@@ -958,6 +964,7 @@ describe("<SettingsSidebar /> scope groups", () => {
         "message-review",
         "worktrees",
         "diagnostics",
+        "layout",
       ]);
       const expected = new Map<string, Array<string>>();
       for (const [id, group] of EXPECTED_SECTION_GROUPS) {

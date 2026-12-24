@@ -438,12 +438,12 @@ function CustomizeStartPageButton() {
           size="icon"
           aria-label="Customize start page"
           onClick={() => {
-            // Appearance draws one area at a time and opens on Themes, so
-            // the start page's settings are asked for by name - the same
-            // request a settings search result makes.
+            // The page opens on Theme, so the start page's first setting is
+            // asked for by name - the same request a settings search result
+            // makes.
             navigateToSettingsAnchor(
               "appearance",
-              APPEARANCE.definitions.startPage.anchor,
+              APPEARANCE.definitions.wallpaper.anchor,
             );
           }}
         >

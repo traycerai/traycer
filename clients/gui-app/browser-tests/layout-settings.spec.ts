@@ -13,12 +13,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // `fullyParallel`).
 test.describe.configure({ mode: "default" });
 
-// SETTINGS > LAYOUT, IN REAL CHROME (H2).
+// SETTINGS' LAYOUT TAB, IN REAL CHROME (H2).
 //
-// `layout-editor-canvas.html?settings=1` mounts the REAL Settings > Layout
-// panel, either alone in the window (`settingsPage`: a width is the panel's
-// own) or beside the live app column with its readings and status bar
-// (`settingsApp`). What is checked here is what jsdom cannot decide: where
+// `layout-editor-canvas.html?settings=1` mounts the REAL Appearance & layout
+// page on its Layout tab, either alone in the window (`settingsPage`: a width
+// is the panel's own) or beside the live app column with its readings and
+// status bar (`settingsApp`). What is checked here is what jsdom cannot decide: where
 // things land, what fits in what, which control a width draws, and real
 // pointer, wheel and focus input. One test loads the REAL Settings > Providers
 // panel instead (`panel=providers`), to follow a provider selection from phone to desktop.
@@ -44,14 +44,15 @@ test.describe.configure({ mode: "default" });
 // selected provider's detail with a Back control.
 
 const PANE = "[data-fixture-settings-pane]";
-const ACTIVE_PANEL = `${PANE} [role="tabpanel"]:not([hidden])`;
-const RAIL = `${PANE} [role="tablist"][aria-label="Layout areas"]`;
+// A visited tab stays mounted, hidden, with its own open section inside it.
+const ACTIVE_PANEL = `${PANE} [role="tabpanel"][aria-label]:not([hidden], [hidden] *)`;
+const RAIL = `${PANE} [role="tablist"][aria-label="Layout sections"]`;
 
 const AREAS = [
-  "Presets",
+  "Layout presets",
   "Task tabs",
   "Sidebar",
-  "Agent",
+  "Conversation",
   "Composer",
   "Usage and resources",
 ] as const;
@@ -69,7 +70,7 @@ function areaTab(page: Page, label: AreaLabel): Locator {
 }
 
 function areaSelect(page: Page): Locator {
-  return page.locator(PANE).getByRole("combobox", { name: "Layout area" });
+  return page.locator(PANE).getByRole("combobox", { name: "Layout section" });
 }
 
 function activePanel(page: Page): Locator {
@@ -110,6 +111,11 @@ async function prepareSettings(
       grab.click();
     }
   }, PANE);
+  // The page is one worker's, and a test may leave it on another top tab.
+  await page
+    .locator(PANE)
+    .getByRole("tab", { name: "Layout", exact: true })
+    .click();
   await areaTab(page, label).click();
   await expect(areaTab(page, label)).toHaveAttribute("aria-selected", "true");
   await nextFrames(page, 2);
@@ -148,7 +154,7 @@ async function readPanelFit(page: Page): Promise<FitReport> {
     const shell = document.querySelector("[data-settings-panel-shell]");
     const header = shell?.querySelector("header");
     const card = shell?.querySelector("[data-settings-panel-body]");
-    const railNav = shell?.querySelector('nav[aria-label="Layout areas"]');
+    const railNav = shell?.querySelector('nav[aria-label="Layout sections"]');
     if (!shell || !header || !card || !railNav) {
       throw new Error(
         "the settings panel's shell, header, card or rail is missing",
@@ -184,7 +190,7 @@ async function readPanelFit(page: Page): Promise<FitReport> {
       card: wide(card, card.getBoundingClientRect()),
       ellipsized,
       rail: visible(railNav),
-      select: [...shell.querySelectorAll('[aria-label="Layout area"]')].some(
+      select: [...shell.querySelectorAll('[aria-label="Layout section"]')].some(
         visible,
       ),
     };
@@ -196,9 +202,9 @@ const FIT_CASES: ReadonlyArray<{
   readonly what: string;
   readonly area: AreaLabel;
 }> = [
-  { size: DESKTOP, what: "900px", area: "Presets" },
+  { size: DESKTOP, what: "900px", area: "Layout presets" },
   { size: DESKTOP, what: "900px", area: "Usage and resources" },
-  { size: PHONE, what: "600px", area: "Presets" },
+  { size: PHONE, what: "600px", area: "Layout presets" },
 ];
 
 test.describe("the page alone at a desktop width and a phone width", () => {
@@ -237,7 +243,7 @@ const SHORT_WINDOW = { width: 1440, height: 450 } as const;
 async function prepareShortPane(
   canvas: Parameters<typeof prepareSettings>[0],
 ): Promise<void> {
-  await prepareSettings(canvas, "Presets");
+  await prepareSettings(canvas, "Layout presets");
   await canvas.setWindow(SHORT_WINDOW.width, SHORT_WINDOW.height, 1);
   // The modal's pane is 80vh less the frame's title bar (about 45px); the
   // fixture's pane fills the window, so it is cut to that.
@@ -355,24 +361,27 @@ test.describe("below md, the area select", () => {
     settingsPage,
   }) => {
     const { page, setWindow } = settingsPage;
-    await prepareSettings(settingsPage, "Presets");
+    await prepareSettings(settingsPage, "Layout presets");
     await setWindow(PHONE.width, PHONE.height, 1);
     const select = areaSelect(page);
 
     await select.click();
     await expect(page.getByRole("listbox")).toBeVisible();
-    await page.getByRole("option", { name: /^Agent/ }).click();
+    await page.getByRole("option", { name: /^Conversation/ }).click();
 
     await expect(page.getByRole("listbox")).toHaveCount(0);
-    await expect(select).toContainText("Agent");
-    await expect(activePanel(page)).toHaveAttribute("aria-label", "Agent");
+    await expect(select).toContainText("Conversation");
+    await expect(activePanel(page)).toHaveAttribute(
+      "aria-label",
+      "Conversation",
+    );
   });
 
   test("closes its open list on Escape, and holds nothing on the page afterwards", async ({
     settingsPage,
   }) => {
     const { page, setWindow } = settingsPage;
-    await prepareSettings(settingsPage, "Presets");
+    await prepareSettings(settingsPage, "Layout presets");
     await setWindow(PHONE.width, PHONE.height, 1);
 
     await areaSelect(page).click();
@@ -385,7 +394,10 @@ test.describe("below md, the area select", () => {
     await expect(
       page.locator("[data-radix-popper-content-wrapper]"),
     ).toHaveCount(0);
-    await expect(activePanel(page)).toHaveAttribute("aria-label", "Presets");
+    await expect(activePanel(page)).toHaveAttribute(
+      "aria-label",
+      "Layout presets",
+    );
   });
 });
 
@@ -477,9 +489,11 @@ interface AreaGeometry {
 async function readAreaGeometry(page: Page): Promise<AreaGeometry> {
   return page.evaluate(() => {
     const pane = document.querySelector("[data-fixture-settings-pane]");
-    const panel = pane?.querySelector('[role="tabpanel"]:not([hidden])');
+    const panel = pane?.querySelector(
+      '[role="tabpanel"][aria-label]:not([hidden], [hidden] *)',
+    );
     const body = panel?.querySelector("[data-settings-area-body]");
-    const rail = pane?.querySelector('[aria-label="Layout areas"]');
+    const rail = pane?.querySelector('[aria-label="Layout sections"]');
     if (!pane || !panel || !body || !rail) {
       throw new Error("the settings pane, its area or its rail is missing");
     }
@@ -525,36 +539,51 @@ test("the longest area scrolled to its end moves its body and nothing else", asy
   ).toBeLessThanOrEqual(1);
 });
 
-test("below md, an area picked from the select starts at its top though the pane was scrolled down", async ({
-  settingsPage,
-}) => {
-  const { page, setWindow } = settingsPage;
-  await prepareSettings(settingsPage, "Usage and resources");
-  await openAllDisclosures(page);
-  await setWindow(PHONE.width, PHONE.height, 1);
-  const paneTop = (): Promise<number> =>
-    page.locator(PANE).evaluate((pane) => pane.scrollTop);
-  await page.locator(PANE).evaluate((pane) => {
-    pane.scrollTop = pane.scrollHeight;
-  });
-  // The select has to be on screen to be pressed, and focus would scroll it
-  // there, so it is opened from the keyboard without scrolling the pane.
-  await areaSelect(page).evaluate((select) => {
-    select.focus({ preventScroll: true });
-  });
-  expect(
-    await paneTop(),
-    "the pane does not scroll, so this proves nothing",
-  ).toBeGreaterThan(0);
+const PHONE_PICKS = [
+  { tab: "Look", from: "Text and size", to: "Theme" },
+  { tab: "Layout", from: "Usage and resources", to: "Composer" },
+  { tab: "Start page & tools", from: "Terminal", to: "Start page" },
+] as const;
 
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("listbox")).toBeVisible();
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("Enter");
+for (const { tab, from, to } of PHONE_PICKS) {
+  test(`below md, ${to} picked from the ${tab} select starts at its top though the pane was scrolled down`, async ({
+    settingsPage,
+  }) => {
+    const { page, setWindow } = settingsPage;
+    await setWindow(PHONE.width, LANDING_WINDOW.height, 1);
+    await page
+      .locator(PANE)
+      .getByRole("tab", { name: tab, exact: true })
+      .click();
+    const select = page
+      .locator(PANE)
+      .getByRole("combobox", { name: `${tab} section` });
+    const pick = async (name: string): Promise<void> => {
+      // The select has to be on screen to be pressed, and focus would scroll it
+      // there, so it is opened from the keyboard without scrolling the pane.
+      await select.evaluate((node) => node.focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("listbox")).toBeVisible();
+      await page.keyboard.type(name);
+      await page.keyboard.press("Enter");
+      await expect(activePanel(page)).toHaveAttribute("aria-label", name);
+    };
+    await pick(from);
+    const paneTop = (): Promise<number> =>
+      page.locator(PANE).evaluate((pane) => pane.scrollTop);
+    await page.locator(PANE).evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight;
+    });
+    expect(
+      await paneTop(),
+      "the pane does not scroll, so this proves nothing",
+    ).toBeGreaterThan(0);
 
-  await expect(activePanel(page)).toHaveAttribute("aria-label", "Composer");
-  await expect.poll(paneTop).toBe(0);
-});
+    await pick(to);
+
+    await expect.poll(paneTop).toBe(0);
+  });
+}
 
 // ── Landing ─────────────────────────────────────────────────────────────────
 
@@ -586,7 +615,7 @@ const LANDINGS: ReadonlyArray<{
     kind: "deep link",
     method: "landOnRegion",
     target: "contextUsage",
-    area: "Agent",
+    area: "Conversation",
     row: '[data-sortable-id="contextUsage"]',
   },
   {
@@ -608,7 +637,7 @@ interface Landing {
 async function readLanding(page: Page, rowSelector: string): Promise<Landing> {
   return page.evaluate((selector) => {
     const panel = document.querySelector(
-      '[data-fixture-settings-pane] [role="tabpanel"]:not([hidden])',
+      '[data-fixture-settings-pane] [role="tabpanel"][aria-label]:not([hidden], [hidden] *)',
     );
     const row = panel?.querySelector(selector);
     const body = panel?.querySelector("[data-settings-area-body]");
@@ -645,8 +674,11 @@ test.describe("a landing puts its row in view in the area it picked", () => {
         resting.inView,
         `${target} is already in view at rest, so a landing proves nothing`,
       ).toBe(false);
-      await areaTab(page, "Presets").click();
-      await expect(activePanel(page)).toHaveAttribute("aria-label", "Presets");
+      await areaTab(page, "Layout presets").click();
+      await expect(activePanel(page)).toHaveAttribute(
+        "aria-label",
+        "Layout presets",
+      );
 
       await probe(page, `${method}(${JSON.stringify(target)})`);
 
@@ -892,11 +924,11 @@ test.describe("the header readings in a 900px app column", () => {
 // fixture's `settingsPage` and `settingsApp` enforce it). What they cannot see
 // is the boot, which runs before the first test: these read what it raised.
 test.describe("booting the fixture raises no page error", () => {
-  test("Settings > Layout alone in the window", ({ settingsPage }) => {
+  test("Settings' Layout tab alone in the window", ({ settingsPage }) => {
     expect(settingsPage.bootErrors).toEqual([]);
   });
 
-  test("Settings > Layout beside the app column", ({ settingsApp }) => {
+  test("Settings' Layout tab beside the app column", ({ settingsApp }) => {
     expect(settingsApp.bootErrors).toEqual([]);
   });
 });

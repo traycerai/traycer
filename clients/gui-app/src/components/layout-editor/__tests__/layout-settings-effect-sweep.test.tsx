@@ -30,7 +30,7 @@ import {
 import type { FineTuneRowFacts } from "@/components/layout-editor/inspector/rows/fine-tune-row";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import type { AnyGrammarRow } from "@/components/layout-editor/regions/region-facts";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { LAYOUT_MEMBERS } from "@/components/settings/panels/layout-settings.definitions";
 import {
   asBarRegionId,
   DEFAULT_ARRANGEMENT,
@@ -74,7 +74,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
  *   setting the store refused cannot pass as "changed the app".
  * - The plan is built from the registries the page draws from and held to the
  *   real page: a census of the controls a person can operate on the mounted
- *   Settings > Layout panel must be exactly the controls the plan stands for.
+ *   Layout tab of Settings must be exactly the controls the plan stands for.
  * - Silence is allowed only as typed data with a reason, and checked both ways.
  */
 
@@ -493,7 +493,7 @@ function heading(why: string): Heading {
   return { kind: "heading", why };
 }
 
-type LayoutDefinitionKey = keyof typeof LAYOUT.definitions;
+type LayoutDefinitionKey = keyof typeof LAYOUT_MEMBERS;
 
 /**
  * Every row and card of the Layout page's own definitions: swept, a heading
@@ -617,11 +617,23 @@ const NOT_SWEPT_REGION_CONTROLS: ReadonlyArray<{
   },
 ];
 
-/** Controls on the real page the plan has no entry for, each with the reason. */
+/**
+ * Controls on the real page the plan has no entry for, each with the reason.
+ * Look's switches share the page and do not write the layout this sweep watches.
+ */
 const NOT_SWEPT_PAGE_CONTROLS: ReadonlyArray<{
   readonly matches: (key: string) => boolean;
   readonly why: string;
-}> = [];
+}> = [
+  {
+    matches: (key) =>
+      key === "switch|-|Color icons by type" ||
+      key === "switch|-|Panel animations" ||
+      key === "switch|-|Show a hand cursor over clickable controls" ||
+      key === "switch|-|Use font ligatures",
+    why: "Look settings on this page. They do not write the layout the sweep watches.",
+  },
+];
 
 function coveredIdentities(
   plan: ReadonlyArray<SweepEntry>,
@@ -679,8 +691,8 @@ function registryIdentities(): ReadonlyArray<string> {
 const NON_REGION_COVERS: ReadonlyArray<string> = ["rail:divider", "rail:stack"];
 
 function definitionKeys(): ReadonlyArray<LayoutDefinitionKey> {
-  return Object.keys(LAYOUT.definitions).filter(
-    (key): key is LayoutDefinitionKey => key in LAYOUT.definitions,
+  return Object.keys(LAYOUT_MEMBERS).filter(
+    (key): key is LayoutDefinitionKey => key in LAYOUT_MEMBERS,
   );
 }
 
@@ -735,7 +747,7 @@ const RAIL_VERBS =
 const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;
 
 /**
- * Every control a person can operate on the mounted Settings > Layout page,
+ * Every control a person can operate on the mounted Appearance page,
  * named as the plan names them: the driver's own inventory - each unchecked
  * option of each radio group, each switch, each checkbox, and the first movable
  * row of each ordered list moved down one and the second moved up one - plus
@@ -979,7 +991,7 @@ describe("the plan is held to the registries and to the real page", () => {
     for (const key of definitionKeys()) {
       const answer = DEFINITION_SWEEP[key];
       const isCovered = covered.has(`definition:${key}`);
-      const kind = LAYOUT.definitions[key].kind;
+      const kind = LAYOUT_MEMBERS[key].kind;
       if (answer.kind === "swept" && !isCovered)
         wrong.push(`${key}: swept, but no entry covers it`);
       if (answer.kind !== "swept" && isCovered)
