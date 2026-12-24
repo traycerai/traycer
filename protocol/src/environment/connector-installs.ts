@@ -117,6 +117,12 @@ export const githubPersonUnlinkResponseSchema = lazySchema(() =>
 export const githubPersonUnlinkResponseReaderSchema = lazySchema(() =>
   githubPersonUnlinkResponseSchema.strip(),
 );
+const githubUnlinkEnvironmentsReaderSchema = lazySchema(() =>
+  z.object({
+    names: z.array(z.string().min(1)),
+    count: z.number().int().nonnegative(),
+  }),
+);
 /** `GET /api/v3/user/github/link`: null while the person has no usable link. */
 export const githubPersonLinkResponseReaderSchema = lazySchema(() =>
   z.object({
@@ -124,6 +130,11 @@ export const githubPersonLinkResponseReaderSchema = lazySchema(() =>
       .object({
         login: z.string().min(1).nullable(),
         version: githubSelectionVersion,
+        /** Where bots and sandboxes lose GitHub with it. Older servers don't
+         * send it. */
+        environments: githubUnlinkEnvironmentsReaderSchema
+          .optional()
+          .catch(undefined),
       })
       .nullable(),
   }),
@@ -551,6 +562,28 @@ export const GITHUB_ACCOUNT_COPY = {
 
 export const GITHUB_UNLINK_COST =
   "Unlinks it in every environment. Bots and sandboxes lose access through it.";
+
+/**
+ * What the Unlink question says it ends: the environments the server names, and
+ * how many more there are. Without any it stays general.
+ */
+export function githubUnlinkCost(
+  environments:
+    | { readonly names: readonly string[]; readonly count: number }
+    | undefined,
+): string {
+  if (!environments?.count) return GITHUB_UNLINK_COST;
+  const { names, count } = environments;
+  const places = [...names];
+  const unnamed = count - names.length;
+  if (unnamed > 0)
+    places.push(
+      `${unnamed}${names.length ? " more" : ""} environment${unnamed === 1 ? "" : "s"}`,
+    );
+  const last = places.pop();
+  const list = places.length ? `${places.join(", ")} and ${last}` : last;
+  return `Bots and sandboxes in ${list} lose access through it.`;
+}
 
 export const GITHUB_CONNECT_COPY = {
   failed: "Couldn't connect",
