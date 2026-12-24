@@ -2,26 +2,28 @@ import { expect, test } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
 
-// Browser regression: the keyboard stays in a skill's open setting when the
-// value it is on turns off.
+// Browser regression: when the value the keyboard is on turns off in a skill's
+// open setting, the keyboard goes to the value that is set.
 //
 // Radix takes the `tabindex` off an option that turns off, and the browser
 // then drops the focus, so no arrow and no Enter reaches the list. jsdom leaves
-// the focus where it was.
+// the focus where it was. An Enter meant for the value that went must choose
+// no other: on an imported skill the first one still on is Auto-update.
 //
 // Drives `src/__tests__/browser/skill-setting-turns-off.html`.
 
 test.use({ viewport: { width: 600, height: 500 }, actionTimeout: 10_000 });
 
-test("the first value still on takes the keyboard when the one it is on turns off", async ({
+test("the value that is set takes the keyboard when the one it is on turns off", async ({
   page,
 }) => {
   await page.goto(fixture("skill-setting-turns-off"));
+  const setting = page.getByRole("combobox", { name: "Skill setting" });
   const value = (name: RegExp) => page.getByRole("option", { name });
-  await page.getByRole("combobox", { name: "Skill setting" }).focus();
+  await setting.focus();
   await page.keyboard.press("ArrowDown");
   await expect(value(/^Supervised/)).toBeFocused();
-  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowDown");
   await expect(value(/^Self-evolving/)).toBeFocused();
 
   await page.evaluate(() =>
@@ -32,4 +34,11 @@ test("the first value still on takes the keyboard when the one it is on turns of
   await expect(value(/^Supervised/)).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(value(/^Frozen/)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(value(/^Supervised/)).toBeFocused();
+
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(setting).toHaveText("Supervised");
 });
