@@ -198,6 +198,7 @@ export function AnchoredDraftPopover(
   const createThread = useCreateCommentThreadForClient(hostClient);
   const edit = useArtboardEdit(artifactId, null);
   const [failure, setFailure] = useState<DraftFailure | null>(null);
+  const [sendingToChat, setSendingToChat] = useState(false);
   const composer = useRef<CommentComposerHandle | null>(null);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const paneContainer = usePanePortalContainer();
@@ -210,6 +211,7 @@ export function AnchoredDraftPopover(
     createThread.isPending,
     edit.isPending,
   );
+  const savingComment = pending && !sendingToChat;
   const dismiss = useCallback((): boolean => {
     if (draft === null || pending) return false;
     if (
@@ -630,7 +632,7 @@ export function AnchoredDraftPopover(
         placeholder="Start a thread…"
         focusOnMount
         submitLabel="Comment"
-        isPending={pending}
+        isPending={savingComment}
         onSubmit={submit}
         onCancel={() => {
           dismiss();
@@ -646,11 +648,12 @@ export function AnchoredDraftPopover(
             disabled={pending}
             // The box closes once the send lands, so until then its text stays
             // what was sent, and no other pane takes it over.
-            onSending={(submitting) =>
+            onSending={(sending) => {
+              setSendingToChat(sending);
               useAnchoredDraftStore
                 .getState()
-                .updateDraft(epicId, draft.draftId, { submitting })
-            }
+                .updateDraft(epicId, draft.draftId, { submitting: sending });
+            }}
             onSent={() => {
               // Sent, not saved: the box closes without the discard prompt,
               // because the text now lives in the chat composer.
