@@ -41,8 +41,7 @@ import { NEW_FOLLOWED_SKILL_OPTIONS } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 import {
   repositoryName,
-  repositoryNameWithFolder,
-  repositoryRef,
+  repositoryNameAmong,
   takesPullRequests,
 } from "./skill-repository";
 
@@ -155,13 +154,14 @@ function nameAmong(
   offered: readonly SkillRepository[],
   repository: SkillRepository,
 ): string {
-  const isShared = (nameOf: (one: SkillRepository) => string): boolean =>
-    offered.filter((other) => nameOf(other) === nameOf(repository)).length > 1;
-  if (!isShared(repositoryName)) return repositoryName(repository);
-  const withFolder = repositoryNameWithFolder(repository);
-  return isShared(repositoryNameWithFolder)
-    ? `${withFolder} · ${repositoryRef(repository)}`
-    : withFolder;
+  const shared = offered.some(
+    (other) =>
+      other.sourceId !== repository.sourceId &&
+      repositoryName(other) === repositoryName(repository),
+  );
+  return shared
+    ? repositoryNameAmong(offered, repository)
+    : repositoryName(repository);
 }
 
 function raisedIn(
@@ -201,7 +201,11 @@ function MadeHereSelect(props: {
               (option) => option.value === value,
             );
             if (picked !== undefined)
-              change.mutate({ change: picked.change, value: picked.label });
+              change.mutate({
+                change: picked.change,
+                setting: SKILLS.definitions.newSkills.label,
+                value: picked.label,
+              });
           }}
         >
           <SelectTrigger
@@ -249,6 +253,7 @@ function FromFollowedSelect(props: {
               createdIn: undefined,
               followedSkillsPropose: setting === "auto_update_proposing",
             },
+            setting: SKILLS.definitions.fromFollowed.label,
             value: skillModeLabel(setting),
           })
         }
@@ -321,6 +326,7 @@ function NewSkillsFolder(props: {
           createdIn: { sourceId, folder: next },
           followedSkillsPropose: undefined,
         },
+        setting: SKILLS.definitions.newSkillsFolder.label,
         value: `${pathInRepository(followedFolder, next)}/`,
       },
       { onSuccess: close },
@@ -438,7 +444,12 @@ function FolderField({
         onChange={(event) => props.onType(event.target.value)}
         onBlur={(event) => {
           // Still the active element, it lost the keyboard to another window.
-          if (document.activeElement !== event.currentTarget) props.onSave();
+          if (document.activeElement === event.currentTarget) return;
+          // A field that goes while nothing has the keyboard gives it to the
+          // whole window, so what comes next has it first.
+          if (event.relatedTarget instanceof HTMLElement)
+            event.relatedTarget.focus();
+          props.onSave();
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
