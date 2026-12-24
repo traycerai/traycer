@@ -50,20 +50,32 @@ describe("barAxisLabels", () => {
     expect(
       barAxisLabels(
         ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02"],
-        30,
+        40,
         false,
       ),
     ).toEqual(["Nov 29", "30", "Dec 1", "2"]);
   });
 
   it("names every few bars where each is narrower than a label", () => {
-    expect(barAxisLabels(december(1, 5), 12, false)).toEqual([
+    expect(barAxisLabels(december(1, 5), 18, false)).toEqual([
       "Dec 1",
       "",
       "3",
       "",
       "5",
     ]);
+  });
+
+  it("leaves out the day after a month's name where the two would touch", () => {
+    const days = Array.from({ length: 30 }, (_, index) =>
+      new Date(Date.UTC(2026, 10, 25 + index)).toISOString().slice(0, 10),
+    );
+
+    expect(
+      barAxisLabels(days, 11, false)
+        .filter((label) => label !== "")
+        .slice(0, 3),
+    ).toEqual(["Nov 25", "Dec 1", "7"]);
   });
 
   it("names about five weeks in full however wide the bars", () => {

@@ -17,7 +17,6 @@ import {
   type FactoryWorkWidget,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
 import {
-  describeSide,
   formatMetricCount,
   formatPercent,
   formatRatioParts,
@@ -26,6 +25,7 @@ import {
   noDenominatorCopy,
   type FactoryMetricPair,
 } from "@/lib/factory-dashboard/factory-metric-value";
+import { leftOutTurnsNote } from "@/lib/usage-analytics/cost-format";
 import { formatDayLabel } from "@/lib/usage-analytics/format-metric-value";
 
 export type MetricsWindow = HostFactoryMetricsResponse["window"];
@@ -240,9 +240,7 @@ function messagesNotes(input: WorkNotesInput): readonly string[] {
 function unpricedTurnNotes(result: FactoryMetricsOkResult): readonly string[] {
   const missing = result.turnsWithoutCost ?? 0;
   if (missing === 0) return [];
-  return [
-    `Leaves out ${describeSide("usage.turns", missing, "all")} with no recorded cost.`,
-  ];
+  return [leftOutTurnsNote(missing, "cost")];
 }
 
 /**

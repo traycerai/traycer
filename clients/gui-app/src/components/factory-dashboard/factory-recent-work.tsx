@@ -57,7 +57,7 @@ export function FactoryItemsWidget(props: {
   readonly widget: ItemsWidget;
 }): ReactNode {
   const { widget } = props;
-  const { client, epicId, hostId, open, range, labelFilter } =
+  const { client, epicId, hostId, open, range, labelFilter, tabId } =
     useDashboardTabScope();
   const { query: config } = widget;
   const [limit, setLimit] = useState(config.limit);
@@ -87,7 +87,8 @@ export function FactoryItemsWidget(props: {
   const table = widget.visualization === "table";
   const nothingYet =
     data?.items.length === 0 && range.coversTask && labels === null;
-  if (nothingYet && table) return null;
+  // Overview's work card already says nothing was delivered yet.
+  if (nothingYet && table && tabId === "overview") return null;
   return (
     <FactoryWidgetCard
       widgetId={widget.widgetId}
@@ -113,6 +114,7 @@ export function FactoryItemsWidget(props: {
         <ItemsState
           widget={widget}
           query={query}
+          nothingYet={nothingYet}
           onRetry={() => retryDashboardRead(hostId, query.refetch)}
         />
       ) : (
@@ -222,6 +224,8 @@ function itemsStatDetails(
 function ItemsState(props: {
   readonly widget: ItemsWidget;
   readonly query: ItemsQuery;
+  /** The task has no work at all, rather than none in this period. */
+  readonly nothingYet: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
   const { widget, query } = props;
@@ -244,7 +248,11 @@ function ItemsState(props: {
   }
   if (stat) return <ItemsStat widget={widget} data={data} />;
   if (data.items.length === 0) {
-    return <p className={MUTED_TEXT}>No work in this period.</p>;
+    return (
+      <p className={MUTED_TEXT}>
+        {props.nothingYet ? "No work yet." : "No work in this period."}
+      </p>
+    );
   }
   return <RecentWork columns={widget.query.columns} items={data.items} />;
 }

@@ -11,10 +11,17 @@ export const LIST_HEAD_CELL =
 /** A narrow row gives its first cell what the second leaves. */
 export const LIST_ROW =
   "flex items-center border-b border-border last:border-b-0 @min-[36rem]:table-row";
+/**
+ * The first cell is what is left after the figures, and may be narrower than
+ * its name, which then ends in "…" rather than widening the list.
+ */
 export const LIST_CELL =
-  "shrink-0 py-1.5 pl-4 first:min-w-0 first:flex-1 first:pl-0";
+  "shrink-0 py-1.5 pl-4 first:min-w-0 first:flex-1 first:pl-0 @min-[36rem]:first:w-full @min-[36rem]:first:max-w-0";
 /** What stands in a list's place when it did not load. */
 export const LIST_HEIGHT = "min-h-24";
-/** The first rule stands in for the header a narrow list does not show. */
+/**
+ * The first rule stands in for the header a narrow list does not show. A
+ * narrow list's rows are one column, held to the list's width.
+ */
 export const LIST_TABLE =
-  "w-full border-t border-border text-left text-ui-sm @min-[36rem]:border-t-0";
+  "w-full border-t border-border text-left text-ui-sm @max-[36rem]:table-fixed @min-[36rem]:border-t-0";

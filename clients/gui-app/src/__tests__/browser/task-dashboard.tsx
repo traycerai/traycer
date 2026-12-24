@@ -118,6 +118,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *   `long` 500 more items were delivered today; `longReason` every report is
  *   ten thousand characters, some of them one word; `longWords` the newest
  *   item's title and label are each one long word.
+ * - `?names=long` the first agent and the first sandbox are named by a whole
+ *   sentence, 120 letters.
  * - `?computer=old` a computer from before tabs and per-agent figures; `older`
  *   one that cannot count work or tell a report either.
  *
@@ -158,12 +160,18 @@ const TOKEN = "fixture";
 const PERSON = createAuthenticatedUserFixture(undefined);
 const VIEWER_ID = PERSON.user.id;
 
+const LONG_NAME =
+  PARAMS.get("names") === "long" ? "Find out why it scrolls ".repeat(5) : null;
+const AGENTS = DASHBOARD_AGENTS.map((agent, index) =>
+  index === 0 && LONG_NAME !== null ? { ...agent, title: LONG_NAME } : agent,
+);
+
 /** The person's own names for the sandboxes the fixture charges for. */
 const SANDBOXES = [
   sandboxSummaryFixture({
     id: "sandbox-alpha",
     hostId: "host-alpha",
-    displayName: "sandbox-main",
+    displayName: LONG_NAME ?? "sandbox-main",
   }),
   sandboxSummaryFixture({
     id: "sandbox-beta",
@@ -503,6 +511,10 @@ const TASK = createDashboardChangesHost({
   tabs: tabsShown(),
   overrides: {
     "host.factory.metrics.custom": customAnswer,
+    "epic.getChatTitle": ({ chatId }) => {
+      const agent = AGENTS.find((row) => row.agentId === chatId);
+      return { chat: agent === undefined ? null : { title: agent.title } };
+    },
     ...answers(),
     ...(COMPUTER === "older" ? OLDER_WORK_ANSWERS : {}),
   },
@@ -537,7 +549,7 @@ SESSION.store.setState({
   chats: {
     allIds: DASHBOARD_AGENTS.map((agent) => agent.agentId),
     byId: Object.fromEntries(
-      DASHBOARD_AGENTS.map((agent) => [
+      AGENTS.map((agent) => [
         agent.agentId,
         chatProjection(agent.agentId, {
           title: agent.title,

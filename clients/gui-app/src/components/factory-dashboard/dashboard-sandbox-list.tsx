@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   LIST_CELL,
   LIST_HEAD,
@@ -155,19 +156,29 @@ function SandboxTime(props: { readonly row: SandboxUsageRow }): ReactNode {
 function SandboxName(props: { readonly row: SandboxUsageRow }): ReactNode {
   const { epicId } = useDashboardTabScope();
   const { name, sandboxId, selectable } = props.row;
-  if (name === undefined || !selectable) return name ?? "Sandbox";
+  if (name === undefined || !selectable) {
+    return <span className="block truncate">{name ?? "Sandbox"}</span>;
+  }
+  // A name cut short is read whole on hover.
   return (
     <span className="flex min-w-0">
-      <Button
-        type="button"
-        variant="name-link"
-        size="inline"
-        className="max-w-full min-w-0"
-        data-sandbox-id={sandboxId}
-        onClick={() => openSandboxUsage(epicId, sandboxId, name)}
+      <TooltipWrapper
+        label={name}
+        side="top"
+        sideOffset={undefined}
+        align="start"
       >
-        <span className="truncate">{name}</span>
-      </Button>
+        <Button
+          type="button"
+          variant="name-link"
+          size="inline"
+          className="max-w-full min-w-0"
+          data-sandbox-id={sandboxId}
+          onClick={() => openSandboxUsage(epicId, sandboxId, name)}
+        >
+          <span className="truncate">{name}</span>
+        </Button>
+      </TooltipWrapper>
     </span>
   );
 }

@@ -1,6 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
+import type {
+  FactoryDashboardTab,
+  HostFactoryMetricsRequest,
+} from "@traycer/protocol/host/factory-dashboard";
 import {
   agentsAnswer,
   DASHBOARD_EPIC_ID,
@@ -132,6 +135,27 @@ describe("a tab's states", () => {
     expect(screen.queryByRole("button", { name: "Open Work" })).toBeNull();
   });
 
+  it("says an agent's own work list has no work yet", async () => {
+    const recent = builtInTab("overview").effective.find(
+      (widget) => widget.widgetId === "recentWork",
+    );
+    if (recent === undefined) throw new Error("Overview has no work list");
+    await openDashboard({
+      tabs: [ownTab("own", "Customers", [recent])],
+      taskCreatedAt: DASHBOARD_NOW - 3_600_000,
+      overrides: {
+        "host.work.items.list": (request) => ({
+          ...workItemsAnswer(request),
+          items: [],
+        }),
+      },
+    });
+
+    const list = await screen.findByTestId("factory-widget-recentWork");
+    expect(await within(list).findByText("No work yet.")).toBeDefined();
+    expect(within(list).getByText("Recent work")).toBeDefined();
+  });
+
   it("asks an agent for charts from an empty tab", async () => {
     const { user } = await openDashboard({
       tabs: [ownTab("empty", "Customers", [])],
@@ -170,6 +194,52 @@ describe("a tab's states", () => {
     expect(
       (await screen.findByTestId("factory-dashboard-lagging")).textContent,
     ).toBe("Counts are catching up.");
+  });
+
+  it("reads counts that are behind again after 30 seconds", async () => {
+    const { promise: answering, resolve: answer } =
+      Promise.withResolvers<void>();
+    let lagging = true;
+    const metrics = vi.fn(async (request: HostFactoryMetricsRequest) => {
+      await answering;
+      const answered = metricsAnswer(request);
+      return {
+        ...answered,
+        results: answered.results.map((result) =>
+          result.status === "ok"
+            ? {
+                ...result,
+                freshness: {
+                  ingestedThroughAt: lagging ? null : DASHBOARD_NOW,
+                  lagging,
+                },
+              }
+            : result,
+        ),
+      };
+    });
+    await openDashboard({
+      surface: { kind: "dialog", initialTabId: "work" },
+      overrides: { "host.factory.metrics": metrics },
+    });
+    // The re-read's interval is started once the first answer is in.
+    vi.useFakeTimers({
+      toFake: ["Date", "setInterval", "clearInterval"],
+      now: DASHBOARD_NOW,
+    });
+    answer();
+    await screen.findByTestId("factory-dashboard-lagging");
+    const asked = metrics.mock.calls.length;
+    lagging = false;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("factory-dashboard-lagging")).toBeNull(),
+    );
+    expect(metrics.mock.calls.length).toBeGreaterThan(asked);
   });
 });
 

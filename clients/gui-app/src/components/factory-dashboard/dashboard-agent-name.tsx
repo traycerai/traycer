@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import {
   useHoldsDashboardChat,
@@ -76,7 +77,10 @@ function ReadAgentName(
   return props.children(title.length === 0 ? props.fallback : title);
 }
 
-/** Plain text for an agent whose chat this task no longer holds. */
+/**
+ * Plain text for an agent whose chat this task no longer holds. A name cut
+ * short is read whole on hover.
+ */
 function OpenChatButton(props: {
   readonly agentId: string;
   readonly name: string;
@@ -84,17 +88,27 @@ function OpenChatButton(props: {
 }): ReactNode {
   const openChat = useOpenDashboardChat();
   const held = useHoldsDashboardChat(props.agentId);
-  if (!held) return props.name;
   return (
-    <Button
-      type="button"
-      variant="name-link"
-      size={props.size}
-      className="max-w-full min-w-0"
-      data-testid={`dashboard-agent-${props.agentId}`}
-      onClick={() => openChat(props.agentId)}
+    <TooltipWrapper
+      label={props.name}
+      side="top"
+      sideOffset={undefined}
+      align="start"
     >
-      <span className="truncate">{props.name}</span>
-    </Button>
+      {held ? (
+        <Button
+          type="button"
+          variant="name-link"
+          size={props.size}
+          className="max-w-full min-w-0"
+          data-testid={`dashboard-agent-${props.agentId}`}
+          onClick={() => openChat(props.agentId)}
+        >
+          <span className="truncate">{props.name}</span>
+        </Button>
+      ) : (
+        <span className="block truncate">{props.name}</span>
+      )}
+    </TooltipWrapper>
   );
 }
