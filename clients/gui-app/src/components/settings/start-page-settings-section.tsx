@@ -456,8 +456,9 @@ export function StartPageSettingsSection() {
 type GalleryDensity = "compact" | "full";
 
 const TILE_GRID: Record<GalleryDensity, string> = {
+  // At 30% of the row or more a tile leaves room for three, never for four.
   compact:
-    "grid w-full grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-2 gap-y-3",
+    "grid w-full grid-cols-[repeat(auto-fill,minmax(max(7rem,30%),1fr))] gap-x-2 gap-y-3",
   full: "grid w-full grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2",
 };
 

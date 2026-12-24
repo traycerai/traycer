@@ -1034,23 +1034,85 @@ test.describe("a settings row's control", () => {
     });
   });
 
-  test("the wallpapers and the icon colors fill their row", async () => {
-    for (const { section, item } of [
-      { section: "startPage", item: "Paper 0" },
-      { section: "iconColors", item: "Agent icon color" },
-    ]) {
+  for (const { name, section, item, columns } of [
+    {
+      name: "the wallpapers",
+      section: "startPage",
+      item: "Paper 0",
+      columns: new Map([
+        [1500, 3],
+        [1200, 3],
+        [900, 3],
+        [390, 2],
+      ]),
+    },
+    {
+      name: "the icon colors",
+      section: "iconColors",
+      item: "Agent icon color",
+      columns: new Map([
+        [1500, 3],
+        [1200, 2],
+        [900, 2],
+        [390, 2],
+      ]),
+    },
+  ]) {
+    test(`${name} fill their row, in the columns it has room for`, async () => {
       await atEachSize(section, async (page, width) => {
         const grid = page
           .locator("[data-settings-row] .grid")
           .filter({ has: page.getByLabel(item, { exact: true }) });
         await expect(grid).toBeVisible();
         const { width: filled, room } = await widthInRow(grid);
-        expect(
-          Math.abs(filled - room),
-          `${section}, ${String(width)}px wide`,
-        ).toBeLessThanOrEqual(1);
+        const place = `${String(width)}px wide`;
+        expect(Math.abs(filled - room), place).toBeLessThanOrEqual(1);
+        const tracks = await grid.evaluate(
+          (node) =>
+            getComputedStyle(node).gridTemplateColumns.split(" ").length,
+        );
+        expect(tracks, place).toBe(columns.get(width));
       });
-    }
+    });
+  }
+
+  test("the arrow follows the last word of a name that wraps", async () => {
+    const page = dialog();
+    await setWindow(page, 1024, 768, 15);
+    await openSection(page, "motion");
+    const label = "Show a hand cursor over clickable controls";
+    const row = page.locator("[data-settings-row]", {
+      has: page.getByRole("switch", { name: label }),
+    });
+    const shipped = await boxOf(row);
+    await row.getByRole("switch").click();
+    const arrow = row.getByRole("button", { name: `Revert ${label}` });
+    const button = await boxOf(arrow);
+    const changed = await boxOf(row);
+    const words = await row
+      .getByText(label, { exact: true })
+      .evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node.firstChild ?? node);
+        const lines = Array.from(range.getClientRects());
+        const last = lines[lines.length - 1];
+        return {
+          lines: lines.length,
+          end: last.right,
+          middle: (last.top + last.bottom) / 2,
+        };
+      });
+    await arrow.click();
+    await expect(arrow).toBeHidden();
+
+    expect(words.lines).toBe(2);
+    expect(button.x - words.end).toBeCloseTo(0.25 * 15, 0);
+    expect(
+      Math.abs(button.y + button.height / 2 - words.middle),
+    ).toBeLessThanOrEqual(1);
+    expect([button.width, button.height]).toEqual([22.5, 22.5]);
+    // The one line the arrow needs, and nothing more.
+    expect(changed.height - shipped.height).toBeLessThanOrEqual(22.5);
   });
 
   test("a control keeps the limit it sets, and one without a limit stops at the row", async () => {

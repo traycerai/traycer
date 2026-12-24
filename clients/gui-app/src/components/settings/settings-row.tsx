@@ -143,7 +143,7 @@ function SettingsRowName(props: {
 }): ReactNode {
   const { label, labelStatus, onRevert } = props;
   const name = (
-    <div className="min-w-0 font-medium break-words text-foreground">
+    <>
       {label}
       {rendersContent(labelStatus) ? (
         <>
@@ -151,17 +151,23 @@ function SettingsRowName(props: {
           {labelStatus}
         </>
       ) : null}
-    </div>
+    </>
   );
-  if (onRevert === undefined) return name;
   return (
-    <div className="flex items-center gap-1">
-      {name}
-      {/* The negative margin keeps the button from making this line taller
-        than the name, so nothing below moves when it comes. */}
-      <span className="-my-1 flex shrink-0">
-        <RevertButton onRevert={onRevert} label={`Revert ${label}`} />
-      </span>
+    <div className="font-medium break-words text-foreground">
+      {onRevert === undefined ? (
+        name
+      ) : (
+        <>
+          {/* The name keeps the arrow's room on its last line, and the arrow
+            takes no width of its own: so it follows the last word, and no line
+            starts with it. As tall as a line, so it makes none taller. */}
+          <span className="pr-7">{name}</span>
+          <span className="-ml-6 inline-flex h-lh items-center align-top">
+            <RevertButton onRevert={onRevert} label={`Revert ${label}`} />
+          </span>
+        </>
+      )}
     </div>
   );
 }

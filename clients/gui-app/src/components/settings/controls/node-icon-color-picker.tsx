@@ -22,7 +22,7 @@ export function EpicNodeIconColorPicker(props: ArtifactIconColorPickerProps) {
 
   return (
     <div className="flex flex-col gap-2 pt-1 pb-1.5">
-      <div className="grid w-full grid-cols-[repeat(auto-fill,minmax(9.75rem,1fr))] gap-2">
+      <div className="grid w-full grid-cols-[repeat(auto-fill,minmax(clamp(7rem,45%,9.75rem),1fr))] gap-2">
         {EPIC_NODE_KINDS.map((type) => {
           const Icon = EPIC_NODE_ICONS[type];
           const label = EPIC_NODE_LABELS[type];
