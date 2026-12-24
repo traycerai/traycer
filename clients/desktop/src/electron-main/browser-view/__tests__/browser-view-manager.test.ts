@@ -7023,10 +7023,15 @@ describe("BrowserViewManager native tab lifecycle", () => {
         () => undefined,
       ),
     ).resolves.toBe(true);
-    expect(view.backgroundThrottlingStates.at(-1)).toBe(false);
+    expect(view.backgroundThrottlingStates).toEqual([false]);
+
+    // A page that arrives meanwhile is told the same as the page before it.
+    const nextUrl = "https://example.com/next";
+    view.emit("did-frame-navigate", {}, nextUrl, 200, "OK", true, 1, 1);
+    expect(view.backgroundThrottlingStates).toEqual([false, false]);
 
     harness.manager.pip.stop();
-    expect(view.backgroundThrottlingStates.at(-1)).toBe(true);
+    expect(view.backgroundThrottlingStates).toEqual([false, false, true]);
   });
 });
 
