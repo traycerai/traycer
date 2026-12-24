@@ -264,7 +264,7 @@ describe("Add skill from a repository", () => {
       within(dialog).getByRole("button", { name: "Add 2 skills" }),
     );
 
-    await findNotice("Imported 2 skills.");
+    await findNotice("Added 2 skills.");
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
@@ -374,7 +374,7 @@ describe("Add skill from a repository", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "Add 1 skill" }),
     );
-    await findNotice("Imported 1 skill.");
+    await findNotice("Added 1 skill.");
     expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
       mode: "frozen",
     });
@@ -747,7 +747,7 @@ describe("Add skill from a repository", () => {
       answer: "names some",
       came: ["deploy", "review"],
       leftOut: { tooLarge: ["big", "huge"] },
-      notice: "Imported 2 skills.",
+      notice: "Added 2 skills.",
       said: "Not added, too large for a skill: big, huge.",
     },
     {
@@ -761,14 +761,14 @@ describe("Add skill from a repository", () => {
       answer: "names none",
       came: ["deploy", "review"],
       leftOut: { tooLarge: [] },
-      notice: "Imported 2 skills.",
+      notice: "Added 2 skills.",
       said: null,
     },
     {
       answer: "is from a server that does not say",
       came: ["deploy", "review"],
       leftOut: {},
-      notice: "Imported 2 skills.",
+      notice: "Added 2 skills.",
       said: null,
     },
   ])(

@@ -967,9 +967,7 @@ export function useSkillRepositoryImport(
         toast.success("Sent for approval", leftOut);
       } else {
         toast.success(
-          count === 1
-            ? "Imported 1 skill."
-            : `Imported ${String(count)} skills.`,
+          count === 1 ? "Added 1 skill." : `Added ${String(count)} skills.`,
           leftOut,
         );
       }

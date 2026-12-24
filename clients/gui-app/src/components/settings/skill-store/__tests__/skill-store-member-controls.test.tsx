@@ -222,7 +222,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
       who: "an admin that it goes from the whole team",
       fields: { reviewer: true },
       question: "Remove notes from Acme?",
-      line: "Agents of everyone in Acme stop using it. It stays under Deleted in Acme.",
+      line: "Agents stop using it for everyone in Acme. It stays under Deleted in Acme.",
     },
     {
       who: "a member which team's admin decides for the rest",
