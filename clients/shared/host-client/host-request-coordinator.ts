@@ -184,6 +184,7 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     const next = this.createJob(mode, submission, keys.requestKey);
     this.attachWaiter(key, queue, next, waiter);
     this.enqueue(queue, next);
+    if (mode === "newest") this.replaceActive(key, queue, next);
     this.drain(key, queue);
     return waiter.promise;
   }
@@ -373,7 +374,7 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     domain: HostRequestAuthorityDomain,
     requestKey: string,
   ): HostRequestJob | null {
-    if (mode === "fifo") {
+    if (mode === "fifo" || mode === "newest") {
       return null;
     }
     if (mode === "latest") {
@@ -443,6 +444,27 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     queue.queued.push(job);
   }
 
+  /** Gives `next` the active job's place, and its callers of the same sign-in. */
+  private replaceActive(
+    key: string,
+    queue: HostRequestQueue,
+    next: HostRequestJob,
+  ): void {
+    const { active } = queue;
+    if (active === null) return;
+    if (sameAuthorityDomain(active.authorityDomain, next.authorityDomain)) {
+      for (const waiter of active.waiters) {
+        waiter.detachAbortListener();
+        this.attachWaiter(key, queue, next, waiter);
+      }
+      active.waiters.clear();
+    } else {
+      this.settleJobControlFlow(active, "authority-superseded");
+    }
+    queue.active = null;
+    active.controller.abort("newer-request-sent");
+  }
+
   private attachWaiter<Response>(
     key: string,
     queue: HostRequestQueue,
@@ -473,10 +495,8 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
       }
     };
     waiter.signal.addEventListener("abort", abort, { once: true });
-    const detach = waiter.detachAbortListener;
     waiter.detachAbortListener = (): void => {
       waiter.signal?.removeEventListener("abort", abort);
-      detach();
     };
     if (waiter.signal.aborted) {
       abort();

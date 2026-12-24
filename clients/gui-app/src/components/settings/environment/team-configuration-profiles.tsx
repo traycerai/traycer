@@ -116,7 +116,7 @@ export function ConfigurationProfiles(props: {
       </>
     );
   const selectedItem = selected.item;
-  const profiles = props.profiles.map((row) => configurationProfile(row.item));
+  const profiles = props.profiles.map((row) => enablement.profileOf(row.item));
   const value = configurationProfileValueSchema.parse(selectedItem.value);
   const liveProfile = props.matchedHostProfile(selectedItem.key);
   return (
@@ -135,13 +135,13 @@ export function ConfigurationProfiles(props: {
         createProfileDisabled={false}
         createProfileDisabledReason={undefined}
         shortcutHintForIndex={() => null}
-        profileEnablementPending={() => enablement.pending}
+        profileEnablementPending={() => false}
         contentContainer={null}
         onCloseAutoFocus={null}
         usagePresentation={null}
         eligibilityControls={{
           offered: () => true,
-          pending: () => enablement.pending,
+          pending: () => false,
           disabledReason: () => enablement.disabledReason,
           onSetEnabled: enablement.setEnabled,
         }}
@@ -191,7 +191,7 @@ export function ConfigurationProfiles(props: {
           key={`${selectedItem.key}:${editSession}`}
           providerId={props.providerId}
           environmentName={props.environmentName}
-          item={selectedItem}
+          item={enablement.savedItem(selectedItem)}
           recordProfileId={selected.recordProfileId}
           profiles={profiles}
           open={editOpen}
@@ -326,7 +326,7 @@ function useConfigurationProfileRecordRemove(canEditNow: () => boolean) {
           if (result.kind !== "ok") throw new Error(result.message);
           const onOriginSignIn = !pressedSignInEnded(pressed);
           if (onOriginSignIn) {
-            await handOver(request.environmentId);
+            handOver(request.environmentId);
           }
           return onOriginSignIn;
         },
@@ -427,9 +427,9 @@ function ConfigurationProfileAccountSection(props: {
   return (
     <>
       <ProfileEligibilityEditor
-        profile={configurationProfile(props.item)}
+        profile={props.enablement.profileOf(props.item)}
         available
-        pending={props.held || props.enablement.pending}
+        pending={props.held}
         disabledReason={props.enablement.disabledReason}
         onSetEnabled={(enabled) =>
           props.enablement.setEnabled(props.item.key, enabled)
@@ -495,7 +495,7 @@ function ConfigurationProfileEditor(props: {
     writeSlot.holder === "remove" || remove.isPending || removeRecord.isPending;
   const busy = writeSlot.holder !== null || put.isPending || removePending;
   // The switch writes the same item, so a save waits for its revision.
-  const saveHeld = invalid || props.enablement.pending;
+  const saveHeld = invalid || props.enablement.saving(props.item.key);
   const onSuccess = (
     result: EnvironmentConfigurationItemWriteResponse,
   ): void => {

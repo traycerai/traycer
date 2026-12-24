@@ -1020,3 +1020,121 @@ describe("a join request after the active job was aborted", () => {
     await expect(second).resolves.toEqual({ value: "new" });
   });
 });
+
+describe("HostRequestCoordinator newest scheduling", () => {
+  interface Sent {
+    readonly signal: AbortSignal;
+    readonly answer: Deferred<{ value: string }>;
+  }
+
+  /** A coordinator whose every request is `newest`, and what it has sent. */
+  function newest() {
+    const coordinator = new HostRequestCoordinator({
+      registry,
+      schedulingPolicy: {
+        modeFor: () => "newest",
+        joinResponseTimeoutMs: () => null,
+      },
+    });
+    const sent: Sent[] = [];
+    const send = (
+      requestAuthority: HostRequestAuthority,
+      authorityDomain: HostRequestAuthorityDomain,
+    ) =>
+      submit(
+        coordinator,
+        "fifo.command",
+        { value: 1 },
+        requestAuthority,
+        authorityDomain,
+        (captured) => {
+          const answer = deferred<{ value: string }>();
+          sent.push({ signal: captured.abortSignal, answer });
+          return answer.promise;
+        },
+      );
+    return { coordinator, sent, send };
+  }
+
+  const out = (sent: readonly Sent[]): boolean[] =>
+    sent.map(({ signal }) => !signal.aborted);
+
+  it("sends each request at once, keeps only the last out, and answers every caller with its answer", async () => {
+    const { sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+
+    const requests = Array.from({ length: 20 }, (_, index) => {
+      const request = send(requestAuthority, requestDomain);
+      expect(sent).toHaveLength(index + 1);
+      expect(out(sent).filter(Boolean)).toHaveLength(1);
+      return request;
+    });
+    sent[19].answer.resolve({ value: "last" });
+
+    await expect(Promise.all(requests)).resolves.toEqual(
+      Array.from({ length: 20 }, () => ({ value: "last" })),
+    );
+  });
+
+  it("ignores a replaced request's answer", async () => {
+    const { sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const first = send(requestAuthority, requestDomain);
+    const second = send(requestAuthority, requestDomain);
+
+    sent[0].answer.resolve({ value: "old" });
+    await flush();
+    sent[1].answer.resolve({ value: "new" });
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { value: "new" },
+      { value: "new" },
+    ]);
+  });
+
+  it("fails every caller when the newest request fails", async () => {
+    const { sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const first = send(requestAuthority, requestDomain);
+    const second = send(requestAuthority, requestDomain);
+    const failure = new Error("unreachable");
+
+    sent[1].answer.reject(failure);
+
+    await expect(first).rejects.toBe(failure);
+    await expect(second).rejects.toBe(failure);
+  });
+
+  it("does not hand an earlier sign-in's callers to a new sign-in's request", async () => {
+    const { sent, send } = newest();
+    const old = send(authority("host-a", "user-a"), domain("old"));
+    const current = send(authority("host-a", "user-a"), domain("new"));
+
+    await expect(old).rejects.toMatchObject({
+      reason: "authority-superseded",
+    });
+    sent[1].answer.resolve({ value: "current" });
+    await expect(current).resolves.toEqual({ value: "current" });
+  });
+
+  it("aborts the request that is out with its computer", async () => {
+    const { coordinator, sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const first = send(requestAuthority, requestDomain);
+    const second = send(requestAuthority, requestDomain);
+
+    coordinator.abortHost("host-a");
+
+    expect(out(sent)).toEqual([false, false]);
+    await expect(first).rejects.toMatchObject({
+      reason: "authority-superseded",
+    });
+    await expect(second).rejects.toMatchObject({
+      reason: "authority-superseded",
+    });
+  });
+});

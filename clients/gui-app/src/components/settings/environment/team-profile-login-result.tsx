@@ -27,6 +27,7 @@ import { DialogFooter } from "@/components/ui/dialog";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import type { SignInRecordingEnd } from "@/hooks/providers/use-providers-await-login-mutation";
+import type { QueryAnswers } from "@/hooks/use-query-answers";
 import type { ProviderTargetLoginControls } from "@/components/settings/panels/add-provider-profile-dialog";
 import { DuplicateAccountNotice } from "@/components/settings/panels/add-provider-profile-dialog";
 import {
@@ -41,7 +42,6 @@ import {
   resolveTeamProfile,
   useTeamProviderRecords,
   type TeamProviderRecords,
-  type TeamProviderRecordsQuestion,
   type TeamProviderRecordsRead,
 } from "./team-provider-records";
 
@@ -515,9 +515,7 @@ function useAnsweredTeamProfile(
   readonly failed: boolean;
   readonly retry: () => void;
 } {
-  const [question, setQuestion] = useState<TeamProviderRecordsQuestion | null>(
-    null,
-  );
+  const [question, setQuestion] = useState<QueryAnswers | null>(null);
   const [asks, setAsks] = useState(0);
   const ask = records?.ask;
   useEffect(() => {

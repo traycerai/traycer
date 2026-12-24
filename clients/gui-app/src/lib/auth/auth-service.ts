@@ -5830,7 +5830,7 @@ export class AuthService
     callerSignal: AbortSignal | null,
   ): Promise<ProfileRecordEnablementResult> {
     const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "failed" };
+    if (bearer === null) return { kind: "failed", mayHaveLanded: false };
     return setProfileRecordColorViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
@@ -5850,7 +5850,7 @@ export class AuthService
     callerSignal: AbortSignal | null,
   ): Promise<ProfileRecordEnablementResult> {
     const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "failed" };
+    if (bearer === null) return { kind: "failed", mayHaveLanded: false };
     const result = await setProfileRecordEnabledViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
@@ -5863,7 +5863,7 @@ export class AuthService
       callerSignal,
     );
     return result.kind === "unauthorized" || result.kind === "not-found"
-      ? { kind: "failed" }
+      ? { kind: "failed", mayHaveLanded: false }
       : result;
   }
 

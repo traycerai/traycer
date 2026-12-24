@@ -1,0 +1,115 @@
+// First: its mocks must be registered before anything loads what they replace.
+import {
+  drawn,
+  host,
+  mountSecretsPage,
+  openGate,
+  openRemovedGroup,
+  removedKey,
+  SECRET_1_ID,
+  servingComputer,
+  settled,
+  toggleRemovedRow,
+  type MountedPage,
+} from "@/components/settings/secrets/__tests__/secrets-page-environment-test-support";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { personalPoolSource } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
+
+/**
+ * A removed key still to be cleaned up, its row opened, on a computer that does
+ * not answer its read of a change.
+ */
+async function openWaitingKey(
+  targets: Parameters<typeof removedKey>[2],
+  destroyRefused: boolean,
+): Promise<{
+  readonly page: MountedPage;
+  readonly row: HTMLElement;
+  readonly handOver: {
+    readonly promise: Promise<void>;
+    readonly resolve: () => void;
+  };
+  readonly versionReads: () => number;
+}> {
+  const entry = removedKey(SECRET_1_ID, "WAITING_KEY", targets);
+  const handOver = openGate();
+  servingComputer.serves = true;
+  const page = mountSecretsPage({
+    source: personalPoolSource(),
+    secrets: [],
+    removed: [entry],
+    setup: (state) => {
+      state.versionsRemoval = entry.removal;
+      state.destroyRefused = destroyRefused;
+      state.readNowGate = handOver.promise;
+    },
+  });
+  await openRemovedGroup(userEvent.setup());
+  const row = await toggleRemovedRow(userEvent.setup(), "WAITING_KEY");
+  await settled(page.harness);
+  return {
+    page,
+    row,
+    handOver,
+    versionReads: () =>
+      page.harness.paramsOf("environment.secrets.versions").length,
+  };
+}
+
+function retryButton(row: HTMLElement): HTMLElement {
+  return within(row).getByTestId("removed-secret-retry");
+}
+
+describe("Retry cleanup while the computer has not read the removal", () => {
+  it("shows why the Retry was refused at once", async () => {
+    const { row, handOver } = await openWaitingKey(
+      [host("dev-box", "requested", false)],
+      true,
+    );
+
+    await userEvent.setup().click(retryButton(row));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      secretChangeRefusalLine("destroy", "version_current"),
+    );
+    expect(retryButton(row)).toHaveProperty("disabled", false);
+    handOver.resolve();
+  });
+
+  it("ends at once when no computer was waited for", async () => {
+    const { page, row, handOver } = await openWaitingKey([], false);
+
+    await userEvent.setup().click(retryButton(row));
+
+    await waitFor(() => expect(page.state.readNowReceived).toBe(1));
+    await waitFor(() =>
+      expect(retryButton(row)).toHaveProperty("disabled", false),
+    );
+    handOver.resolve();
+  });
+
+  it("reads what a waiting computer did only once it has read the removal", async () => {
+    const { page, row, handOver, versionReads } = await openWaitingKey(
+      [host("dev-box", "requested", false)],
+      false,
+    );
+    const before = versionReads();
+
+    await userEvent.setup().click(retryButton(row));
+
+    await waitFor(() => expect(page.state.readNowReceived).toBeGreaterThan(0));
+    await drawn();
+    // The one versions read before the destroy, and none after it yet.
+    expect(versionReads()).toBe(before + 1);
+    expect(retryButton(row)).toHaveProperty("disabled", true);
+
+    handOver.resolve();
+    await waitFor(() =>
+      expect(retryButton(row)).toHaveProperty("disabled", false),
+    );
+    expect(versionReads()).toBeGreaterThan(before + 1);
+  });
+});

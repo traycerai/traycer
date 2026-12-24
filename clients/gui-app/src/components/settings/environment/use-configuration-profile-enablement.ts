@@ -1,22 +1,49 @@
-import { useState } from "react";
+import { useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { releasedManagedProfileValue } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import { configurationProviderItemsKey } from "@/hooks/environment/team/use-provider-items-query";
 import { refreshConfigurationReads } from "@/hooks/environment/environment-host-list-key";
-import { useEnvironmentCloudMutation } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentCloud,
+  useEnvironmentCloudMutation,
+} from "@/hooks/environment/use-environment-cloud";
+import { useCloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
+import {
+  answeredSince,
+  useQueryAnswers,
+  type QueryAnswers,
+} from "@/hooks/use-query-answers";
+import { mayHaveLanded } from "@/lib/environment/environment-cloud-calls";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import type { AccountProfileRow } from "./account-profile-rows";
+import { configurationProfile } from "./configuration-profile";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
   type ConfigurationSource,
 } from "./configuration-source";
+import { useRowSwitches, type RowSaved } from "./use-row-switches";
 
 export interface ConfigurationProfileEnablement {
-  readonly pending: boolean;
+  /** An item's profile, its switch where the person left it. */
+  readonly profileOf: (item: ConfigurationItem) => ProviderProfile;
+  /** An item as its switch last saved it, which a save over it must quote. */
+  readonly savedItem: (item: ConfigurationItem) => ConfigurationItem;
+  /** Whether the item is still being written, or read after it. */
+  readonly saving: (profileKey: string) => boolean;
   readonly disabledReason: string | null;
   readonly setEnabled: (profileKey: string | null, enabled: boolean) => void;
+}
+
+/** The revision a save left, null when its answer named none. */
+interface SavedRevision {
+  readonly revision: number | null;
 }
 
 export function useConfigurationProfileEnablement(
@@ -26,59 +53,101 @@ export function useConfigurationProfileEnablement(
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const queries = useQueryClient();
+  const cloudSource = useEnvironmentCloud();
+  // The sign-in of the press being sent: one that waited is not on the newest.
+  const origin = useRef<EnvironmentCloud | null>(null);
   const put = useEnvironmentCloudMutation({
     method: "environment.configuration.items.put",
     mutationKey: environmentMutationKeys.configurationItemsPut(),
-    errorMessage: "Couldn't save these settings.",
+    errorMessage: null,
     invalidateMethods: [],
+    takeOrigin: () => origin.current,
   });
-  // The row a write replaced. Its revision is spent, so the write stays pending
-  // until the list shows another one, or the read it asked for has settled.
-  const [replaced, setReplaced] = useState<{
-    readonly key: string;
-    readonly revision: ConfigurationItem["revision"];
-  } | null>(null);
-  const pending =
-    put.isPending ||
-    (replaced !== null &&
-      profiles.some(
-        ({ item }) =>
-          item.key === replaced.key && item.revision === replaced.revision,
-      ));
+  const { environmentId, viewerId, identityGeneration } =
+    useCloudProviderKeyScope();
+  const itemsKey = configurationProviderItemsKey(environmentId, viewerId);
+  const items = useQueryAnswers(itemsKey);
+  const switches = useRowSwitches<SavedRevision, QueryAnswers>(
+    `${viewerId}:${identityGeneration}`,
+    (asked) => answeredSince(items, asked),
+  );
   const setEnabled = (profileKey: string | null, enabled: boolean): void => {
-    if (!canEdit || source.kind !== "pool" || pending) return;
-    const item = profiles.find((row) => row.item.key === profileKey)?.item;
-    if (item === undefined) return;
-    const environmentId = source.environmentId;
-    const spent = { key: item.key, revision: item.revision };
-    setReplaced(spent);
-    // On the promise, not in per-call callbacks: closing the dialog drops those.
-    void put
-      .mutateAsync({
+    if (!canEdit || source.kind !== "pool") return;
+    const pressed = profiles.find((row) => row.item.key === profileKey)?.item;
+    if (pressed === undefined) return;
+    const { key } = pressed;
+    const cloud = cloudSource === null ? null : cloudSource();
+    const send = async (
+      left: SavedRevision | null,
+    ): Promise<SavedRevision | null> => {
+      if (cloud !== null && !cloud.onOriginSignIn()) return null;
+      origin.current = cloud;
+      // As the list reads now: a press that waited for it goes over its answer.
+      const item =
+        queries
+          .getQueryData<readonly ConfigurationItem[]>(itemsKey)
+          ?.find((one) => one.kind === pressed.kind && one.key === key) ??
+        pressed;
+      const result = await put.mutateAsync({
         environmentId,
         kind: "managed_profile",
-        key: item.key,
+        key,
         os: null,
         value: { ...releasedManagedProfileValue(item.value), enabled },
-        revision: item.revision,
+        revision: Math.max(item.revision, left?.revision ?? 0),
         from: null,
-      })
-      .then(onOutcome)
-      .catch(() => undefined)
-      .then(() =>
-        refreshConfigurationReads(queries, environmentId, [
-          "environment.configuration.items",
-        ]),
-      )
-      .finally(() =>
-        // A later write may already hold the slot.
-        setReplaced((current) => (current === spent ? null : current)),
-      );
+      });
+      onOutcome(result);
+      return result.outcome === "saved" ? { revision: result.revision } : null;
+    };
+    switches.press(key, {
+      enabled,
+      send: (left) =>
+        send(left).catch((error: HostRpcError) => {
+          toastFromHostError(
+            error,
+            mayHaveLanded(error)
+              ? "Couldn't confirm this change was saved."
+              : "Couldn't save these settings.",
+          );
+          return null;
+        }),
+      reread: () =>
+        items.ask(() =>
+          refreshConfigurationReads(queries, environmentId, [
+            "environment.configuration.items",
+          ]),
+        ),
+    });
   };
   return {
-    pending,
+    profileOf: (item) => {
+      const profile = configurationProfile(item);
+      return {
+        ...profile,
+        enabled: switches.shown(item.key) ?? profile.enabled,
+      };
+    },
+    savedItem: (item) => itemAsSaved(item, switches.saved(item.key)),
+    saving: switches.saving,
     disabledReason: profileEnablementDisabledReason(canEdit, source),
     setEnabled,
+  };
+}
+
+function itemAsSaved(
+  item: ConfigurationItem,
+  saved: RowSaved<SavedRevision> | null,
+): ConfigurationItem {
+  const revision = saved?.left.revision ?? 0;
+  if (saved === null || revision <= item.revision) return item;
+  return {
+    ...item,
+    revision,
+    value: {
+      ...releasedManagedProfileValue(item.value),
+      enabled: saved.enabled,
+    },
   };
 }
 

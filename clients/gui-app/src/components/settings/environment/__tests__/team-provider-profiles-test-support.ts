@@ -45,7 +45,13 @@ vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => links.openLink,
 }));
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), message: vi.fn() },
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    message: vi.fn(),
+    dismiss: vi.fn(),
+  },
 }));
 
 afterEach(() => {
