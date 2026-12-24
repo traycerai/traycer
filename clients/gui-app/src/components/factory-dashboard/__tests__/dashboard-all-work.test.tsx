@@ -131,6 +131,49 @@ describe("the dashboard's list of all work", () => {
     await expectRows(["Broken", "Sound"]);
   });
 
+  it("reads Work's figures again when the tab row leaves the list", async () => {
+    const user = userEvent.setup();
+    let delivered: number | null = null;
+    const { queryClient } = renderWorkDashboard({
+      age: "current",
+      tabs: BUILT_IN_TABS,
+      overrides: {
+        "host.factory.metrics": (request) => {
+          const answer = metricsAnswer(request);
+          return {
+            ...answer,
+            results: answer.results.map((result) =>
+              delivered === null || result.status !== "ok"
+                ? result
+                : { ...result, total: { ...result.total, count: delivered } },
+            ),
+          };
+        },
+      },
+    });
+    // The app's own client keeps an answer fresh for a minute.
+    queryClient.setDefaultOptions({
+      queries: {
+        ...queryClient.getDefaultOptions().queries,
+        staleTime: 60_000,
+      },
+    });
+    await user.click(await figure("revised"));
+    await waitFor(() => expect(titles()).toHaveLength(4));
+    await user.click(screen.getByRole("tab", { name: "Overview" }));
+    await widgetCard("workSummary");
+    delivered = 99;
+
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+
+    const headline = await widgetCard("headlineDeliveries");
+    await waitFor(() =>
+      expect(
+        within(headline).getByTestId("factory-stat-value").textContent,
+      ).toBe("99"),
+    );
+  });
+
   it("opens on revised work, and goes back to the figure that was pressed", async () => {
     const user = userEvent.setup();
     renderShared();

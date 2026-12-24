@@ -1,5 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { FACTORY_WORK_LABEL_FILTER_MAX } from "@traycer/protocol/host/factory-dashboard";
+import { workItemsAnswer } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import { BUILT_IN_TABS } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { renderWorkDashboard, widgetCard } from "./work-dashboard-harness";
 
@@ -42,19 +45,53 @@ describe("the dashboard's label filter", () => {
   });
 
   it("adds a label that was typed", async () => {
+    const user = userEvent.setup();
     const { lists } = renderShared();
-    fireEvent.click(await screen.findByTestId("factory-recent-work-filter"));
-    const field = screen.getByTestId("factory-label-filter-input");
-    fireEvent.change(field, { target: { value: "area: web" } });
-    const form = field.closest("form");
-    if (form === null) throw new Error("the label field has no form");
+    await user.click(await screen.findByTestId("factory-recent-work-filter"));
 
-    fireEvent.submit(form);
+    await user.type(
+      screen.getByTestId("factory-label-filter-input"),
+      "area: web{Enter}",
+    );
 
     expect(screen.getByTestId("factory-label-filter-chip").textContent).toBe(
       "area: web",
     );
     await expectFigure("headlineDeliveries", "0");
     expect(lists.at(-1)?.labels).toEqual([{ key: "area", value: "web" }]);
+  });
+
+  it("adds no label past the limit from the open field", async () => {
+    const user = userEvent.setup();
+    renderWorkDashboard({
+      age: "current",
+      tabs: BUILT_IN_TABS,
+      // The rows stay, whatever the filter, so a row's label can be pressed.
+      overrides: {
+        "host.work.items.list": (request) =>
+          workItemsAnswer({ ...request, labels: null }),
+      },
+    });
+    await user.click(await screen.findByTestId("factory-recent-work-filter"));
+    for (let index = 1; index < FACTORY_WORK_LABEL_FILTER_MAX; index += 1) {
+      await user.type(
+        screen.getByTestId("factory-label-filter-input"),
+        `area: ${String(index)}{Enter}`,
+      );
+      await user.click(screen.getByTestId("factory-label-filter-add"));
+    }
+    // A typed label keeps the field open while a row's label fills the filter.
+    const field = screen.getByTestId("factory-label-filter-input");
+    await user.type(field, "area: last");
+    const [rowLabel] = await screen.findAllByRole("button", {
+      name: "PR #7538",
+    });
+    await user.click(rowLabel);
+
+    await user.type(field, "{Enter}");
+
+    expect(screen.getAllByTestId("factory-label-filter-chip")).toHaveLength(
+      FACTORY_WORK_LABEL_FILTER_MAX,
+    );
   });
 });

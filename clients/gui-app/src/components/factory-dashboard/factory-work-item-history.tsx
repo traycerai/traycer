@@ -217,6 +217,7 @@ function NowStep(props: {
 }): ReactNode {
   const { item, now } = props;
   const { epicId, agentId } = item.producer;
+  const taskId = useDashboardTabScope().epicId;
   return (
     <TimelineRow dot="now" testId="factory-work-item-now" time="Now">
       <p>
@@ -225,7 +226,7 @@ function NowStep(props: {
           <AgentAtWork
             epicId={epicId}
             agentId={agentId}
-            fallback={producerFallback(item, epicId)}
+            fallback={producerFallback(item, taskId)}
             onIt={item.status === "revising"}
           />
         )}
