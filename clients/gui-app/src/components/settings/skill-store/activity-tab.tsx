@@ -41,7 +41,11 @@ import type {
   SkillActivity,
   SkillDecision,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
+import {
+  authorName,
+  authorNameInLine,
+  authorWhere,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import {
@@ -443,7 +447,7 @@ function PullRequestRow(props: {
         type="button"
         variant="ghost"
         size="sm"
-        aria-label={`Open pull request #${String(event.number)}`}
+        aria-label={`View pull request #${String(event.number)}`}
         onClick={(press) => void openLink(event.url, "github", press)}
       >
         View
@@ -598,7 +602,7 @@ function Who(props: {
   readonly hover: string | null;
 }): ReactNode {
   const { author, lead } = props;
-  const name = authorName(author);
+  const name = lead === null ? authorName(author) : authorNameInLine(author);
   const where = authorWhere(author);
   const whole = lead === null ? name : `${lead} ${name}`;
   return (

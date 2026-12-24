@@ -65,10 +65,19 @@ export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
  * erased account.
  */
 export function authorName(author: Author): string {
+  return givenName(author) ?? (authorIsAgent(author) ? "A bot" : "Someone");
+}
+
+/** The same after other words, as in "Proposed by a bot". */
+export function authorNameInLine(author: Author): string {
+  return givenName(author) ?? (authorIsAgent(author) ? "a bot" : "someone");
+}
+
+function givenName(author: Author): string | null {
   if (author.source !== null) return author.source;
-  if (author.agent !== null) return author.agent.name ?? "A bot";
-  if (author.bot !== null) return author.bot.name ?? "A bot";
-  return author.person ?? "Someone";
+  if (author.agent !== null) return author.agent.name;
+  if (author.bot !== null) return author.bot.name;
+  return author.person;
 }
 
 /** An agent made it, so its name carries the bot mark. */
