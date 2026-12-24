@@ -2,7 +2,15 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { constants as osConstants } from "node:os";
@@ -91,7 +99,11 @@ import {
   HOST_CRASH_REPORT_TIMEOUT_MS,
   type HostCrashTelemetry,
 } from "../../host/crash-telemetry";
-import { hostHomeDir, hostStopIntentPath } from "../../store/paths";
+import {
+  hostHomeDir,
+  hostInstallDir,
+  hostStopIntentPath,
+} from "../../store/paths";
 import { withDevDesktopSlotAsync as withDevDesktopSlot } from "@traycer-clients/shared/test-fixtures/dev-desktop-slot";
 import type { ProbeMarker } from "@traycer-clients/shared/host-lifecycle";
 import type {
@@ -108,6 +120,13 @@ import type {
 import * as hostStartAdoptionModule from "../../host/host-start-adoption";
 import { publishHostStartAdoption as publishAtHome } from "@traycer-clients/shared/host-start-adoption";
 import { withUpdateContender } from "@traycer-clients/shared/host-update";
+import { updateAttemptRecordPath } from "@traycer-clients/shared/host-update/paths";
+import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
+import {
+  currentInstallArch,
+  currentInstallPlatform,
+} from "../../installer/install";
+import { writeHostInstallRecord } from "../../manifest/host-install";
 
 // The fake service controller writes real stop intent into the test directory.
 // Give it the same outside-cgroup admission on every machine.
@@ -10683,5 +10702,174 @@ describe("runHostStart - advisory work after an admitted manual start", () => {
     });
     expect(JSON.stringify(recorded.loggerWarns)).not.toContain(diagnostic);
     expect(JSON.stringify(recorded.loggerDebugs)).toContain(diagnostic);
+  });
+});
+
+describe("runHostStart - an update the machine went down in", () => {
+  const exec = "/opt/traycer/host/install/traycer-host";
+
+  function removeHostHome(): void {
+    rmSync(hostHomeDir("production"), { recursive: true, force: true });
+  }
+
+  beforeEach(removeHostHome);
+
+  afterEach(() => {
+    __setBootIdForTest(undefined);
+    removeHostHome();
+  });
+
+  it("restores the install before it resolves what to start", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    let restored = false;
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          withChildExit(
+            {
+              ...deps,
+              restoreInstallOfCutOffUpdate: async () => {
+                restored = true;
+              },
+              // Nothing is installed until the restore has run.
+              readInstallRecord: async () =>
+                restored ? sampleRecord(exec) : null,
+            },
+            child,
+            0,
+            null,
+          ),
+        ),
+      recorded,
+    );
+
+    expect(recorded.errors).toEqual([]);
+    expect(recorded.spawnCalls.map((call) => call.command)).toEqual([exec]);
+  });
+
+  it("starts anyway, with one warning, when the restore fails", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          withChildExit(
+            {
+              ...deps,
+              restoreInstallOfCutOffUpdate: async () => {
+                throw new Error("the disk said no");
+              },
+            },
+            child,
+            0,
+            null,
+          ),
+        ),
+      recorded,
+    );
+
+    expect(recorded.spawnCalls.map((call) => call.command)).toEqual([exec]);
+    expect(recorded.loggerWarns).toEqual([
+      {
+        message: "Could not check the install an update was replacing",
+        fields: { environment: "production", error: "the disk said no" },
+      },
+    ]);
+  });
+
+  async function writeInstall(version: string): Promise<void> {
+    const installDir = hostInstallDir("production");
+    const executablePath = join(installDir, "traycer-host");
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(executablePath, `host ${version}`);
+    await writeHostInstallRecord("production", {
+      ...sampleRecord(executablePath),
+      version,
+      platform: currentInstallPlatform(),
+      arch: currentInstallArch(),
+      executableSha256: createHash("sha256")
+        .update(`host ${version}`)
+        .digest("hex"),
+    });
+  }
+
+  function writeRecordOfAnotherBoot(phase: "applying" | "preparing"): void {
+    mkdirSync(hostHomeDir("production"), { recursive: true });
+    writeFileSync(
+      updateAttemptRecordPath(hostHomeDir("production")),
+      `${JSON.stringify({
+        schemaVersion: 2,
+        attemptId: "attempt-1",
+        generation: 1,
+        sequence: 1,
+        trigger: "manual",
+        targetVersion: "2.0.0",
+        phase,
+        execution: "active",
+        continuation: null,
+        progress: null,
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        completedAt: null,
+        error: null,
+        bootId: "boot-a",
+      })}\n`,
+    );
+    __setBootIdForTest("boot-b");
+  }
+
+  /** The start with the real restore, resolution and admission. */
+  async function startFromDisk(): Promise<string[]> {
+    const { child, recorded, deps } = makeRunStubs(null, null);
+    const {
+      admitHostStartSpawn: _admit,
+      readInstallRecord: _read,
+      pathExists: _exists,
+      restoreInstallOfCutOffUpdate: _restore,
+      ...stubbed
+    } = deps;
+    const spawned: string[] = [];
+    const wired = withChildExit(stubbed, child, 0, null);
+    const spawn = wired.spawn;
+    if (spawn === undefined) throw new Error("test spawn dependency missing");
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          {
+            ...wired,
+            spawn: (command, args, options) => {
+              spawned.push(readFileSync(command, "utf8"));
+              return spawn(command, args, options);
+            },
+          },
+        ),
+      recorded,
+    );
+    return spawned;
+  }
+
+  it("starts the previous host where the swap left a truncated one", async () => {
+    await writeInstall("1.0.0");
+    renameSync(
+      hostInstallDir("production"),
+      `${hostInstallDir("production")}.old-1000`,
+    );
+    await writeInstall("2.0.0");
+    writeFileSync(join(hostInstallDir("production"), "traycer-host"), "host");
+    writeRecordOfAnotherBoot("applying");
+
+    expect(await startFromDisk()).toEqual(["host 1.0.0"]);
+  });
+
+  it("starts the installed host where the update was still preparing", async () => {
+    await writeInstall("1.0.0");
+    writeRecordOfAnotherBoot("preparing");
+
+    expect(await startFromDisk()).toEqual(["host 1.0.0"]);
   });
 });
