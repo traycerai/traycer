@@ -328,9 +328,17 @@ describe("a read that failed on the Settings tab", () => {
     expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
 
     shell.failing.clear();
+    const release = shell.hold("repository/list");
     await user.click(button("Retry"));
+    // While they are read again, the spinner stands where the line was.
     await waitFor(() => {
       expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
+    });
+    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+    release();
+    await waitFor(() => {
+      expect(screen.queryByRole("status")).toBeNull();
     });
   });
 });

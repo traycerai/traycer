@@ -81,14 +81,15 @@ function RepositoriesRead(props: {
   readonly repositories: UseQueryResult<readonly SkillRepository[]>;
 }): ReactNode {
   const { repositories } = props;
-  if (repositories.isError)
+  const { isError, isFetching } = repositories;
+  if (isError && !isFetching)
     return (
       <TeamReadFailed
         message={skillRepositoriesReadFailed(props.environmentName)}
         onRetry={() => void repositories.refetch()}
       />
     );
-  return repositories.data === undefined ? (
+  return isError || repositories.data === undefined ? (
     <p role="status" className="flex items-center">
       <MutedAgentSpinner />
     </p>
