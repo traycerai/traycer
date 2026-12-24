@@ -45,6 +45,7 @@ import type {
   ChatMessage as ChatMessageModel,
   InterviewSegment,
   MessageSegment,
+  SubagentChildSegment,
   SubagentSegment,
   TextSegment,
   ToolSegment,
@@ -1684,6 +1685,58 @@ describe("chat find projection", () => {
         deriveSubagentCollapsibleKey(TILE_INSTANCE_ID, renderId),
       ]);
     });
+
+    it.each<{
+      readonly kind: string;
+      readonly child: SubagentChildSegment;
+      readonly words: string;
+      readonly cardId: string;
+    }>([
+      {
+        kind: "a question card",
+        child: {
+          ...sendTool("child-ask", ""),
+          agentMessageSend: null,
+          request: stampOf(
+            "request-in-card",
+            questionInput("Where should it go?", []),
+            settlement({}),
+          ),
+          parentId: CARD_ID,
+        },
+        words: "Where should it go?",
+        cardId: "request-in-card",
+      },
+      {
+        kind: "an unchecked command notice",
+        child: {
+          id: "shell-gate-unchecked:child",
+          kind: "provider_notice",
+          receipt: null,
+          status: "completed",
+          noticeKind: "harness_message",
+          tone: "warning",
+          title: "Command ran unchecked",
+          message: "Ran unchecked: rm -rf build",
+          details: [],
+          parentId: CARD_ID,
+        },
+        words: "rm -rf build",
+        cardId: chatFindSegmentUnitId("shell-gate-unchecked:child"),
+      },
+    ])(
+      "opens the card and then $kind inside it for a match there",
+      ({ child, words, cardId }) => {
+        const row = rowFor(card({ children: [child] }));
+        const unit = row.units.find((candidate) =>
+          candidate.text.includes(words),
+        );
+        expect(unit?.owningChain).toEqual([
+          deriveSubagentCollapsibleKey(TILE_INSTANCE_ID, renderId),
+          deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, cardId),
+        ]);
+      },
+    );
 
     it("emits the result unit only when the card has no child text", () => {
       const withText = rowFor(

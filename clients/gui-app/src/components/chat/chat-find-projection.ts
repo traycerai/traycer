@@ -405,13 +405,14 @@ function chatFindUnitsForMessage(
         if (item.segment.kind === "interview") {
           return foldingCardUnits(
             rendering,
+            [],
             item.segment.id,
             answeredQuestionFindTexts(item.segment),
           );
         }
         if (item.segment.kind === "error" && settled === null) {
           const unitId = chatFindSegmentUnitId(item.segment.id);
-          return foldingCardUnits(rendering, unitId, [
+          return foldingCardUnits(rendering, [], unitId, [
             { unitId, text: conversationErrorText(item.segment) },
           ]);
         }
@@ -478,10 +479,12 @@ function chatFindUnitsForMessage(
 /** The units of a card that folds its words away, which a match opens (`useCardFind`). */
 function foldingCardUnits(
   reading: ChatFindUnitReading,
+  parentChain: ReadonlyArray<ChatCollapsibleKey>,
   cardId: string,
   texts: ReadonlyArray<{ readonly unitId: string; readonly text: string }>,
 ): ReadonlyArray<ChatFindUnit> {
   const owningChain = [
+    ...parentChain,
     deriveInterviewCollapsibleKey(reading.tileInstanceId, cardId),
   ];
   return compactUnits(
@@ -862,6 +865,7 @@ function segmentSearchUnits(
     const { requestId, input, settlement } = question;
     return foldingCardUnits(
       reading,
+      parentChain,
       requestId,
       questionCardTexts(requestId, input, settlement, reading),
     );
@@ -871,7 +875,7 @@ function segmentSearchUnits(
     isUncheckedCommandNotice(segment.id)
   ) {
     const unitId = chatFindSegmentUnitId(segment.id);
-    return foldingCardUnits(reading, unitId, [
+    return foldingCardUnits(reading, parentChain, unitId, [
       { unitId, text: uncheckedCommandOf(segment.message ?? null) },
     ]);
   }
