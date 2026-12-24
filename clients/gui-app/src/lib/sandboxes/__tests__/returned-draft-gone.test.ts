@@ -136,6 +136,38 @@ async function opened(
       newBotStates.some((state) => state.includes(text)),
     closeTile: () => showTiles([SPEC_A]),
     /**
+     * Main can no longer read its ledger, and tells the window so. The call
+     * it returns reads it again, which main announces too.
+     */
+    loseLedger: (): (() => void) => {
+      const unreadable = vi
+        .spyOn(m.ledger.fs, "readFile")
+        .mockImplementation(() => {
+          throw new Error("EIO");
+        });
+      m.ledger.store.load();
+      return () => {
+        unreadable.mockRestore();
+        m.ledger.store.load();
+      };
+    },
+    /**
+     * Counts the installs of the typed text's own draft. A caller that tries
+     * without pause never yields, so it is stopped after a few.
+     */
+    countTypedInstalls: (): { count: number } => {
+      const tries = { count: 0 };
+      const { installLandingDraft } = landing.useLandingDraftStore.getState();
+      landing.useLandingDraftStore.setState({
+        installLandingDraft: (input) => {
+          if (input.id === TYPED_DRAFT) tries.count += 1;
+          if (tries.count > 20) throw new Error("tried over and over");
+          return installLandingDraft(input);
+        },
+      });
+      return tries;
+    },
+    /**
      * The start ends with no chat. Main ends a marked send's record, and the
      * window's next read of the records is without it.
      */
@@ -214,6 +246,16 @@ async function giveMessageBack(m: Main, w: Window): Promise<void> {
   ).resolves.toBe(true);
 }
 
+/** Deletes the returned draft, as its row in Drafts does. */
+async function deleteReturned(o: {
+  readonly m: Main;
+  readonly landing: typeof import("@/stores/home/landing-draft-store");
+}): Promise<void> {
+  o.landing.useLandingDraftStore.getState().deleteDraft(DRAFT);
+  await during(o.m, o.landing.flushLandingDraftProjection());
+  await o.m.ledger.disk.flush();
+}
+
 describe("a returned message that is late to the Start page", () => {
   afterEach(async () => {
     vi.useRealTimers();
@@ -273,16 +315,6 @@ describe("a returned message the person takes elsewhere first", () => {
       expect(o.w.startPageIds()).toEqual([]);
     },
   );
-
-  /** Deletes the returned draft, as its row in Drafts does. */
-  async function deleteReturned(o: {
-    readonly m: Main;
-    readonly landing: typeof import("@/stores/home/landing-draft-store");
-  }): Promise<void> {
-    o.landing.useLandingDraftStore.getState().deleteDraft(DRAFT);
-    await during(o.m, o.landing.flushLandingDraftProjection());
-    await o.m.ledger.disk.flush();
-  }
 
   it.each([
     { typed: composerDoc(TYPED), box: "the typed text alone" },
@@ -471,4 +503,87 @@ describe("a wait for a returned message that its account ends", () => {
     expect(o.w.newBot()).toBeUndefined();
     expect(o.w.startPageIds()).toEqual([]);
   });
+});
+
+describe("typed text whose own Start-page draft main refuses", () => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await cleanUp();
+  });
+
+  /** The start ended, and main refused the typed text's draft once. */
+  async function refusedInstall(
+    overrides: Partial<PendingSandboxSend>,
+    newBot: JsonContent | null,
+  ) {
+    const o = await opened(overrides, composerDoc(TYPED));
+    if (newBot !== null) o.w.typeInNewBot(newBot);
+    await giveMessageBack(o.m, o.w);
+    await deleteReturned(o);
+    const tries = o.countTypedInstalls();
+    const readLedger = o.loseLedger();
+    o.endSend();
+    await pass(o.m, 3 * ROUND_MS);
+
+    expect(o.record()).toMatchObject({
+      ended: "returning",
+      typed: composerDoc(TYPED),
+    });
+    // Nothing was announced, so nothing was tried again.
+    expect(tries.count).toBe(1);
+    expect(o.w.startPageIds()).toEqual([]);
+    return { o, tries, readLedger };
+  }
+
+  it.each([
+    {
+      why: "its task was never confirmed",
+      overrides: { epicConfirmed: false },
+      newBot: null,
+      ended: null,
+    },
+    {
+      why: "the New bot box holds other text",
+      overrides: {},
+      newBot: composerDoc("mine"),
+      ended: { ended: { mount: 1 } },
+    },
+  ])(
+    "keeps it until main reads its ledger again: $why",
+    async ({ overrides, newBot, ended }) => {
+      const { o, tries, readLedger } = await refusedInstall(overrides, newBot);
+
+      readLedger();
+      await within(o.m, ROUND_MS, o.over);
+
+      if (ended === null) expect(o.record()).toBeNull();
+      else expect(o.record()).toMatchObject(ended);
+      expect(tries.count).toBe(2);
+      expect(o.w.startPageIds()).toEqual([TYPED_DRAFT]);
+      expect(o.startPageDraft(TYPED_DRAFT)).toMatchObject({
+        content: composerDoc(TYPED),
+        closed: true,
+      });
+      expect(o.w.newBot()?.content ?? null).toEqual(newBot);
+    },
+  );
+
+  it.each(["another account signs in", "the openings are cleared"] as const)(
+    "writes nothing once %s during the wait",
+    async (end) => {
+      const { o, tries, readLedger } = await refusedInstall(
+        { epicConfirmed: false },
+        null,
+      );
+
+      if (end === "another account signs in") o.w.signInAs("user-b");
+      else o.openings.clearOpeningSends();
+      expect(o.record()).toBeNull();
+      readLedger();
+      await pass(o.m, 2 * ROUND_MS);
+
+      expect(tries.count).toBe(1);
+      expect(o.w.startPageIds()).toEqual([]);
+    },
+  );
 });

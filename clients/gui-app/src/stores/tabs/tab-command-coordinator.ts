@@ -31,7 +31,7 @@ import {
   prepareGuardedEpicTab,
   type GuardedEpicTabClaim,
 } from "@/stores/epics/canvas/store";
-import type { EpicViewTab } from "@/stores/epics/canvas/types";
+import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import {
   isOpenLandingDraft,
   landingDraftLeftToMirror,
@@ -1534,15 +1534,18 @@ export class TabCommandCoordinator {
       selectedItemId: null,
       selectedSide: null,
     };
-    const exactSource = (): boolean => {
+    const sourceOpen = (): boolean => {
       const canvas = useEpicCanvasStore.getState();
       return (
         canvas.tabsById[command.epicTabId] === sourceTab &&
-        (prepared === null ||
-          canvas.canvasByTabId[command.epicTabId] === prepared.canvas) &&
         canvas.openTabOrder.includes(command.epicTabId)
       );
     };
+    const exactSource = (): boolean =>
+      sourceOpen() &&
+      (prepared === null ||
+        useEpicCanvasStore.getState().canvasByTabId[command.epicTabId] ===
+          prepared.canvas);
     const noReplacementRow = (): boolean =>
       !useLandingDraftStore
         .getState()
@@ -1710,15 +1713,29 @@ export class TabCommandCoordinator {
     return {
       kind: "replaced",
       ref: nextRef,
-      // Never replay an old layout. Remove only the untouched, empty source,
-      // then let the current strip reconcile around any intervening edits.
+      // Never replay an old layout. Remove only an unmoved source with no
+      // tile in it, then let the current strip reconcile around any
+      // intervening edits. A tile that came and went leaves another canvas
+      // object, so the canvas is judged by what it holds.
       discardUnissued: (authorized) => {
-        const unchanged = (): boolean =>
-          result.normalized !== null &&
-          findStripItemForRef(currentLayout(), nextRef) === result.normalized &&
-          exactSource() &&
-          authorized();
-        if (!this.ready || this.ledger.suppressionDepth !== 0 || !unchanged())
+        const unusedCanvas = (): EpicCanvasState | null => {
+          const canvas =
+            useEpicCanvasStore.getState().canvasByTabId[command.epicTabId];
+          return canvas !== undefined &&
+            Object.keys(canvas.tilesByInstanceId).length === 0 &&
+            result.normalized !== null &&
+            findStripItemForRef(currentLayout(), nextRef) ===
+              result.normalized &&
+            sourceOpen() &&
+            authorized()
+            ? canvas
+            : null;
+        };
+        if (
+          !this.ready ||
+          this.ledger.suppressionDepth !== 0 ||
+          unusedCanvas() === null
+        )
           return false;
         const removed = { exact: false };
         this.execute({
@@ -1729,8 +1746,11 @@ export class TabCommandCoordinator {
           projectSourceCompatibility: true,
           applySources: () => undefined,
           applyRemovals: () => {
-            if (isTabCloseLocked(nextRef) || !unchanged()) return;
-            removed.exact = discardSource();
+            const canvas = isTabCloseLocked(nextRef) ? null : unusedCanvas();
+            if (canvas === null) return;
+            removed.exact = useEpicCanvasStore
+              .getState()
+              .discardGuardedEpicTab({ tab: sourceTab, canvas });
             if (removed.exact)
               this.ledger = { ...this.ledger, reconciliationDirty: true };
           },

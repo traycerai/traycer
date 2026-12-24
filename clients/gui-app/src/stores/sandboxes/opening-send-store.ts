@@ -7,6 +7,7 @@ import {
   captureDraftOwnerLifetime,
   type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
+import { contentHasInput } from "@/lib/composer/composer-content";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import type { NewConversationModalOpenRequest } from "@/stores/epics/new-conversation-modal-open-store";
@@ -83,6 +84,20 @@ export const useOpeningSendStore = create<OpeningSendStore>(() => ({
 export function readOpeningSend(chatId: string): OpeningSend | null {
   const { byChatId } = useOpeningSendStore.getState();
   return Object.hasOwn(byChatId, chatId) ? byChatId[chatId] : null;
+}
+
+/**
+ * What holds text typed for a next message: a reload of this window, its close
+ * or a quit loses that text. `id` is the task's, `content` its first message.
+ */
+export function openingsWithTypedText(): ReadonlyArray<{
+  readonly id: string;
+  readonly content: JsonContent;
+}> {
+  return Object.values(useOpeningSendStore.getState().byChatId).flatMap(
+    ({ epicId, content, typed }) =>
+      typed !== null && contentHasInput(typed) ? [{ id: epicId, content }] : [],
+  );
 }
 
 /** Records a held send under the chat it will start. */
