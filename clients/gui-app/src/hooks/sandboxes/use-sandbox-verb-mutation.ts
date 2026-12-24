@@ -32,6 +32,7 @@ import {
   requestSandboxWake,
   sandboxWakeRequestPending,
 } from "@/lib/sandboxes/sandbox-wake-request";
+import { followPressedWake } from "@/lib/sandboxes/sandbox-wake";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import {
@@ -149,13 +150,20 @@ export function useSandboxVerb(
           if (result.kind === "ok") {
             // The server's own row, from the answer to this press, never a
             // guess. It belongs to the account that pressed.
-            if (result.sandbox !== undefined)
+            if (result.sandbox !== undefined) {
               await recordSandboxRowAnswer(
                 queryClient,
                 sandboxQueryKeys.list(auth, startedFor),
                 result.sandbox,
                 () => signedInUserId() === startedFor,
               );
+              if (signedInUserId() === startedFor)
+                followPressedWake({
+                  client: queryClient,
+                  binding,
+                  row: result.sandbox,
+                });
+            }
             return verbOutcome(result, force);
           }
           if (
