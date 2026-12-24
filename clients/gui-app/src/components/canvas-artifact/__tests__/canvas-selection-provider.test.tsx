@@ -364,6 +364,29 @@ describe("CanvasSelectionProvider picks", () => {
     expect(selectedSelector()).toBeNull();
   });
 
+  // An element can run past its board's frame, where only part is outlined.
+  it("names a hovered element by its own size, not the part in sight", async () => {
+    const provider = mountProvider("artifact-a");
+    const frame = document.createElement("iframe");
+    Object.defineProperty(frame, "clientWidth", { value: 640 });
+    Object.defineProperty(frame, "clientHeight", { value: 420 });
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 640, 420),
+    );
+    vi.spyOn(provider.host, "hitTest").mockResolvedValue({
+      ...element("div.tall"),
+      box: { x: 10, y: 20, width: 200, height: 900 },
+    });
+    act(() => {
+      provider.events().onFrame?.(BOARD, frame);
+    });
+
+    fireEvent.pointerMove(provider.shield(), { clientX: 50, clientY: 50 });
+
+    const badge = await screen.findByText("div · 200×900");
+    expect(badge.parentElement?.style.height).toBe("400px");
+  });
+
   it("lets only the newest pick win when two providers compete, whichever answers last", async () => {
     const older = mountProvider("artifact-a");
     const newer = mountProvider("artifact-b");
@@ -772,6 +795,54 @@ describe("CanvasSelectionProvider comment mode", () => {
       expect(focus).not.toHaveBeenCalled();
       expectCommentElsewhereKept();
     });
+  });
+
+  // The page can answer a press on the element commented on once the reader
+  // has moved on. Each of these happens while it still describes the element.
+  describe("a box kept open by a press the page answers late", () => {
+    it.each([
+      { meanwhile: "nothing else happens", given: 1, happen: () => undefined },
+      {
+        meanwhile: "focus moves on",
+        given: 0,
+        happen: () => screen.getByRole("textbox", { name: "Note" }).focus(),
+      },
+      {
+        meanwhile: "the selection is cleared",
+        given: 0,
+        happen: () => useCanvasSelectionStore.getState().clear(),
+      },
+      {
+        meanwhile: "Escape lets the element go",
+        given: 0,
+        happen: (provider: MountedProvider) =>
+          fireEvent.keyDown(provider.shield(), { key: "Escape" }),
+      },
+    ])(
+      "is given the keyboard $given times when $meanwhile",
+      async ({ given, happen }) => {
+        const provider = commentingOnBoard(Promise.resolve(null));
+        await answer(provider.pick(), element("div.a"));
+        await settle();
+        const focus = watchOpenBox();
+        let describeAgain: (value: CanvasElement | null) => void = () =>
+          undefined;
+        vi.spyOn(provider.host, "describeElement").mockReturnValue(
+          new Promise((resolve) => {
+            describeAgain = resolve;
+          }),
+        );
+        await answer(provider.pick(), element("div.a"));
+
+        act(() => {
+          happen(provider);
+        });
+        act(() => describeAgain(null));
+        await settle();
+
+        expect(focus).toHaveBeenCalledTimes(given);
+      },
+    );
   });
 
   describe("a page's report of the text selected on it", () => {

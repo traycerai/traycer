@@ -6,17 +6,20 @@ import {
   type AnchoredDraftOwner,
 } from "@/stores/comments/anchored-draft-store";
 import { cn } from "@/lib/utils";
-import { noteOutline } from "./canvas-geometry";
 import { noteName } from "./canvas-model";
+import { titleWords } from "./canvas-title-fit";
 
 /** What a press would pick, by name: an element of a board, or a drawn item. */
 export function HoverOutline({
   box,
+  size,
   name,
   nameInside,
   nameMaxWidth,
 }: {
   readonly box: CanvasBox;
+  /** Of the whole element, of which `box` can be the part in sight. */
+  readonly size: { readonly width: number; readonly height: number };
   readonly name: string;
   /** Where nothing above the box can show the name. */
   readonly nameInside: boolean;
@@ -41,7 +44,7 @@ export function HoverOutline({
         )}
         style={{ maxWidth: nameMaxWidth }}
       >
-        {name} · {Math.round(box.width)}×{Math.round(box.height)}
+        {name} · {Math.round(size.width)}×{Math.round(size.height)}
       </span>
     </div>
   );
@@ -70,6 +73,7 @@ export function CanvasNoteOutline({
   owner,
   noteId,
   note,
+  size,
   hovered,
 }: {
   readonly epicId: string;
@@ -77,6 +81,8 @@ export function CanvasNoteOutline({
   readonly owner: AnchoredDraftOwner;
   readonly noteId: string;
   readonly note: CanvasNote;
+  /** The item's box as it is shown, a resize under way included. */
+  readonly size: { readonly width: number; readonly height: number };
   readonly hovered: boolean;
 }) {
   const commentedOn = useAnchoredDraftStore((state) => {
@@ -89,7 +95,10 @@ export function CanvasNoteOutline({
     );
   });
   if (!commentedOn && !hovered) return null;
-  const box = noteOutline(note);
+  const box =
+    note.type === "title"
+      ? titleWords(note, size.width)
+      : { x: 0, y: 0, ...size };
   return (
     <div className="pointer-events-none absolute inset-0 z-10">
       {commentedOn ? (
@@ -97,6 +106,7 @@ export function CanvasNoteOutline({
       ) : (
         <HoverOutline
           box={box}
+          size={box}
           name={noteName(note)}
           nameInside={false}
           nameMaxWidth={undefined}

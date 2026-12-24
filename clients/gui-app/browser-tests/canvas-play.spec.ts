@@ -23,6 +23,10 @@ interface PlayProbe {
   readonly addPointThread: () => void;
   readonly addItemThread: (noteId: string, threadId: string) => void;
   readonly draftAnchor: () => unknown;
+  readonly addNote: (
+    noteId: string,
+    note: Readonly<Record<string, string | number>>,
+  ) => void;
   readonly addSecondThreadOnBoardA: () => void;
   readonly makeBoardBThreadOlder: () => void;
   readonly seedSidebarPinLayout: () => void;
@@ -1435,6 +1439,12 @@ function fullscreenBoardChoice(page: Page) {
 /** The part of the canvas a reveal centres in: what the comments list leaves. */
 function canvasStage(page: Page) {
   return page.getByRole("application", { name: "Canvas workspace" });
+}
+
+function draftAnchor(page: Page): Promise<unknown> {
+  return page.evaluate(
+    () => (window as ProbeWindow).__playProbe?.draftAnchor() ?? null,
+  );
 }
 
 async function boxOf(locator: Locator) {
@@ -3167,12 +3177,6 @@ test.describe("comments on items drawn on the canvas", () => {
     );
   }
 
-  function draftAnchor(page: Page): Promise<unknown> {
-    return page.evaluate(
-      () => (window as ProbeWindow).__playProbe?.draftAnchor() ?? null,
-    );
-  }
-
   function pinOf(page: Page, threadId: string): Locator {
     return page.locator(`[data-comment-pin="${threadId}"]`);
   }
@@ -3406,15 +3410,25 @@ test.describe("comments on items drawn on the canvas", () => {
     await expect(text).toContainClass("selected");
   });
 
-  // Words wider than the Text's box are drawn smaller, to fit it.
+  // Words wider than the Text's box are drawn smaller, to fit it. A Text's
+  // padding is the canvas's own, whatever size the app's text is.
   for (const written of [
-    { kind: "short", words: "Launch" },
-    { kind: "shrunk", words: "Everything sign-up must do before it ships" },
+    { kind: "short", words: "Launch", uiText: "" },
+    {
+      kind: "shrunk",
+      words: "Everything sign-up must do before it ships",
+      uiText: "",
+    },
+    { kind: "tabbed", words: "Plan\tBuild\tShip", uiText: "" },
+    { kind: "large-UI", words: "Launch", uiText: "48px" },
   ])
     test(`the outline and the pin of a ${written.kind} Text go by its words`, async ({
       page,
     }) => {
       await open(page);
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = size;
+      }, written.uiText);
       const text = await addText(page, { x: 100, y: 480 }, written.words);
       await addThread(page, await idOfNode(text), "words");
       const words = await boxOf(text.locator("[data-canvas-note-text]"));
@@ -3429,6 +3443,124 @@ test.describe("comments on items drawn on the canvas", () => {
       await page.mouse.move(words.x + 4, words.y + words.height / 2);
       expectSameBox(await boxOf(outlineOf(text)), words);
     });
+
+  test("the pin of a Text stays at the end of its words while it is being resized", async ({
+    page,
+  }) => {
+    await open(page);
+    // Wider than the box, so a wider box draws the words larger.
+    const text = await addText(
+      page,
+      { x: 100, y: 480 },
+      "Everything sign-up must do before it ships",
+    );
+    await addThread(page, await idOfNode(text), "words");
+    const words = text.locator("[data-canvas-note-text]");
+    const drawn = await boxOf(words);
+    await page.mouse.click(drawn.x + 4, drawn.y + drawn.height / 2);
+    const corner = await centreOf(
+      text.locator(".react-flow__resize-control.handle.bottom.right"),
+    );
+
+    await page.mouse.move(corner.x, corner.y);
+    await page.mouse.down();
+    await page.mouse.move(corner.x + 120, corner.y, { steps: 5 });
+
+    // Still held.
+    await expect
+      .poll(async () => (await boxOf(words)).width - drawn.width)
+      .toBeGreaterThan(60);
+    await expect
+      .poll(async () => {
+        const [pin, shown] = [
+          await boxOf(pinOf(page, "words")),
+          await boxOf(words),
+        ];
+        return Math.hypot(pin.x - (shown.x + shown.width), pin.y - shown.y);
+      })
+      .toBeLessThan(2);
+    await page.mouse.up();
+  });
+
+  test("the pin of a Text follows its words into another font", async ({
+    page,
+  }) => {
+    await open(page);
+    const text = await addText(page, { x: 100, y: 480 }, "Launch plan");
+    const noteId = await idOfNode(text);
+    await addThread(page, noteId, "first");
+    const words = text.locator("[data-canvas-note-text]");
+    const before = await boxOf(words);
+
+    await page.evaluate(() =>
+      document.documentElement.style.setProperty(
+        "--traycer-font-heading",
+        "monospace",
+      ),
+    );
+    await expect
+      .poll(async () => Math.abs((await boxOf(words)).width - before.width))
+      .toBeGreaterThan(4);
+    await nextFrames(page, 2);
+    // A second comment draws the pins again.
+    await addThread(page, noteId, "second");
+
+    const after = await boxOf(words);
+    expectAt(await boxOf(pinOf(page, "first")), {
+      x: after.x + after.width,
+      y: after.y,
+    });
+  });
+
+  test("a long flat oval drawn thick takes a press anywhere it is painted", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.addNote("flat", {
+        type: "oval",
+        page: "page",
+        x: 100,
+        y: 520,
+        w: 180,
+        h: 12,
+        size: 24,
+      }),
+    );
+    const oval = page.locator('.react-flow__node[data-id="note:flat"]');
+    await expect(oval).toBeVisible();
+
+    const pressed = await oval.evaluate((node) => {
+      const painted = node.querySelector("svg > ellipse");
+      if (!(painted instanceof SVGGeometryElement)) return null;
+      const drawing = painted.ownerSVGElement;
+      if (drawing === null) return null;
+      const box = drawing.getBoundingClientRect();
+      const units = drawing.viewBox.baseVal;
+      const paints = (x: number, y: number): boolean =>
+        painted.isPointInStroke({
+          x: ((x - box.left) * units.width) / box.width,
+          y: ((y - box.top) * units.height) / box.height,
+        });
+      // The stroke reaches 12 canvas pixels out, 8 of the screen's here.
+      let inPaint = 0;
+      let missed = 0;
+      for (let x = box.left - 10; x < box.right + 10; x += 1)
+        for (let y = box.top - 10; y < box.bottom + 10; y += 1) {
+          // Well inside the paint, clear of its soft edge.
+          const within = [-0.5, 0.5].every(
+            (step) => paints(x + step, y) && paints(x, y + step),
+          );
+          if (!within) continue;
+          inPaint += 1;
+          if (!node.contains(document.elementFromPoint(x, y))) missed += 1;
+        }
+      return { inPaint, missed };
+    });
+
+    expect(pressed?.inPaint).toBeGreaterThan(500);
+    expect(pressed?.missed).toBe(0);
+  });
 
   // The band over such a shape is wider than the shape itself.
   for (const mark of ["rect", "oval"] as const)
@@ -3548,6 +3680,35 @@ test.describe("comments on items drawn on the canvas", () => {
     expectAt(first, alone);
     expect(second.x).toBeCloseTo(first.x, 0);
     expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
+  });
+});
+
+test("a press on a board lets go of the words selected on it before", async ({
+  page,
+}) => {
+  await open(page);
+  const token = board(page, "A").locator('[data-tid="token"]');
+  const selected = () => token.evaluate(() => String(getSelection()));
+  const at = await pointOnBoard(page, "A", '[data-tid="token"]');
+  // With the select tool: pick the element, then drag across its words.
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator("[data-canvas-selection-outline]")).toBeVisible();
+  await page.mouse.move(at.x - 30, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 30, at.y, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(selected).not.toBe("");
+
+  await commentsToggle(page).click();
+  await page.mouse.click(at.x, at.y);
+
+  await expect(page.getByRole("dialog", { name: "New comment" })).toBeVisible();
+  // With nothing selected the page has no words to report at its next
+  // scroll or resize, which would move the comment back onto them.
+  await expect.poll(selected).toBe("");
+  expect(await draftAnchor(page)).toMatchObject({
+    kind: "element",
+    elementId: "token",
   });
 });
 

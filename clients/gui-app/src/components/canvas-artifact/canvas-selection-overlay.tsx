@@ -55,6 +55,7 @@ function HoveredElementOutline({
   return (
     <HoverOutline
       box={box}
+      size={hovered.box}
       name={`${hovered.tagName}${hovered.elementId ? `#${hovered.elementId}` : ""}`}
       nameInside={box.y < 24}
       nameMaxWidth={dimensions.width - box.x}

@@ -2,16 +2,13 @@ import { parse } from "culori";
 import { getStrokeOutlinePoints, getStrokePoints } from "perfect-freehand";
 import { z } from "zod";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import {
-  NO_WORDS,
   noteDimensions,
-  TITLE_FONT_SIZE,
-  titleLine,
   type CanvasPoint,
   type CanvasTool,
   type PlacedNote,
 } from "./canvas-model";
+import { titleWords } from "./canvas-title-fit";
 
 export interface CanvasStroke {
   readonly start: CanvasPoint;
@@ -221,35 +218,6 @@ export function showsInk(note: CanvasNote): boolean {
   return x1 !== x2 || y1 !== y2;
 }
 /**
- * Where the words of a Text are painted in its box, which can be far wider: at
- * its top left, inside its padding, and smaller where they would not fit
- * (`CanvasTextNote`). Null where the browser cannot measure text.
- */
-function titleWords(note: CanvasNote): CanvasBox | null {
-  const measuring = document.createElement("canvas").getContext("2d");
-  if (measuring === null) return null;
-  const size = note.size ?? TITLE_FONT_SIZE;
-  const root = getComputedStyle(document.documentElement);
-  const family = root.getPropertyValue("--traycer-font-heading");
-  measuring.font = `600 ${size}px ${family}`;
-  const { width } = measuring.measureText(titleLine(note.text) || NO_WORDS);
-  const padding = 0.25 * Number.parseFloat(root.fontSize);
-  const room = noteDimensions(note).width - 2 * padding;
-  const shrink = Math.min(1, room / width);
-  const lineHeight = 1.5;
-  return {
-    x: padding,
-    y: padding,
-    width: width * shrink,
-    height: size * shrink * lineHeight,
-  };
-}
-/** What of a drawn item's box its outline goes around: all, or a Text's words. */
-export function noteOutline(note: CanvasNote): CanvasBox {
-  const words = note.type === "title" ? titleWords(note) : null;
-  return words ?? { x: 0, y: 0, ...noteDimensions(note) };
-}
-/**
  * Where a drawn item's comment pin sits: the top right corner of its box, as a
  * board's element has it. The corner of a line's, an oval's or a pen stroke's
  * box can be far from anything drawn, so there the pin sits on the ink. A
@@ -257,7 +225,7 @@ export function noteOutline(note: CanvasNote): CanvasBox {
  */
 export function notePinSpot({ note, frame }: PlacedNote): CanvasPoint {
   if (note.type === "title") {
-    const words = noteOutline(note);
+    const words = titleWords(note, frame.w);
     return { x: frame.x + words.x + words.width, y: frame.y + words.y };
   }
   let share = pinShares.get(note);

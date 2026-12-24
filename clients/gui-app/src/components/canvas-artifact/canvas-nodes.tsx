@@ -39,7 +39,9 @@ import {
   boardFrame,
   boardName,
   isInkNote,
+  noteDimensions,
 } from "./canvas-model";
+import { TITLE_PADDING } from "./canvas-title-fit";
 
 /** How wide the band over a mark's line that takes the pointer is, on screen. */
 const INK_GRAB_SCREEN_WIDTH = 12;
@@ -449,12 +451,14 @@ function pressActsOnInk(note: CanvasNote, actions: CanvasNodeActions): boolean {
 function CanvasNoteBox({
   noteId,
   note,
+  size,
   selected,
   actions,
   children,
 }: {
   readonly noteId: string;
   readonly note: CanvasNote;
+  readonly size: { readonly width: number; readonly height: number };
   readonly selected: boolean;
   readonly actions: CanvasNodeActions;
   readonly children: ReactNode;
@@ -470,11 +474,12 @@ function CanvasNoteBox({
           selected && "outline outline-1 outline-ring",
           type === "sticky" &&
             "rounded-sm border border-border bg-(--canvas-note-fill) p-3 shadow-sm",
-          type === "title" && "p-1",
+          type === "title" && "p-(--canvas-title-padding)",
         )}
         style={
           {
             "--canvas-note-fill": note.color ?? "var(--card)",
+            "--canvas-title-padding": `${TITLE_PADDING}px`,
           } as CSSProperties
         }
         onPointerEnter={(event) => setHovered(event.pointerType !== "touch")}
@@ -485,6 +490,7 @@ function CanvasNoteBox({
       {actions.frameEvents?.renderNoteOutline?.({
         noteId,
         note,
+        size,
         hovered: hovered && actions.commentMode,
       })}
     </>
@@ -494,6 +500,8 @@ function CanvasNoteBox({
 export const CanvasNoteNode = memo(function CanvasNoteNode({
   id,
   data,
+  width,
+  height,
   selected,
 }: NodeProps<CanvasFlowNode>) {
   const actions = useCanvasNodeActions();
@@ -511,6 +519,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   );
   if (note === null) return null;
   const type = note.type ?? "sticky";
+  const drawn = noteDimensions(note);
   const readOnly = actions.viewOnly;
   const editing = !readOnly && actions.editingNote === data.path;
   // An armed drawing tool lays its layer over the bar, where a press on a
@@ -521,6 +530,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
     <CanvasNoteBox
       noteId={data.path}
       note={note}
+      size={{ width: width ?? drawn.width, height: height ?? drawn.height }}
       selected={selected}
       actions={actions}
     >

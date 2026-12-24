@@ -273,6 +273,14 @@ export function CanvasSelectionProvider(
       const generation = useCanvasSelectionStore
         .getState()
         .beginPick(selectionOwner, artifactId, path);
+      const keyboardAt = document.activeElement;
+      const isLastAct = (): boolean =>
+        sequence === requestSequence.current &&
+        generation === useCanvasSelectionStore.getState().generation &&
+        keyboardAt === document.activeElement;
+      // The app takes the press, so the page would keep the text selected
+      // before it, and report that text after its answer as if it were newer.
+      void bridge.clearTextSelection();
       void bridge.hitTest(point).then((hit) => {
         const mounted = registry.get(path);
         if (
@@ -308,8 +316,10 @@ export function CanvasSelectionProvider(
           void openComment(selection).then(() => {
             // The press took the keyboard to the board, and a box that was
             // open already, as for the same element, does not take it back.
+            // The page can answer late, once the keyboard is wanted elsewhere.
             const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
-            if (ownsAnchoredDraft(draft, owner)) focusOpenDraft(epicId);
+            if (isLastAct() && ownsAnchoredDraft(draft, owner))
+              focusOpenDraft(epicId);
           });
       });
     },
@@ -685,8 +695,8 @@ export function CanvasSelectionProvider(
         const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
         if (
           range !== null &&
-          // Text is selected by a drag, which picks nothing, so a press still
-          // waiting for its answer came after it.
+          // A press lets go of the text selected before it, so what the page
+          // reports before it has answered the press is older than the press.
           pendingPick === null &&
           selection?.artifactId === artifactId &&
           selection.boardPath === path &&

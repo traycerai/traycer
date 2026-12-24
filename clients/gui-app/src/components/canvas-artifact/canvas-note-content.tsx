@@ -12,6 +12,11 @@ import {
   TITLE_FONT_SIZE,
   titleLine,
 } from "./canvas-model";
+import {
+  fittedTitleSize,
+  setTitleLineWidth,
+  TITLE_TYPE_CLASS,
+} from "./canvas-title-fit";
 /**
  * The band laid over a mark's ink to take the pointer for it, `width` canvas
  * pixels across: a 2-pixel line is too thin to press, and nothing else of the
@@ -30,17 +35,56 @@ function inkGrab(width: number) {
   } as const;
 }
 /**
- * What takes the pointer for a closed shape. A band no narrower than the shape
- * leaves no inside, and a browser strokes a line that wide with a hole where
- * the shape is. That one is filled instead, out to where the band would end.
+ * A browser strokes a closed shape that is narrower than its band with a hole
+ * where the shape is. This fills the hole, from a copy of the shape grown to
+ * lie within the band.
  */
-function shapeGrab(size: { width: number; height: number }, width: number) {
-  return width < Math.min(size.width, size.height)
-    ? { reach: 0, band: inkGrab(width) }
-    : {
-        reach: width / 2,
-        band: { fill: "transparent", pointerEvents: "fill" } as const,
-      };
+const HOLE_FILL = { fill: "transparent", pointerEvents: "fill" } as const;
+function RectGrab({
+  box,
+  width,
+}: {
+  readonly box: Record<"x" | "y" | "width" | "height" | "rx", number>;
+  readonly width: number;
+}) {
+  const reach = width / 2;
+  return (
+    <>
+      <rect {...box} {...inkGrab(width)} />
+      {width < Math.min(box.width, box.height) ? null : (
+        <rect
+          x={box.x - reach}
+          y={box.y - reach}
+          width={box.width + width}
+          height={box.height + width}
+          rx={box.rx + reach}
+          {...HOLE_FILL}
+        />
+      )}
+    </>
+  );
+}
+function OvalGrab({
+  oval,
+  width,
+}: {
+  readonly oval: Record<"cx" | "cy" | "rx" | "ry", number>;
+  readonly width: number;
+}) {
+  const reach = width / 2;
+  return (
+    <>
+      <ellipse {...oval} {...inkGrab(width)} />
+      {reach < Math.min(oval.rx, oval.ry) ? null : (
+        <ellipse
+          {...oval}
+          rx={oval.rx + reach}
+          ry={oval.ry + reach}
+          {...HOLE_FILL}
+        />
+      )}
+    </>
+  );
 }
 // An arrow's head, in widths of its line: how wide it is, and how far behind
 // the arrow's end it starts.
@@ -137,10 +181,7 @@ function CanvasShape({
     rx: 4,
   };
   const oval = ovalCurve(note);
-  const shape =
-    note.type === "rect" ? box : { width: 2 * oval.rx, height: 2 * oval.ry };
-  const grab =
-    grabWidth === null ? null : shapeGrab(shape, Math.max(grabWidth, stroke));
+  const band = grabWidth === null ? null : Math.max(grabWidth, stroke);
   return (
     <svg
       className="h-full w-full overflow-visible"
@@ -151,28 +192,12 @@ function CanvasShape({
       {note.type === "rect" ? (
         <>
           <rect {...box} fill="none" stroke={color} strokeWidth={stroke} />
-          {grab === null ? null : (
-            <rect
-              x={box.x - grab.reach}
-              y={box.y - grab.reach}
-              width={box.width + 2 * grab.reach}
-              height={box.height + 2 * grab.reach}
-              rx={box.rx + grab.reach}
-              {...grab.band}
-            />
-          )}
+          {band === null ? null : <RectGrab box={box} width={band} />}
         </>
       ) : (
         <>
           <ellipse {...oval} fill="none" stroke={color} strokeWidth={stroke} />
-          {grab === null ? null : (
-            <ellipse
-              {...oval}
-              rx={oval.rx + grab.reach}
-              ry={oval.ry + grab.reach}
-              {...grab.band}
-            />
-          )}
+          {band === null ? null : <OvalGrab oval={oval} width={band} />}
         </>
       )}
     </svg>
@@ -211,7 +236,8 @@ function CanvasTextNote({
         titleLine(editor?.value ?? note.text) || NO_WORDS;
       const width = measureText.offsetWidth;
       if (width === 0) return;
-      container.style.fontSize = `${fontSize * Math.min(1, container.clientWidth / width)}px`;
+      if (editor === null) setTitleLineWidth(note, width);
+      container.style.fontSize = `${fittedTitleSize(fontSize, width, container.clientWidth)}px`;
     };
     fit();
     const observer = new ResizeObserver(fit);
@@ -223,7 +249,7 @@ function CanvasTextNote({
       container.removeEventListener("input", fit);
       container.style.removeProperty("font-size");
     };
-  }, [title, fontSize, note.text, editing]);
+  }, [title, fontSize, note, editing]);
   useLayoutEffect(() => {
     const element = content.current?.querySelector("[data-canvas-note-text]");
     if (
@@ -252,8 +278,9 @@ function CanvasTextNote({
     <div
       ref={content}
       className={cn(
-        "h-full w-full text-(--canvas-note-color) text-(length:--canvas-note-size) leading-normal",
-        title && "relative font-heading font-semibold",
+        "h-full w-full text-(--canvas-note-color) text-(length:--canvas-note-size)",
+        title && "relative",
+        title ? TITLE_TYPE_CLASS : "leading-normal",
       )}
       style={
         {
@@ -268,7 +295,7 @@ function CanvasTextNote({
         <span
           ref={titleMeasure}
           aria-hidden
-          className="pointer-events-none invisible absolute w-max whitespace-pre"
+          className="pointer-events-none invisible absolute w-max"
           style={{ fontSize }}
         />
       ) : null}

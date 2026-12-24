@@ -30,6 +30,7 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -152,6 +153,8 @@ interface PlayProbe {
   readonly addItemThread: (noteId: string, threadId: string) => void;
   /** What the open new-comment box is anchored to, or null with none open. */
   readonly draftAnchor: () => unknown;
+  /** Puts an item on the canvas, as an agent's write of one does. */
+  readonly addNote: (noteId: string, note: CanvasNote) => void;
   /** Adds a second thread on board A's `name` element, the one `THREAD_A` is on. */
   readonly addSecondThreadOnBoardA: () => void;
   /** Makes board B's thread older than board A's, against their page order. */
@@ -675,6 +678,7 @@ probeWindow.__playProbe = {
     }),
   draftAnchor: () =>
     useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
+  addNote: (noteId, note) => canvasStore.addNote(noteId, note),
   addPointThread: () =>
     epicHandle.store.setState((state) => ({
       commentThreads: {

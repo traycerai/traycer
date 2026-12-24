@@ -64,6 +64,7 @@ export interface CanvasFrameEvents {
   readonly renderNoteOutline?: (item: {
     readonly noteId: string;
     readonly note: CanvasNote;
+    readonly size: { readonly width: number; readonly height: number };
     readonly hovered: boolean;
   }) => ReactNode;
   readonly onSource?: (path: string, source: SandboxSource | null) => void;
