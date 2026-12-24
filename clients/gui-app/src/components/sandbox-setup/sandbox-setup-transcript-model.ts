@@ -1,9 +1,32 @@
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
+import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { sandboxSetupRepositoryKey } from "./sandbox-setup-account";
 import type { SandboxSetupTranscript } from "./sandbox-setup-transcript-context";
 import type { ReactNode } from "react";
 import type { SandboxSetupToolSwitch } from "@traycer/protocol/host/sandbox-setup";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+
+/**
+ * The block that holds a version's card, or `null` where it is not among the
+ * rows the chat has loaded.
+ */
+export function sandboxSetupCardBlockId(
+  session: Pick<ChatSessionState, "messages" | "liveAssistantMessage">,
+  versionId: string,
+): string | null {
+  const isCard = (block: OpenContentBlock) =>
+    block.type === "tool_call" &&
+    block.sandboxSetupProposal?.versionId === versionId;
+  const live = session.liveAssistantMessage?.blocks.find(isCard);
+  if (live !== undefined) return live.blockId;
+  for (const message of session.messages) {
+    if (message.role !== "assistant") continue;
+    const block = message.blocks.find(isCard);
+    if (block !== undefined) return block.blockId;
+  }
+  return null;
+}
 
 /**
  * Where the setup rows paint around the transcript's own. A row's extras

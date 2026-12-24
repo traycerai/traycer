@@ -17,8 +17,7 @@ import {
  * it to `details`, where the person learns why.
  */
 export function SandboxSetupSavedLine(props: {
-  /** `null` where the server does not say who saved it. */
-  readonly savedBy: string | null;
+  readonly verdict: string;
   /** `null` for a line that follows no image: `about` ends it instead. */
   readonly image: SandboxSetupImageStatus | null;
   readonly usual: SandboxSetupBuildRun | null;
@@ -26,7 +25,7 @@ export function SandboxSetupSavedLine(props: {
   readonly about: string | null;
   readonly details: ReactNode;
 }) {
-  const { image, savedBy } = props;
+  const { image } = props;
   const narrow = useIsNarrowWindow();
   const failed = image?.kind === "failed";
   const status =
@@ -39,20 +38,24 @@ export function SandboxSetupSavedLine(props: {
     status === null || narrow ? (
       props.about
     ) : (
-      <span className="block truncate text-end">{status}</span>
+      <span className="block truncate text-end @max-md:text-start @max-md:whitespace-normal">
+        {status}
+      </span>
     );
   return (
     <OutcomeLine
       icon={failed ? TriangleAlert : Check}
       tone={failed ? "destructive" : "success"}
-      verdict={savedBy === null ? "Setup saved" : `Setup saved by ${savedBy}`}
+      verdict={props.verdict}
       verdictKind="name"
       subject={end}
+      subjectFit="wrap-narrow"
       mono={false}
       at={null}
       details={props.details}
       // A long chat can hold many saved setups.
       detailsMount="when-opened"
+      action={null}
       notice={
         status !== null && narrow ? (
           <p className="text-ui-xs">{status}</p>
