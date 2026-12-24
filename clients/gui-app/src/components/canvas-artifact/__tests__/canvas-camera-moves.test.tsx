@@ -181,6 +181,7 @@ afterEach(() => {
   pages.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("moving the camera over a canvas of boards and notes", () => {
@@ -293,5 +294,67 @@ describe("a move to another page in the middle of a zoom", () => {
     moveWhileZooming(go);
 
     expect(drawnCamera()).toContain(`scale(${ON_SCREEN.zoom})`);
+  });
+});
+
+describe("going to a board on the same page", () => {
+  it.each([
+    {
+      by: "a link in the playing board",
+      go: (): void => {
+        press("Play home on canvas");
+        act(() => pages.get("home")?.onRelativeLink?.("checkout.html"));
+      },
+    },
+    {
+      by: "the reading order",
+      go: (): void => {
+        press("Pages");
+        fireEvent.click(screen.getByRole("button", { name: /^2\s*checkout$/ }));
+      },
+    },
+  ])("centres it by $by", ({ go }) => {
+    mountEditor();
+
+    go();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    // Checkout's middle, (1020, 240) at zoom 0.6, in the middle of the
+    // 500 x 500 React Flow takes a pane to be when nothing is laid out.
+    expect(drawnCamera()).toBe("translate(-362px,106px) scale(0.6)");
+  });
+});
+
+describe("resizing the pane", () => {
+  it("draws no board, note or frame again", () => {
+    const resized = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly report: () => void) {}
+        observe(target: Element): void {
+          resized.set(target, this.report);
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    mountEditor();
+    const width = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(1100);
+    drawn.length = 0;
+
+    // The editor watches a box around React Flow's.
+    const canvas = element(".react-flow");
+    act(() => {
+      for (const [target, report] of resized)
+        if (target !== canvas && target.contains(canvas)) report();
+    });
+
+    expect(width).toHaveBeenCalled();
+    expect(drawn).toEqual([]);
   });
 });

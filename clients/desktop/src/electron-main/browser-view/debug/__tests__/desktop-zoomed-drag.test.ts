@@ -138,6 +138,9 @@ class DragPage {
   /** The sessions of the pages that were asked whose the drag is. */
   readonly asked: Array<string | undefined> = [];
   pinchHandOvers = 0;
+  /** What a cancel is answered with, and when the first one is asked. */
+  cancelAnswer: Promise<void> = Promise.resolve();
+  readonly cancelAsked = Promise.withResolvers<void>();
   renew: () => void = () => {};
 
   private scrolled: Place = { x: 0, y: 0 };
@@ -161,7 +164,8 @@ class DragPage {
       }),
     cancelTouch: (sessionId) => {
       this.cancels.push(sessionId);
-      return Promise.resolve();
+      this.cancelAsked.resolve();
+      return this.cancelAnswer;
     },
     handToPinch: () => {
       this.pinchHandOvers += 1;
@@ -542,6 +546,27 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.wheels.slice(0, 4)).toEqual(
       [3, 3, 1, 1].map((deltaY) => ({ x: 416, y: 616, deltaX: 0, deltaY })),
     );
+  });
+
+  it("scrolls once what the finger did while the cancel was unanswered", async () => {
+    const page = new DragPage();
+    const cancel = Promise.withResolvers<void>();
+    page.cancelAnswer = cancel.promise;
+    await page.start(300);
+    const judged = await page.dispatch("touchMove", [at(280)]);
+    const taking = judged.answered();
+    await page.cancelAsked.promise;
+
+    const held = await page.dispatch("touchMove", [at(250)]);
+    await held.answered();
+    cancel.resolve();
+    await taking;
+    const after = await page.dispatch("touchMove", [at(240)]);
+    await after.answered();
+
+    // 60px of finger less the first 15, at half size: 22.5 in whole pixels.
+    const scrolled = page.wheels.reduce((sum, wheel) => sum + wheel.deltaY, 0);
+    expect(scrolled).toBe(23);
   });
 
   it("stays raw over a list with room that way, and no place goes back", async () => {

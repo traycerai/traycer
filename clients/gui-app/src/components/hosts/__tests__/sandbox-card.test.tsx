@@ -59,10 +59,7 @@ import {
 } from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  ConfigurationSourceContext,
-  type ConfigurationRole,
-} from "@/components/settings/environment/configuration-source";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import {
@@ -1892,7 +1889,7 @@ describe("Automations row", () => {
 });
 
 it.each(["suspend", "destroy"] as const)(
-  "keeps the failed %s details visible but allows Retry only with edit access",
+  "keeps the failed %s details visible and lets a team viewer Retry",
   async (action) => {
     // Settings can open, so only the header itself keeps Details off.
     setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
@@ -1908,9 +1905,9 @@ it.each(["suspend", "destroy"] as const)(
         queries: { retry: false },
       },
     });
-    const tree = (role: ConfigurationRole) => (
+    render(
       <QueryClientProvider client={queryClient}>
-        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+        <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
           <SandboxHeaderActions
             hostName="Host name"
             sandbox={sandbox}
@@ -1918,9 +1915,8 @@ it.each(["suspend", "destroy"] as const)(
             renderActions={renderSandboxHeaderActions}
           />
         </ConfigurationSourceContext.Provider>
-      </QueryClientProvider>
+      </QueryClientProvider>,
     );
-    const view = render(tree("editor"));
     fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
     if (action === "destroy") {
       fireEvent.change(
@@ -1933,19 +1929,14 @@ it.each(["suspend", "destroy"] as const)(
     }
     await screen.findByRole("alert");
 
-    view.rerender(tree("viewer"));
     const failure = within(screen.getByRole("alert"));
     // The header is on the sandbox's own page, so there is nowhere to go.
     expect(failure.queryByRole("button", { name: "Details" })).toBeNull();
     const retry = failure.getByRole<HTMLButtonElement>("button", {
       name: "Retry",
     });
-    expect(retry.disabled).toBe(true);
+    expect(retry.disabled).toBe(false);
     fireEvent.click(retry);
-    expect(request).toHaveBeenCalledTimes(1);
-
-    view.rerender(tree("editor"));
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   },
 );

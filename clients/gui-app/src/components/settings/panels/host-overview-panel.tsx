@@ -70,6 +70,7 @@ import {
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
+import { useMayChangeSandbox } from "@/hooks/sandboxes/use-may-change-sandbox";
 import { sandboxWakeIdentity } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
@@ -90,7 +91,7 @@ import { useOverviewInventoryBinding } from "@/components/settings/panels/use-ov
 import { LocalPackageManagerUpgradeDot } from "@/components/settings/panels/host-settings-package-manager-upgrade-hint";
 import {
   useCanEditConfiguration,
-  useCanEditConfigurationNow,
+  useLiveFlag,
   useConfigurationEnvironmentId,
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
@@ -280,8 +281,6 @@ export function HostOverviewPanel(props: {
   const isMobile = useIsMobileViewport();
   const embedded = useHostsListNavigation() !== null && !isMobile;
   const servedByCloud = useServedByCloud();
-  const canEdit = useCanEditConfiguration();
-  const canEditNow = useCanEditConfigurationNow();
   const configSource = useConfigurationSource();
   const configEnvironmentId = useConfigurationEnvironmentId();
   const configName = useConfigurationName();
@@ -291,6 +290,11 @@ export function HostOverviewPanel(props: {
   const focusKey = useHostsPageStore((state) => state.focusKey);
   const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
+  const sandbox = host?.sandbox ?? null;
+  const mayChangeConfiguration = useCanEditConfiguration();
+  // A computer, which is no sandbox, follows the page's configuration alone.
+  const canEdit = useMayChangeSandbox(sandbox?.ownerKind ?? "unknown");
+  const canEditNow = useLiveFlag(canEdit);
   // Another host the account lists as offline is not asked for its held plan: the
   // read needs only an address, which an offline host keeps, so it would dial it.
   // This app failing to reach a host is not enough: one that holds a plan refuses
@@ -525,7 +529,8 @@ export function HostOverviewPanel(props: {
   const rawPolicyWritable = hostPolicyWritable(
     useHostPolicyWriteRoute(scope.hostId),
   );
-  const policyWritable = canEdit && rawPolicyWritable;
+  // Any member of its team may update a sandbox.
+  const policyWritable = (sandbox !== null || canEdit) && rawPolicyWritable;
 
   // The status read's HEALTH, carried beside its value to every consumer
   // that DISPATCHES on it: the drain count (`liveBusySessionCount`), the
@@ -1809,6 +1814,7 @@ export function HostOverviewPanel(props: {
   ): ReactNode => (
     <HostOverviewHeaderActions
       hostName={displayName}
+      canEdit={canEdit}
       primaryAction={
         <>
           {primaryAction}
@@ -2118,7 +2124,7 @@ export function HostOverviewPanel(props: {
       shownFromRow={props.shownFromRow}
       hasPageContext={pageCtx !== null}
       duplicateNameCount={pageCtx?.duplicateNameCount ?? 1}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       environmentId={effectiveEnvironmentId}
       environmentName={effectiveEnvironmentName}
       isTeamEnvironment={isTeamEnvironment}
@@ -2187,7 +2193,7 @@ export function HostOverviewPanel(props: {
     <HostProvidersTab
       environmentId={effectiveEnvironmentId}
       hostId={host.hostId}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       providerId={providerId}
       segment={segment}
       focusKey={focusKey}
@@ -2199,7 +2205,7 @@ export function HostOverviewPanel(props: {
     <HostVariablesTab
       environmentId={effectiveEnvironmentId}
       hostId={host.hostId}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       focusKey={focusKey}
     />
   );
