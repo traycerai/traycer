@@ -50,12 +50,15 @@ function skillListFixture(): SkillList {
   return {
     reviewer: false,
     newSkillsMode: "self_evolving",
+    newSkillsIn: null,
     traycerSkills: [],
     skills: [
       {
         skillId: "skill-1",
         owner: { kind: "team", name: "Acme", environmentId: "env-a" },
         mode: "self_evolving",
+        agentsPropose: false,
+        pullRequests: [],
         source: null,
         reviewer: false,
         shared: null,
