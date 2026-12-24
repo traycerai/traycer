@@ -583,6 +583,7 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           oldHistory={null}
+          workerSkillChanges={[]}
           snapshotLoaded={state.snapshotLoaded}
           messageInput
           layoutHandleRef={null}

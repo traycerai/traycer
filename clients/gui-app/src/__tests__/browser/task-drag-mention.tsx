@@ -1091,6 +1091,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
         <>
           <ChatSessionMessagesSurface
             oldHistory={null}
+            workerSkillChanges={[]}
             snapshotLoaded={state.snapshotLoaded}
             messageInput
             layoutHandleRef={null}

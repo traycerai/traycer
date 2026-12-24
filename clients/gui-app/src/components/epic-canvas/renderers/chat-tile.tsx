@@ -292,7 +292,11 @@ import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason
 import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import { withWorkerSkillChanges } from "@/components/chat/worker-skill-changes";
-import { useWorkerSkillChanges } from "@/hooks/skill-store/use-worker-skill-changes";
+import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
+import {
+  useWorkerSkillChanges,
+  WorkerSkillChangesContext,
+} from "@/hooks/skill-store/use-worker-skill-changes";
 import {
   ChatQuoteJumpContext,
   useChatQuoteJumpValue,
@@ -3752,6 +3756,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                                     <ChatSessionMessagesSurface
                                       readerSession={view.handle}
                                       oldHistory={oldHistory}
+                                      workerSkillChanges={
+                                        view.workerSkillChanges
+                                      }
                                       snapshotLoaded={view.transcriptLoaded}
                                       opening={view.drawsOpening}
                                       messageInput={
@@ -7737,6 +7744,7 @@ function useChatTileSessionViewModel(
     // legacy line the window is an inert empty value whose `rowCount` of 0
     // would make the merge treat every rendered row as an unplaced tail row.
     transcriptWindow: windowedTranscript ? transcript.transcriptWindow : null,
+    workerSkillChanges,
     surfaceVisible,
     surfaceFocused,
     attending,
@@ -7843,6 +7851,8 @@ export interface ChatSessionMessagesSurfaceProps {
    * `null` when it draws none.
    */
   readonly oldHistory: ChatOldHistory | null;
+  /** What the chat's workers changed, which `messages` hold. */
+  readonly workerSkillChanges: readonly WorkerSkillChange[];
   /** Whether the chat's message box takes a person's message: the tile's answer. */
   readonly messageInput: boolean;
   /** See `ChatMessagesProps.layoutHandleRef`. */
@@ -7968,40 +7978,42 @@ export function ChatSessionMessagesSurface(
   // no wait to narrate and no host session to retry.
   if (!props.snapshotLoaded && props.opening !== true) return preContent;
   const transcript = (
-    <CourierOldHistoryContext value={props.oldHistory}>
-      <ChatMessages
-        // The conversation and the full transcript list different rows, so a
-        // switch between them starts a fresh list rather than reconciling one.
-        key={courierSkin ? "courier" : "transcript"}
-        taskTitle={props.taskTitle}
-        taskId={props.node.id}
-        epicId={props.epicId}
-        hostId={props.tabHostId}
-        readerSession={props.readerSession}
-        payerHostId={props.tabHostId}
-        messages={props.messages}
-        transcriptWindow={props.transcriptWindow}
-        holdTranscriptOrdinal={props.holdTranscriptOrdinal}
-        transcriptJumpPending={props.transcriptJumpPending}
-        onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
-        onFindReadOrdinalChange={props.onFindReadOrdinalChange}
-        baselineEpoch={props.baselineEpoch}
-        layoutHandleRef={props.layoutHandleRef}
-        hydrationSequence={props.hydrationSequence}
-        coldRewrittenMessageIds={props.coldRewrittenMessageIds}
-        backgroundItems={props.backgroundItems}
-        scrollRequest={props.scrollRequest}
-        onScrollRequestSettled={props.onScrollRequestSettled}
-        onReaderMoved={null}
-        getMessageActions={props.getMessageActions}
-        nextStepActions={props.nextStepActions}
-        instanceId={props.node.instanceId}
-        visible={props.surfaceVisible}
-        systemOverlayActive={props.systemOverlayActive}
-        composerOverlayHeight={props.composerOverlayHeight}
-        subagentDrillIn={props.subagentDrillIn}
-      />
-    </CourierOldHistoryContext>
+    <WorkerSkillChangesContext value={props.workerSkillChanges}>
+      <CourierOldHistoryContext value={props.oldHistory}>
+        <ChatMessages
+          // The conversation and the full transcript list different rows, so a
+          // switch between them starts a fresh list rather than reconciling one.
+          key={courierSkin ? "courier" : "transcript"}
+          taskTitle={props.taskTitle}
+          taskId={props.node.id}
+          epicId={props.epicId}
+          hostId={props.tabHostId}
+          readerSession={props.readerSession}
+          payerHostId={props.tabHostId}
+          messages={props.messages}
+          transcriptWindow={props.transcriptWindow}
+          holdTranscriptOrdinal={props.holdTranscriptOrdinal}
+          transcriptJumpPending={props.transcriptJumpPending}
+          onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
+          onFindReadOrdinalChange={props.onFindReadOrdinalChange}
+          baselineEpoch={props.baselineEpoch}
+          layoutHandleRef={props.layoutHandleRef}
+          hydrationSequence={props.hydrationSequence}
+          coldRewrittenMessageIds={props.coldRewrittenMessageIds}
+          backgroundItems={props.backgroundItems}
+          scrollRequest={props.scrollRequest}
+          onScrollRequestSettled={props.onScrollRequestSettled}
+          onReaderMoved={null}
+          getMessageActions={props.getMessageActions}
+          nextStepActions={props.nextStepActions}
+          instanceId={props.node.instanceId}
+          visible={props.surfaceVisible}
+          systemOverlayActive={props.systemOverlayActive}
+          composerOverlayHeight={props.composerOverlayHeight}
+          subagentDrillIn={props.subagentDrillIn}
+        />
+      </CourierOldHistoryContext>
+    </WorkerSkillChangesContext>
   );
   const messagesView = (
     <TranscriptFadeTargetContext value={fadeTarget}>

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { createContext, useEffect } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
@@ -12,12 +12,15 @@ const WORKER_CHANGES_ROUND_MS = 30 * 1000;
 
 const NO_CHANGES: readonly WorkerSkillChange[] = [];
 
+/** The changes the tile above read, which its rows hold; none in a chat without. */
+export const WorkerSkillChangesContext =
+  createContext<readonly WorkerSkillChange[]>(NO_CHANGES);
+
 /**
  * What the workers of a bot, or of its thread, changed in the skill store,
- * oldest first: none until a read has answered. `reading` is for the chat that
- * is on screen, which reads now and again every round; without it the answer
- * another reader holds is only looked at. A change is the same object from one
- * answer to the next.
+ * oldest first: none until a read has answered. It is read while `reading`, now
+ * and again every round, and keeps its last answer after that. A change is the
+ * same object from one answer to the next.
  */
 export function useWorkerSkillChanges(input: {
   readonly taskId: string;

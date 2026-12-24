@@ -1422,6 +1422,7 @@ export function Fixture(): ReactElement {
             <WaitingSendContext value={waitingSend}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
+                workerSkillChanges={[]}
                 snapshotLoaded={state.snapshotLoaded}
                 layoutHandleRef={null}
                 messageInput

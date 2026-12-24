@@ -304,7 +304,7 @@ import {
   workerSkillChangesByTurn,
   type WorkerSkillChangesByTurn,
 } from "@/components/chat/worker-skill-changes";
-import { useWorkerSkillChanges } from "@/hooks/skill-store/use-worker-skill-changes";
+import { WorkerSkillChangesContext } from "@/hooks/skill-store/use-worker-skill-changes";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
@@ -3389,13 +3389,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
   const exchangePeers = useCourierExchangePeers();
-  // The tile reads them and lays them into `messages`; which turns they are in
-  // is asked here for the rows that are not loaded.
-  const workerSkillChanges = useWorkerSkillChanges({
-    taskId: epicId,
-    chatId: taskId,
-    reading: false,
-  });
+  // The tile laid them into `messages`; which turns hold them is asked here for
+  // the rows that are not loaded.
+  const workerSkillChanges = use(WorkerSkillChangesContext);
   const workerChanges = useMemo(
     () =>
       workerSkillChangesByTurn(workerSkillChanges, messages, transcriptWindow),
