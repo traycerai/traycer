@@ -42,6 +42,7 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
 import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   createOpenEpicStore,
   type EpicRuntimeBinding,
@@ -104,6 +105,8 @@ interface WorkerSide {
   /** Every `body/update` request the worker was sent, in order. */
   readonly bodyUpdateRequests: unknown[];
   setSeedGeneration(generation: number | null): void;
+  /** From now on the worker's copy of a body holds one paragraph, `text`. */
+  setSeedText(text: string): void;
   respondBodyUpdateDropped(reason: string): void;
   respondBodyUpdateError(name: string, message: string): void;
   unsubscribe(): void;
@@ -113,12 +116,20 @@ function createWorkerSide(pair: FakeBridgePair): WorkerSide {
   const pendingBodyUpdateCallIds: number[] = [];
   const bodyUpdateRequests: unknown[] = [];
   let generation: number | null = 1;
+  let seedText: string | null = null;
   let nextHold = 0;
   const unsubscribe = pair.worker.subscribe((message) => {
     if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
     const { callId, call } = message;
     if (call.kind === "body/materialize") {
       const seed = new Y.Doc();
+      if (seedText !== null)
+        typeInto(
+          seed.getXmlFragment(
+            artifactBodyFragmentName(call.request.artifactId),
+          ),
+          seedText,
+        );
       const update = generation === null ? null : Y.encodeStateAsUpdate(seed);
       seed.destroy();
       const proof =
@@ -156,6 +167,9 @@ function createWorkerSide(pair: FakeBridgePair): WorkerSide {
     bodyUpdateRequests,
     setSeedGeneration: (nextGeneration) => {
       generation = nextGeneration;
+    },
+    setSeedText: (text) => {
+      seedText = text;
     },
     respondBodyUpdateDropped(reason): void {
       const callId = pendingBodyUpdateCallIds.shift();
@@ -654,6 +668,54 @@ describe("a typed edit with no device copy (open-epic store.ts)", () => {
       expect(worker.bodyUpdateRequests).toEqual([
         expect.not.objectContaining({ rendererOwned: true }),
       ]);
+    } finally {
+      errorSpy.mockRestore();
+      close();
+    }
+  });
+
+  it("a document resident before a failing install stays, with the words only the window holds", async () => {
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
+    const { worker, handle, close } = openStore(`${EPIC_ID}-resident-before`);
+    try {
+      // As above: resident through the lease bridge, with no display.
+      handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(ARTIFACT_ID, "linger");
+      await drainRejections();
+      handle.projection.apply({ installedArm: "lanes" }, 1);
+      const fragment = handle.store.getState().getArtifactFragment(ARTIFACT_ID);
+      if (fragment === null) {
+        throw new Error("artifact body did not become resident");
+      }
+      // The worker held no copy of the body: the window's document is the
+      // only holder of the word.
+      typeInto(fragment, "typed");
+      worker.respondBodyUpdateDropped("no replica");
+      await drainRejections();
+
+      // The fault: the named bodies' first install applies the server's words
+      // to that document in place, and one of its observers throws.
+      worker.setSeedText("from the server");
+      const observer = (): void => {
+        throw new Error("observer fault");
+      };
+      fragment.observeDeep(observer);
+      errorSpy.mockClear();
+      handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(ARTIFACT_ID, "linger");
+      await drainRejections();
+      fragment.unobserveDeep(observer);
+
+      expect(errorSpy).toHaveBeenCalledWith(
+        "[open-epic] body obligation could not advance",
+        { docKey: ARTIFACT_ID },
+        expect.any(Error),
+      );
+      const kept = handle.store.getState().getArtifactFragment(ARTIFACT_ID);
+      expect(kept).toBe(fragment);
+      expect(kept?.toJSON()).toContain("typed");
     } finally {
       errorSpy.mockRestore();
       close();

@@ -291,7 +291,10 @@ export type GrantEndAnswer = "ended" | "pinned" | "refused";
 
 interface Options {
   readonly docs: MainThreadBodyDocs &
-    Pick<MainThreadBodyDocStore, "applyRemote" | "settleCutBasis">;
+    Pick<
+      MainThreadBodyDocStore,
+      "applyRemote" | "awareness" | "settleCutBasis"
+    >;
   readonly budget: HotBodyBudget;
   readonly scheduler: RuntimeScheduler;
   readonly lingerMs: number;
@@ -1134,15 +1137,22 @@ export function createNamedBodyObligations(options: Options) {
   /**
    * A first install can fail after its document became resident (a subscriber
    * of the residency change threw). Nothing displays that document, so a word
-   * typed into it would be kept nowhere: drop it, and the next install starts
-   * from none.
+   * typed into it would be kept nowhere: the answer drops it, and the next
+   * install starts from none. It leaves a document that was resident before
+   * the install: that one can hold words only the window has. Ask before the
+   * install; a document the install put in place has an awareness of its own.
    */
-  function dropUndisplayedDocument(room: Room): void {
-    try {
-      options.docs.drop(room.key);
-    } catch (error: unknown) {
-      options.reportFailure(room.key, error);
-    }
+  function undoOfFirstInstall(room: Room): () => void {
+    if (room.displayed !== null) return () => {};
+    const residentBefore = options.docs.awareness(room.key);
+    return () => {
+      if (options.docs.awareness(room.key) === residentBefore) return;
+      try {
+        options.docs.drop(room.key);
+      } catch (error: unknown) {
+        options.reportFailure(room.key, error);
+      }
+    };
   }
 
   function installGrant(
@@ -1152,6 +1162,7 @@ export function createNamedBodyObligations(options: Options) {
     target: BodyTarget,
   ): void {
     const previous = room.displayed;
+    const undoFirstInstall = undoOfFirstInstall(room);
     const frames = attempt.frames.filter((frame) =>
       sameProof(frame.source, target),
     );
@@ -1223,7 +1234,7 @@ export function createNamedBodyObligations(options: Options) {
       room.displayed = previous;
       room.unreadable = undeclaredInstallContent(room.key, seed, frames);
       options.reportFailure(room.key, error);
-      if (previous === null) dropUndisplayedDocument(room);
+      undoFirstInstall();
       settleAcquires(room, "awaiting-seed");
       publishRoomProgress(room.key);
       if (room.unreadable !== null && hasOwedWork(room, seed))
