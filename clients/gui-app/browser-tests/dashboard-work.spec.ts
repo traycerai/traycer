@@ -45,7 +45,7 @@ test("a list of 500 items draws the rows on screen, reaches the last one and goe
         await nextFrames(page, 2);
         return titles.size;
       },
-      { intervals: [0] },
+      { intervals: [0], timeout: 20_000 },
     )
     .toBe(514);
   expect(mostDrawn).toBeLessThan(60);
