@@ -6,6 +6,7 @@ import type {
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
+  chatSettingsWrite,
   sessionBridge,
   handoffHold,
   SANDBOX_HOST,
@@ -5901,8 +5902,24 @@ describe("a message for an existing chat whose sandbox rests", () => {
         );
       }
 
+      /** Until the chat itself was asked to go on Auto. */
+      async function chatIsPutOnAuto(): Promise<void> {
+        await waitFor(() =>
+          expect(chatSettingsWrite.mutateAsync.mock.calls).toEqual([
+            [
+              {
+                epicId: CHAT.epicId,
+                chatId: CHAT.chatId,
+                settings: ON_AUTO,
+              },
+            ],
+          ]),
+        );
+      }
+
       it("sends the message on Full access, then puts its turn on Auto with no tile open", async () => {
         const messageId = await sendThenAccept(AUTO_PICK);
+        await chatIsPutOnAuto();
 
         act(() =>
           session.showChat(running(ON_AUTO, { status: "idle", items: [] })),
@@ -5917,6 +5934,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
 
       it("puts the message queued behind a running turn, and that turn, on Auto", async () => {
         const messageId = await sendThenAccept(AUTO_PICK);
+        await chatIsPutOnAuto();
         const queued: ChatQueuedPromptItem = {
           kind: "prompt",
           queueItemId: "queued",
@@ -5976,13 +5994,15 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
 
       it("gives the session back once the message is sent when only a model is kept", async () => {
-        await sendThenAccept({
+        const messageId = await sendThenAccept({
           agent: { ...agentOf(ON_FULL_ACCESS), model: "another-model" },
           permissionMode: null,
         });
 
+        await waitFor(() =>
+          expect(readKeptPicks(CHAT)?.sentMessage?.messageId).toBe(messageId),
+        );
         await waitFor(() => expect(sessionBridge.holds).toBe(0));
-        expect(readKeptPicks(CHAT)?.sentMessage).not.toBeNull();
       });
     });
 
