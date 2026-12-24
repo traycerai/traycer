@@ -362,6 +362,7 @@ export function EpicsListReducedCoverage(): ReactNode {
           type="button"
           size="xs"
           variant="outline"
+          className="h-6.5"
           onClick={remedies.onRetry}
         >
           Retry
