@@ -203,6 +203,7 @@ function mountComposer(
         hasPendingApprovals: false,
         sendDisabled: false,
         sendDisabledHint: null,
+        openSendTooltip: () => false,
         workspaceBlocked: false,
         imagesUnsupported: false,
         attachmentPreparationPending: false,

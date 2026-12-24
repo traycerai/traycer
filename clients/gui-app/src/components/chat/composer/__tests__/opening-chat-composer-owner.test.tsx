@@ -52,6 +52,7 @@ const LIVE_INPUT: ChatComposerProps = {
   isActive: true,
   sendDisabled: false,
   sendDisabledHint: null,
+  sendDisabledNotice: "toast",
   mentionRoots: null,
   runWorkingDirectory: null,
   fallbackToGlobalMentionRoots: true,

@@ -155,6 +155,10 @@ import {
 } from "./composer-startup-text-context";
 import { takeStartupKeys } from "@/lib/composer/startup-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ComposerSendNoticeContext,
+  type ComposerSendNotice,
+} from "@/components/home/composer/composer-send-notice-context";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import {
@@ -249,6 +253,11 @@ export interface ChatComposerProps {
    * `sendDisabled` is false or the caller has no reason to give.
    */
   readonly sendDisabledHint: string | null | undefined;
+  /**
+   * Where a send refused from the box, by Enter, says `sendDisabledHint`: in a
+   * toast, or on Send's own tooltip, which a tap on Send then opens too.
+   */
+  readonly sendDisabledNotice: "toast" | "tooltip";
   /** The confirmed host-bound dock is inert while the task changes hosts. */
   readonly inertForHostChange?: boolean;
   readonly restoredDraft?: RestoredChatDraft | undefined;
@@ -740,6 +749,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     isActive,
     sendDisabled,
     sendDisabledHint,
+    sendDisabledNotice,
     restoredDraft,
     mentionRoots,
     runWorkingDirectory,
@@ -1309,6 +1319,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
+  const { sendNotice, openSendTooltip } = useSendNotice(sendDisabledNotice);
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
@@ -1328,6 +1339,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       hasPendingApprovals,
       sendDisabled: dispatchBlocked,
       sendDisabledHint: sendBlockedHint,
+      openSendTooltip,
       workspaceBlocked,
       imagesUnsupported,
       attachmentPreparationPending: pastePending,
@@ -1599,28 +1611,30 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     </ComposerStartupTextContext>
                   }
                   toolbar={
-                    <ChatComposerToolbarSlot
-                      store={toolbarStore}
-                      onAttachImages={attachImageFiles}
-                      onAttachFiles={attachFiles}
-                      canSubmit={canSubmit}
-                      attachmentPending={attachmentPending}
-                      onSubmit={handleSubmitFromButton}
-                      activeTurnStatus={activeTurnStatus}
-                      stopDisabled={stopDisabled}
-                      onStopTurn={onStopTurn}
-                      composerDisabledHint={sendBlockedHint}
-                      dictation={dictationControl}
-                      dictationPreparing={dictationPreparing}
-                      settingsLocked={false}
-                      settingsPending={settingsPending}
-                      createProfileHostId={tabHostId}
-                      runTargetHostId={tabHostId}
-                      terminalLoginSurface={terminalLoginSurface}
-                      autoPermissionModeProtocolSupported={
-                        autoPermissionModeProtocolSupported
-                      }
-                    />
+                    <ComposerSendNoticeContext value={sendNotice}>
+                      <ChatComposerToolbarSlot
+                        store={toolbarStore}
+                        onAttachImages={attachImageFiles}
+                        onAttachFiles={attachFiles}
+                        canSubmit={canSubmit}
+                        attachmentPending={attachmentPending}
+                        onSubmit={handleSubmitFromButton}
+                        activeTurnStatus={activeTurnStatus}
+                        stopDisabled={stopDisabled}
+                        onStopTurn={onStopTurn}
+                        composerDisabledHint={sendBlockedHint}
+                        dictation={dictationControl}
+                        dictationPreparing={dictationPreparing}
+                        settingsLocked={false}
+                        settingsPending={settingsPending}
+                        createProfileHostId={tabHostId}
+                        runTargetHostId={tabHostId}
+                        terminalLoginSurface={terminalLoginSurface}
+                        autoPermissionModeProtocolSupported={
+                          autoPermissionModeProtocolSupported
+                        }
+                      />
+                    </ComposerSendNoticeContext>
                   }
                 />
               </ComposerAttachmentDropZone>
@@ -1659,6 +1673,23 @@ function ChatComposerImpl(props: ChatComposerProps) {
       />
     </>
   );
+}
+
+/**
+ * Send's tooltip as `sendDisabledNotice` uses it: what the toolbar's Send
+ * joins, and the open of it, which answers `false` while no Send has joined.
+ */
+function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
+  readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
+  readonly openSendTooltip: () => boolean;
+} {
+  const tooltip = useRef<ComposerSendNotice | null>(null);
+  const openSendTooltip = useCallback((): boolean => {
+    if (tooltip.current === null) return false;
+    tooltip.current.open();
+    return true;
+  }, []);
+  return { sendNotice: where === "tooltip" ? tooltip : null, openSendTooltip };
 }
 
 /**

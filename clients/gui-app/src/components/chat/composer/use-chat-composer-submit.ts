@@ -181,6 +181,11 @@ interface UseChatComposerSubmitArgs {
    */
   readonly sendDisabledHint: string | null;
   /**
+   * Opens Send's tooltip, which says `sendDisabledHint`, and answers whether
+   * it did. A toast says the hint where it did not.
+   */
+  readonly openSendTooltip: () => boolean;
+  /**
    * True when the bound workspace folder can't back a turn (none linked, or
    * the host resolved no existing folder). The editor's Enter handler calls
    * this directly, bypassing the send button's `canSubmit` gate, so the block
@@ -371,6 +376,7 @@ export function useChatComposerSubmit(
     hasPendingApprovals,
     sendDisabled,
     sendDisabledHint,
+    openSendTooltip,
     workspaceBlocked,
     imagesUnsupported,
     attachmentPreparationPending,
@@ -434,13 +440,13 @@ export function useChatComposerSubmit(
       // The same refusal, said to the user. Shares the log's window, so a held
       // Enter raises one notice, and the id makes a repeat replace it in place
       // instead of stacking. Nothing to say when the composer gave no reason.
-      if (live.sendDisabledHint !== null) {
+      if (live.sendDisabledHint !== null && !openSendTooltip()) {
         toast.info(live.sendDisabledHint, {
           id: `chat-composer-send-disabled:${taskId}`,
         });
       }
     },
-    [refusedSubmitLogDue, targetHostId, taskId],
+    [openSendTooltip, refusedSubmitLogDue, targetHostId, taskId],
   );
   // The LIVE queue-edit target, for the continuation to re-check. A captured
   // value cannot answer "is this still the submit the user asked for" - that is

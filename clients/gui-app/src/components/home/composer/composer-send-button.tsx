@@ -1,7 +1,12 @@
 import { ArrowUp, Square } from "lucide-react";
 import {
   memo,
+  use,
+  useEffect,
+  useId,
+  useImperativeHandle,
   useRef,
+  useState,
   useSyncExternalStore,
   type MouseEvent,
   type ReactNode,
@@ -9,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
+import { ComposerSendNoticeContext } from "@/components/home/composer/composer-send-notice-context";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
@@ -184,6 +190,79 @@ function usePressGuard(
   };
 }
 
+/** How long a tooltip that was asked for stays, as long as a toast does. */
+const ASKED_NOTICE_MS = 4_000;
+
+interface SendNotice {
+  /** The tooltip's state, or `undefined` where it keeps its own. */
+  readonly open: boolean | undefined;
+  readonly onOpenChange: ((open: boolean) => void) | undefined;
+  readonly onPress:
+    | ((event: MouseEvent<HTMLButtonElement>) => void)
+    | undefined;
+  /** The element that holds the reason for a screen reader. */
+  readonly reasonId: string | undefined;
+  /** Opened by a refused Enter or a press on Send, not by hover or focus. */
+  readonly asked: boolean;
+}
+
+const OWN_TOOLTIP: SendNotice = {
+  open: undefined,
+  onOpenChange: undefined,
+  onPress: undefined,
+  reasonId: undefined,
+  asked: false,
+};
+
+/**
+ * The tooltip of a Send that is off, where the box says the reason there
+ * (`ComposerSendNoticeContext`). One that was asked for has no pointer or
+ * focus whose leaving would close it, so it closes by itself.
+ */
+function useSendNotice(): SendNotice {
+  const joined = use(ComposerSendNoticeContext);
+  const reasonId = useId();
+  const [shown, setShown] = useState<"closed" | "pointed" | "asked">("closed");
+  useImperativeHandle(joined, () => ({ open: () => setShown("asked") }), []);
+  useEffect(() => {
+    if (shown !== "asked") return;
+    const timer = window.setTimeout(() => setShown("closed"), ASKED_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [shown]);
+  if (joined === null) return OWN_TOOLTIP;
+  return {
+    open: shown !== "closed",
+    onOpenChange: (open) => setShown(open ? "pointed" : "closed"),
+    onPress: (event) => {
+      // The tooltip closes on a click of its trigger unless it is prevented.
+      event.preventDefault();
+      setShown("asked");
+    },
+    reasonId,
+    asked: shown === "asked",
+  };
+}
+
+/** The reason Send is off, for a screen reader on Send or in the box. */
+function SendOffReason(props: {
+  readonly notice: SendNotice;
+  readonly reason: string;
+}): ReactNode {
+  const { notice, reason } = props;
+  if (notice.reasonId === undefined) return null;
+  return (
+    <>
+      <span id={notice.reasonId} hidden>
+        {reason}
+      </span>
+      {/* An Enter that asks leaves the focus in the box, so this is spoken. */}
+      <span role="status" className="sr-only">
+        {notice.asked ? reason : null}
+      </span>
+    </>
+  );
+}
+
 interface SendButtonProps {
   canSubmit: boolean;
   attachmentPending: boolean;
@@ -212,6 +291,7 @@ function SendButton(props: SendButtonProps) {
   const hintActive = disabledHint !== null;
   const label = queueing ? "Queue" : "Send";
   const press = usePressGuard(hintActive ? false : canSubmit, onPress);
+  const notice = useSendNotice();
 
   const button = (
     <TooltipWrapper
@@ -231,9 +311,10 @@ function SendButton(props: SendButtonProps) {
           type="button"
           size="icon"
           onPointerDown={press.onPointerDown}
-          onClick={hintActive ? undefined : press.onClick}
+          onClick={hintActive ? notice.onPress : press.onClick}
           disabled={hintActive ? false : !canSubmit}
           aria-disabled={hintActive || undefined}
+          aria-describedby={hintActive ? notice.reasonId : undefined}
           aria-label={label}
           aria-keyshortcuts="Meta+Enter Control+Enter"
           className={cn(BUTTON_CLASS_NAME, touchSlop && TOUCH_SLOP_CLASS_NAME)}
@@ -252,8 +333,13 @@ function SendButton(props: SendButtonProps) {
       side="top"
       sideOffset={undefined}
       align={undefined}
+      open={notice.open}
+      onOpenChange={notice.onOpenChange}
     >
-      <span className="inline-flex">{button}</span>
+      <span className="inline-flex">
+        {button}
+        <SendOffReason notice={notice} reason={disabledHint} />
+      </span>
     </TooltipWrapper>
   );
 }
