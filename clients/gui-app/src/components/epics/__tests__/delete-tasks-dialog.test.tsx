@@ -219,6 +219,18 @@ describe("DeleteTasksDialog", () => {
       line: "Bug hunt has an agent working. If it runs on another computer, it may keep going until it finishes.",
     },
     {
+      name: "the row names no computer",
+      deletingHostId: "this-mac",
+      overrides: { chatHostIds: [] },
+      line: "Bug hunt has an agent working. If it runs on another computer, it may keep going until it finishes.",
+    },
+    {
+      name: "a factory's row names no computer",
+      deletingHostId: "this-mac",
+      overrides: { kind: "factory" as const, chatHostIds: [] },
+      line: "Bug hunt is a factory with an agent working. Its bots stop on this computer.",
+    },
+    {
       name: "Traycer cloud carries out the delete",
       deletingHostId: POOL_HOST_ID,
       overrides: { chatHostIds: ["this-mac"] },

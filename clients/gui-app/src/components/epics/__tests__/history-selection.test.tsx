@@ -80,6 +80,7 @@ const ECHO = historyTask("e", "Echo", {});
 const FOXTROT = historyTask("f", "Foxtrot", {});
 const ALL_SIX = [ALPHA, BRAVO, CHARLIE, DELTA, ECHO, FOXTROT];
 const PAGE_ONE = [ALPHA, BRAVO];
+const MORE_PAGES = { hasNextPage: true, hasUnloadedItems: true };
 const TWO_PAGES = [ALPHA, BRAVO, CHARLIE, DELTA];
 
 /** Answers each page walk when the test says, and null once it is aborted. */
@@ -111,6 +112,7 @@ function pageWalk(): PageWalk {
 interface Scenario {
   readonly items: readonly HistoryItem[];
   readonly query: string;
+  readonly cloudPageUnavailable: boolean;
   readonly history: Partial<HistorySelectionInput["history"]>;
 }
 
@@ -118,6 +120,7 @@ function scenario(overrides: Partial<Scenario>): Scenario {
   return {
     items: [ALPHA, BRAVO, CHARLIE],
     query: "",
+    cloudPageUnavailable: false,
     history: {},
     ...overrides,
   };
@@ -131,6 +134,7 @@ function inputFor(current: Scenario): HistorySelectionInput {
     search: { ...DEFAULT_HISTORY_SEARCH, query: current.query },
     filterUnsupported: null,
     rowsWithheld: false,
+    cloudPageUnavailable: current.cloudPageUnavailable,
     poolConfigured: false,
     deletePeerId: null,
     history: {
@@ -155,6 +159,7 @@ function inputFor(current: Scenario): HistorySelectionInput {
 function Harness(props: { readonly scenario: Scenario }): ReactNode {
   const selection = useHistorySelection(inputFor(props.scenario));
   const { controls } = selection;
+  const sweeping = selection.sweepFlow.epicIds;
   return (
     <>
       {controls.kind === "idle" ? (
@@ -175,6 +180,7 @@ function Harness(props: { readonly scenario: Scenario }): ReactNode {
         </button>
       ))}
       <DeleteTasksDialog {...selection.deleteDialog} />
+      {sweeping === null ? null : <p>Sweeping {sweeping.join(", ")}</p>}
     </>
   );
 }
@@ -226,6 +232,14 @@ function expectCount(count: number): void {
   expect(screen.getByText(`${count} selected`)).toBeTruthy();
 }
 
+/** Whether a delete or a sweep is open. */
+function isAsking(): boolean {
+  return (
+    screen.queryByTestId("delete-tasks-dialog") !== null ||
+    screen.queryByText(/^Sweeping /) !== null
+  );
+}
+
 function confirmDelete(): void {
   press("Delete");
   fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
@@ -269,8 +283,7 @@ async function selectingAll(): Promise<SelectAllRun> {
       items,
       history: {
         fetchAllItems: walk.fetchAllItems,
-        hasNextPage: true,
-        hasUnloadedItems: true,
+        ...MORE_PAGES,
       },
     });
   const view = mountHistory(paged(PAGE_ONE));
@@ -297,8 +310,19 @@ afterEach(() => {
 
 describe("a selection under a changing list", () => {
   it.each([
-    { name: "still loading", unsettled: { isCountPending: true } },
-    { name: "failed to read", unsettled: { error: new Error("offline") } },
+    {
+      name: "still loading",
+      unsettled: { history: { isCountPending: true } },
+    },
+    {
+      name: "failed to read",
+      unsettled: { history: { error: new Error("offline") } },
+    },
+    { name: "missing a page", unsettled: { history: MORE_PAGES } },
+    {
+      name: "missing the cloud's tasks",
+      unsettled: { cloudPageUnavailable: true },
+    },
   ])(
     "takes out what a filter hides, once its rows are no longer $name",
     ({ unsettled }) => {
@@ -306,7 +330,7 @@ describe("a selection under a changing list", () => {
       selectTasks("Alpha", "Bravo", "Charlie");
       expectCount(3);
 
-      view.show(scenario({ items: [ALPHA], query: "a", history: unsettled }));
+      view.show(scenario({ items: [ALPHA], query: "a", ...unsettled }));
       view.show(scenario({ items: [ALPHA, BRAVO], query: "a" }));
       expectCount(2);
 
@@ -315,6 +339,96 @@ describe("a selection under a changing list", () => {
       expect(isSelected("Charlie")).toBe(false);
     },
   );
+
+  it("keeps tasks picked under a search when it is cleared, counting each once it is loaded", () => {
+    const view = mountHistory(scenario({ items: [ECHO, FOXTROT], query: "o" }));
+    selectTasks("Echo", "Foxtrot");
+    expectCount(2);
+
+    view.show(scenario({ items: PAGE_ONE, history: MORE_PAGES }));
+    expectCount(0);
+    expect(isDisabled("Delete")).toBe(true);
+
+    view.show(scenario({ items: [...PAGE_ONE, ECHO], history: MORE_PAGES }));
+    expectCount(1);
+
+    view.show(scenario({ items: ALL_SIX }));
+    expectCount(2);
+    expect([isSelected("Echo"), isSelected("Foxtrot")]).toEqual([true, true]);
+  });
+
+  it("counts, deletes and sweeps nothing while a read error stands in for the rows", () => {
+    const elsewhere = historyTask("s", "Studio work", {
+      chatHostIds: ["studio"],
+    });
+    const items = [ALPHA, elsewhere];
+    const view = mountHistory(scenario({ items }));
+    selectTasks("Alpha", "Studio work");
+    expect(isDisabled("Sweep worktrees")).toBe(false);
+
+    view.show(scenario({ items, history: { error: new Error("offline") } }));
+
+    expectCount(0);
+    expect(["Select all", "Sweep worktrees", "Delete"].map(isDisabled)).toEqual(
+      [true, true, true],
+    );
+
+    view.show(scenario({ items }));
+    expectCount(2);
+  });
+
+  it.each([
+    {
+      name: "delete, once its rows leave one of the tasks out",
+      ask: "Delete",
+      history: {},
+      left: 1,
+    },
+    {
+      name: "delete, once it fails",
+      ask: "Delete",
+      history: { error: new Error("offline") },
+      left: 0,
+    },
+    {
+      name: "sweep, once its rows leave one of the tasks out",
+      ask: "Sweep worktrees",
+      history: {},
+      left: 1,
+    },
+  ])("while a search loads, closes an open $name", ({ ask, history, left }) => {
+    const elsewhere = historyTask("s", "Studio work", {
+      chatHostIds: ["studio"],
+    });
+    const view = mountHistory(scenario({ items: [ALPHA, elsewhere] }));
+    selectTasks("Alpha", "Studio work");
+    const guess = scenario({
+      items: [ALPHA, elsewhere],
+      query: "alp",
+      history: { isCountPending: true },
+    });
+    view.show(guess);
+    press(ask);
+    expect(isAsking()).toBe(true);
+
+    view.show(scenario({ items: [ALPHA], query: "alp", history }));
+
+    expect(isAsking()).toBe(false);
+    expectCount(left);
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+
+  it("keeps a delete open when the rows a search brings hold all its tasks", () => {
+    const view = mountHistory(scenario({}));
+    selectTasks("Alpha", "Bravo");
+    view.show(scenario({ query: "a", history: { isCountPending: true } }));
+    press("Delete");
+
+    view.show(scenario({ items: PAGE_ONE, query: "a" }));
+    fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
+
+    expect(sentDelete().ids).toEqual(["a", "b"]);
+  });
 
   it("keeps every selected task when only the order changes", () => {
     const view = mountHistory(scenario({}));
@@ -434,6 +548,47 @@ describe("Select all over pages that are not loaded yet", () => {
       expect(screen.queryByText("Some tasks couldn't be loaded")).toBeNull();
     },
   );
+
+  it.each([
+    { name: "Cancel", end: () => press("Cancel") },
+    { name: "a confirmed delete", end: confirmDelete },
+    {
+      name: "unticking every task",
+      end: () => {
+        press("Alpha");
+        press("Bravo");
+      },
+    },
+  ])("does not say so of a selection started after $name", async ({ end }) => {
+    const { walk } = await selectingAll();
+    await walk.finish(null);
+    await screen.findByText("Some tasks couldn't be loaded");
+
+    end();
+    press("Alpha");
+
+    expectCount(1);
+    expect(screen.queryByText("Some tasks couldn't be loaded")).toBeNull();
+    expect(screen.getByRole("button", { name: "Select all" })).toBeTruthy();
+  });
+
+  it("keeps the matching tasks when a filter's list is longer than its first page", async () => {
+    const { walk, view } = await selectingAll();
+    view.show(scenario({ items: ALL_SIX }));
+    await walk.finish(ALL_SIX);
+    expectCount(6);
+
+    view.show(scenario({ items: PAGE_ONE, query: "a", history: MORE_PAGES }));
+    expectCount(2);
+    view.show(
+      scenario({ items: [ALPHA, BRAVO, CHARLIE, DELTA, ECHO], query: "a" }),
+    );
+    expectCount(5);
+
+    view.show(scenario({ items: ALL_SIX }));
+    expectCount(5);
+    expect(isSelected("Foxtrot")).toBe(false);
+  });
 
   it("ends without that message when the filter changes", async () => {
     const { walk, paged, view } = await selectingAll();

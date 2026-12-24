@@ -61,6 +61,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
 const EMPTY_WORKTREES: readonly WorktreeHostEntryV12[] = [];
+const NO_ITEMS: readonly HistoryItem[] = [];
 
 /**
  * Select all's walk through the pages that are not loaded yet. `incomplete` is
@@ -104,6 +105,8 @@ export interface HistorySelectionInput {
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   /** The filter's rows are withheld, so there is no matching set to select. */
   readonly rowsWithheld: boolean;
+  /** The cloud did not answer, so tasks can match without being listed. */
+  readonly cloudPageUnavailable: boolean;
   readonly poolConfigured: boolean;
   readonly deletePeerId: string | null;
   readonly history: Pick<
@@ -233,11 +236,11 @@ function canSelectAllHistory(args: {
   readonly selectableCount: number;
   readonly hasUnloadedItems: boolean;
   readonly hasNextPage: boolean;
-  /** The filter's rows are withheld (an unsupported chat-host filter). */
-  readonly rowsWithheld: boolean;
+  /** No row is on screen, whatever the list holds. */
+  readonly rowsHidden: boolean;
   readonly isBusy: boolean;
 }): boolean {
-  if (args.isBusy || args.rowsWithheld) return false;
+  if (args.isBusy || args.rowsHidden) return false;
   if (args.hasUnloadedItems) return args.hasNextPage;
   return args.selectableCount > 0;
 }
@@ -259,11 +262,11 @@ function canEnterHistorySelection(args: {
   readonly selectableCount: number;
   readonly hasUnloadedItems: boolean;
   readonly hasNextPage: boolean;
-  /** The filter's rows are withheld (an unsupported chat-host filter). */
-  readonly rowsWithheld: boolean;
+  /** No row is on screen, whatever the list holds. */
+  readonly rowsHidden: boolean;
   readonly isFetching: boolean;
 }): boolean {
-  if (args.isFetching || args.rowsWithheld) return false;
+  if (args.isFetching || args.rowsHidden) return false;
   return (
     args.selectableCount > 0 || (args.hasUnloadedItems && args.hasNextPage)
   );
@@ -306,7 +309,7 @@ export function useHistorySelection(
     worktreesByEpicId,
     search,
     filterUnsupported,
-    rowsWithheld,
+    cloudPageUnavailable,
     poolConfigured,
     deletePeerId,
   } = input;
@@ -325,6 +328,9 @@ export function useHistorySelection(
     currentUserId,
     localContextMatchKey,
   } = input.history;
+  // A read error is drawn in place of the rows, which stay in `items`.
+  const rowsHidden = input.rowsWithheld || error !== null;
+  const shownItems = rowsHidden ? NO_ITEMS : items;
 
   const selectAllController = useRef<AbortController | null>(null);
   const [selectAllWalk, setSelectAllWalk] = useState<SelectAllWalk>("idle");
@@ -510,15 +516,37 @@ export function useHistorySelection(
     filterUnsupported,
     hostId,
   ]);
-  // A filter or a search keeps the selection and takes out what it hides, once
-  // its own rows are in: until then the list is a guess from the last ones.
-  const [narrowedToKey, setNarrowedToKey] = useState(matchingSetKey);
-  const matchingRowsSettled =
-    !isCountPending && !rowsWithheld && error === null;
-  if (narrowedToKey !== matchingSetKey && matchingRowsSettled) {
-    setNarrowedToKey(matchingSetKey);
+  // A filter or a search keeps the selection and takes out what it hides. Only
+  // the finished list can tell: until its last page is in, a selected task that
+  // is not listed is remembered, and neither counted nor deleted.
+  const [narrowing, setNarrowing] = useState({
+    key: matchingSetKey,
+    done: true,
+  });
+  const listFinished = ![
+    isCountPending,
+    rowsHidden,
+    hasUnloadedItems,
+    cloudPageUnavailable,
+  ].some(Boolean);
+  if (narrowing.key !== matchingSetKey) {
+    setNarrowing({ key: matchingSetKey, done: false });
+  } else if (!narrowing.done && listFinished) {
+    setNarrowing({ key: matchingSetKey, done: true });
     const listed = new Set(items.map((item) => item.epicId));
     setSelectedIds(new Set([...selectedIds].filter((id) => listed.has(id))));
+  }
+  // The tasks of a delete or sweep asked for while the rows were still a guess
+  // from the last request. It closes if the rows that arrive leave one out.
+  const [guessedTargetIds, setGuessedTargetIds] =
+    useState<ReadonlyArray<string> | null>(null);
+  if (guessedTargetIds !== null && !isCountPending) {
+    setGuessedTargetIds(null);
+    const shown = new Set(shownItems.map((item) => item.epicId));
+    if (!guessedTargetIds.every((id) => shown.has(id))) {
+      closeDeleteDialog();
+      setSweepEpicIds(null);
+    }
   }
   const previousMatchingSetKey = useRef(matchingSetKey);
   useEffect(() => {
@@ -530,12 +558,18 @@ export function useHistorySelection(
     setSweepEpicIds(null);
   }, [abortSelectAll, closeDeleteDialog, matchingSetKey]);
   const sweepHostClient = useHostClientForHostId(null);
+  const openSweep = useCallback(
+    (ids: ReadonlyArray<string>) => {
+      setGuessedTargetIds(isCountPending ? ids : null);
+      setSweepEpicIds(ids);
+    },
+    [isCountPending],
+  );
   const requestSweep = useCallback(
     (epicId: string) => {
-      if (!selectionEnabled) return;
-      setSweepEpicIds([epicId]);
+      if (selectionEnabled) openSweep([epicId]);
     },
-    [selectionEnabled],
+    [openSweep, selectionEnabled],
   );
   const sweepTaskTitle = useMemo(() => {
     if (sweepEpicIds === null || sweepEpicIds.length !== 1) return null;
@@ -598,7 +632,7 @@ export function useHistorySelection(
   const queryClient = useQueryClient();
   const selectableItemIds = useMemo(
     () =>
-      items
+      shownItems
         .filter(
           (item) =>
             canDeleteHistoryItem(item, cloudAuthorized) &&
@@ -606,7 +640,7 @@ export function useHistorySelection(
             !movingTasks.has(item.epicId),
         )
         .map((item) => item.epicId),
-    [cloudAuthorized, items, movingTasks, pendingDeleteEpicIds],
+    [cloudAuthorized, movingTasks, pendingDeleteEpicIds, shownItems],
   );
   const selectableIdSet = useMemo(
     () => new Set(selectableItemIds),
@@ -685,6 +719,7 @@ export function useHistorySelection(
       };
       selectedRowsRef.current.clear();
       usedSelectAllRef.current = false;
+      setSelectAllWalk("idle");
     }
   }, [deletePeerId, hostId, readDeleteRequestUserId, selectedIds]);
 
@@ -735,6 +770,7 @@ export function useHistorySelection(
         }
       }
       const deleting = new Set(deletableIds);
+      setGuessedTargetIds(isCountPending ? deletableIds : null);
       setPendingDelete({
         ids: deletableIds,
         userId: fromSelection
@@ -755,6 +791,7 @@ export function useHistorySelection(
     [
       deletePeerId,
       hostId,
+      isCountPending,
       items,
       poolConfigured,
       readDeleteDestination,
@@ -788,6 +825,7 @@ export function useHistorySelection(
         rows.set(id, item);
       }
       if (rows.size === 0) return false;
+      setGuessedTargetIds(null);
       setPendingDelete({
         ids: [...rows.keys()],
         userId,
@@ -868,9 +906,8 @@ export function useHistorySelection(
     )
       return;
     if (selectAllController.current !== null) return;
-    // An unsupported filter withholds its rows: there is no matching set on
-    // screen to walk or select.
-    if (rowsWithheld) return;
+    // With no rows on screen there is no matching set to walk or select.
+    if (rowsHidden) return;
     // Bulk selection requires every retained page to be fetchable.
     // Individual loaded rows remain selectable when paging is blocked.
     if (hasUnloadedItems && !hasNextPage) return;
@@ -894,7 +931,7 @@ export function useHistorySelection(
   }, [
     bindSelectionAccountIfStarting,
     selectAll,
-    rowsWithheld,
+    rowsHidden,
     hasUnloadedItems,
     hasNextPage,
     isFetchingNextPage,
@@ -1049,7 +1086,7 @@ export function useHistorySelection(
           selectableCount: selectableItemIds.length,
           hasUnloadedItems,
           hasNextPage,
-          rowsWithheld,
+          rowsHidden,
           isBusy: [
             selectAllUnwinding,
             isFetching,
@@ -1082,7 +1119,7 @@ export function useHistorySelection(
           // shared between two selected tasks is judged against the
           // selection, not one task, and stops reading as "shared".
           if (!canSweepSelected) return;
-          setSweepEpicIds(visibleSelectedIds);
+          openSweep(visibleSelectedIds);
         },
       }
     : {
@@ -1091,7 +1128,7 @@ export function useHistorySelection(
           selectableCount: selectableItemIds.length,
           hasUnloadedItems,
           hasNextPage,
-          rowsWithheld,
+          rowsHidden,
           isFetching,
         }),
         onStart: enterSelectionMode,

@@ -136,11 +136,13 @@ function deleteAgentOutcome(
   if (deletingHostId === null || deletingHostId === POOL_HOST_ID)
     return { kind: "unknown" };
   // `chatHostIds` covers the person's own agents only, so it cannot say where
-  // another member's agent on a shared task runs.
+  // another member's agent on a shared task runs. Null and empty both mean the
+  // row does not know.
+  const agentHostIds = item.chatHostIds ?? [];
   const everyAgentIsThere =
     !shared &&
-    item.chatHostIds !== null &&
-    item.chatHostIds.every((hostId) => hostId === deletingHostId);
+    agentHostIds.length > 0 &&
+    agentHostIds.every((hostId) => hostId === deletingHostId);
   if (everyAgentIsThere) return { kind: "stop" };
   const computer = context.computerName(deletingHostId);
   return computer === null ? { kind: "unknown" } : { kind: "partly", computer };
