@@ -5,12 +5,18 @@ import type { TileFindAdapter } from "@/stores/tile-find";
 import {
   bubbleRow,
   cleanUpOldHistoryEnvironment,
+  FOLDED,
+  foldToggle,
   installOldHistoryEnvironment,
   mount,
+  OLD_ROWS,
   proseRow,
+  rowOf,
   scene,
+  type SceneProps,
   sendTool,
   settle,
+  TRANSCRIPT,
   userRow,
 } from "./chat-messages-old-history-helpers";
 
@@ -38,11 +44,10 @@ const ROWS: readonly ChatMessage[] = [
   bubbleRow(3, "Anything else?", 400, false),
 ];
 
-async function openFind(courierSkin: boolean): Promise<TileFindAdapter> {
+async function openFind(initial: SceneProps): Promise<TileFindAdapter> {
   let registered: TileFindAdapter | null = null;
   mount({
-    ...scene(null, ROWS),
-    courierSkin,
+    ...initial,
     tileFind: {
       tileInstanceId: "instance-fold",
       registerAdapter: (adapter) => {
@@ -68,7 +73,7 @@ function activeUnit(adapter: TileFindAdapter): HTMLElement | null {
 
 describe("find in a bot's conversation", () => {
   it("counts the bubbles on screen alone, and lands on the bot's own", async () => {
-    const adapter = await openFind(true);
+    const adapter = await openFind(scene(null, ROWS));
 
     await act(async () => {
       await adapter.search({
@@ -93,8 +98,31 @@ describe("find in a bot's conversation", () => {
     );
   });
 
+  it("opens the closed fold over an old conversation to land on a match in it", async () => {
+    const adapter = await openFind(scene(FOLDED, TRANSCRIPT));
+    expect(foldToggle().getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => {
+      await adapter.search({
+        requestId: 1,
+        query: "answer prose",
+        matchCase: false,
+      });
+    });
+    await settle();
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
+    expect(foldToggle().getAttribute("aria-expanded")).toBe("true");
+    const unit = activeUnit(adapter);
+    expect(unit?.textContent).toContain("Old answer prose");
+    expect(rowOf(OLD_ROWS[1].id)?.contains(unit)).toBe(true);
+  });
+
   it("still finds everything the Detailed view draws", async () => {
-    const adapter = await openFind(false);
+    const adapter = await openFind({
+      ...scene(null, ROWS),
+      courierSkin: false,
+    });
 
     await act(async () => {
       await adapter.search({
