@@ -42,14 +42,12 @@ export interface CanvasFrameEvents {
    * Escape does and drops what was picked while commenting; false keeps the
    * mode on, holding the comment the person chose to keep. */
   readonly onLeaveCommentMode?: () => boolean;
-  /** A comment-mode click outside the boards: its screen spot for the
-   * composer, the canvas-space point on the page the pin is stored at, and
-   * the drawn item under it as the thread quotes it, or null on blank canvas. */
+  /** A comment-mode click on blank canvas: its screen spot for the composer,
+   * and the canvas-space point on the page the pin is stored at. */
   readonly onPaneComment?: (point: {
     readonly screen: { readonly x: number; readonly y: number };
     readonly canvas: { readonly x: number; readonly y: number };
     readonly page: string;
-    readonly on: string | null;
   }) => void;
   /** The canvas-space comment pins laid over the page, outside every board. */
   readonly renderCanvasPins?: (

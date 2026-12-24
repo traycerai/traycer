@@ -1582,7 +1582,6 @@ describe("a card whose draft a blocker has parked", () => {
           screen: { x: 300, y: 200 },
           canvas: { x: 40, y: -12 },
           page: "flow",
-          on: null,
         }),
       );
     }
@@ -1728,7 +1727,6 @@ describe("a card whose draft a blocker has parked", () => {
           screen: { x: 10, y: 20 },
           canvas: { x: 5, y: 6 },
           page: "other",
-          on: null,
         });
       });
 

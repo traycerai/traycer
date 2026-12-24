@@ -8,16 +8,24 @@ import { CanvasImage } from "./canvas-image";
 import { penOutline } from "./canvas-geometry";
 import { noteDimensions } from "./canvas-model";
 /**
- * Laid over a mark's ink to take the pointer for it: a 2-pixel line is too
- * thin to press, and nothing else of the mark's box takes the pointer (see
- * `isInkNote`).
+ * The band laid over a mark's ink to take the pointer for it, `width` canvas
+ * pixels across: a 2-pixel line is too thin to press, and nothing else of the
+ * mark's box takes the pointer (see `isInkNote`). The width is measured on the
+ * canvas and not in the mark's own drawing, which a resize stretches. The
+ * round ends reach an arrow's tip and give a line of no length a spot.
  */
-const INK_GRAB = {
-  fill: "none",
-  stroke: "transparent",
-  strokeWidth: 16,
-  pointerEvents: "stroke",
-} as const;
+function inkGrab(width: number) {
+  return {
+    fill: "none",
+    stroke: "transparent",
+    strokeWidth: width,
+    strokeLinecap: "round",
+    vectorEffect: "non-scaling-stroke",
+    pointerEvents: "stroke",
+  } as const;
+}
+// An arrow's head is this many times as wide as its line.
+const ARROW_HEAD_WIDTH = 6;
 function lineAxis(
   start: number,
   end: number | undefined,
@@ -27,12 +35,20 @@ function lineAxis(
   const origin = Math.min(start, endpoint);
   return { start: start - origin, end: endpoint - origin };
 }
-function CanvasLine({ note }: { readonly note: CanvasNote }) {
+function CanvasLine({
+  note,
+  grabWidth,
+}: {
+  readonly note: CanvasNote;
+  readonly grabWidth: number | null;
+}) {
   const markerId = useId();
   const { width, height } = noteDimensions(note);
   const horizontal = lineAxis(note.x ?? 0, note.x2, note.w ?? 200);
   const vertical = lineAxis(note.y ?? 0, note.y2, note.h ?? 160);
   const color = note.color ?? "var(--foreground)";
+  const stroke = note.size ?? 2;
+  const painted = note.type === "arrow" ? stroke * ARROW_HEAD_WIDTH : stroke;
   const ends = {
     x1: horizontal.start,
     y1: vertical.start,
@@ -62,18 +78,26 @@ function CanvasLine({ note }: { readonly note: CanvasNote }) {
       <line
         {...ends}
         stroke={color}
-        strokeWidth={note.size ?? 2}
+        strokeWidth={stroke}
         markerEnd={note.type === "arrow" ? `url(#${markerId})` : undefined}
       />
-      <line {...ends} {...INK_GRAB} />
+      {grabWidth === null ? null : (
+        <line {...ends} {...inkGrab(Math.max(grabWidth, painted))} />
+      )}
     </svg>
   );
 }
-function CanvasShape({ note }: { readonly note: CanvasNote }) {
+function CanvasShape({
+  note,
+  grabWidth,
+}: {
+  readonly note: CanvasNote;
+  readonly grabWidth: number | null;
+}) {
   const { width, height } = noteDimensions(note);
   const color = note.color ?? "var(--foreground)";
   if (note.type === "line" || note.type === "arrow")
-    return <CanvasLine note={note} />;
+    return <CanvasLine note={note} grabWidth={grabWidth} />;
   if (note.type === "pen") {
     const pen = penOutline(note.points, note.size ?? 4);
     return (
@@ -84,12 +108,15 @@ function CanvasShape({ note }: { readonly note: CanvasNote }) {
         aria-label="Pen stroke"
       >
         <path d={pen.path} fill={color} />
-        {/* The path outlines the stroke, so its inside is ink too. */}
-        <path d={pen.path} {...INK_GRAB} pointerEvents="all" />
+        {grabWidth === null ? null : (
+          // The path outlines the stroke, so its inside is ink too.
+          <path d={pen.path} {...inkGrab(grabWidth)} pointerEvents="all" />
+        )}
       </svg>
     );
   }
   const stroke = note.size ?? 2;
+  const grab = grabWidth === null ? null : inkGrab(Math.max(grabWidth, stroke));
   const box = {
     x: 1,
     y: 1,
@@ -113,12 +140,12 @@ function CanvasShape({ note }: { readonly note: CanvasNote }) {
       {note.type === "rect" ? (
         <>
           <rect {...box} fill="none" stroke={color} strokeWidth={stroke} />
-          <rect {...box} {...INK_GRAB} />
+          {grab === null ? null : <rect {...box} {...grab} />}
         </>
       ) : (
         <>
           <ellipse {...oval} fill="none" stroke={color} strokeWidth={stroke} />
-          <ellipse {...oval} {...INK_GRAB} />
+          {grab === null ? null : <ellipse {...oval} {...grab} />}
         </>
       )}
     </svg>
@@ -354,6 +381,7 @@ function CanvasTextNoteEditor({
 export function CanvasNoteContent({
   note,
   imageSource,
+  inkGrabWidth,
   viewOnly,
   editing,
   onEdit,
@@ -361,6 +389,12 @@ export function CanvasNoteContent({
   onGrow,
 }: {
   readonly note: CanvasNote;
+  /**
+   * How wide the band over an ink mark's line that takes the pointer is, in
+   * canvas pixels. Null where a press on the mark does nothing, so that its
+   * line lets the pointer through as the rest of it does.
+   */
+  readonly inkGrabWidth: number | null;
   readonly viewOnly?: boolean;
   readonly editing?: boolean;
   readonly onEdit?: () => void;
@@ -387,5 +421,5 @@ export function CanvasNoteContent({
         onGrow={onGrow}
       />
     );
-  return <CanvasShape note={note} />;
+  return <CanvasShape note={note} grabWidth={inkGrabWidth} />;
 }

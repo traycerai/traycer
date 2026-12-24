@@ -40,7 +40,6 @@ import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { useCanvasLayoutState } from "./use-canvas-layout";
 import {
   boardFrame,
-  canvasNoteQuote,
   canvasPageItems,
   canvasToolForKey,
   createCursorThrottle,
@@ -1533,10 +1532,6 @@ function CanvasEditorSurface({
         if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
-      removeNote: (id) => {
-        if (viewOnly || activeStore.current !== store) return;
-        if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
-      },
       updateNote: (id, patch) => {
         if (Object.hasOwn(snapshot.notes, id))
           store.updateNote(id, patch, false);
@@ -1645,20 +1640,6 @@ function CanvasEditorSurface({
       return;
     setCommenting(next === "comment");
     if (next !== "comment") setTool(next);
-  };
-  // A comment-mode click outside the boards: on blank canvas, or on an item
-  // drawn there, which the thread then quotes.
-  const pinComment = (
-    event: { readonly clientX: number; readonly clientY: number },
-    on: string | null,
-  ): void => {
-    const screen = { x: event.clientX, y: event.clientY };
-    frameEvents?.onPaneComment?.({
-      screen,
-      canvas: toCanvas(screen),
-      page,
-      on,
-    });
   };
   const createNote = (note: CanvasNote): void => {
     const id = crypto.randomUUID();
@@ -1856,16 +1837,24 @@ function CanvasEditorSurface({
                     edges={[]}
                     nodeTypes={NODE_TYPES}
                     onNodesChange={changeNodes}
-                    onNodeClick={(event, node) => {
-                      if (readOnly) return;
-                      if (node.data.board !== null)
+                    onNodeClick={(_event, node) => {
+                      if (!readOnly && node.data.board !== null)
                         frameEvents?.onBoardSelect?.(node.data.path);
-                      else if (commentMode && node.data.note !== null)
-                        pinComment(event, canvasNoteQuote(node.data.note));
                     }}
                     onPaneClick={(event) => {
                       if (readOnly) return;
-                      if (commentMode) pinComment(event, null);
+                      if (
+                        activeTool === "comment" &&
+                        frameEvents?.commentsEnabled === true
+                      )
+                        frameEvents.onPaneComment?.({
+                          screen: { x: event.clientX, y: event.clientY },
+                          canvas: toCanvas({
+                            x: event.clientX,
+                            y: event.clientY,
+                          }),
+                          page,
+                        });
                       else if (activeTool === "select") {
                         frameEvents?.onBoardSelect?.(null);
                         clearNodeSelection();
@@ -1881,6 +1870,9 @@ function CanvasEditorSurface({
                     noPanClassName="canvas-nopan"
                     noWheelClassName="canvas-nowheel"
                     nodesConnectable={false}
+                    // React Flow lifts a selected item above every other, and
+                    // a board picked through a drawing would cover it.
+                    elevateNodesOnSelect={false}
                     nodesDraggable={selectEnabled}
                     elementsSelectable={selectEnabled}
                     selectionOnDrag={selectEnabled}
