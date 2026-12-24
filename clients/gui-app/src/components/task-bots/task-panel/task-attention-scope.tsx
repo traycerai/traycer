@@ -1,11 +1,11 @@
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { notificationEntityFromPayload } from "@/lib/notifications/notification-entity";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useRouter } from "@tanstack/react-router";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   use,
   useCallback,
@@ -55,6 +55,8 @@ import {
 import { taskAttention } from "./task-attention-items";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 
+const NO_CHATS: ReadonlyArray<ChatProjection> = [];
+
 function useTaskAttention(epicId: string) {
   const rows = useOpenTaskChatRows();
   const prompts = useTaskNeedsYou(epicId, rows);
@@ -82,12 +84,13 @@ function useTaskAttention(epicId: string) {
   }, [epicId, indicators, local, prompts]);
   // Only these chats are read, so the rest of the task can change without
   // drawing every row that reads the attention again.
-  const candidates = useEpicStore(
+  const candidates = useMaybeEpicStore<ReadonlyArray<ChatProjection>>(
     useShallow((state) =>
       candidateIds.flatMap((id) =>
         Object.hasOwn(state.chats.byId, id) ? [state.chats.byId[id]] : [],
       ),
     ),
+    NO_CHATS,
   );
   const entities = useMemo(
     () =>
@@ -156,21 +159,14 @@ interface Props {
   readonly tabId: string;
   readonly children: ReactNode;
 }
-export function TaskAttentionScope(props: Props) {
+/**
+ * The task's attention, given to `children` at one place in the tree whether
+ * or not the task's session is open: a new task's column is mounted before its
+ * session, and must not be built again when the session opens. Until then
+ * there are no chats or artifacts to list, and nothing of the task's to open.
+ */
+export function TaskAttentionScope({ epicId, tabId, children }: Props) {
   const handle = useMaybeOpenEpicHandle();
-  return handle === null ? (
-    props.children
-  ) : (
-    <ReadyAttention {...props} handle={handle} />
-  );
-}
-
-function ReadyAttention({
-  epicId,
-  tabId,
-  children,
-  handle,
-}: Props & { handle: OpenEpicStoreHandle }) {
   const items = useTaskAttention(epicId);
   const { counts, chats } = useMemo(() => {
     const counts = { "needs-you": 0, failed: 0, unread: 0 };
@@ -189,7 +185,6 @@ function ReadyAttention({
   const current = useRef<AttentionItem | null>(null);
   const open = useCallback(
     (item: AttentionItem) => {
-      const state = handle.store.getState();
       const { id } = item;
       if (item.kind === "terminal") {
         if (!openTerminal(id, router.navigate)) return false;
@@ -197,6 +192,8 @@ function ReadyAttention({
         close?.();
         return true;
       }
+      if (handle === null) return false;
+      const state = handle.store.getState();
       let node;
       if (item.kind === "artifact") {
         const artifact = state.artifacts.byId[id];

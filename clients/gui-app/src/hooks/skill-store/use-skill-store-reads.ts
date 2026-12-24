@@ -14,6 +14,7 @@ import {
 } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { useHostBinding } from "@/lib/host";
 import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
@@ -55,10 +56,11 @@ export function useSkillStoreViewer(): SkillStoreViewer {
 }
 
 /**
- * How fresh a read is kept. Nothing polls.
+ * How fresh a read is kept.
  * - `changing`: the list, Deleted, a history change under the person, so each
- *   is read again whenever it is shown and when the window regains focus
- *   ({@link useRereadSkillStoreOnFocus}).
+ *   is read again whenever it is shown, when the window regains focus
+ *   ({@link useRereadSkillStoreOnFocus}) and, on the Skills page, every round
+ *   ({@link useRereadSkillStoreEachRound}).
  * - `opened`: a version changes only while it waits, but which of its places
  *   and names this person may see can at any time, so it is read again each
  *   time a dialog shows it.
@@ -111,16 +113,46 @@ export function useRereadSkillStoreOnFocus(environmentId: string | null): void {
   useEffect(() => {
     if (environmentId === null) return undefined;
     const listener = (): void => {
-      void queryClient.invalidateQueries(
-        { queryKey: skillStoreQueryKeys.changing(userId, environmentId) },
-        { cancelRefetch: false },
-      );
+      rereadSkillStore(queryClient, userId, environmentId);
     };
     window.addEventListener("focus", listener);
     return () => {
       window.removeEventListener("focus", listener);
     };
   }, [environmentId, queryClient, userId]);
+}
+
+/** How often what changes in the store is read again: a round of the bell, and the Skills page while it is on screen. */
+export const SKILL_STORE_ROUND_MS = 3 * 60 * 1000;
+
+/**
+ * Reads the same again every round while the page that calls it is on screen,
+ * since a repository's update and another person's change reach nobody by
+ * themselves.
+ */
+export function useRereadSkillStoreEachRound(environmentId: string): void {
+  const { userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  useEffect(
+    () =>
+      startVisibleInterval({
+        tick: () => rereadSkillStore(queryClient, userId, environmentId),
+        intervalMs: SKILL_STORE_ROUND_MS,
+        fireOnShow: true,
+      }),
+    [environmentId, queryClient, userId],
+  );
+}
+
+function rereadSkillStore(
+  queryClient: QueryClient,
+  userId: string | null,
+  environmentId: string,
+): void {
+  void queryClient.invalidateQueries(
+    { queryKey: skillStoreQueryKeys.changing(userId, environmentId) },
+    { cancelRefetch: false },
+  );
 }
 
 /**

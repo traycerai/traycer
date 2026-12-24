@@ -1354,6 +1354,15 @@
     padding: 0 !important;
     border: 0 !important;
   }
+
+  /*
+   * The block's own box sets the code size. Typography gives both the `<pre>`
+   * and the `<code>` in it an `em` size, so without this they shrink it twice.
+   */
+  .traycer-md-shiki pre,
+  .traycer-md-shiki pre code {
+    font-size: inherit !important;
+  }
 }
 
 /*

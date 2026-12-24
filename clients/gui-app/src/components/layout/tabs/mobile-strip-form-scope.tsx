@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import {
-  MobileExpandedStripFitsContext,
   MobileSidebarButtonContext,
+  MobileSidebarStartsOpenContext,
   MobileStripFormContext,
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import {
@@ -10,7 +10,6 @@ import {
   selectMobileTile,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileLayoutForm } from "@/hooks/ui/use-mobile-layout-form";
-import { useStatusColumn } from "@/lib/layout/status-column";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -19,24 +18,25 @@ import { useTabsStore } from "@/stores/tabs/store";
  * Answers level 1 for the whole window. It sits above the app shell because the
  * command palette, the Settings modal and the notifications sheet mount outside
  * the shell and read the same answer. It asks with the presented task's tiles,
- * because the open Duo's docked sidebar makes way for a second one.
+ * because the sidebar makes way for a second one.
  */
 export function MobileStripFormScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const mobileHeaderActive = useMobileHeaderActive();
-  const statusColumn = useStatusColumn();
   const split = usePresentedSplit();
-  const { level1, expandedFits } = useMobileLayoutForm(split ? 2 : 1);
+  const { level1, sidebarFits, sidebarStartsOpen } = useMobileLayoutForm(
+    split ? 2 : 1,
+  );
   const form = mobileHeaderActive && level1 !== "drawer" ? level1 : null;
-  const opens = split ? "over" : "dock";
-  const sidebarButton = form !== null && statusColumn ? opens : null;
+  const opens = sidebarFits ? "dock" : "over";
+  const sidebarButton = form === null ? null : opens;
   return (
     <MobileStripFormContext.Provider value={form}>
       <MobileSidebarButtonContext value={sidebarButton}>
-        <MobileExpandedStripFitsContext.Provider value={expandedFits}>
+        <MobileSidebarStartsOpenContext value={sidebarStartsOpen}>
           {props.children}
-        </MobileExpandedStripFitsContext.Provider>
+        </MobileSidebarStartsOpenContext>
       </MobileSidebarButtonContext>
     </MobileStripFormContext.Provider>
   );

@@ -1217,11 +1217,19 @@ The Skills page (`skill-store/skills-settings-page.tsx` picks the environment,
 `skill-store/skills-page.tsx` is the page) has five tabs: Skills, Needs
 approval, Activity, Deleted and Settings. All are read from the environment's
 skill store through the shell's `skillsRequest`, so none needs a computer. The
+Skills tab is one table of every skill, Traycer's included, one row each
+(`skill-table.tsx`, its rules in `skill-table-model.ts`). A click on a column's
+name sorts by it, the funnel beside "Who gets it" and "Source" ticks their
+values, and "Group by" puts the rows under headings of one of those two. The
 page holds what the person set on the list (`skill-list-view.ts`), so a visit
 to another tab keeps it, and what Add skill is open on. From elsewhere on the
 page, `showList` opens the list with given ticks, `openAddSkill` opens Add
 skill on a repository, and `moveToTab` shows another tab with the keyboard on
-its button.
+its button. A bot's **Browse** (`task-bots/bot-skills-field.tsx`) opens the
+list of the bot's environment with "Who gets it" ticked to what reaches the
+bot. The page follows the environment picked in the sidebar and reads its lists
+again every three minutes while it is on screen, when the window gets the
+focus, and when a skill is opened.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
@@ -6176,7 +6184,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   ledger.
 
   - **Frame.** The header, notices, settings source, tab bar and active body
-    share one surface. On desktop only the active tab body scrolls; no wrapper
+    share one surface. On desktop only the active tab body scrolls, and it is
+    as tall as its content up to the pane; Worktrees fills the pane, so its
+    list uses the height the header and toolbar leave. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
     select follows the header. Visited tabs retain their drafts until the host
     changes or the page closes; unvisited bodies do not mount.

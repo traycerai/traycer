@@ -10,7 +10,7 @@ import {
   searchInput,
   tabId,
 } from "./task-panel-bots-search-fixture";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
@@ -51,15 +51,25 @@ function Panel(props: { readonly epicId: string }): ReactNode {
   );
 }
 
+/** A child of the column whose state lives only as long as it stays mounted. */
+function ClickCounter(): ReactNode {
+  const [clicks, setClicks] = useState(0);
+  return (
+    <button type="button" onClick={() => setClicks(clicks + 1)}>
+      Clicks: {clicks}
+    </button>
+  );
+}
+
 /**
- * The task's column with its Bots or another panel shown, before its session
- * is open and after: the opening session draws everything under the attention
- * scope anew.
+ * The task's column with its Bots panel, a click counter or nothing shown,
+ * before its session is open and after. The attention scope is keyed by task,
+ * as both of its hosts key it.
  */
 function Column(props: {
   readonly epicId: string;
   readonly session: "opening" | "open";
-  readonly panel: "bots" | "other";
+  readonly panel: "bots" | "counter" | "other";
 }): ReactNode {
   const open = props.session === "open";
   return (
@@ -71,10 +81,15 @@ function Column(props: {
           <EpicSessionHostClientContext.Provider value={open ? client : null}>
             <EpicViewTabContext.Provider value={tabId}>
               <TaskBotsSearchDraftScope>
-                <TaskAttentionScope epicId={props.epicId} tabId={tabId}>
+                <TaskAttentionScope
+                  key={props.epicId}
+                  epicId={props.epicId}
+                  tabId={tabId}
+                >
                   {props.panel === "bots" ? (
                     <Panel epicId={props.epicId} />
                   ) : null}
+                  {props.panel === "counter" ? <ClickCounter /> : null}
                 </TaskAttentionScope>
               </TaskBotsSearchDraftScope>
             </EpicViewTabContext.Provider>
@@ -212,5 +227,21 @@ describe("Bots search in a new task whose session is not open yet", () => {
     render(<Column epicId={EPIC_ID} session="open" panel="bots" />);
 
     expect(searchInput().value).toBe("");
+  });
+});
+
+describe("A new task's column when its session opens", () => {
+  it("keeps what the attention scope holds mounted, with its state", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <Column epicId={EPIC_ID} session="opening" panel="counter" />,
+    );
+    const counter = screen.getByRole("button", { name: "Clicks: 0" });
+    await user.click(counter);
+
+    view.rerender(<Column epicId={EPIC_ID} session="open" panel="counter" />);
+
+    expect(screen.getByRole("button", { name: /^Clicks:/ })).toBe(counter);
+    expect(counter.textContent).toBe("Clicks: 1");
   });
 });
