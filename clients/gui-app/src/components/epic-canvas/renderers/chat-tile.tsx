@@ -377,6 +377,7 @@ import {
   type ChatSessionStoreHandle,
   type PreSnapshotRetryEvidence,
 } from "@/stores/chats/chat-session-store";
+import { useRememberLiveUsage } from "@/stores/chats/last-live-chat";
 import { ownerControlAnswer } from "@/stores/chats/subscriber-may-act";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import {
@@ -508,6 +509,7 @@ import {
   useKeepExplicitPick,
   useKeptPicksSettingsChange,
 } from "@/components/epic-canvas/renderers/use-chat-tile-kept-picks";
+import { useLastKnownWorkspaceControls } from "@/components/epic-canvas/renderers/use-last-known-workspace-controls";
 import {
   readKeptPicks,
   withPick,
@@ -2475,6 +2477,18 @@ function chatTileAccessFlags(verdict: ChatAccessVerdict): ChatTileAccessFlags {
           verdict.code === "not-live-owner" ||
           verdict.code === "read-only-pool")),
   };
+}
+
+/** Whether the chat's host or the cloud answered that this person has no such chat. */
+function chatRefusedToReader(
+  fatalClose: FatalErrorDetails | null,
+  verdict: ChatAccessVerdict,
+): boolean {
+  return (
+    fatalClose?.code === "CHAT_NOT_VISIBLE" ||
+    (verdict.kind === "refused" &&
+      (verdict.code === "task-denied" || verdict.code === "not-live-owner"))
+  );
 }
 
 interface BackgroundClickTarget {
@@ -7067,9 +7081,8 @@ function useChatTileSessionViewModel(
     ownerUserId: sourceOwnerUserId,
     name: projectedChatTitle ?? state.chat?.title ?? node.name,
   });
-  const hostWorkspaceSelector = useMemo(() => {
-    if (isCopy) return null;
-    return (
+  const hostWorkspaceSelector = useMemo(
+    () => (
       <HostWorkspaceSelector
         disabled={unwrittenNewBot}
         surface={{
@@ -7103,35 +7116,47 @@ function useChatTileSessionViewModel(
           readOnly: inputClosed,
         }}
       />
-    );
-  }, [
-    isCopy,
-    unwrittenNewBot,
-    activeHostId,
-    currentEpicId,
-    node.id,
-    node.name,
-    state.worktreeBinding,
-    openingBinding,
-    openingIntent,
-    inFlightChatWorktreeIntent,
-    failedChatWorktreePaths,
-    queueEditWorkspace,
-    effectiveMissingPaths,
-    state.snapshotLoaded,
-    activeTurnStatus,
-    composerActiveTurnStatus,
-    hasTurnActivity,
-    clearMissingPathsAfterBindingCommit,
-    canAct,
-    inputClosed,
-    moveToPickedHost,
-    viewTabId,
-  ]);
-  const usageChip = useMemo(
-    () => <ContextUsageChipForChat handle={handle} />,
-    [handle],
+    ),
+    [
+      unwrittenNewBot,
+      activeHostId,
+      currentEpicId,
+      node.id,
+      node.name,
+      state.worktreeBinding,
+      openingBinding,
+      openingIntent,
+      inFlightChatWorktreeIntent,
+      failedChatWorktreePaths,
+      queueEditWorkspace,
+      effectiveMissingPaths,
+      state.snapshotLoaded,
+      activeTurnStatus,
+      composerActiveTurnStatus,
+      hasTurnActivity,
+      clearMissingPathsAfterBindingCommit,
+      canAct,
+      inputClosed,
+      moveToPickedHost,
+      viewTabId,
+    ],
   );
+  const usageChip = useMemo(
+    () => (
+      <ContextUsageChipForChat
+        handle={handle}
+        epicId={currentEpicId}
+        chatId={node.id}
+        hostId={activeHostId}
+      />
+    ),
+    [handle, currentEpicId, node.id, activeHostId],
+  );
+  const lastKnownWorkspaceControls = useLastKnownWorkspaceControls({
+    chat: { epicId: currentEpicId, chatId: node.id, hostId: chatHostId },
+    overCopy,
+    notVisible: chatRefusedToReader(state.fatalClose, accessVerdict),
+  });
   // Composer v3 cluster: host select + Workspace rail picker on the left, with
   // the context-usage leaf owning its trailing chip and optional full-width
   // pinned strip. Per-folder Environment config lives inside the selected
@@ -7149,19 +7174,31 @@ function useChatTileSessionViewModel(
   // inside `ChatDockWorkspaceControls`, which has a suite on it - this memo
   // only keeps the node's identity still while a count moves.
   const workspaceControls = useMemo(
-    () => (
-      <ChatDockWorkspaceControls
-        hostWorkspaceSelector={
-          <div
-            className={cn("contents", drawsOpening && STARTING_CONTROLS_CLASS)}
-          >
-            {hostWorkspaceSelector}
-          </div>
-        }
-        usageChip={usageChip}
-      />
-    ),
-    [drawsOpening, hostWorkspaceSelector, usageChip],
+    () =>
+      overCopy ? (
+        lastKnownWorkspaceControls
+      ) : (
+        <ChatDockWorkspaceControls
+          hostWorkspaceSelector={
+            <div
+              className={cn(
+                "contents",
+                drawsOpening && STARTING_CONTROLS_CLASS,
+              )}
+            >
+              {hostWorkspaceSelector}
+            </div>
+          }
+          usageChip={usageChip}
+        />
+      ),
+    [
+      overCopy,
+      lastKnownWorkspaceControls,
+      drawsOpening,
+      hostWorkspaceSelector,
+      usageChip,
+    ],
   );
 
   const lowerRuntime = useMemo(
@@ -7891,8 +7928,12 @@ export interface ChatSessionMessagesSurfaceProps {
 
 function ContextUsageChipForChat(props: {
   readonly handle: ChatSessionStoreHandle;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
 }): ReactNode {
   const usage = useStore(props.handle.store, selectContextUsage);
+  useRememberLiveUsage(props, usage);
   return <ContextUsageChip usage={usage} />;
 }
 
