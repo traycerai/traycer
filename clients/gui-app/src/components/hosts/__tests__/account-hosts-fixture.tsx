@@ -66,6 +66,7 @@ interface Account {
   binding: "personal" | "team";
   personalMembers: readonly MemberRow[];
   teamMembers: readonly MemberRow[];
+  environmentsFail: boolean;
   bindingFails: boolean;
   membersFail: boolean;
   holdSandboxList: Deferred | null;
@@ -79,6 +80,7 @@ function emptyAccount(): Account {
     binding: "personal",
     personalMembers: [],
     teamMembers: [],
+    environmentsFail: false,
     bindingFails: false,
     membersFail: false,
     holdSandboxList: null,
@@ -161,9 +163,11 @@ export function mountAccount(): TeamPageHarness {
         if (account.bindingFails) throw new Error("the binding was not read");
         return bindingOf(hostId, account.binding);
       },
-      "environment.list": () => ({
-        environments: [PERSONAL_ENVIRONMENT, TEAM_ENVIRONMENT],
-      }),
+      "environment.list": () => {
+        if (account.environmentsFail)
+          throw new Error("the environments were not read");
+        return { environments: [PERSONAL_ENVIRONMENT, TEAM_ENVIRONMENT] };
+      },
       "environment.host.list": async ({ environmentId }) => {
         const members =
           environmentId === PERSONAL_ENV

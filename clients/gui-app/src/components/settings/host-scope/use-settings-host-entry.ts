@@ -25,7 +25,7 @@ import {
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import { ENVIRONMENT_DIRECTORY_QUERY_SCOPE } from "@/hooks/environment/use-environment-list-query";
 import {
   hostEnvironmentBindingQueryKey,
   readsHostBindingsFromPool,
@@ -79,7 +79,7 @@ export interface HostEntryResolution extends HostEntryReads {
   readonly account: {
     /**
      * `outcome` is only as current as the account's answers: they do not
-     * place the host, or they place it before its own status has spoken.
+     * place the host, or they place it without its own status.
      */
     readonly decides: boolean;
     /** That host list's query entry (`listEntryHash`). */
@@ -186,11 +186,10 @@ export function useHostEntryResolution(
   const retry = (): void => {
     void reread();
   };
+  const silentUnplaced =
+    own.state === "failed" && place.member === undefined && !place.awaited;
   return {
-    retryStatus:
-      own.state === "failed" && place.member === undefined && !place.awaited
-        ? retry
-        : null,
+    retryStatus: silentUnplaced ? retry : null,
     refusalCount: place.refusalCount,
     refusalIdentity: place.refusalIdentity,
     failed: !own.unread && place.failed,
@@ -198,6 +197,7 @@ export function useHostEntryResolution(
     outcome,
     account: {
       decides:
+        silentUnplaced ||
         outcome?.kind === "abandon" ||
         (place.member !== undefined && !place.confirmed),
       listEntryHash: place.listEntryHash,
@@ -456,9 +456,10 @@ async function rereadAccount(
     ...(listEntryHash === null
       ? cache.findAll({
           queryKey: hostQueryKeys.methodScope(
-            ENVIRONMENT_CLOUD_QUERY_SCOPE,
+            ENVIRONMENT_DIRECTORY_QUERY_SCOPE,
             "environment.list",
           ),
+          type: "active",
         })
       : cache.findAll({
           predicate: (query) => query.queryHash === listEntryHash,
