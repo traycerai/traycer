@@ -85,6 +85,7 @@ import {
   takeAgainDescription,
   takeAgainTitle,
   waitingLine,
+  whileInUse,
   whileWaiting,
   type SkillMark,
   type SkillSettingOption,
@@ -224,9 +225,8 @@ function useSkillSettingOptions(
   );
   if (followed === null) {
     const options = skillModeOptions(source, skill.owner.kind === "user");
-    // The setting a skill has already stays as it is offered.
     return skill.mode === "self_evolving"
-      ? options
+      ? whileInUse(options, skill.waiting)
       : whileWaiting(options, skill.waiting);
   }
   const mayPropose =
@@ -957,6 +957,7 @@ function SkillPullRequestLine(props: {
           type="button"
           variant="outline"
           size="sm"
+          aria-label={`View pull request #${String(number)}`}
           onClick={(event) => {
             void openLink(url, "github", event);
           }}

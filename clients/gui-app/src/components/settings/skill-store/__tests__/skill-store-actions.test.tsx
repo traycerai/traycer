@@ -722,6 +722,24 @@ describe("while a write is on its way", () => {
     await findNotice("Declined");
   });
 
+  it("says to decide first when the store refuses Self-evolving, and leaves the setting as it was", async () => {
+    const shell = shellWith(notes({ mode: "supervised" }));
+    shell.onWrite = () => ({
+      status: 409,
+      body: { code: "skill_decide_first" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const dialog = await openSkill(userEvent.setup());
+
+    chooseSkillMode(dialog, "self_evolving");
+
+    const notice = await findNotice("Couldn't update notes.");
+    expect(
+      within(notice).getByText("Decide on what waits first."),
+    ).toBeTruthy();
+    expect(modeLabelOf(dialog)).toBe("Supervised");
+  });
+
   it("keeps the focus on the setting while the chosen one is on its way", async () => {
     const shell = shellWith(notes({ mode: "supervised" }));
     shell.onWrite = () => {

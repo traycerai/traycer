@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   Select,
@@ -8,6 +8,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
 import type { SkillSetting } from "@/lib/skill-store/skill-store-answers";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import {
@@ -34,18 +35,23 @@ export function SkillModeSelect<Setting extends SkillSetting>({
   /** The trigger, for a question its choice opens to hand the focus back to. */
   readonly ref?: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
+  // An open list keeps the choices it opened with, so that none moves under the
+  // pointer when a read that adds one is answered.
+  const [openedWith, setOpenedWith] = useState<typeof props.options | null>(
+    null,
+  );
+  const options = openedWith ?? props.options;
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
       <Select
         value={props.value}
         disabled={props.memberReadOnly}
         open={props.disabled ? false : undefined}
+        onOpenChange={(open) => setOpenedWith(open ? props.options : null)}
         onValueChange={(value) => {
           // Letters typed on the shut trigger choose too.
           if (props.disabled) return;
-          const picked = props.options.find(
-            (option) => option.setting === value,
-          );
+          const picked = options.find((option) => option.setting === value);
           if (picked !== undefined && picked.setting !== props.value)
             props.onChange(picked.setting);
         }}
@@ -70,16 +76,20 @@ export function SkillModeSelect<Setting extends SkillSetting>({
           </span>
         </TooltipWrapper>
         <SelectContent align="end" className="w-[min(90vw,24rem)]">
-          {props.options.map(({ setting, description, off }) => (
+          {options.map(({ setting, description, off }) => (
             <SelectItem
               key={setting}
               value={setting}
               textValue={skillModeLabel(setting)}
               disabled={off}
+              retainEnabledAppearance
               data-testid={`skill-mode-option-${setting}`}
             >
               <span className="flex min-w-0 flex-col gap-0.5 py-1">
-                <span className="font-medium">{skillModeLabel(setting)}</span>
+                {/* Off dims the name only: the line under it says why, and has to be read. */}
+                <span className={cn("font-medium", off && "opacity-50")}>
+                  {skillModeLabel(setting)}
+                </span>
                 <span className="text-ui-xs whitespace-normal text-muted-foreground">
                   {description}
                 </span>
