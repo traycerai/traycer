@@ -172,9 +172,8 @@ const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.turn().then(() => glo
  */
 const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched, sureHosts) {
   if (watched && globalThis.traycerZoomedDrag?.refused !== false) return "page";
-  // What such an element shows is not in this page.
-  if (watched && ["iframe", "frame", "embed", "object", "fencedframe"].includes(this.localName)) return "page";
   ${SCROLL_ROOM}
+  if (watched && isFrame(this)) return "page";
   const least = Math.max(Math.abs(fingerX), Math.abs(fingerY)) / 2;
   const ways = [[true, fingerY], [false, fingerX]].filter(([, by]) => Math.abs(by) >= least);
   let page = null;
@@ -232,6 +231,11 @@ export class DesktopZoomedDrag {
   dispose(): void {
     this.reset();
     this.unlistenRenewed();
+  }
+
+  /** Whether the finger that is down is on a zoomed page and asked about here. */
+  hasFinger(): boolean {
+    return this.drag !== null && this.drag.under !== null;
   }
 
   /** What follows would move the page that comes next. */
