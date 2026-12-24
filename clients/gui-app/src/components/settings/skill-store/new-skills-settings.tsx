@@ -390,7 +390,7 @@ function FolderField(props: {
   const cancel = useEffectEvent(props.onCancel);
   useEffect(() => {
     field.current?.focus();
-  }, []);
+  }, [field]);
   useEffect(
     () =>
       registerSettingsEscapeConsumer(() => {
@@ -398,7 +398,7 @@ function FolderField(props: {
         cancel();
         return true;
       }),
-    [],
+    [field],
   );
   return (
     <InputGroup className="w-[min(60vw,18rem)] max-md:min-w-0 max-md:flex-1">
