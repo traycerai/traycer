@@ -1122,17 +1122,31 @@ export class DesktopStateStore {
     ];
   }
 
+  /**
+   * Whether the later mount puts the window's held draft in front of its tabs.
+   * It does not once the person has gone to something else, in this start or
+   * in one before it.
+   */
+  private bringsHeldDraftToFront(
+    windowId: string,
+    held: AccountLandingWindow,
+  ): boolean {
+    return (
+      held.activeRoute !== null &&
+      !isSelectedNeutralRoute(this.payload.windows[windowId]?.activeRoute)
+    );
+  }
+
   hasPendingLandingRoute(windowId: string, owner: string | null): boolean {
     const owned =
       owner === null
         ? undefined
         : this.payload.landingByAccount?.[owner]?.windows[windowId];
     if (
-      owner !== null &&
-      (this.indexUnread() ||
-        this.heldLanding !== null ||
-        (this.landingOwner === owner && this.landingOwnerIndexHeld)) &&
       owned !== undefined &&
+      (this.landingOwner === owner && this.landingOwnerIndexHeld
+        ? this.bringsHeldDraftToFront(windowId, owned)
+        : this.indexUnread() || this.heldLanding !== null) &&
       mayHavePendingLandingSelection(
         owned.activeLandingDraftId,
         owned.landingDrafts,

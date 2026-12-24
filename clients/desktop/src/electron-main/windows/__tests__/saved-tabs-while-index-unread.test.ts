@@ -521,6 +521,25 @@ describe("a start-page draft held back while main cannot read its index", () => 
     },
   );
 
+  it("is not waited for any more once the person went to a task, not after a reload nor at the next start", async () => {
+    await savedBy(ALICE, { a: behindDraft(windowWith([saved]), "draft-1") });
+    const first = await startAs(ALICE, false, ["a"]);
+    await first.save("a", windowWith([saved]));
+    await first.bind("a");
+    expect(first.served("a").activeRoute).toBe(routeOf(saved));
+    expect(first.served("a").landingRoutePending).toBeUndefined();
+    await first.quit();
+
+    const next = await startAs(ALICE, false, ["a"]);
+    expect(next.served("a").activeRoute).toBe(routeOf(saved));
+    expect(next.served("a").landingRoutePending).toBeUndefined();
+    await next.save("a", windowWith([]));
+    expect(next.served("a").landingRoutePending).toBeUndefined();
+    await next.readIndex();
+    expect(next.served("a").activeRoute).toBe("/");
+    expect(next.drafts("a")).toEqual(["draft-1"]);
+  });
+
   it("gives way to the task behind it when a Clear had already covered it", async () => {
     await savedBy(ALICE, { a: behindDraft(windowWith([saved]), "draft-1") });
     // The app went before the window file could follow this Clear.
