@@ -18,9 +18,13 @@ import {
 } from "./custom-connector-form-test-support";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { CustomConnectorSignInAnswer } from "@traycer/protocol/environment/custom-connector-requests";
-import { SIGNED_IN } from "./custom-connector-browser-test-support";
+import {
+  SIGNED_IN,
+  WAITS_FOR_SIGN_IN,
+} from "./custom-connector-browser-test-support";
 import { declaredServer } from "./mcp-skills-test-support";
 
 const NAME = "Acme tools";
@@ -252,6 +256,74 @@ describe("Editing a custom connector from its row", () => {
     expect(
       await within(row).findByRole("button", { name: /^Connect/ }),
     ).toBeTruthy();
+  });
+
+  describe("a connector that still waits for its browser login gets a key instead", () => {
+    async function saveKey(
+      switchOn: () =>
+        | EnvironmentTransportAnswer
+        | Promise<EnvironmentTransportAnswer>,
+      name: string,
+    ): Promise<FormAuthn> {
+      const fake = mountSaved(
+        { item: null },
+        { signIn: "browser", keyHeader: null, secret: null, headerNames: [] },
+      );
+      fake.rows.set(SAVED_ID, WAITS_FOR_SIGN_IN);
+      fake.check = () => checked({ accepted: true });
+      fake.harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, switchOn);
+      fake.render();
+      await openEdit();
+      type(field("Name"), name);
+      fireEvent.click(dialog().getByRole("radio", { name: "API key" }));
+      type(field("API key"), KEY);
+      press("Save");
+      return fake;
+    }
+
+    it("switches it on with one write and says it is saved", async () => {
+      const fake = await saveKey(() => json(200, {}), NAME);
+
+      expect(await screen.findByText(`${NAME} saved`)).toBeTruthy();
+      expect(fake.saves()).toMatchObject([
+        {
+          method: "PATCH",
+          path: `${BASE}/mcp-servers/${SAVED_ID}`,
+          body: { signIn: "key", pat: KEY },
+        },
+        {
+          method: "PUT",
+          path: `${BASE}/items/mcp_server`,
+          body: { value: { mcpServerId: SAVED_ID } },
+        },
+      ]);
+    });
+
+    it.each([
+      {
+        ends: "refused",
+        switchOn: () => json(409, { code: "name_taken" }),
+        line: "Saved. Acme work is off. Try turning it on again.",
+      },
+      {
+        ends: "unanswered",
+        switchOn: () => Promise.reject(new Error("The connection dropped.")),
+        line: "Saved. Couldn't confirm whether Acme work is on. Refresh and check.",
+      },
+    ])(
+      "closes, and the page says under the new name that it isn't known to be on: $ends",
+      async ({ switchOn, line }) => {
+        const fake = await saveKey(switchOn, "Acme work");
+
+        expect(await screen.findByText(line)).toBeTruthy();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(fake.saves().map(({ method }) => method)).toEqual([
+          "PATCH",
+          "PUT",
+        ]);
+        expect(fake.saves()[0]?.body).toMatchObject({ name: "Acme work" });
+      },
+    );
   });
 
   it("asks to disconnect before a connected browser connector moves", async () => {

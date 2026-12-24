@@ -91,8 +91,8 @@ export interface CustomConnectorFormSetup {
   readonly fence: GuardedConnectorFence | "pending" | null;
   readonly onClose: () => void;
   readonly onConnect: (target: ConnectorFormTarget) => void;
-  /** Saved, with how switching it on ended. */
-  readonly onSaved: (switchedOn: McpServerEnableOutcome) => void;
+  /** Saved under this name, with how switching it on ended. */
+  readonly onSaved: (switchedOn: McpServerEnableOutcome, name: string) => void;
 }
 
 export type ConnectorFormScreen =
@@ -437,9 +437,9 @@ export function useCustomConnectorForm(
       };
     const outcome = customConnectorOutcome(next, trial);
     return () => {
-      setup.onSaved(switchedOn);
-      // The page says what a key that was saved could not do.
-      if (stillOff && next.mode.kind === "key-only") onClose();
+      setup.onSaved(switchedOn, next.name);
+      // The page says that what was saved is still off.
+      if (stillOff) onClose();
       else setScreen({ kind: "done", outcome });
     };
   };
