@@ -113,6 +113,22 @@ export function skillModeOptions(
   ];
 }
 
+const FOLLOWED_AUTO_UPDATE = option(
+  "auto_update",
+  "Agents can't change it here.",
+);
+
+const FOLLOWED_PROPOSING = option(
+  "auto_update_proposing",
+  "An agent's change becomes a pull request.",
+);
+
+/** What a skill that a followed repository adds can start on. */
+export const NEW_FOLLOWED_SKILL_OPTIONS = [
+  FOLLOWED_AUTO_UPDATE,
+  FOLLOWED_PROPOSING,
+];
+
 /**
  * The same with what waits on the skill. Self-evolving puts a change that
  * waits alone in use, and leaves a repository's update waiting. It is off
@@ -174,15 +190,8 @@ export function followedSkillOptions(
   offersProposing: boolean,
 ): readonly SkillSettingOption<SkillSetting>[] {
   return [
-    option("auto_update", "Agents can't change it here."),
-    ...(offersProposing
-      ? [
-          option(
-            "auto_update_proposing",
-            "An agent's change becomes a pull request.",
-          ),
-        ]
-      : []),
+    FOLLOWED_AUTO_UPDATE,
+    ...(offersProposing ? [FOLLOWED_PROPOSING] : []),
     option("frozen", frozenDescription(source)),
   ];
 }
