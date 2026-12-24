@@ -75,6 +75,7 @@ describe("deriveFrameCommentPositions", () => {
     const { positions } = deriveFrameCommentPositions(
       [frameThread("whole", { anchorKind: "artifact" })],
       boards,
+      new Set(),
     );
     expect(positions.get("whole")).toBe(0);
   });
@@ -89,6 +90,7 @@ describe("deriveFrameCommentPositions", () => {
         }),
       ],
       boards,
+      new Set(),
     );
     expect(positions.get("title")).toBe(BOARD.indexOf("<h1"));
   });
@@ -108,6 +110,7 @@ describe("deriveFrameCommentPositions", () => {
         }),
       ],
       boards,
+      new Set(),
     );
     expect(positions.get("late-board")).toBeGreaterThan(
       positions.get("early-board") ?? Number.POSITIVE_INFINITY,
@@ -129,6 +132,7 @@ describe("deriveFrameCommentPositions", () => {
         }),
       ],
       boards,
+      new Set(),
     );
     expect(positions.size).toBe(0);
   });

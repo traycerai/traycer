@@ -85,8 +85,8 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `epic.state.subscribe` grew `@1.1` (tombstones carry artifact metadata)
     // `@1.2` (the epic files arm) and `@1.3` (the html, canvas and file
     // artifact kinds) and `@1.4` (anchor fields on comment thread records),
-    // `@1.5` through `@1.7` (point anchors, markdown heads and the cancelled
-    // status),
+    // `@1.5` through `@1.8` (point anchors, markdown heads, the cancelled
+    // status and the drawn item a comment is on),
     // `epic.status.subscribe` grew `@1.1` to `@1.4` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
@@ -94,7 +94,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // request, `@1.7` for the records of earlier documents, `@1.8` for what a
     // client placed again and `@1.9` for the artifact identity guard.
     for (const [method, latestMinor] of [
-      ["epic.state.subscribe", 7],
+      ["epic.state.subscribe", 8],
       ["epic.status.subscribe", 4],
       ["artifact.subscribe", 9],
     ] as const) {
@@ -1902,10 +1902,10 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     ).toBe(true);
   });
 
-  it("stays installed at minor 4, below the @1.7 head, with @1.3 still installed", () => {
+  it("stays installed at minor 4, below the @1.8 head, with @1.3 still installed", () => {
     expect(epicStateSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(7);
+    expect(line.latestMinor).toBe(8);
     expect(line.versions[4].contract).toBe(epicStateSubscribeV14);
     expect(line.versions[3].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV13,

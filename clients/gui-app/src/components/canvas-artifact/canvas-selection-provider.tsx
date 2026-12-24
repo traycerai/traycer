@@ -305,6 +305,13 @@ export function CanvasSelectionProvider(
     },
     [registry, selectionOwner],
   );
+  /** Lets go of the board element that is picked here, or still being picked. */
+  const dropElement = useCallback((): void => {
+    requestSequence.current += 1;
+    const state = useCanvasSelectionStore.getState();
+    state.retire(selectionOwner, null);
+    if (state.selection?.artifactId === artifactId) state.clear();
+  }, [artifactId, selectionOwner]);
   const escapeSelection = useCallback((): void => {
     registry.view?.setCommenting(false);
     requestSequence.current += 1;
@@ -377,6 +384,9 @@ export function CanvasSelectionProvider(
       onLeaveCommentMode: leaveCommentMode,
       onPaneComment: (point) => {
         if (!commentsEnabled || !yieldOpenDraft(epicId, false)) return;
+        // A pick whose answer is still on its way would open its element's
+        // box in place of this one.
+        dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
         useAnchoredDraftStore.getState().setDraft(epicId, {
           draftId: crypto.randomUUID(),
@@ -388,16 +398,22 @@ export function CanvasSelectionProvider(
             page: point.page,
             x: point.canvas.x,
             y: point.canvas.y,
-            label: "Pinned on canvas",
+            label: point.on?.quote ?? "Pinned on canvas",
+            noteId: point.on?.noteId,
           },
-          quotedText: "",
+          quotedText: point.on?.quote ?? "",
           selection: null,
           retargeted: false,
           rect: { ...point.screen, width: 0, height: 0 },
         });
       },
-      renderCanvasPins: (page, viewport) => (
-        <CanvasCommentPointPins scope={scope} page={page} viewport={viewport} />
+      renderCanvasPins: (page, viewport, notes) => (
+        <CanvasCommentPointPins
+          scope={scope}
+          page={page}
+          viewport={viewport}
+          notes={notes}
+        />
       ),
       renderToolbarControls: (fullscreenBoard) =>
         commentsEnabled ? (
@@ -603,11 +619,8 @@ export function CanvasSelectionProvider(
           path === null ||
           picking !== null ||
           (selection?.artifactId === artifactId && selection.boardPath !== path)
-        ) {
-          requestSequence.current += 1;
-          state.retire(selectionOwner, null);
-          if (selection?.artifactId === artifactId) state.clear();
-        }
+        )
+          dropElement();
         parent?.onBoardSelect?.(path);
       },
       onEditPointer: pick,
@@ -659,6 +672,7 @@ export function CanvasSelectionProvider(
       pick,
       registry,
       retire,
+      dropElement,
       escapeSelection,
       leaveCommentMode,
       scope,

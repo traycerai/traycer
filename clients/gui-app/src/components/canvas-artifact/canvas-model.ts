@@ -301,6 +301,41 @@ export function shownNoteColor(note: CanvasNote): string {
     ? "var(--foreground)"
     : "var(--card)";
 }
+/** A drawn item where the canvas shows it, a move or resize under way included. */
+export interface PlacedNote {
+  readonly note: CanvasNote;
+  readonly frame: CanvasBoardFrame;
+}
+/** The drawn item a comment is on: its key under `notes`, and how it is quoted. */
+export interface CommentedNote {
+  readonly noteId: string;
+  readonly quote: string;
+}
+const NOTE_QUOTE_NAMES = {
+  sticky: "note",
+  title: "text",
+  rect: "rectangle",
+  oval: "oval",
+  line: "line",
+  arrow: "arrow",
+  pen: "pen stroke",
+  image: "image",
+} as const;
+const NOTE_QUOTE_MAX_LENGTH = 80;
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** A drawn item as a comment quotes it, the way one quotes an element (`button "Pay now"`). */
+export function canvasNoteQuote(note: CanvasNote): string {
+  const name = NOTE_QUOTE_NAMES[note.type ?? "sticky"];
+  const words = (note.text ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+  // Cut between graphemes, so an emoji or an accented letter is never split.
+  let cut = 0;
+  for (const { index, segment } of GRAPHEMES.segment(words)) {
+    if (index + segment.length > NOTE_QUOTE_MAX_LENGTH) break;
+    cut = index + segment.length;
+  }
+  const quoted = words.slice(0, cut).trimEnd();
+  return quoted === "" ? name : `${name} "${quoted}"`;
+}
 /** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */
 export function boardName(path: string): string {
   return (path.split("/").at(-1) ?? path).replace(/\.html?$/i, "");

@@ -246,6 +246,7 @@ describe("the canvas pins", () => {
             }}
             page="p1"
             viewport={{ x: 0, y: 0, zoom: 1 }}
+            notes={new Map()}
           />,
         );
         expect(
@@ -795,6 +796,7 @@ describe("a comment that is listed before its save is answered", () => {
           }}
           page="p1"
           viewport={{ x: 0, y: 0, zoom: 1 }}
+          notes={new Map()}
         />
       </Profiler>,
     );

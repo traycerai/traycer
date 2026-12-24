@@ -1,5 +1,6 @@
 import type { CanvasCommentView } from "./canvas-frame-registry";
 import type { CanvasLayoutStorePort } from "./canvas-layout-store";
+import type { CommentedNote, PlacedNote } from "./canvas-model";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
   useCallback,
@@ -42,17 +43,21 @@ export interface CanvasFrameEvents {
    * Escape does and drops what was picked while commenting; false keeps the
    * mode on, holding the comment the person chose to keep. */
   readonly onLeaveCommentMode?: () => boolean;
-  /** A comment-mode click on blank canvas: its screen spot for the composer,
-   * and the canvas-space point on the page the pin is stored at. */
+  /** A comment-mode click outside the boards: its screen spot for the
+   * composer, the canvas-space point on the page the pin is stored at, and
+   * the drawn item under it, or null on blank canvas. */
   readonly onPaneComment?: (point: {
     readonly screen: { readonly x: number; readonly y: number };
     readonly canvas: { readonly x: number; readonly y: number };
     readonly page: string;
+    readonly on: CommentedNote | null;
   }) => void;
-  /** The canvas-space comment pins laid over the page, outside every board. */
+  /** The canvas-space comment pins laid over the page, outside every board.
+   * `notes` is the page's drawn items by id: a pin on one goes where it goes. */
   readonly renderCanvasPins?: (
     page: string,
     viewport: { readonly x: number; readonly y: number; readonly zoom: number },
+    notes: ReadonlyMap<string, PlacedNote>,
   ) => ReactNode;
   readonly onSource?: (path: string, source: SandboxSource | null) => void;
   readonly onDoubleClick?: (path: string, element: CanvasElement) => void;

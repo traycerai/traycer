@@ -40,6 +40,8 @@ import {
 } from "./artifact-pages-frame";
 
 const noop = (): void => undefined;
+/** Nothing is drawn on an html page. */
+const NO_NOTES: ReadonlySet<string> = new Set();
 
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
 
@@ -373,6 +375,8 @@ function HtmlArtifactCommentFrame(
         return true;
       },
       revealCanvasPoint: () => false,
+      noteIds: NO_NOTES,
+      revealNote: () => false,
       clearNodeSelection: noop,
     }),
     [commenting, setCommenting, order, pageSources, page],

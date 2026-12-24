@@ -108,8 +108,9 @@ function serializeThread(
   const lines = [`<thread ${attrs}>`];
   const quotedText = thread.data.quotedText?.trim() ?? "";
 
-  // A canvas-point thread is pinned to a spot on the canvas itself; carry the
-  // page and canvas-space coordinates so the reader knows where it points.
+  // A canvas-point thread is pinned to a spot on the canvas itself, or to an
+  // item drawn there; carry the page and canvas-space coordinates, and the
+  // item's key under `notes`, so the reader knows what it points at.
   if (
     thread.data.anchorKind === "canvas-point" &&
     thread.data.page !== undefined &&
@@ -120,7 +121,12 @@ function serializeThread(
       attribute("page", thread.data.page),
       attribute("x", String(Math.round(thread.data.x))),
       attribute("y", String(Math.round(thread.data.y))),
-    ].join(" ");
+      thread.data.noteId === undefined
+        ? null
+        : attribute("note", thread.data.noteId),
+    ]
+      .filter((value): value is string => value !== null)
+      .join(" ");
     lines.push(`<canvas_point ${pointAttrs}/>`);
   }
 

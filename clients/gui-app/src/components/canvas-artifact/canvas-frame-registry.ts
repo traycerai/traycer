@@ -80,6 +80,10 @@ export interface CanvasCommentView {
   readonly revealBoard: (path: string) => boolean;
   /** Shows a canvas-point pin's page and centers its spot, once. */
   readonly revealCanvasPoint: (page: string, x: number, y: number) => boolean;
+  /** The ids of the items drawn on the canvas, on every page. */
+  readonly noteIds: ReadonlySet<string>;
+  /** Shows a drawn item's page and centers its pin's spot, once. */
+  readonly revealNote: (noteId: string) => boolean;
   /** Deselects boards and notes; the editor owns those node flags. */
   readonly clearNodeSelection: () => void;
 }

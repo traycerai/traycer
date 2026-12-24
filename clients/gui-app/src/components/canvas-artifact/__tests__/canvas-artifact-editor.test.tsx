@@ -1719,8 +1719,9 @@ describe("CanvasArtifactEditor placing items", () => {
     fireEvent.keyDown(screen.getByLabelText("Canvas"), { code });
   }
 
-  // Only the select tool picks a mark. Anywhere else a press on its line does
-  // nothing to it, so the band would only keep the press from what is under it.
+  // The select tool picks a mark and comment mode comments on it. Anywhere else
+  // a press on its line does nothing to it, so the band would only keep the
+  // press from what is under it.
   it.each([
     { where: "with the select tool", arm: () => undefined, banded: MARKS },
     {
@@ -1728,7 +1729,11 @@ describe("CanvasArtifactEditor placing items", () => {
       arm: () => pressCanvasKey("KeyH"),
       banded: [],
     },
-    { where: "in comment mode", arm: () => pressCanvasKey("KeyC"), banded: [] },
+    {
+      where: "in comment mode",
+      arm: () => pressCanvasKey("KeyC"),
+      banded: MARKS,
+    },
     {
       where: "on a view-only canvas",
       arm: (store: FixtureCanvasStore) =>
@@ -1736,7 +1741,7 @@ describe("CanvasArtifactEditor placing items", () => {
       banded: [],
     },
   ])(
-    "lays a band over a mark's line only where a press picks it: $where",
+    "lays a band over a mark's line only where a press acts on it: $where",
     ({ arm, banded }) => {
       const { store } = mountEditorWithEvents(
         canvasFrameEvents({ commentsEnabled: true }),

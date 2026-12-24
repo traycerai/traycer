@@ -12,6 +12,8 @@ export type AnchoredDraftAnchor =
       readonly x: number;
       readonly y: number;
       readonly label: string;
+      /** The drawn item the comment is on, if any. */
+      readonly noteId?: string;
     }
   | {
       readonly kind: "element";

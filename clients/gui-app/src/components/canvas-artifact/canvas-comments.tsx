@@ -11,6 +11,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
 } from "react";
 import {
   queryOptions,
@@ -18,6 +19,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { MessageSquarePlus } from "lucide-react";
+import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
@@ -26,6 +28,7 @@ import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-stor
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { deriveFrameCommentPositions } from "@/lib/comments/frame-comment-positions";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
+import { stackPinsOnOneSpot } from "@/lib/comments/stack-comment-pins";
 import {
   canvasQueryKeys,
   canvasSourceAuthority,
@@ -53,6 +56,8 @@ import {
   type CanvasCommentView,
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
+import { notePinSpot } from "./canvas-geometry";
+import type { CanvasPoint, PlacedNote } from "./canvas-model";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
 import {
@@ -319,6 +324,26 @@ export function CanvasCommentPins(props: {
 }
 
 /**
+ * Where a thread's pin goes on the canvas page being shown, if it has one
+ * there. A comment on a drawn item is wherever the item is now, and has no pin
+ * once the item is deleted.
+ */
+function canvasPinSpot(
+  { data }: CommentThreadWire,
+  page: string,
+  notes: ReadonlyMap<string, PlacedNote>,
+): CanvasPoint | null {
+  if (data.anchorKind !== "canvas-point") return null;
+  if (data.noteId !== undefined) {
+    const placed = notes.get(data.noteId);
+    return placed === undefined ? null : notePinSpot(placed);
+  }
+  return data.page === page && data.x !== undefined && data.y !== undefined
+    ? { x: data.x, y: data.y }
+    : null;
+}
+
+/**
  * The canvas-space pins outside every board, on the page being shown, in
  * either mode. Full screen shows none of them (`canvas-artifact-editor.tsx`).
  */
@@ -330,13 +355,10 @@ export function CanvasCommentPointPins(props: {
     readonly y: number;
     readonly zoom: number;
   };
+  /** The page's drawn items, by id. */
+  readonly notes: ReadonlyMap<string, PlacedNote>;
 }) {
-  const { scope, page, viewport } = props;
-  const threads = useFrameCommentThreads(
-    scope.epicId,
-    scope.artifactId,
-    "canvas",
-  );
+  const { scope, page, viewport, notes } = props;
   const ordered = useOrderedFrameThreads(
     scope.epicId,
     scope.artifactId,
@@ -351,15 +373,18 @@ export function CanvasCommentPointPins(props: {
     scope.epicId,
     scope.artifactId,
   );
-  const pins =
-    threads?.filter(
-      (thread) =>
-        thread.data.anchorKind === "canvas-point" &&
-        thread.data.page === page &&
-        thread.data.x !== undefined &&
-        thread.data.y !== undefined &&
-        (!thread.resolved || thread.threadId === activeThreadId),
-    ) ?? [];
+  const pins = useMemo(
+    () =>
+      stackPinsOnOneSpot(
+        (ordered ?? []).flatMap(({ thread, number }) => {
+          const { threadId, resolved } = thread;
+          if (resolved && threadId !== activeThreadId) return [];
+          const spot = canvasPinSpot(thread, page, notes);
+          return spot === null ? [] : [{ threadId, number, box: spot }];
+        }),
+      ),
+    [ordered, activeThreadId, page, notes],
+  );
   return (
     <div
       // The stage clips the pins. Clipping here too would cut off a pin by
@@ -368,48 +393,50 @@ export function CanvasCommentPointPins(props: {
       className="pointer-events-none absolute inset-0 z-30 overflow-hidden supports-[overflow:clip]:overflow-visible"
       data-slot="canvas-point-pins"
     >
-      {pins.map((thread) => {
-        const entry = ordered?.find(
-          (candidate) => candidate.thread.threadId === thread.threadId,
-        );
-        if (
-          entry === undefined ||
-          thread.data.x === undefined ||
-          thread.data.y === undefined
-        )
-          return null;
-        const status = pendingStatuses.get(thread.threadId);
+      {pins.map(({ threadId, number, box, stacked }) => {
+        const status = pendingStatuses.get(threadId);
         return (
           <button
-            key={thread.threadId}
+            key={threadId}
             type="button"
-            data-comment-pin={thread.threadId}
+            data-comment-pin={threadId}
             aria-label={commentPinLabel(
-              `Open comment ${entry.number}`,
+              `Open comment ${number}`,
               pendingCommentText(status),
             )}
             className={cn(
               // Keeps its size through a zoom gesture, which stretches the
               // layer it is in.
               CANVAS_UNSTRETCH_CLASS,
-              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
-              activeThreadId === thread.threadId &&
-                "ring-2 ring-ring ring-offset-2",
+              // A pin stacked under others drops below their shared spot, and is
+              // unstretched about that spot, so the drop keeps its size too.
+              "mt-(--canvas-pin-drop) origin-(--canvas-pin-spot)",
+              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+              // Above its neighbours, so its ring is not cut off by a pin
+              // stacked on the same spot.
+              activeThreadId === threadId &&
+                "z-10 ring-2 ring-ring ring-offset-2",
               status?.state === "failed" &&
                 "border-destructive bg-destructive text-destructive-foreground",
             )}
-            style={{
-              left: thread.data.x * viewport.zoom + viewport.x,
-              top: thread.data.y * viewport.zoom + viewport.y,
-            }}
+            style={
+              {
+                left: box.x * viewport.zoom + viewport.x,
+                top: box.y * viewport.zoom + viewport.y,
+                // A pin is size-6 (1.5rem): each one sits a pin and a 0.25rem
+                // gap below the one before it.
+                "--canvas-pin-drop": `${stacked * 1.75}rem`,
+                "--canvas-pin-spot": `100% ${stacked * -1.75}rem`,
+              } as CSSProperties
+            }
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation();
-              activate(thread.threadId);
+              activate(threadId);
             }}
           >
-            {entry.number}
-            <PendingPinChip threadId={thread.threadId} status={status} />
+            {number}
+            <PendingPinChip threadId={threadId} status={status} />
           </button>
         );
       })}
@@ -481,6 +508,7 @@ export function CanvasCommentIndex(props: {
       path,
       text: adoptedTexts.get(path) ?? texts.get(path) ?? null,
     })),
+    view?.noteIds ?? new Set<string>(),
   );
   // A surface with no view yet, or showing a page comments do not anchor to
   // (an older version), indexes nothing: what it would publish is the
@@ -506,14 +534,10 @@ export function CanvasCommentIndex(props: {
         );
         if (thread === undefined) return false;
         if (thread.data.anchorKind === "canvas-point") {
-          return thread.data.page !== undefined &&
-            thread.data.x !== undefined &&
-            thread.data.y !== undefined
-            ? view.revealCanvasPoint(
-                thread.data.page,
-                thread.data.x,
-                thread.data.y,
-              )
+          const { noteId, page, x, y } = thread.data;
+          if (noteId !== undefined) return view.revealNote(noteId);
+          return page !== undefined && x !== undefined && y !== undefined
+            ? view.revealCanvasPoint(page, x, y)
             : false;
         }
         if (thread.data.artboard === undefined) {

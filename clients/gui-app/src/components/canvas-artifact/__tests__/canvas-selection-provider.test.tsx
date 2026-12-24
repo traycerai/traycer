@@ -560,6 +560,8 @@ function reportCommentingView(
       sourceForBoard: () => null,
       revealBoard: () => true,
       revealCanvasPoint: () => true,
+      noteIds: new Set(),
+      revealNote: () => true,
       clearNodeSelection: () => undefined,
     }),
   );
@@ -611,6 +613,7 @@ describe("CanvasSelectionProvider comment mode", () => {
         screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
+        on: null,
       }),
     );
 
@@ -667,6 +670,7 @@ describe("CanvasSelectionProvider turning Comments off", () => {
         screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
+        on: null,
       }),
     );
     const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
@@ -801,6 +805,8 @@ describe("CanvasSelectionProvider Escape", () => {
         sourceForBoard: () => null,
         revealBoard: () => true,
         revealCanvasPoint: () => true,
+        noteIds: new Set(),
+        revealNote: () => true,
         clearNodeSelection,
       }),
     );
@@ -827,6 +833,8 @@ describe("CanvasSelectionProvider Escape", () => {
         sourceForBoard: () => null,
         revealBoard: () => true,
         revealCanvasPoint: () => true,
+        noteIds: new Set(),
+        revealNote: () => true,
         clearNodeSelection,
       }),
     );

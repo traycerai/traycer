@@ -130,6 +130,8 @@ function commentView(source: SandboxSource): CanvasCommentView {
     sourceForBoard: (path) => (path === BOARD ? source : null),
     revealBoard: () => true,
     revealCanvasPoint: () => true,
+    noteIds: new Set(),
+    revealNote: () => true,
     clearNodeSelection: () => undefined,
   };
 }

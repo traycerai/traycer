@@ -489,11 +489,10 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
       <CanvasNoteContent
         note={note}
         imageSource={imageSource}
-        // The select tool picks a mark; no other press does anything to it.
+        // The select tool picks a mark and a comment-mode press comments on
+        // it; no other press does anything to it.
         inkGrabWidth={
-          actions.selectionEnabled && !actions.commentMode
-            ? INK_GRAB_SCREEN_WIDTH / zoom
-            : null
+          actions.selectionEnabled ? INK_GRAB_SCREEN_WIDTH / zoom : null
         }
         viewOnly={readOnly}
         editing={editing}

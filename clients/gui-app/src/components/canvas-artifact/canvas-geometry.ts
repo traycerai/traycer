@@ -1,7 +1,7 @@
 import { getStroke } from "perfect-freehand";
 import { z } from "zod";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
-import type { CanvasPoint, CanvasTool } from "./canvas-model";
+import type { CanvasPoint, CanvasTool, PlacedNote } from "./canvas-model";
 
 export interface CanvasStroke {
   readonly start: CanvasPoint;
@@ -11,20 +11,33 @@ export interface CanvasStroke {
 const pointsSchema = z
   .array(z.tuple([z.number(), z.number(), z.number()]))
   .max(20000);
-export function penOutline(
-  points: string | undefined,
-  size: number,
-): { path: string; width: number; height: number } {
-  const empty = { path: "", width: 1, height: 1 };
+/** A pen stroke's points, and the box they were drawn in. */
+function penStroke(points: string | undefined): {
+  points: z.infer<typeof pointsSchema>;
+  width: number;
+  height: number;
+} | null {
   let raw: unknown;
   try {
     raw = JSON.parse(points ?? "[]");
   } catch {
-    return empty;
+    return null;
   }
   const parsed = pointsSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.length === 0) return empty;
-  const outline = getStroke(parsed.data, {
+  if (!parsed.success || parsed.data.length === 0) return null;
+  return {
+    points: parsed.data,
+    width: Math.max(12, ...parsed.data.map((point) => point[0])),
+    height: Math.max(12, ...parsed.data.map((point) => point[1])),
+  };
+}
+export function penOutline(
+  points: string | undefined,
+  size: number,
+): { path: string; width: number; height: number } {
+  const stroke = penStroke(points);
+  if (stroke === null) return { path: "", width: 1, height: 1 };
+  const outline = getStroke(stroke.points, {
     size,
     thinning: 0.5,
     smoothing: 0.5,
@@ -36,8 +49,8 @@ export function penOutline(
       outline.length === 0
         ? ""
         : `M ${outline.map((point) => point.join(",")).join(" L ")} Z`,
-    width: Math.max(12, ...parsed.data.map((point) => point[0])),
-    height: Math.max(12, ...parsed.data.map((point) => point[1])),
+    width: stroke.width,
+    height: stroke.height,
   };
 }
 export function noteFromStroke(
@@ -132,4 +145,25 @@ function resizeAxis(
   return (end ?? start + size) < start
     ? { start: origin + size, end: origin }
     : { start: origin, end: origin + size };
+}
+/**
+ * Where a drawn item's comment pin sits: the top right corner of its box, as a
+ * board's element has it. The corner of a line's, an oval's or a pen stroke's
+ * box can be far from anything drawn, so there the pin sits on the ink.
+ */
+export function notePinSpot({ note, frame }: PlacedNote): CanvasPoint {
+  const share = pinShareOfBox(note);
+  return { x: frame.x + frame.w * share.x, y: frame.y + frame.h * share.y };
+}
+function pinShareOfBox(note: CanvasNote): CanvasPoint {
+  const corner = { x: 1, y: 0 };
+  if (note.type === "line" || note.type === "arrow") return { x: 0.5, y: 0.5 };
+  if (note.type === "oval")
+    return { x: (1 + Math.SQRT1_2) / 2, y: (1 - Math.SQRT1_2) / 2 };
+  if (note.type !== "pen") return corner;
+  const stroke = penStroke(note.points);
+  const end = stroke?.points.at(-1);
+  return stroke === null || end === undefined
+    ? corner
+    : { x: end[0] / stroke.width, y: end[1] / stroke.height };
 }

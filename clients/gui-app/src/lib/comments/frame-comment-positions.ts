@@ -30,6 +30,7 @@ export function frameCommentStatus(
 export function deriveFrameCommentPositions(
   threads: readonly CommentThreadWire[],
   boards: readonly FrameCommentDocument[],
+  noteIds: ReadonlySet<string>,
 ): AnchorPositionMap {
   const positions = new Map<string, number>();
   const byPath = new Map(
@@ -40,7 +41,10 @@ export function deriveFrameCommentPositions(
       thread.data.anchorKind === "artifact" ||
       thread.data.anchorKind === "canvas-point"
     ) {
-      positions.set(thread.threadId, 0);
+      // A comment on a drawn item loses its place once the item is deleted.
+      const { noteId } = thread.data;
+      if (noteId === undefined || noteIds.has(noteId))
+        positions.set(thread.threadId, 0);
       continue;
     }
     const entry =
