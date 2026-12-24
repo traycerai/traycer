@@ -1459,7 +1459,7 @@ function rowOwnStatus(input: SandboxRowStatusInput): SandboxRowStatus {
       role: null,
     };
   }
-  if (summary.updating || sandboxRowMoving(summary)) {
+  if (summary.updating || sandboxStateMoving(summary.state)) {
     return movingStatus(sandboxRowStateWord(summary), next);
   }
   if (summary.state === "failed") {
@@ -1555,7 +1555,7 @@ function rowNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
   if (summary.withdrawalEndsAt !== null && summary.destroyAt === null) {
     return plain(withdrawnLine(summary.withdrawalEndsAt));
   }
-  if (summary.state === "awake" || sandboxRowMoving(summary)) {
+  if (summary.state === "awake" || sandboxStateMoving(summary.state)) {
     return plain(rowIdleRule(summary));
   }
   if (summary.kind === "automation") return plain(NEXT_SHELL_STARTS_IT);
@@ -1612,31 +1612,9 @@ const MOVING_STATES: ReadonlySet<HostSandboxState> = new Set([
   "destroying",
 ]);
 
-function sandboxRowMoving(summary: SandboxSummary): boolean {
-  return MOVING_STATES.has(summary.state);
-}
-
-/**
- * Whether the sandbox has moved on from a verb that failed: it is moving
- * again, or already is where the verb was taking it. The failure stands in
- * the state's own line, so the row then says its state instead.
- */
-export function sandboxVerbOvertaken(
-  summary: SandboxSummary,
-  verb: SandboxLifecycleVerb | "destroy",
-): boolean {
-  if (verb === "destroy") return summary.state === "destroying";
-  if (sandboxRowMoving(summary)) return true;
-  const awake = summary.state === "awake";
-  switch (verb) {
-    case "suspend":
-      return !awake;
-    case "stop":
-      return summary.state === "stopped";
-    case "resume":
-    case "start":
-      return awake;
-  }
+/** Between two states a sandbox rests in, awake being one. */
+export function sandboxStateMoving(state: HostSandboxState): boolean {
+  return MOVING_STATES.has(state);
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -1804,15 +1782,25 @@ export type SandboxRowMenuItem =
 export interface SandboxRowMenuEntry {
   readonly item: SandboxRowMenuItem;
   readonly label: string;
+  readonly run: () => void;
 }
 
 /** The entries between two separators. */
 export type SandboxRowMenuGroup = readonly SandboxRowMenuEntry[];
 
-/** A row waiting for a machine can only stop waiting. */
-export const SANDBOX_WAIT_MENU: readonly SandboxRowMenuGroup[] = [
-  [{ item: "cancel-wait", label: CANCEL }],
-];
+/** What each item does on this row now; it offers none it cannot do. */
+export type SandboxRowMenuRuns = Partial<
+  Record<SandboxRowMenuItem, (() => void) | null>
+>;
+
+/** A row waiting for a machine can only stop waiting, where the viewer may. */
+export function sandboxWaitMenu(
+  cancel: (() => void) | null,
+): readonly SandboxRowMenuGroup[] {
+  return cancel === null
+    ? []
+    : [[{ item: "cancel-wait", label: CANCEL, run: cancel }]];
+}
 
 /**
  * The Automations host before its first shell creates it: a released row. It
@@ -1821,7 +1809,7 @@ export const SANDBOX_WAIT_MENU: readonly SandboxRowMenuGroup[] = [
 export const UNSTARTED_AUTOMATIONS: {
   readonly status: SandboxRowStatus;
   readonly cost: SandboxRowCost;
-  readonly menu: readonly SandboxRowMenuGroup[];
+  readonly menu: (open: () => void) => readonly SandboxRowMenuGroup[];
 } = {
   status: {
     dot: "resting",
@@ -1830,11 +1818,12 @@ export const UNSTARTED_AUTOMATIONS: {
     role: null,
   },
   cost: NO_COST,
-  menu: [
+  menu: (open) => [
     [
       {
         item: "open-terminal",
         label: SANDBOX_ROW_ACTION_LABEL["open-terminal"],
+        run: open,
       },
     ],
   ],
@@ -1848,15 +1837,14 @@ export function sandboxRowMenu(input: {
   readonly actions: SandboxRowActions;
   /** The verb whose failure the row shows: its Retry takes its place. */
   readonly failedVerb: SandboxLifecycleVerb | "destroy" | null;
-  readonly suspendAnyway: boolean;
   /** The verb was refused for credits this viewer can add. */
   readonly addCredits: boolean;
   /** `sandboxGiveAnotherLabel`. */
   readonly giveAnother: string | null;
   readonly setupFailed: boolean;
-  readonly chooseAnotherHost: boolean;
+  readonly runs: SandboxRowMenuRuns;
 }): readonly SandboxRowMenuGroup[] {
-  const { failedVerb, giveAnother, setupFailed } = input;
+  const { failedVerb, giveAnother, setupFailed, runs } = input;
   const { primary, menu } = input.actions;
   const offered = primary === null ? menu : [primary, ...menu];
   if (offered.length === 0) return [];
@@ -1864,21 +1852,21 @@ export function sandboxRowMenu(input: {
     offered.map((action) => [action, sandboxRowActionLabel(action)]),
   );
   left.set("details", DETAILS);
+  left.set("suspend-anyway", "Suspend anyway");
+  left.set("choose-another-host", CHOOSE_ANOTHER_HOST);
   if (failedVerb !== null) {
     left.delete(failedVerb);
     left.set("retry-failed", `${RETRY} ${failedVerb}`);
   }
-  if (input.suspendAnyway) left.set("suspend-anyway", "Suspend anyway");
   if (input.addCredits)
     left.set("add-credits", sandboxRowActionLabel("add-credits"));
   if (giveAnother !== null) left.set("give-another", giveAnother);
-  if (input.chooseAnotherHost)
-    left.set("choose-another-host", CHOOSE_ANOTHER_HOST);
   const take = (items: readonly SandboxRowMenuItem[]): SandboxRowMenuGroup =>
     items.flatMap((item) => {
       const label = left.get(item);
+      const run = runs[item] ?? null;
       left.delete(item);
-      return label === undefined ? [] : [{ item, label }];
+      return label === undefined || run === null ? [] : [{ item, label, run }];
     });
   return [
     take([

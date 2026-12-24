@@ -473,9 +473,10 @@ describe("one Retry per failed pod across surfaces", () => {
 
   /** A chat slot's Retry button, or the Settings row's "⋯". */
   function controlIn(region: string): HTMLElement {
-    return within(regionNamed(region)).getByTestId(
-      region === SETTINGS ? "sandbox-row-menu" : "sandbox-row-retry",
-    );
+    const scope = within(regionNamed(region));
+    return region === SETTINGS
+      ? scope.getByRole("button", { name: "Actions for Auto (Pod 2)" })
+      : scope.getByTestId("sandbox-row-retry");
   }
 
   function held(control: HTMLElement): boolean {

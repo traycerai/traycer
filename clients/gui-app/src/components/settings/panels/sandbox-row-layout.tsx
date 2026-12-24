@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import type {
   SandboxRowCost,
@@ -22,6 +22,35 @@ const TONE: Record<Exclude<SandboxRowLine["tone"], "plain">, string> = {
 };
 
 /**
+ * The list's shared grid once the rows fit in two lines: cost sized to its
+ * content across the rows with a cap, status a capped share of the row, and
+ * the name taking what is left.
+ */
+export function SandboxRowList(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <ul className="divide-y divide-border/60 @min-[34rem]/sandboxes:grid @min-[34rem]/sandboxes:grid-cols-[auto_minmax(0,1fr)_minmax(0,min(30%,23ch))_fit-content(24%)_auto] @min-[34rem]/sandboxes:gap-x-3.5">
+      {props.children}
+    </ul>
+  );
+}
+
+export function SandboxRowItem(
+  props: ComponentPropsWithoutRef<"li">,
+): ReactNode {
+  return (
+    <li
+      {...props}
+      className={cn(
+        "@min-[34rem]/sandboxes:col-span-full @min-[34rem]/sandboxes:grid @min-[34rem]/sandboxes:grid-cols-subgrid",
+        props.className,
+      )}
+    />
+  );
+}
+
+/**
  * One line of the list on the grid every row shares: which sandbox, what it is
  * doing and what happens next, what it costs, and its menu. Where the list is
  * narrow, what it is for has a line of its own under the name, and the two
@@ -37,16 +66,16 @@ export function SandboxRowLayout(props: {
 }): ReactNode {
   const { status, cost } = props;
   return (
-    <div className="grid grid-cols-[0.5rem_minmax(0,1fr)_auto_1.75rem] items-center gap-x-3 gap-y-0.5 py-2.5 pr-1.5 pl-3.5 @min-[40rem]/sandboxes:min-h-15 @min-[40rem]/sandboxes:grid-cols-[0.5rem_minmax(0,1fr)_13rem_7.5rem_1.75rem] @min-[40rem]/sandboxes:gap-x-3.5 @min-[40rem]/sandboxes:pr-2.5 @min-[40rem]/sandboxes:pl-4">
+    <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-0.5 py-2.5 pr-1.5 pl-3.5 @min-[34rem]/sandboxes:col-span-full @min-[34rem]/sandboxes:min-h-15 @min-[34rem]/sandboxes:grid-cols-subgrid @min-[34rem]/sandboxes:gap-x-3.5 @min-[34rem]/sandboxes:pr-2.5 @min-[34rem]/sandboxes:pl-4">
       <span
         aria-hidden
         data-testid="sandboxes-row-dot"
         className={cn(
-          "-col-start-5 row-start-1 size-2 rounded-full @min-[40rem]/sandboxes:-col-start-6",
+          "-col-start-5 row-start-1 size-2 rounded-full @min-[34rem]/sandboxes:-col-start-6",
           DOT[status.dot],
         )}
       />
-      <div className="contents @min-[40rem]/sandboxes:-col-start-5 @min-[40rem]/sandboxes:row-start-1 @min-[40rem]/sandboxes:block @min-[40rem]/sandboxes:min-w-0">
+      <div className="contents @min-[34rem]/sandboxes:-col-start-5 @min-[34rem]/sandboxes:row-start-1 @min-[34rem]/sandboxes:block @min-[34rem]/sandboxes:min-w-0">
         <p
           className="-col-start-4 row-start-1 min-w-0 text-ui-sm font-medium text-foreground"
           data-testid="sandboxes-row-name"
@@ -63,11 +92,11 @@ export function SandboxRowLayout(props: {
         // its role with its text is not read out.
         key={status.role}
         role={status.role ?? undefined}
-        className="-col-start-4 -col-end-1 row-start-3 flex min-w-0 gap-x-1.5 @min-[40rem]/sandboxes:-col-end-3 @min-[40rem]/sandboxes:row-start-1 @min-[40rem]/sandboxes:block"
+        className="-col-start-4 -col-end-1 row-start-3 flex min-w-0 gap-x-1.5 @min-[34rem]/sandboxes:-col-end-3 @min-[34rem]/sandboxes:row-start-1 @min-[34rem]/sandboxes:block"
       >
         <p
           className={cn(
-            "max-w-full shrink-0 text-ui-xs text-foreground @min-[40rem]/sandboxes:text-ui-sm",
+            "max-w-full shrink-0 text-ui-xs text-foreground @min-[34rem]/sandboxes:text-ui-sm",
             toneClass(status.state),
           )}
           data-testid="sandboxes-row-state"
@@ -80,7 +109,7 @@ export function SandboxRowLayout(props: {
         {status.next === null ? null : (
           <p
             className={cn(
-              "flex min-w-0 text-ui-xs text-muted-foreground before:mr-1.5 before:content-['·'] @min-[40rem]/sandboxes:before:content-none",
+              "flex min-w-0 text-ui-xs text-muted-foreground before:mr-1.5 before:content-['·'] @min-[34rem]/sandboxes:before:content-none",
               toneClass(status.next),
             )}
             data-testid="sandboxes-row-next"
@@ -94,7 +123,7 @@ export function SandboxRowLayout(props: {
       </div>
       <p
         className={cn(
-          "-col-start-3 row-start-1 text-right text-ui-sm whitespace-nowrap tabular-nums",
+          "-col-start-3 row-start-1 min-w-0 truncate text-right text-ui-sm tabular-nums",
           !cost.hourly && "text-muted-foreground",
         )}
         data-testid="sandboxes-row-cost"
@@ -104,7 +133,7 @@ export function SandboxRowLayout(props: {
           <span className="text-muted-foreground"> /h</span>
         ) : null}
       </p>
-      <div className="-col-start-2 row-start-1 -my-1 @min-[40rem]/sandboxes:my-0">
+      <div className="-col-start-2 row-start-1 -my-1 size-7 @min-[34rem]/sandboxes:my-0">
         {props.menu}
       </div>
     </div>

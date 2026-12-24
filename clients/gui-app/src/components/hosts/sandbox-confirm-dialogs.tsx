@@ -103,6 +103,7 @@ interface SandboxDialogProps {
   readonly sandbox: SandboxSummary;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
 }
 
 interface SandboxNamedDialogProps extends SandboxDialogProps {
@@ -228,6 +229,7 @@ function VerbConfirmDialog(
         className="w-full min-w-0"
         style={{ maxWidth: "min(92vw, 30rem)" }}
         showCloseButton={false}
+        onCloseAutoFocus={props.onCloseAutoFocus}
         data-testid={`sandbox-confirm-${props.verb}`}
       >
         <DialogHeader>
@@ -532,6 +534,7 @@ export function SandboxDestroyDialog(
       blockedReason={reason}
       open={props.open}
       onOpenChange={props.onOpenChange}
+      onCloseAutoFocus={props.onCloseAutoFocus}
       title={`Destroy ${name}?`}
       description={`${destroyWarning(props.sandbox, report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
       cascadeSummary={null}
@@ -610,6 +613,7 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
         className="w-full min-w-0"
         style={{ maxWidth: "min(92vw, 30rem)" }}
         showCloseButton={false}
+        onCloseAutoFocus={props.onCloseAutoFocus}
         data-testid="sandbox-confirm-keep"
         aria-describedby={withdrawn ? undefined : previewId}
       >
@@ -722,6 +726,7 @@ function PatchDialogFrame(
         className="w-full min-w-0"
         style={{ maxWidth: "min(92vw, 28rem)" }}
         showCloseButton={false}
+        onCloseAutoFocus={props.onCloseAutoFocus}
         aria-describedby={undefined}
         data-testid={props.testId}
       >

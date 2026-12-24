@@ -13,6 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -136,6 +137,21 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => SURFACE,
 }));
+// The dialogs' read of the account and its teams; no row here has one.
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-configurations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-configurations")
+    >()),
+    useSandboxConfigurations: () => ({
+      configurations: [{ kind: "personal" }],
+      teamEnvironmentIds: new Set<string>(),
+      complete: true,
+      personalEnvironmentId: null,
+    }),
+  }),
+);
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
   useSandboxVerb: () => ({ mutate: verbMutate, isPending: false }),
 }));
@@ -230,10 +246,20 @@ vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
 vi.mock(
   "@/components/hosts/sandbox-confirm-dialogs",
   async (importOriginal) => {
-    const { SandboxStopDialog } =
+    const { SandboxRenameDialog, SandboxStopDialog, SandboxSuspendDialog } =
       await importOriginal<
         typeof import("@/components/hosts/sandbox-confirm-dialogs")
       >();
+    const { useState } = await import("react");
+    // Real from its first opening, so no row here reads for a dialog it never
+    // opens.
+    function onceOpened(Dialog: typeof SandboxRenameDialog) {
+      return function Opened(props: Parameters<typeof Dialog>[0]) {
+        const [opened, setOpened] = useState(false);
+        if (props.open && !opened) setOpened(true);
+        return opened ? <Dialog {...props} /> : null;
+      };
+    }
     return {
       SandboxStopDialog: (props: Parameters<typeof SandboxStopDialog>[0]) =>
         props.sandbox.kind === "automation" ? (
@@ -253,8 +279,8 @@ vi.mock(
         ) : null,
       SandboxIdleSettingsDialog: () => null,
       SandboxKeepDialog: () => null,
-      SandboxRenameDialog: () => null,
-      SandboxSuspendDialog: () => null,
+      SandboxRenameDialog: onceOpened(SandboxRenameDialog),
+      SandboxSuspendDialog: onceOpened(SandboxSuspendDialog),
       SandboxSuspendAnywayDialog: () => null,
     };
   },
@@ -543,6 +569,80 @@ describe("<SandboxRowActions />", () => {
       expect(screen.queryByRole("link")).toBeNull();
     },
   );
+
+  it("offers Details and Destroy on a failed sandbox that is out of credits", async () => {
+    renderRow(
+      <DrawnSandboxRowActions
+        {...SETTINGS_ROW}
+        summary={sandboxSummaryFixture({ state: "failed", frozen: true })}
+        now={Date.now()}
+      />,
+    );
+
+    const menu = await openRowMenu("build-box");
+    expect(menuLines(menu)).toEqual(DESTROY_ONLY);
+    await userEvent.click(
+      within(menu).getByRole("menuitem", { name: "Destroy" }),
+    );
+
+    expect(
+      screen.getByRole("alertdialog", {
+        name: "Destroy sandbox confirmation",
+      }),
+    ).toBeTruthy();
+  });
+
+  it.each(["Suspend", "Rename"])(
+    "puts focus back on the row's menu button when %s is closed with Escape",
+    async (item) => {
+      renderRow(
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={sandboxSummaryFixture({ state: "awake" })}
+          now={Date.now()}
+        />,
+      );
+      await chooseInRowMenu("build-box", item);
+      const dialog = screen.getByRole("dialog");
+
+      await userEvent.keyboard("{Escape}");
+
+      await waitFor(() => expect(dialog.isConnected).toBe(false));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(menuButton("build-box")),
+      );
+    },
+  );
+
+  it("leaves focus where it was put while a row's dialog was closing", async () => {
+    renderRow(
+      <>
+        <input aria-label="Elsewhere" />
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={sandboxSummaryFixture({ state: "awake" })}
+          now={Date.now()}
+        />
+      </>,
+    );
+    const elsewhere = screen.getByRole("textbox", { name: "Elsewhere" });
+    await chooseInRowMenu("build-box", "Rename");
+    const dialog = screen.getByRole("dialog");
+    const closed = new Promise<void>((resolve) => {
+      dialog.addEventListener(
+        "focusScope.autoFocusOnUnmount",
+        () => setTimeout(resolve),
+        { once: true },
+      );
+    });
+
+    // Placed before the dialog gets to return focus, which it does a tick later.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    act(() => elsewhere.focus());
+    await act(() => closed);
+
+    expect(document.activeElement).toBe(elsewhere);
+  });
 
   it("keeps the row's own lines, its menu held, while Give it another period is sent", async () => {
     const now = Date.now();

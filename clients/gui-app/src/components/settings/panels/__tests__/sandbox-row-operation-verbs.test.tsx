@@ -17,8 +17,9 @@ import {
   useRowDrawingStore,
 } from "./sandbox-row-operation-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
+import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
@@ -26,14 +27,22 @@ import type {
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
-import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import {
+  refusal,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { menuLines } from "@/components/settings/panels/__tests__/sandbox-row-menu-fixture";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSampledNow } from "@/lib/relative-time";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -53,6 +62,18 @@ const AWAKE_AFTER_SUSPEND = [
   "Destroy",
 ];
 
+const SUSPENDED_MENU = [
+  "Resume",
+  "Open terminal",
+  "New task here",
+  "—",
+  "Rename",
+  "Idle settings…",
+  "Details",
+  "—",
+  "Destroy",
+];
+
 async function rowMenu(row: HTMLElement): Promise<readonly string[]> {
   const lines = menuLines(await openMenuIn(row));
   await userEvent.keyboard("{Escape}");
@@ -61,6 +82,58 @@ async function rowMenu(row: HTMLElement): Promise<readonly string[]> {
 
 async function waitForState(row: HTMLElement, state: string): Promise<void> {
   await waitFor(() => expect(statusLines(row)[0]).toBe(state));
+}
+
+interface ListedSandboxes {
+  readonly binding: FakeSandboxBinding;
+  readonly client: QueryClient;
+  readonly main: SandboxSummary;
+  readonly other: SandboxSummary;
+}
+
+/** Moves build-box: every later list read answers this state. */
+function listingFor(
+  sandboxes: ListedSandboxes,
+): (state: HostSandboxState) => Promise<void> {
+  const { binding, client, main, other } = sandboxes;
+  return async (state) => {
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [{ ...main, state }, other] },
+    });
+    await act(() => client.invalidateQueries());
+  };
+}
+
+/** The row's menu button says whether an action is still unanswered. */
+async function waitForBusy(row: HTMLElement, busy: boolean): Promise<void> {
+  await waitFor(() =>
+    expect(menuButton(row).getAttribute("aria-disabled")).toBe(String(busy)),
+  );
+}
+
+/** A team pod's Settings row, drawn from what the list reads now. */
+function ListedPodRow(props: { readonly sandboxId: string }): ReactNode {
+  const list = useSandboxList();
+  const now = useSampledNow();
+  const summary = list.data?.sandboxes.find(
+    (row) => row.id === props.sandboxId,
+  );
+  if (summary === undefined) return null;
+  return (
+    <section aria-label="Settings pod row">
+      <DrawnSandboxRowActions
+        pod={{ name: "build-box (Pod 1)", lifecycle: true }}
+        summary={summary}
+        configuration={LISTED_UNDER}
+        credits={mocks.configuration}
+        unreachable={false}
+        frozenOffersAddCredits={false}
+        now={now}
+        settingsFailed={false}
+      />
+    </section>
+  );
 }
 
 describe("sandbox row operations", () => {
@@ -480,13 +553,7 @@ describe("sandbox row operations", () => {
     await chooseInRow(row, "Stop");
     expect(screen.getByRole("dialog").textContent).toContain("Stop build-box?");
 
-    const listing = async (state: HostSandboxState): Promise<void> => {
-      binding.auth.listSandboxes.mockResolvedValue({
-        kind: "ok",
-        response: { sandboxes: [{ ...main, state }, other] },
-      });
-      await act(() => client.invalidateQueries());
-    };
+    const listing = listingFor({ binding, client, main, other });
     await listing("suspended");
     await waitForState(row, "Suspended");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -506,13 +573,7 @@ describe("sandbox row operations", () => {
       await chooseInRow(row, "Destroy");
       return screen.getByRole("dialog");
     };
-    const listing = async (state: HostSandboxState): Promise<void> => {
-      binding.auth.listSandboxes.mockResolvedValue({
-        kind: "ok",
-        response: { sandboxes: [{ ...main, state }, other] },
-      });
-      await act(() => client.invalidateQueries());
-    };
+    const listing = listingFor({ binding, client, main, other });
     await userEvent.type(
       within(await openDestroy()).getByRole("textbox", {
         name: "Type the name to confirm",
@@ -596,6 +657,195 @@ describe("sandbox row operations", () => {
     expect(within(row).queryByRole("alert")).toBeNull();
     rerender(card("suspended"));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    {
+      testCase: SUSPEND_CASE,
+      from: "awake",
+      moves: [
+        ["suspending", "Suspending…"],
+        ["suspended", "Suspended"],
+        ["resuming", "Resuming…"],
+        ["awake", "Awake"],
+      ],
+      menu: ["Suspend", ...AWAKE_AFTER_SUSPEND],
+    },
+    {
+      testCase: STOP_CASE,
+      from: "awake",
+      moves: [
+        ["suspending", "Suspending…"],
+        ["suspended", "Suspended"],
+      ],
+      menu: SUSPENDED_MENU,
+    },
+    {
+      testCase: FROZEN_DESTROY_CASE,
+      from: "suspended",
+      moves: [
+        ["resuming", "Resuming…"],
+        ["awake", "Awake"],
+      ],
+      menu: ["Suspend", ...AWAKE_AFTER_SUSPEND],
+    },
+  ] as const)(
+    "forgets a failed $testCase.label once the sandbox rests in another state",
+    async ({ testCase, from, moves, menu }) => {
+      const sandboxes = setup(testCase, { state: from });
+      const row = await press(testCase);
+      await act(async () => {
+        sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+        await sandboxes.answer.promise;
+      });
+      await within(row).findByRole("alert");
+
+      const listing = listingFor(sandboxes);
+      for (const [state, line] of moves) {
+        await listing(state);
+        await waitForState(row, line);
+      }
+
+      expect(within(row).queryByRole("alert")).toBeNull();
+      expect(await rowMenu(row)).toEqual(menu);
+    },
+  );
+
+  it("shows a refusal that arrived while the sandbox was moving once it is back where Suspend was pressed", async () => {
+    const sandboxes = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await waitForBusy(row, true);
+    const listing = listingFor(sandboxes);
+    await listing("suspending");
+    await act(async () => {
+      sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+      await sandboxes.answer.promise;
+    });
+    await waitForBusy(row, false);
+    expect(statusLines(row)[0]).toBe("Suspending…");
+    expect(within(row).queryByRole("alert")).toBeNull();
+
+    await listing("awake");
+    await waitForState(row, "Couldn't suspend");
+    expect(statusLines(row)).toEqual(["Couldn't suspend", "SBX-0601"]);
+    expect(await rowMenu(row)).toEqual([
+      "Retry suspend",
+      "—",
+      ...AWAKE_AFTER_SUSPEND,
+    ]);
+  });
+
+  it.each([
+    {
+      testCase: SUSPEND_CASE,
+      from: "awake",
+      moving: "suspending",
+      line: "Suspending…",
+      rest: "suspended",
+      restLine: "Suspended",
+      menu: SUSPENDED_MENU,
+    },
+    {
+      testCase: FROZEN_DESTROY_CASE,
+      from: "suspended",
+      moving: "resuming",
+      line: "Resuming…",
+      rest: "awake",
+      restLine: "Awake",
+      menu: ["Suspend", ...AWAKE_AFTER_SUSPEND],
+    },
+    {
+      testCase: FROZEN_DESTROY_CASE,
+      from: "stopped",
+      moving: "starting",
+      line: "Starting…",
+      rest: "awake",
+      restLine: "Awake",
+      menu: ["Suspend", ...AWAKE_AFTER_SUSPEND],
+    },
+  ] as const)(
+    "never shows a $testCase.label refusal that arrived while $moving and found the sandbox $rest",
+    async ({ testCase, from, moving, line, rest, restLine, menu }) => {
+      const sandboxes = setup(testCase, { state: from });
+      const row = await press(testCase);
+      await waitForBusy(row, true);
+      const listing = listingFor(sandboxes);
+      await listing(moving);
+      await act(async () => {
+        sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+        await sandboxes.answer.promise;
+      });
+      await waitFor(() => expect(statusLines(row)[0]).toBe(line));
+      expect(within(row).queryByRole("alert")).toBeNull();
+
+      await listing(rest);
+      await waitForState(row, restLine);
+      expect(within(row).queryByRole("alert")).toBeNull();
+      expect(await rowMenu(row)).toEqual(menu);
+    },
+  );
+
+  it("shows a Destroy pressed while suspending once the sandbox rests, and brings no older one back after that", async () => {
+    const sandboxes = setup(FROZEN_DESTROY_CASE, { state: "suspending" });
+    const { answer, client } = sandboxes;
+    const failures = () =>
+      client.getMutationCache().findAll({ status: "error" });
+    const row = await press(FROZEN_DESTROY_CASE);
+    await act(async () => {
+      answer.resolve(refusal(409, "sandbox_busy"));
+      await answer.promise;
+    });
+    await waitFor(() => expect(failures()).toHaveLength(1));
+    await waitForBusy(row, false);
+    await press(FROZEN_DESTROY_CASE);
+    await waitFor(() => expect(failures()).toHaveLength(2));
+    await waitForBusy(row, false);
+
+    const listing = listingFor(sandboxes);
+    await listing("suspended");
+    await waitForState(row, "Couldn't destroy");
+    await listing("awake");
+    // Both records go, so neither is left to show over a later state.
+    await waitFor(() => expect(failures()).toHaveLength(0));
+    await waitForState(row, "Awake");
+    expect(within(row).queryByRole("alert")).toBeNull();
+    expect(await rowMenu(row)).toEqual(["Suspend", ...AWAKE_AFTER_SUSPEND]);
+  });
+
+  it("reads a pod's update over its failed Stop, and the failure again once the update ends", async () => {
+    mocks.configuration = {
+      kind: "team",
+      teamId: "team-acme",
+      teamName: "Acme",
+      environmentId: "env-acme",
+    };
+    const { answer, binding, client, main, other } = setup(STOP_CASE, {
+      kind: "automation",
+    });
+    await renderWithRunnerHost(<ListedPodRow sandboxId={main.id} />, client);
+    const row = await screen.findByRole("region", { name: "Settings pod row" });
+    await chooseInRow(row, "Stop");
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Stop" }),
+    );
+    await act(async () => {
+      answer.resolve(refusal(409, "sandbox_busy"));
+      await answer.promise;
+    });
+    await waitForState(row, "Couldn't stop");
+
+    const listUpdating = async (updating: boolean): Promise<void> => {
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [{ ...main, updating }, other] },
+      });
+      await act(() => client.invalidateQueries());
+    };
+    await listUpdating(true);
+    await waitForState(row, "Updating…");
+    expect(within(row).queryByRole("alert")).toBeNull();
+    await listUpdating(false);
+    await waitForState(row, "Couldn't stop");
   });
 
   it("uses the refusal's mapped support reference before the verb's reference", async () => {

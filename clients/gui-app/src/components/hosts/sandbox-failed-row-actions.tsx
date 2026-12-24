@@ -209,7 +209,7 @@ export function SandboxFailedRowActions(
 ): ReactNode {
   const { summary, configuration, credits } = props;
   return (
-    <SandboxFailedRow {...props}>
+    <SandboxFailedRow {...props} onCloseAutoFocus={undefined}>
       {({ actions, pendingVerb, busy, operation, ...row }) => (
         <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
           {pendingVerb !== null || actions.primary === "retry" ? (
@@ -260,7 +260,7 @@ export interface SandboxFailedRowState {
   readonly retry: () => void;
   /** Asks first. */
   readonly destroy: () => void;
-  /** `null` unless a Destroy failed. */
+  /** `null` unless what failed was a Destroy. */
   readonly retryDestroy: (() => void) | null;
   readonly dialogOpen: boolean;
   readonly inFlight: boolean;
@@ -273,6 +273,7 @@ export interface SandboxFailedRowState {
  */
 export function SandboxFailedRow(
   props: SandboxFailedRowProps & {
+    readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
     readonly children: (row: SandboxFailedRowState) => ReactNode;
   },
 ): ReactNode {
@@ -348,7 +349,7 @@ export function SandboxFailedRow(
   // A pod's failure is hidden above, so this cannot run for one today; it
   // stays so a pod's Destroy would ask again if this row ever offered it.
   const retryDestroy =
-    shown?.kind === "failed"
+    shown?.kind === "failed" && shown.verb === "destroy"
       ? () => {
           if (sandboxRetryConfirmation(summary.kind, shown.verb) !== null)
             setDestroyOpen(true);
@@ -375,6 +376,7 @@ export function SandboxFailedRow(
         hostState={undefined}
         open={destroyOpen}
         onOpenChange={setDestroyOpen}
+        onCloseAutoFocus={props.onCloseAutoFocus}
         onDestroyed={null}
       />
     </>

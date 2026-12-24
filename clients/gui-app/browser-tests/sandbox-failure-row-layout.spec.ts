@@ -1,8 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-async function openPanel(page: Page): Promise<void> {
-  await page.goto(fixture("sandbox-failure-row-layout"));
+async function openPanel(page: Page, search: string): Promise<void> {
+  await page.goto(`${fixture("sandbox-failure-row-layout")}${search}`);
   await expect(page.locator("html")).toHaveCSS("font-size", "16px");
   await expect(page.getByTestId("sandboxes-row")).toHaveCount(2);
   await nextFrames(page, 2);
@@ -28,7 +28,7 @@ test("at 1280px the sandbox rows share their columns and each keeps its actions 
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openPanel(page);
+  await openPanel(page, "");
   const columns = [];
   for (const row of await page.getByTestId("sandboxes-row").all()) {
     const name = await box(row.getByTestId("sandboxes-row-name"));
@@ -85,11 +85,53 @@ test("at 1280px the sandbox rows share their columns and each keeps its actions 
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
+test("at the width the list has in the Settings window of a 1100px app window, a row keeps a 20-character name, its idle rule and its cost whole on two lines", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 684, height: 800 });
+  await openPanel(page, "?rows=idle");
+  expect((await box(page.getByRole("tabpanel"))).width).toBe(620);
+  const columns = [];
+  for (const row of await page.getByTestId("sandboxes-row").all()) {
+    const name = row.getByTestId("sandboxes-row-name");
+    const state = row.getByTestId("sandboxes-row-state");
+    const next = row.getByTestId("sandboxes-row-next");
+    const cost = row.getByTestId("sandboxes-row-cost");
+    await expect(name).toHaveText("stale-command-checks");
+    await expect(next).toHaveText("Suspends after 1 h 30 min idle");
+    await expect(cost).toContainText("–");
+    // The name and the idle rule truncate inside their line; the cost, itself.
+    for (const words of [name.locator("span"), next.locator("span"), cost]) {
+      expect(
+        await words.evaluate(
+          (element) => element.scrollWidth <= element.clientWidth,
+        ),
+      ).toBe(true);
+    }
+    const nameBox = await box(name);
+    const stateBox = await box(state);
+    expect(stateBox.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
+    expect(stateBox.y).toBeLessThan(nameBox.y + nameBox.height);
+    const costText = await textBox(cost);
+    columns.push({
+      state: stateBox.x,
+      costEnd: costText.right,
+      costWidth: costText.right - costText.left,
+      menu: (await box(row.getByTestId("sandbox-row-menu"))).x,
+    });
+  }
+  const [first, second] = columns;
+  expect(Math.abs(first.costWidth - second.costWidth)).toBeGreaterThan(8);
+  expect(second.state).toBeCloseTo(first.state, 0);
+  expect(second.costEnd).toBeCloseTo(first.costEnd, 0);
+  expect(second.menu).toBeCloseTo(first.menu, 0);
+});
+
 test("at 390px a sandbox row puts its status under the name and cuts a long name short", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await openPanel(page);
+  await openPanel(page, "");
   for (const row of await page.getByTestId("sandboxes-row").all()) {
     const bounds = await box(row);
     const name = await box(row.getByTestId("sandboxes-row-name"));

@@ -71,24 +71,14 @@ export function usePublishSandboxRowReads(
 export function usePublishSandboxRowUse(
   store: SandboxRowFactsStore,
   sandboxId: string,
-  { dialogOpen, inFlight }: Pick<SandboxRowFacts, "dialogOpen" | "inFlight">,
+  {
+    menuOpen,
+    dialogOpen,
+    inFlight,
+  }: Pick<SandboxRowFacts, "menuOpen" | "dialogOpen" | "inFlight">,
 ): void {
+  // Together: a menu that closes as its choice begins never lets go between.
   useLayoutEffect(() => {
-    publish(store, sandboxId, { dialogOpen, inFlight });
-  }, [store, sandboxId, dialogOpen, inFlight]);
-}
-
-/** Publishes that a row's menu is open, from inside the open menu. */
-export function usePublishSandboxRowMenuOpen(
-  store: SandboxRowFactsStore,
-  sandboxId: string,
-): void {
-  useLayoutEffect(() => {
-    publish(store, sandboxId, { menuOpen: true });
-    return () => {
-      // A row that goes with its menu is already forgotten.
-      if (store.getState().has(sandboxId))
-        publish(store, sandboxId, { menuOpen: false });
-    };
-  }, [store, sandboxId]);
+    publish(store, sandboxId, { menuOpen, dialogOpen, inFlight });
+  }, [store, sandboxId, menuOpen, dialogOpen, inFlight]);
 }

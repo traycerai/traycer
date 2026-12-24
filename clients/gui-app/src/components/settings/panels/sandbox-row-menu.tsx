@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, type ReactNode, type Ref } from "react";
 import {
   Clock,
   Cpu,
@@ -64,18 +64,27 @@ export function SandboxRowMenu(props: {
   readonly labelled: boolean;
   readonly busy: boolean;
   readonly groups: readonly SandboxRowMenuGroup[];
-  readonly onSelect: (item: SandboxRowMenuItem) => void;
-  /** Mounted for as long as the menu is open. */
-  readonly openMarker: ReactNode;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly triggerRef: Ref<HTMLButtonElement>;
 }): ReactNode {
-  const { busy, groups } = props;
-  const [open, setOpen] = useState(false);
-  if (open && busy) setOpen(false);
+  const { busy, groups, open, onOpenChange, triggerRef } = props;
+  const closes = open && (busy || groups.length === 0);
+  // For good, so it does not open by itself once there is something to offer.
+  useLayoutEffect(() => {
+    if (closes) onOpenChange(false);
+  }, [closes, onOpenChange]);
+  // The row keeps `open` while it is not drawn, and is drawn again later.
+  useLayoutEffect(() => () => onOpenChange(false), [onOpenChange]);
   if (groups.length === 0 && !busy) return null;
   return (
-    <DropdownMenu open={open} onOpenChange={(next) => setOpen(next && !busy)}>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => onOpenChange(next && !busy)}
+    >
       <DropdownMenuTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="ghost"
           size="icon-sm"
@@ -92,7 +101,6 @@ export function SandboxRowMenu(props: {
         className="w-max min-w-44"
         data-testid="sandbox-row-menu-content"
       >
-        {props.openMarker}
         {props.labelled ? (
           <DropdownMenuLabel className="wrap-anywhere">
             {props.name}
@@ -101,14 +109,14 @@ export function SandboxRowMenu(props: {
         {groups.map((group, index) => (
           <Fragment key={group[0].item}>
             {index === 0 ? null : <DropdownMenuSeparator />}
-            {group.map(({ item, label }) => {
+            {group.map(({ item, label, run }) => {
               const Icon = ITEM_ICON[item];
               return (
                 <DropdownMenuItem
                   key={item}
                   variant={item === "destroy" ? "destructive" : "default"}
                   data-testid={`sandbox-row-menu-${item}`}
-                  onSelect={() => props.onSelect(item)}
+                  onSelect={() => run()}
                 >
                   <Icon className="size-3.5" aria-hidden />
                   {label}

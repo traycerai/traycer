@@ -1137,16 +1137,18 @@ move the person on. Changing page with the pager brings the top of the list into
 view. A link to a row clears the segment, the filter and the search, then opens
 the row's page. An Automations row that has not started yet is first on page 1.
 
-Every row is one line on the same grid (`panels/sandbox-row-layout.tsx`): a
-state dot, the name over what the sandbox is for, what it is doing over what
-happens next, its cost, and **⋯**. What it is for is the task's title, else
+Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
+a state dot, the name over what the sandbox is for, what it is doing over what
+happens next (a capped share of the row), its cost (sized to its content across
+the rows with a cap), and **⋯**. What it is for is the task's title, else
 **Created by {agent}**; a team's row leads with who started it. An awake row
 says how many sessions run and when it suspends, a sleeping one how it rests and
 when it is removed, and a row that needs the person names the problem, with a
 failure's support reference below it (`sandboxRowStatus` in
 `lib/sandboxes/sandbox-row-lines.ts`). The cost is the hourly price while awake
-and today's cost otherwise. Where the list is narrow, what it is for has a line
-of its own under the name, and the two status lines become one under that.
+and today's cost otherwise. Below the list width where a 20-character name,
+idle rule and cost range fit on one line, what it is for has a line of its own
+under the name, and the two status lines become one under that.
 
 A row has no other button: its actions are in the **⋯** menu
 (`panels/sandbox-row-menu.tsx`), the state's main one first and **Destroy**
@@ -1156,7 +1158,11 @@ setup, with **Choose another host** after **Stop**, and **Add credits** on a
 frozen row for whoever can add them, **Resume** for everyone else. A row waiting
 for a machine offers only **Cancel**. While an action is in flight the row names
 it and **⋯** opens nothing. One that failed reads **Couldn't {verb}**, and
-**Retry {verb}** leads the menu, until the sandbox has moved past it.
+**Retry {verb}** leads the menu, while the sandbox rests in the state it was
+pressed from; while the sandbox is moving the row shows the movement instead,
+and once it comes to rest in any other state the failure is dropped. A dialog
+opened from a row's menu returns focus to that row's **⋯** when it closes
+without the row leaving.
 **Details** retains lifecycle status, settings diagnostics, history and export.
 Keep states who pays while it is awake (you, or the team) once.
 

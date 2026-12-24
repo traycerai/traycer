@@ -43,7 +43,6 @@ import {
   sandboxRowPurpose,
   sandboxRowStatus,
   sandboxGiveAnotherLabel,
-  sandboxVerbOvertaken,
   formatSandboxUtcDay,
   sandboxRowMatches,
   sandboxPodLabels,
@@ -52,6 +51,7 @@ import {
   sandboxSupportReferenceLine,
   type SandboxRowAction,
   type SandboxRowCost,
+  type SandboxRowMenuRuns,
   type SandboxRowPurpose,
   type SandboxRowOutcome,
   type SandboxRowStatus,
@@ -1150,52 +1150,6 @@ describe("sandboxRowStatus", () => {
   });
 });
 
-describe("sandboxVerbOvertaken", () => {
-  const MOVING = [
-    "creating",
-    "suspending",
-    "resuming",
-    "stopping",
-    "starting",
-    "destroying",
-  ];
-
-  it.each([
-    {
-      verb: "suspend",
-      states: HOST_SANDBOX_STATES.filter((state) => state !== "awake"),
-    },
-    {
-      verb: "stop",
-      states: HOST_SANDBOX_STATES.filter((state) =>
-        [...MOVING, "stopped"].includes(state),
-      ),
-    },
-    {
-      verb: "resume",
-      states: HOST_SANDBOX_STATES.filter((state) =>
-        [...MOVING, "awake"].includes(state),
-      ),
-    },
-    {
-      verb: "start",
-      states: HOST_SANDBOX_STATES.filter((state) =>
-        [...MOVING, "awake"].includes(state),
-      ),
-    },
-    { verb: "destroy", states: ["destroying"] },
-  ] as const)(
-    "lets a failed $verb give way once the sandbox has moved past it",
-    ({ verb, states }) => {
-      expect(
-        HOST_SANDBOX_STATES.filter((state) =>
-          sandboxVerbOvertaken(sandboxSummaryFixture({ state }), verb),
-        ),
-      ).toEqual(states);
-    },
-  );
-});
-
 interface MenuCase {
   readonly name: string;
   readonly summary: Partial<SandboxSummary>;
@@ -1456,7 +1410,67 @@ const MENUS: readonly MenuCase[] = [
   },
 ];
 
+function menuRun(): void {}
+
+/** A row that can run everything a menu can list. */
+const EVERY_RUN: Required<SandboxRowMenuRuns> = {
+  suspend: menuRun,
+  "suspend-anyway": menuRun,
+  resume: menuRun,
+  start: menuRun,
+  stop: menuRun,
+  keep: menuRun,
+  retry: menuRun,
+  "retry-failed": menuRun,
+  "retry-applying": menuRun,
+  "repair-setup": menuRun,
+  "add-credits": menuRun,
+  "open-tab": menuRun,
+  "open-terminal": menuRun,
+  "choose-another-host": menuRun,
+  rename: menuRun,
+  "idle-settings": menuRun,
+  "give-another": menuRun,
+  details: menuRun,
+  "cancel-wait": menuRun,
+  destroy: menuRun,
+};
+
 describe("sandboxRowMenu", () => {
+  it("leaves out an action the row has nothing to run for", () => {
+    const actions = sandboxRowActions({
+      summary: sandboxSummaryFixture({}),
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    });
+    const offered = (runs: SandboxRowMenuRuns) =>
+      sandboxRowMenu({
+        actions,
+        failedVerb: null,
+        addCredits: false,
+        giveAnother: null,
+        setupFailed: false,
+        runs,
+      }).map((group) => group.map((entry) => entry.label));
+    // What a row with nothing failed can run.
+    const healthy = {
+      ...EVERY_RUN,
+      "suspend-anyway": null,
+      "choose-another-host": null,
+    };
+
+    expect(offered(healthy)[0]).toEqual([
+      "Suspend",
+      "Open terminal",
+      "New task here",
+    ]);
+    expect(offered({ ...healthy, "open-terminal": null })[0]).toEqual([
+      "Suspend",
+      "New task here",
+    ]);
+  });
+
   it.each(MENUS)("offers, group by group: $name", (row) => {
     const summary = sandboxSummaryFixture(row.summary);
     const actions = sandboxRowActions({
@@ -1474,11 +1488,14 @@ describe("sandboxRowMenu", () => {
             ? { primary: row.settings, menu: actions.menu }
             : actions,
         failedVerb: row.failedVerb,
-        suspendAnyway: row.suspendAnyway,
         addCredits: row.addCredits,
         giveAnother: sandboxGiveAnotherLabel(summary, LATE_EVENING),
         setupFailed: row.setupFailed,
-        chooseAnotherHost: row.setupFailed,
+        runs: {
+          ...EVERY_RUN,
+          "suspend-anyway": row.suspendAnyway ? menuRun : null,
+          "choose-another-host": row.setupFailed ? menuRun : null,
+        },
       }).map((group) => group.map((entry) => entry.label)),
     ).toEqual(row.menu);
   });

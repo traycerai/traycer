@@ -27,8 +27,13 @@ import {
   SandboxRowActions,
   type SandboxRowUse,
 } from "@/components/settings/panels/sandbox-row-actions";
-import { SandboxRowLayout } from "@/components/settings/panels/sandbox-row-layout";
+import {
+  SandboxRowItem,
+  SandboxRowLayout,
+  SandboxRowList,
+} from "@/components/settings/panels/sandbox-row-layout";
 import { SandboxRowMenu } from "@/components/settings/panels/sandbox-row-menu";
+import { useSandboxRowMenu } from "@/components/settings/panels/use-sandbox-row-menu";
 import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
@@ -787,7 +792,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                 No sandboxes match.
               </p>
             ) : null}
-            <ul className="divide-y divide-border/60">
+            <SandboxRowList>
               {unstartedShown && listPage.onPage(0) ? (
                 <UnstartedAutomationsRow
                   configuration={configuration}
@@ -822,7 +827,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                   />
                 );
               })}
-            </ul>
+            </SandboxRowList>
           </div>
           <Pagination
             page={listPage.page}
@@ -1173,12 +1178,16 @@ function UnstartedAutomationsRow(props: {
   readonly configuration: SandboxPageConfiguration;
   readonly teamEnvironmentId: string | null;
 }): ReactNode {
+  const menu = useSandboxRowMenu();
   const open = useOpenAutomationTerminal({
     existing: null,
     teamEnvironmentId: props.teamEnvironmentId,
   });
   return (
-    <li data-state="released" data-testid="sandboxes-row-automations-unstarted">
+    <SandboxRowItem
+      data-state="released"
+      data-testid="sandboxes-row-automations-unstarted"
+    >
       <SandboxRowLayout
         name="Automations"
         purpose={automationsRowPurpose(props.configuration)}
@@ -1189,13 +1198,14 @@ function UnstartedAutomationsRow(props: {
             name="Automations"
             labelled={false}
             busy={open.starting}
-            groups={UNSTARTED_AUTOMATIONS.menu}
-            onSelect={open.run}
-            openMarker={null}
+            open={menu.open}
+            onOpenChange={menu.setOpen}
+            triggerRef={menu.triggerRef}
+            groups={UNSTARTED_AUTOMATIONS.menu(open.run)}
           />
         }
       />
-    </li>
+    </SandboxRowItem>
   );
 }
 
@@ -1322,7 +1332,7 @@ const SandboxListRow = memo(function SandboxListRow(
   const drawRow = ({ outcome, menu }: SandboxRowUse): ReactNode => {
     if (!props.shown) return null;
     return (
-      <li
+      <SandboxRowItem
         data-sandbox-row={summary.id}
         data-settings-anchor={sandboxSettingsRowAnchor(summary.id)}
         data-state={sandboxPublicState(summary)}
@@ -1345,7 +1355,7 @@ const SandboxListRow = memo(function SandboxListRow(
           cost={sandboxRowCost(summary, credits, props.cost)}
           menu={menu}
         />
-      </li>
+      </SandboxRowItem>
     );
   };
   return (

@@ -837,9 +837,12 @@ function purposeOf(row: HTMLElement): string {
  * which leaves an open drawer or dialog around the page where it is.
  */
 async function menuOfRow(id: string): Promise<readonly string[]> {
-  fireEvent.keyDown(within(rowOf(id)).getByTestId("sandbox-row-menu"), {
-    key: "Enter",
+  const trigger = within(rowOf(id)).getByRole("button", {
+    name: /^Actions for /,
+    // An open drawer or dialog hides the page behind it from the query.
+    hidden: true,
   });
+  fireEvent.keyDown(trigger, { key: "Enter" });
   const menu = await screen.findByRole("menu");
   const lines = menuLines(menu);
   fireEvent.keyDown(menu, { key: "Escape" });
