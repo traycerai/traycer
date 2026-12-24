@@ -348,13 +348,17 @@ export interface ConnectorServiceOnlyEntry {
   id: ConnectorProviderId;
   name: string;
   connectScope: "environment" | "bot";
+  /** Null for a service the Connectors list does not offer. */
+  category: string | null;
 }
 
 export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntry[] =
   (["discord", "telegram", "teams", "webhook"] as const).map((id) => ({
     id,
     name: connectorProviderLabel(id),
-    connectScope: id === "webhook" || id === "telegram" ? "bot" : "environment",
+    ...(id === "webhook" || id === "telegram"
+      ? { connectScope: "bot", category: null }
+      : { connectScope: "environment", category: "Productivity" }),
   }));
 
 /** The direct-install provider behind each catalogue id that has one. */

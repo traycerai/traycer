@@ -454,6 +454,100 @@ export type ConnectorReturnEnvelope = z.infer<
   typeof connectorReturnEnvelopeSchema
 >;
 
+/** Why a connection was refused, as the return page says it. */
+export const connectorReturnCauseSchema = lazySchema(() =>
+  z.enum([
+    /** The service said no and gave no better reason. */
+    "service_refused",
+    /** The person's role in the service can't add apps. */
+    "service_permission",
+    "service_unavailable",
+    /** The person can't change connectors in this environment. */
+    "environment_access",
+    /** Another Traycer account has this account of the service. */
+    "other_traycer_account",
+    /** Another environment has this workspace. */
+    "connected_elsewhere",
+    /** Traycer failed. */
+    "internal",
+  ]),
+);
+export type ConnectorReturnCause = z.infer<typeof connectorReturnCauseSchema>;
+
+/**
+ * `POST /api/connector-returns/receive`: what the browser that came back from a
+ * service is told. The page that asks reads it, and no app or host does.
+ *
+ * The names, the cause and the reference are only shown. An authn that predates
+ * them leaves them out, and none is named for an attempt opened from a copied
+ * link. The reader drops one it can't read: a label must never cost the person
+ * the receipt beside it.
+ */
+function receiveAnswerSchema(reader: boolean) {
+  function object<T extends z.ZodRawShape>(shape: T) {
+    return reader ? z.object(shape) : z.strictObject(shape);
+  }
+  function shown<T extends z.ZodType>(schema: T) {
+    return reader ? schema.optional().catch(undefined) : schema.optional();
+  }
+  const label = z.string().min(1).nullable();
+  const names = {
+    /** The workspace, account, site or organization approved. */
+    workspaceLabel: shown(label),
+    environmentName: shown(label),
+    /** A custom connector's own name. */
+    connectorName: shown(label),
+  };
+  return z.discriminatedUnion("kind", [
+    object({ kind: z.literal("continue"), url: httpsUrl }),
+    object({
+      kind: z.literal("return"),
+      scheme: scheme.nullable(),
+      attemptId: connectorReturnAttemptIdSchema,
+      receipt: proofBytes,
+      code: manualCode,
+      expiresAtMs,
+      copied: z.boolean(),
+      /** The project list could not be read, so every project is connected. */
+      projects: z.null().optional(),
+      message: z.string().optional(),
+      ...names,
+    }),
+    object({
+      kind: z.literal("choose-projects"),
+      attemptId: connectorReturnAttemptIdSchema,
+      projects: object({
+        items: z.array(object({ id: z.string(), name: z.string() })).min(1),
+        more: z.boolean(),
+      }),
+      expiresAtMs,
+      ...names,
+    }),
+    object({
+      kind: z.literal("refused"),
+      code: refusalKey,
+      /** The way back to the app. Only for a person who declined. */
+      scheme: scheme.nullable().optional(),
+      attemptId: connectorReturnAttemptIdSchema.optional(),
+      receipt: proofBytes.optional(),
+      message: z.string().optional(),
+      cause: shown(connectorReturnCauseSchema),
+      /** What a person quotes to support, such as `7F3A-91C2`. */
+      reference: shown(z.string().regex(/^[0-9A-F]{4}-[0-9A-F]{4}$/)),
+      ...names,
+    }),
+  ]);
+}
+export const connectorReturnReceiveAnswerSchema = lazySchema(() =>
+  receiveAnswerSchema(false),
+);
+export const connectorReturnReceiveAnswerReaderSchema = lazySchema(() =>
+  receiveAnswerSchema(true),
+);
+export type ConnectorReturnReceiveAnswer = z.infer<
+  typeof connectorReturnReceiveAnswerSchema
+>;
+
 const destinations = {
   slack: { origin: "https://slack.com", path: /^\/oauth\/v2\/authorize$/ },
   discord: { origin: "https://discord.com", path: /^\/oauth2\/authorize$/ },
