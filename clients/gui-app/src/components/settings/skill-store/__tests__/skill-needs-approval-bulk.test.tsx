@@ -541,6 +541,60 @@ describe("Needs approval rows and Variation A header", () => {
 });
 
 describe("Needs approval bulk Accept and Decline", () => {
+  it.each(["Accept", "Decline"])(
+    "keeps the keyboard on %s once it has settled, and hands it to the tab's panel when nothing is left",
+    async (choice) => {
+      const shell = shellWithSettlement([
+        ordinaryChangeSkill(
+          "triage",
+          "triage-w1",
+          "Sort bugs.",
+          minutesAgo(60),
+        ),
+        ordinaryChangeSkill("notes", "notes-w1", "Keep notes.", minutesAgo(90)),
+      ]);
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const strip = await openNeedsApproval();
+      const button = within(strip).getByRole("button", { name: choice });
+
+      await tickSkill(user, strip, "triage");
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+
+      // Nothing is ticked now; a `disabled` button would drop the focus here.
+      await waitFor(() => {
+        expect(
+          within(strip).queryByRole("checkbox", { name: "Select triage" }),
+        ).toBeNull();
+      });
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(button);
+
+      await waitFor(() => {
+        expect(
+          within(strip)
+            .getByRole("checkbox", { name: "Select notes" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+      await tickSkill(user, strip, "notes");
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("region", { name: "Needs approval" }),
+        ).toBeNull();
+      });
+      expect(document.activeElement).toBe(screen.getByRole("tabpanel"));
+      expect(shell.writes().map((write) => write.skillId)).toEqual([
+        "triage",
+        "notes",
+      ]);
+    },
+  );
+
   it("accepts straightforward changes (including a new skill on how new skills start here and an uncustomized repository update) immediately without confirmation", async () => {
     const uncustomizedImport = listedSkill({
       skillId: "copy-bundled",
