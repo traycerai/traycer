@@ -78,23 +78,19 @@ export function DashboardPreviewRequest(props: {
   return (
     <DashboardPreviewCard
       {...props}
-      fallback={props.renderRequest({
-        ...REQUEST_OF_PREVIEW,
-        readOnly: true,
-        verdict: null,
-        body: (
-          <RequestAsk>The agent made a preview of the dashboard</RequestAsk>
-        ),
-        footer: null,
-      })}
+      fallback={
+        <PreviewCardFrame
+          renderRequest={props.renderRequest}
+          readOnly
+          ending={null}
+          title="The agent answered a dashboard request"
+          detail={null}
+          actions={null}
+        />
+      }
     />
   );
 }
-
-const REQUEST_OF_PREVIEW = {
-  kind: "Dashboard",
-  subject: "Dashboard preview",
-} as const;
 
 interface DashboardPlace {
   readonly epicId: string;
@@ -119,6 +115,7 @@ function LivePreviewCard(props: {
   const canAnswer = isEditableRole(useEpicPermissionRole());
   const [answered, setAnswered] = useState<RequestAnswer | null>(null);
   const openTab = useOpenDashboardTab(place);
+  const [heldAt] = useState(query.dataUpdatedAt);
   // An answer from before the call does not have its preview yet.
   const readNow = useEffectEvent(() => {
     if (preview === null) void refetch();
@@ -126,16 +123,16 @@ function LivePreviewCard(props: {
   useEffect(() => readNow(), []);
   if (data === undefined) return props.fallback;
   if (preview === null) {
-    // Still listed as asked for: this answer is from before its preview.
-    const before = data.requests.some((entry) => entry.requestId === requestId);
-    if (before && !query.isFetchedAfterMount) return props.fallback;
-    const ended = ENDINGS[answered ?? "elsewhere"];
+    // Only a new answer says it ended: the held one may be older than the
+    // request, and a read that failed leaves that one in place.
+    if (query.dataUpdatedAt === heldAt) return props.fallback;
+    const ending = ENDINGS[answered ?? "elsewhere"];
     return (
       <PreviewCardFrame
         renderRequest={renderRequest}
         readOnly
-        verdict={ended.verdict}
-        title={ended.title}
+        ending={ending}
+        title={ending.title}
         detail={null}
         actions={null}
       />
@@ -151,7 +148,7 @@ function LivePreviewCard(props: {
     <PreviewCardFrame
       renderRequest={renderRequest}
       readOnly={!canAnswer}
-      verdict={null}
+      ending={null}
       title={`Preview of ${previewTabTitles(preview, data.tabs)} is ready`}
       detail={
         preview.stale
@@ -194,23 +191,33 @@ function LivePreviewCard(props: {
   );
 }
 
+const DASHBOARD_REQUEST = "Dashboard request";
+
 interface PreviewEnding {
   readonly verdict: string;
+  readonly subject: string;
   readonly title: string;
 }
 
 const DISCARDED: PreviewEnding = {
   verdict: "Discarded",
+  subject: "Dashboard preview",
   title: "You discarded this dashboard preview",
 };
 
 const ENDINGS: Readonly<Record<RequestAnswer | "elsewhere", PreviewEnding>> = {
-  keep: { verdict: "Kept", title: "You kept this dashboard preview" },
+  keep: {
+    verdict: "Kept",
+    subject: "Dashboard preview",
+    title: "You kept this dashboard preview",
+  },
   discard: DISCARDED,
   cancel: DISCARDED,
+  // A request can also be saved at once, or end, with no preview.
   elsewhere: {
     verdict: "Closed",
-    title: "This dashboard preview is no longer waiting",
+    subject: DASHBOARD_REQUEST,
+    title: "This dashboard request is closed",
   },
 };
 
@@ -246,17 +253,18 @@ function useOpenDashboardTab(
 function PreviewCardFrame(props: {
   readonly renderRequest: RenderRequest;
   readonly readOnly: boolean;
-  /** How it ended; `null` while it waits. */
-  readonly verdict: string | null;
+  /** `null` while it waits. */
+  readonly ending: PreviewEnding | null;
   readonly title: string;
   readonly detail: string | null;
   readonly actions: ReactNode;
 }): ReactNode {
   if (props.renderRequest !== undefined) {
     return props.renderRequest({
-      ...REQUEST_OF_PREVIEW,
+      kind: "Dashboard",
       readOnly: props.readOnly,
-      verdict: props.verdict,
+      verdict: props.ending?.verdict ?? null,
+      subject: props.ending?.subject ?? DASHBOARD_REQUEST,
       body: (
         <>
           <RequestAsk>{props.title}</RequestAsk>
@@ -271,7 +279,7 @@ function PreviewCardFrame(props: {
   return (
     <div
       role="group"
-      aria-label="Dashboard preview"
+      aria-label={DASHBOARD_REQUEST}
       className="flex w-full min-w-0 flex-col gap-2 rounded-lg border border-border bg-foreground/3 p-3"
       data-testid="dashboard-preview-card"
       data-find-skip=""

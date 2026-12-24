@@ -40,6 +40,13 @@ describe("which tool calls draw a preview card", () => {
       },
     },
     {
+      what: "a change whose request was given as `null`",
+      call: {
+        ...finished,
+        inputDetail: fields({ action: "change", requestId: "null" }),
+      },
+    },
+    {
       what: "another action",
       call: {
         ...finished,

@@ -44,7 +44,7 @@ interface ProposalRequest {
 const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
   Trigger: "Proposed trigger",
   Connector: "Proposed connector",
-  Dashboard: "Dashboard preview",
+  Dashboard: "Dashboard request",
 };
 
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;

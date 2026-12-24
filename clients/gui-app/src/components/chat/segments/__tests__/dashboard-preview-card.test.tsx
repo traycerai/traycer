@@ -11,6 +11,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { FactoryDashboardPersonEdit } from "@traycer/protocol/host/factory-dashboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -156,6 +157,10 @@ async function readAgain(): Promise<void> {
   });
 }
 
+function lastRead(): string | undefined {
+  return queryClient.getQueryCache().getAll().at(0)?.state.status;
+}
+
 beforeEach(async () => {
   mocks.role = "editor";
   mocks.openTile.mockClear();
@@ -224,7 +229,7 @@ describe("the preview card in the chat", () => {
     expect(queryButton("Discard")).toBeNull();
   });
 
-  it("says it no longer waits once it was answered elsewhere", async () => {
+  it("says the request is closed once it was answered elsewhere", async () => {
     host.preview("request-1", HIDE_TOKENS);
     render(card());
     await waiting();
@@ -232,8 +237,17 @@ describe("the preview card in the chat", () => {
     host.answer("keep", "request-1");
     await readAgain();
 
-    await screen.findByText("This dashboard preview is no longer waiting");
+    await screen.findByText("This dashboard request is closed");
     expect(queryButton("Keep")).toBeNull();
+  });
+
+  it("speaks of no preview for a request that was saved without one", async () => {
+    host.bringBack("request-1");
+    render(card());
+
+    await screen.findByText("This dashboard request is closed");
+    expect(screen.queryByText(/preview/i)).toBeNull();
+    expect(screen.queryByRole("group", { name: /preview/i })).toBeNull();
   });
 
   it("offers no Keep once the dashboard changed under the preview", async () => {
@@ -262,29 +276,39 @@ describe("the preview card in the chat", () => {
     expect(queryButton("Discard")).toBeNull();
   });
 
-  it("shows a preview made after the dashboard was last read", async () => {
+  it("waits for a new answer when the last one is older than the request", async () => {
+    let answers = true;
+    host = createDashboardChangesHost({
+      tabs: BUILT_IN_TABS,
+      overrides: {
+        "host.factory.dashboard.get": () => {
+          if (answers) return host.dashboard();
+          throw new RetryableTransportError({
+            code: "RPC_ERROR",
+            message: "no answer",
+            requestId: "dashboard-read",
+            method: "host.factory.dashboard.get",
+            fatalDetails: null,
+            replaySafetyFromKey: false,
+          });
+        },
+      },
+    });
+    mocks.host = host;
     const earlier = render(card());
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     earlier.unmount();
+    await requested();
     host.preview("request-1", HIDE_TOKENS);
+    answers = false;
 
     render(card());
-
+    await waitFor(() => expect(lastRead()).toBe("error"));
     expect(screen.getByText("ordinary tool row")).toBeDefined();
+
+    answers = true;
+    await readAgain();
     await waiting();
-  });
-
-  it("says at once what became of a preview that was over at the last read", async () => {
-    host.preview("request-1", HIDE_TOKENS);
-    host.answer("keep", "request-1");
-    const ended = "This dashboard preview is no longer waiting";
-    const earlier = render(card());
-    await screen.findByText(ended);
-    earlier.unmount();
-
-    render(card());
-
-    expect(screen.getByText(ended)).toBeDefined();
   });
 
   it("sends one write for two quick presses on Keep", async () => {

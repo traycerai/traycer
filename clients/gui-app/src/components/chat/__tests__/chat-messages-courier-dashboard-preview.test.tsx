@@ -60,7 +60,7 @@ let host: DashboardChangesHost;
 let queryClient: QueryClient;
 
 /** The bot's chat as people see it by default, its Detailed view off. */
-function renderConversation(): void {
+function renderConversation(requestId: string): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
       title: "Dashboard bot",
@@ -79,7 +79,7 @@ function renderConversation(): void {
         client={queryClient}
         handle={handle}
         scene={{
-          ...scene(null, dashboardPreviewConversation("request-1", 5_000)),
+          ...scene(null, dashboardPreviewConversation(requestId, 5_000)),
           hostId: DASHBOARD_HOST_ID,
         }}
       />
@@ -114,10 +114,10 @@ afterEach(() => {
 
 describe("a dashboard preview in a bot's conversation", () => {
   it("waits on the person as a request, and closes to a line once it is kept", async () => {
-    renderConversation();
+    renderConversation("request-1");
     await settle();
     const card = await screen.findByRole("region", {
-      name: "Dashboard preview",
+      name: "Dashboard request",
     });
     await within(card).findByText("Needs you");
     expect(within(card).getByText("Preview of Usage is ready")).toBeDefined();
@@ -136,5 +136,14 @@ describe("a dashboard preview in a bot's conversation", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Keep" })).toBeNull(),
     );
+  });
+
+  it("draws nothing for a change that answers no request", async () => {
+    // What an input of `null` is stored as.
+    renderConversation("null");
+    await settle();
+
+    await screen.findByText("The new layout is ready to look at.");
+    expect(screen.queryByRole("region", { name: /dashboard/i })).toBeNull();
   });
 });

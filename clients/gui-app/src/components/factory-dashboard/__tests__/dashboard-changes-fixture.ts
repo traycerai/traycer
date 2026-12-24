@@ -42,6 +42,8 @@ export interface DashboardChangesHost extends DashboardHostFixture {
     edits: readonly FactoryDashboardPersonEdit[],
   ) => void;
   readonly refuse: (requestId: string, reason: string) => void;
+  /** An agent answers a request by bringing back a tab: saved, no preview. */
+  readonly bringBack: (requestId: string) => void;
   /** An agent changes the dashboard and nobody asked it to. */
   readonly agentEdits: (
     agentId: string,
@@ -226,6 +228,7 @@ export function createDashboardChangesHost(input: {
     request,
     send: (requestId) => void move(requestId, "sent", null),
     refuse: (requestId, reason) => void move(requestId, "failed", reason),
+    bringBack: (requestId) => void move(requestId, "kept", null),
     preview: (requestId, edits) => {
       const { agentId } = move(requestId, "preview", null);
       if (agentId === null) throw new Error("no agent made this preview");

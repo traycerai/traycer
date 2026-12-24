@@ -21,7 +21,10 @@ export function dashboardPreviewRequestId(
   if (traycerToolName(toolName) !== DASHBOARD_TOOL) return null;
   const field = (key: string): string | null =>
     inputDetail.entries.find((entry) => entry.key === key)?.value ?? null;
-  return field("action") === "change" ? field("requestId") : null;
+  if (field("action") !== "change") return null;
+  const requestId = field("requestId");
+  // The tool takes `null` for "no request", which is stored as its text.
+  return requestId === "null" ? null : requestId;
 }
 
 /** A preview call's name and input with nothing in them but its request. */

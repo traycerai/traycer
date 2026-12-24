@@ -285,7 +285,7 @@ for (const width of [1024, 390]) {
         await deliveriesAndReviews(page),
       );
       await page.evaluate(() => window.__taskDashboard?.refresh());
-      const card = page.getByRole("region", { name: "Dashboard preview" });
+      const card = page.getByRole("region", { name: "Dashboard request" });
       await expect(card.getByText("Needs you")).toBeVisible();
       await expect(card.getByText("Preview of Work is ready")).toBeVisible();
       const frame = await boxOf(card);
