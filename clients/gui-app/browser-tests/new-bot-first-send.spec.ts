@@ -249,3 +249,26 @@ test("a long message's sheet opens over the whole tab, and stays inside it", asy
     }),
   ).toBe(true);
 });
+
+test("a message taller than a short tab leaves its Send row in view", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  for (let line = 0; line < 14; line += 1) {
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("more");
+  }
+  await page.setViewportSize({ width: 1280, height: 180 });
+
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  const dock = await page
+    .locator("[data-chat-lower-surfaces-overlay]")
+    .boundingBox();
+  const shell = await page
+    .locator("[data-chat-composer] [data-composer-shell]")
+    .boundingBox();
+  if (dock === null || shell === null) throw new Error("expected both boxes");
+  // The box is cut at its top, so the tab is short enough to prove it.
+  expect(shell.y).toBeLessThan(dock.y);
+});

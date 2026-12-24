@@ -55,6 +55,7 @@ async function owedDraft(later: JsonContent): Promise<ChatDraft> {
       fork: null,
       anchorTitle: null,
       anchorText: null,
+      startMessage: null,
     },
     null,
   );

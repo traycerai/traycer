@@ -26,7 +26,7 @@ interface ChatDraftFrameProps {
   readonly draft: ChatDraft;
   /** The chat its first message is on its way to, or `null` before Send. */
   readonly sentTo: OpeningChat | null;
-  /** The message the thread starts from, or `null` when there is none to show. */
+  /** Draws the message the thread starts from, when the draft has one. */
   readonly startMessage: ReactNode;
   /** The message box. */
   readonly children: ReactNode;
@@ -69,7 +69,7 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
     // `contain-layout`: the box's sheet for a long message is laid out against
     // this tab, as a chat's is against its tile.
     <div className="relative flex h-full min-h-0 flex-col contain-layout">
-      {sentTo === null && startMessage !== null ? (
+      {sentTo === null && draft.startMessage ? (
         <div className="flex min-h-0 flex-1 flex-col px-4 pt-4">
           <div
             className={cn(
@@ -97,14 +97,15 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
       <div
         ref={setDock}
         data-chat-lower-surfaces-overlay=""
-        // The transcript's scrollbar gutter, as the chat's dock reserves it.
-        className="group/lower-surfaces pointer-events-none relative z-10 max-h-full shrink-0 overflow-hidden [scrollbar-gutter:stable]"
+        // The transcript's scrollbar gutter, as the chat's dock reserves it. A
+        // box taller than the tab loses its top, never its Send row.
+        className="group/lower-surfaces pointer-events-none relative z-10 flex max-h-full shrink-0 flex-col justify-end overflow-hidden [scrollbar-gutter:stable]"
       >
         <div ref={setDockRows} className="contents" />
         <div
           data-chat-composer=""
           {...KEYBOARD_FOCUS_OWNER_PROPS}
-          className={cn("pointer-events-none", frame.gutter)}
+          className={cn("pointer-events-none shrink-0", frame.gutter)}
         >
           <div
             className={cn(

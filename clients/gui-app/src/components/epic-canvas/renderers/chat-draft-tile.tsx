@@ -130,10 +130,7 @@ import {
   writeLaterText,
 } from "@/lib/bots-in-tasks/sent-draft-box";
 import { retireSentDraftAfterTurn } from "@/lib/bots-in-tasks/retire-sent-draft";
-import {
-  placesThreads,
-  type ThreadStartMessage,
-} from "@/lib/bots-in-tasks/start-thread";
+import { placesThreads } from "@/lib/bots-in-tasks/start-thread";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import {
@@ -1333,14 +1330,24 @@ function useChosenDraftWorkspace(input: {
   };
 }
 
-/** Whether `hostId` is known to run a Traycer that gives a thread only its bot's folders. */
-function useRefusesThreadFolders(hostId: string | null): boolean {
+/**
+ * Why the Traycer on `hostId` can't start the chat, or `null` when it can. An
+ * older one can't start any, or gives a thread only its bot's folders.
+ */
+function useOlderTraycerHint(
+  hostId: string,
+  choosesThreadFolders: boolean,
+): string | null {
+  const needsUpdateNotice = useNeedsUpdateToStartNotice(hostId);
   const hostIds = useMemo(
-    () => (hostId === null ? EMPTY_STRINGS : [hostId]),
-    [hostId],
+    () => (choosesThreadFolders ? [hostId] : EMPTY_STRINGS),
+    [choosesThreadFolders, hostId],
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
-  return hostId !== null && !placesThreads(versions.get(hostId) ?? null);
+  if (needsUpdateNotice !== null) return needsUpdateNotice;
+  return choosesThreadFolders && !placesThreads(versions.get(hostId) ?? null)
+    ? THREAD_FOLDERS_NEED_UPDATE_HINT
+    : null;
 }
 
 function useDraftWorkspace(input: {
@@ -1416,9 +1423,9 @@ function useDraftWorkspace(input: {
       canChoosePlace && !place.away ? (draft.thread?.botChatId ?? null) : null,
     enabled: canChoosePlace,
   });
-  const needsUpdateNotice = useNeedsUpdateToStartNotice(activeHostId);
-  const refusesFolders = useRefusesThreadFolders(
-    draft.thread !== null && ownsWorkspace ? activeHostId : null,
+  const olderTraycerHint = useOlderTraycerHint(
+    activeHostId,
+    draft.thread !== null && ownsWorkspace,
   );
   const mentionRoots = useWorkspaceMentionRoots(
     ownsWorkspace ? chosenRoots : sourceRoots,
@@ -1456,13 +1463,8 @@ function useDraftWorkspace(input: {
     seedIntent,
     retryBotFolders,
     ownsWorkspace,
-    workspaceCanStart:
-      workspaceCanStart && !refusesFolders && needsUpdateNotice === null,
-    workspaceDisabledHint:
-      needsUpdateNotice ??
-      (refusesFolders
-        ? THREAD_FOLDERS_NEED_UPDATE_HINT
-        : workspaceDisabledHint),
+    workspaceCanStart: workspaceCanStart && olderTraycerHint === null,
+    workspaceDisabledHint: olderTraycerHint ?? workspaceDisabledHint,
     flushWorkspaceEdit,
     retryWorkspaceEdit,
   };
@@ -2409,15 +2411,13 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       draft={draft}
       sentTo={sentTo}
       startMessage={
-        draft.startMessage ? (
-          <DraftStartMessage
-            draftId={draft.id}
-            epicId={epicId}
-            message={draft.startMessage}
-            editorRef={editorRef}
-            canQuote={active && editorReady && !pending}
-          />
-        ) : null
+        <DraftStartMessage
+          draft={draft}
+          editorRef={editorRef}
+          active={active}
+          editorReady={editorReady}
+          sending={pending}
+        />
       }
     >
       {prestart.connection}
@@ -2616,14 +2616,15 @@ function NeedsUpdateNotice(props: {
 
 /** The message a thread draft was started on, whose quotes go in its box. */
 function DraftStartMessage(props: {
-  readonly epicId: string;
-  readonly draftId: string;
-  readonly message: ThreadStartMessage;
+  readonly draft: ChatDraft;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
-  /** Whether the box shows its editor and takes a quote now. */
-  readonly canQuote: boolean;
+  readonly active: boolean;
+  /** Whether the box has shown its editor, which a quote goes into. */
+  readonly editorReady: boolean;
+  readonly sending: boolean;
 }) {
-  const { epicId, draftId, message, editorRef, canQuote } = props;
+  const { draft, editorRef, active, editorReady, sending } = props;
+  const canQuote = active && editorReady && !sending;
   const quoteIntoBox = useCallback(
     (quote: QuoteTextSnapshot): boolean => {
       const editor = editorRef.current;
@@ -2639,11 +2640,12 @@ function DraftStartMessage(props: {
     },
     [editorRef],
   );
+  if (!draft.startMessage) return null;
   return (
     <CourierThreadDraftMessage
-      epicId={epicId}
-      draftId={draftId}
-      message={message}
+      epicId={draft.epicId}
+      draftId={draft.id}
+      message={draft.startMessage}
       active={canQuote}
       onQuote={quoteIntoBox}
     />

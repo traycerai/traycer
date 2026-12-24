@@ -376,7 +376,6 @@ function TaskBotsList(
   },
 ): ReactNode {
   const { epicId, tabId, drafts } = props;
-  useRevealAddedDraft(tabId, drafts);
   const pressOpensMenu = useCoarsePointer();
   const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
@@ -385,6 +384,7 @@ function TaskBotsList(
   const pendingRestores = usePendingRestores(epicId);
   const { chats, filter } = use(AttentionContext);
   const filtered = filter.length > 0;
+  useRevealAddedDraft(tabId, drafts, !filtered);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
     !filtered;
@@ -880,6 +880,7 @@ function withDropLines(
 function useRevealAddedDraft(
   tabId: string,
   drafts: ReadonlyArray<DraftTaskBot>,
+  drawn: boolean,
 ): void {
   const seen = useRef<{
     readonly tabId: string;
@@ -896,10 +897,10 @@ function useRevealAddedDraft(
         Object.values(tiles).flatMap((ref) => (ref ? [ref.id] : [])),
       ),
     };
-    if (before?.tabId !== tabId) return;
+    if (before?.tabId !== tabId || !drawn) return;
     const added = drafts.findLast((bot) => !before.tileIds.has(bot.tile.id));
     if (added !== undefined) requestPanelChatReveal(tabId, added.chatId);
-  }, [drafts, tabId]);
+  }, [drafts, drawn, tabId]);
 }
 
 const EMPTY_BOTS_ROW: PanelVirtualRow = {

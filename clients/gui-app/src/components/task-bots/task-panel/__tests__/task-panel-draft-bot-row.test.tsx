@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { act, fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { OrganizationBotOrderFixture } from "@/__tests__/organization-bot-order-fixtures";
@@ -52,6 +53,7 @@ function createDraft(
       fork: null,
       anchorTitle: null,
       anchorText: null,
+      startMessage: null,
       ...target,
     },
     null,
@@ -116,6 +118,16 @@ function botCount(): string | null | undefined {
 
 function draftRow(): HTMLElement {
   return screen.getByTestId("task-panel-draft-bot-row");
+}
+
+/** The row the panel was last asked to reveal, served or not. */
+function revealed(): string | undefined {
+  const { requestsByViewTabId, visibleByViewTabId } =
+    useSidebarNodeRevealStore.getState();
+  return (
+    requestsByViewTabId[botsListState.tabId] ??
+    visibleByViewTabId[botsListState.tabId]
+  )?.nodeId;
 }
 
 function send(draft: ChatDraft): void {
@@ -280,15 +292,6 @@ describe("a New bot tab's row in the Bots list", () => {
     useChatDrafts.setState(new Map(), true);
     view.rerender(panelTree("unmounted"));
     openDraftTab(saved);
-    /** The row the panel was last asked to reveal, served or not. */
-    const revealed = () => {
-      const { requestsByViewTabId, visibleByViewTabId } =
-        useSidebarNodeRevealStore.getState();
-      return (
-        requestsByViewTabId[botsListState.tabId] ??
-        visibleByViewTabId[botsListState.tabId]
-      )?.nodeId;
-    };
 
     view.rerender(panelTree("visible"));
     await screen.findByTestId("task-panel-draft-bot-row");
@@ -299,5 +302,24 @@ describe("a New bot tab's row in the Bots list", () => {
     openDraftTab(opened);
 
     expect(revealed()).toBe(opened.chatId);
+  });
+
+  it("is not revealed later for a tab opened while the list is filtered", async () => {
+    botsListState.unreadReplies = new Set(["own-first"]);
+    mountPanel([]);
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("task-panel-bots-filter"));
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Unread · 1" }),
+    );
+    openDraftTab(await createDraft({}));
+    expect(screen.queryByTestId("task-panel-draft-bot-row")).toBeNull();
+
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Unread · 1" }),
+    );
+
+    expect(draftRow()).toBeTruthy();
+    expect(revealed()).toBeUndefined();
   });
 });

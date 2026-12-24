@@ -312,6 +312,7 @@ const draft = await createChatDraft(
     fork: null,
     anchorTitle: null,
     anchorText: null,
+    startMessage: null,
   },
   null,
 );

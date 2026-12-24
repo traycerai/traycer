@@ -165,6 +165,7 @@ describe("draft tab icon", () => {
         fork: null,
         anchorTitle: null,
         anchorText: null,
+        startMessage: null,
       },
       null,
     );
