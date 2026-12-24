@@ -192,7 +192,7 @@ describe("EpicSessionController: the artifact index session", () => {
     expect(lane.sessions[0].closed).toBe(true);
   });
 
-  it("opens, withdraws and restores the index as the serving peer's support changes", async () => {
+  it("keeps the display index while the serving peer withdraws index support", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     let served: boolean | null = null;
     const listeners = new Set<() => void>();
@@ -228,12 +228,13 @@ describe("EpicSessionController: the artifact index session", () => {
     notify();
 
     expect(snapshotOf("t1").artifactIndexSession).toBeNull();
-    expect(lane.sessions[0].closed).toBe(true);
+    expect(snapshotOf("t1").artifactIndexDisplaySession).toBe(session);
+    expect(lane.sessions[0].closed).toBe(false);
 
     served = true;
     notify();
-    expect(lane.sessions).toHaveLength(2);
-    expect(lane.sessions[1].closed).toBe(false);
+    expect(snapshotOf("t1").artifactIndexSession).toBe(session);
+    expect(lane.sessions).toHaveLength(1);
   });
 
   it("stops waiting on the transport when the tab is left while the lane is undecided", async () => {
