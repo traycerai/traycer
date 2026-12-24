@@ -7,6 +7,7 @@ import {
 import {
   CONNECTOR_LIST_COPY as COPY,
   CONNECTOR_LIST_SERVICES,
+  connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
@@ -15,7 +16,6 @@ import {
   connectorConfigured,
   connectorSwitchedOff,
   matchesSearch,
-  serverAddress,
   type ConnectorListing,
 } from "./connector-list-model";
 import {
@@ -299,7 +299,7 @@ function listingEntry(
         connected,
         attempted: true,
         content: failed ? (
-          <ConnectorAttemptFailed {...identity} menu={null} />
+          <ConnectorAttemptFailed {...identity} />
         ) : (
           <ConnectorAttempt {...identity} />
         ),
@@ -338,18 +338,16 @@ function githubEntry(
   const { connection, managed, legacy } = github;
   const row: EnvironmentConnectorSummary | undefined = connection.row;
   const accounts = connection.row?.github.accounts ?? [];
-  const attempts = [connection.install, connection.person].filter(
-    (view) => view !== null,
-  );
+  const { attempt } = connection;
   const holds = accounts.length + managed.length + legacy.length > 0;
-  if (!github.hasService && !holds && attempts.length === 0) return null;
+  if (!github.hasService && !holds && attempt === null) return null;
   const connected =
     githubStandsConnected(accounts) ||
     legacy.some(
       (server) => connectorConfigured(server) || connectorSwitchedOff(server),
     );
   const category = serviceCategory(GITHUB);
-  const connecting = attempts.some((view) => view.state.kind !== "failed");
+  const connecting = attempt !== null && attempt.state.kind !== "failed";
   return {
     key: GITHUB,
     name: "GitHub",
@@ -359,20 +357,20 @@ function githubEntry(
       category ?? "",
       ...accounts.map((account) => account.accountLogin ?? ""),
       ...managed.map((server) => server.managedGithub?.accountLogin ?? ""),
-      ...legacy.flatMap((server) => [server.name, serverAddress(server)]),
+      ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
     ],
     connect: page.canEdit ? () => connection.connect(null) : null,
     // Accounts that couldn't be read are a line in the list, not an offer.
     row:
-      holds || attempts.length > 0 || row === undefined
+      holds || attempt !== null || row === undefined
         ? {
             rank:
-              attempts.length > 0 || (holds && !connected)
+              attempt !== null || (holds && !connected)
                 ? NEEDS_THE_PERSON
                 : SETTLED,
             connecting,
             connected,
-            attempted: attempts.length > 0,
+            attempted: attempt !== null,
             content: (
               <GithubListRow
                 page={page}

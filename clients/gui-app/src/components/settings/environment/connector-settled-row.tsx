@@ -1,7 +1,10 @@
 import { useState, type ReactNode } from "react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
-import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import {
+  CONNECTOR_LIST_COPY as COPY,
+  connectorAddress,
+} from "@traycer/protocol/environment/connector-list";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -15,7 +18,6 @@ import {
   connectorBots,
   disconnectRemovesServer,
   serverActionOffered,
-  serverAddress,
   type ConnectorListing,
   type RenderedConnectorRows,
 } from "./connector-list-model";
@@ -36,6 +38,7 @@ import type {
 } from "./environment-host-controls-model";
 import { GitlabProjects } from "./gitlab-projects";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
 /** What every row of the list takes from the page. */
@@ -79,7 +82,7 @@ function standingLine(
 ): { readonly tone: ConnectorTone; readonly line: string } | null {
   const { server, managed } = listing;
   const address =
-    server === undefined || managed ? null : serverAddress(server);
+    server === undefined || managed ? null : connectorAddress(server);
   switch (listing.standing) {
     case "connected":
       return {
@@ -146,6 +149,7 @@ function serverAbilities(
   /** What Disconnect ends beside the server itself, if anything. */
   const ending = managed || model?.partly === true ? service : undefined;
   return {
+    editable,
     /** The catalogue's own service can't be edited or switched off. */
     own: editable && !managed,
     disconnects:
@@ -159,6 +163,46 @@ function serverAbilities(
       disconnectRemovesServer(server, ending),
     turnsOn: editable && standing === "off",
   };
+}
+
+type MenuPress = ConnectorMenuItem["onSelect"];
+
+function serverMenu(
+  can: {
+    readonly own: boolean;
+    readonly disconnects: boolean;
+    readonly removes: boolean;
+    readonly togglable: boolean;
+    readonly enabled: boolean;
+    readonly managed: boolean;
+  },
+  on: {
+    readonly edit: MenuPress;
+    readonly toggle: MenuPress;
+    readonly disconnect: MenuPress;
+    readonly remove: MenuPress;
+  },
+): readonly ConnectorMenuItem[] {
+  const item = (
+    label: string,
+    destructive: boolean,
+    onSelect: MenuPress,
+  ): ConnectorMenuItem => ({ label, destructive, opensPanel: false, onSelect });
+  const own = can.own
+    ? [
+        item(COPY.edit, false, on.edit),
+        ...(can.togglable
+          ? [item(can.enabled ? COPY.turnOff : COPY.turnOn, false, on.toggle)]
+          : []),
+      ]
+    : [];
+  return [
+    ...own,
+    ...(can.disconnects
+      ? [item(COPY.disconnect, can.managed || can.removes, on.disconnect)]
+      : []),
+    ...(can.own && !can.removes ? [item(COPY.remove, true, on.remove)] : []),
+  ];
 }
 
 function SettledServer(
@@ -179,37 +223,24 @@ function SettledServer(
     readonly opener: HTMLElement;
   } | null>(null);
   const can = serverAbilities(listing, serverActionOffered(listing), page);
+  // Reads that agree again must not bring back a question they took away.
+  if (removal !== null && !can.editable) setRemoval(null);
   const togglable = canToggleConnector(server, page.held);
   const enabled = server.item !== null;
   const { ending } = can;
-  const item = (
-    label: string,
-    destructive: boolean,
-    onSelect: (menu: HTMLButtonElement) => void,
-  ): ConnectorMenuItem => ({ label, destructive, opensPanel: false, onSelect });
-  const items: ConnectorMenuItem[] = [];
-  if (can.own)
-    items.push(item(COPY.edit, false, (menu) => page.onEdit(server, menu)));
-  if (can.own && togglable)
-    items.push(
-      item(enabled ? COPY.turnOff : COPY.turnOn, false, () =>
-        setServerEnabled(!enabled),
-      ),
-    );
-  if (can.disconnects)
-    items.push(
-      item(COPY.disconnect, listing.managed || can.removes, (menu) => {
+  const items = serverMenu(
+    { ...can, togglable, enabled, managed: listing.managed },
+    {
+      edit: (menu) => page.onEdit(server, menu),
+      toggle: () => setServerEnabled(!enabled),
+      disconnect: (menu) => {
         if (can.removes) setRemoval({ disconnects: true, opener: menu });
         else if (ending !== undefined) page.onDisconnect(ending, menu);
         else page.onPress(listing, menu);
-      }),
-    );
-  if (can.own && !can.removes)
-    items.push(
-      item(COPY.remove, true, (menu) =>
-        setRemoval({ disconnects: false, opener: menu }),
-      ),
-    );
+      },
+      remove: (menu) => setRemoval({ disconnects: false, opener: menu }),
+    },
+  );
   return (
     <>
       <SettledRow
@@ -224,10 +255,15 @@ function SettledServer(
               }
             : null
         }
-        pending={switching || removing || page.disconnectingKey === listing.key}
+        pending={
+          // "Turn on" shows its own progress.
+          (switching && !can.turnsOn) ||
+          removing ||
+          page.disconnectingKey === listing.key
+        }
         items={items}
       />
-      {page.canEdit && removal !== null ? (
+      {removal !== null ? (
         <RemoveServerDialog
           server={server}
           displayName={listing.name}
@@ -265,6 +301,11 @@ interface TurnOn {
   readonly press: () => void;
 }
 
+/** Someone who may only read the tools there has nothing a write could hold. */
+function menuHeld(page: ConnectorListPage, turnOn: TurnOn | null): boolean {
+  return page.canEdit && (page.held || turnOn?.pending === true);
+}
+
 function SettledRow(
   props: SettledRowProps & {
     readonly toolsServer: ConfigurationConnectorServer | null;
@@ -275,13 +316,11 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer } = props;
   const { service, catalogueId, name } = listing;
-  const [open, setOpen] = useState<"bots" | "tools" | null>(null);
   const bots = connectorBots(service, page.usage);
+  const [open, setOpen] = useRowPanel(bots);
   const { difference, addToTeam } = rowExtras(listing, page);
   const hasTools = toolsServer !== null && toolsServer.item !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
-  // Reading the tools takes nothing a write could hold.
-  const menuHeld = page.held && page.canEdit;
   return (
     <>
       <ConnectorRowHead
@@ -338,7 +377,7 @@ function SettledRow(
                   : props.items
               }
               pending={props.pending}
-              held={menuHeld}
+              held={menuHeld(page, props.turnOn)}
             />
           </>
         }

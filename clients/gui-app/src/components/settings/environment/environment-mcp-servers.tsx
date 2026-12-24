@@ -58,7 +58,6 @@ import {
   environmentReturns,
   returnView,
   subscribeReturns,
-  withdrawGithubRelink,
 } from "./connector-return-broker";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -98,12 +97,12 @@ import {
   useCanEditConfigurationNow,
   useConfigurationIsPersonal,
   useConfigurationSource,
-  type ConfigurationSource,
 } from "./configuration-source";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
 import {
+  attemptFailure,
   availableConnectorName,
   catalogueEntry,
   catalogueLabel,
@@ -114,9 +113,11 @@ import {
   offeredServices,
   renderedAbsenceFence,
   renderedToolsFence,
+  rowUnsure,
   serverListingKey,
   serviceActionUnavailable,
   toolsReadsDisagree,
+  type ConnectorEnds,
   type ConnectorListing,
   type ListedConnectorModel,
   type RenderedConnectorRows,
@@ -134,7 +135,11 @@ import {
 } from "./mcp-server-dialog";
 import type { ConnectorFormTarget } from "./use-custom-connector-form";
 import { OnHostOnlyServersLine } from "./on-host-only-entries";
-import { useConfigurationName, useMcpProviders } from "./mcp-servers-model";
+import {
+  useConfigurationName,
+  useKnownConfigurationName,
+  useMcpProviders,
+} from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
 import {
   disconnectReach,
@@ -285,6 +290,7 @@ function connectorGateRead(input: {
   readonly gateFailure: GateFailure | null;
   readonly failedRow: ReturnView | null;
   readonly connectRefusal: SavedConnectRefusal | null;
+  readonly environmentName: string | null;
 }) {
   const {
     services,
@@ -305,9 +311,15 @@ function connectorGateRead(input: {
     refusal:
       gateFailure &&
       gateFailure.environmentId === environmentId &&
-      failedRow === gateFailure.failed &&
-      failedRow.line
-        ? { line: failedRow.line, origin: gateFailure.origin }
+      failedRow === gateFailure.failed
+        ? {
+            line: attemptFailure(failedRow, {
+              catalogueId: gateFailure.catalogueId,
+              name: failedRow.name,
+              environment: input.environmentName,
+            }).line,
+            origin: gateFailure.origin,
+          }
         : connectRefusal,
   };
 }
@@ -503,6 +515,8 @@ function inlineConnectFeedback(
 
 /** A service's disconnect waiting on its answer, as the row stood at the press. */
 interface ServiceDisconnect {
+  /** The service and the tools server it ends, as the pressed row held them. */
+  readonly ends: ConnectorEnds;
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
@@ -632,9 +646,17 @@ function ConnectorWriteDialogs(props: {
 }
 
 /** The open question. Only a press asks: one that closed under the person stays closed. */
-function useServiceDisconnect(answerable: boolean) {
+function useServiceDisconnect(
+  answerable: boolean,
+  listings: readonly ConnectorListing[],
+) {
   const [disconnect, setDisconnect] = useState<ServiceDisconnect | null>(null);
-  if (disconnect !== null && !answerable) setDisconnect(null);
+  // Reads that agree again must not bring back a question they took away.
+  if (
+    disconnect !== null &&
+    (!answerable || rowUnsure(listings, disconnect.ends))
+  )
+    setDisconnect(null);
   return {
     disconnect,
     // The second press of a double press must neither answer the question
@@ -731,21 +753,6 @@ function isServiceGateClosed(
   );
 }
 
-/**
- * The team whose seat read answered viewer, else null. A row whose seat read
- * failed also lists as viewer, but with no provider handle, and a failed
- * re-read has no role, so neither counts. It only ends an offer and grants
- * nothing.
- */
-function confirmedTeamViewerOf(source: ConfigurationSource): string | null {
-  return source.kind === "pool" &&
-    source.configuration === "team" &&
-    source.effectiveRole === "viewer" &&
-    source.providerHandle !== null
-    ? source.environmentId
-    : null;
-}
-
 function EnvironmentMcpServers({
   services,
   visit,
@@ -806,17 +813,6 @@ function EnvironmentMcpServers({
   );
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const confirmedViewerOf = confirmedTeamViewerOf(source);
-  // On a confirmed viewer's page, a GitHub install's relink offer ends for
-  // good, including on an attempt restored or answered meanwhile and before
-  // the connector rows load, so regaining the role later shows none. Any
-  // other seat that can't edit, Personal included, only hides it.
-  useEffect(() => {
-    if (confirmedViewerOf === null) return;
-    const withdraw = () => withdrawGithubRelink(confirmedViewerOf);
-    withdraw();
-    return subscribeReturns(withdraw);
-  }, [confirmedViewerOf]);
   const latestPress = useRef(0);
   const [gateFailure, setGateFailure] = useState<GateFailure | null>(null);
   const gateTarget = gateFailure ?? NO_GATE_TARGET;
@@ -832,6 +828,7 @@ function EnvironmentMcpServers({
     gateFailure,
     failedRow,
     connectRefusal,
+    environmentName: useKnownConfigurationName(),
   });
   const [seenRead, setSeenRead] = useState(settledSequence);
   // A later failed read must never revive a refusal cleared by a successful one.
@@ -866,7 +863,10 @@ function EnvironmentMcpServers({
     () => undefined,
   );
   const rows = connectorServiceRows(services);
-  const { genericServers, githubServers } = githubServerRows(rows, query);
+  const { listed, genericServers, githubServers } = githubServerRows(
+    rows,
+    query,
+  );
   const members = firstByHostId(overrideHosts);
   const differences = connectorDifferencesByServer(
     overrideSummary.data,
@@ -886,10 +886,23 @@ function EnvironmentMcpServers({
     onIssue: setIssue,
   };
   const githubListing = { connection: github, ...githubServers };
+  const { combinedUnavailable, servicesNotice } = connectorServicesReadState(
+    environmentId,
+    services,
+    name,
+  );
+  const listings = connectorListings({
+    servers: genericServers,
+    listed,
+    rows,
+    environmentId,
+    combinedUnavailable,
+  });
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
       !isServiceGateClosed(environmentId, viewAllowed, services),
+    listings,
   );
   if (
     query.isPending ||
@@ -916,24 +929,12 @@ function EnvironmentMcpServers({
       onRetryServices: () => void refetchConnectorServices(),
     });
   }
-  const { combinedUnavailable, servicesNotice } = connectorServicesReadState(
-    environmentId,
-    services,
-    name,
-  );
   const dialogs = visibleConnectorDialogs(
     fallback,
     editingToken,
     combinedUnavailable,
     genericServers,
   );
-  const listings = connectorListings({
-    servers: genericServers,
-    listed: query.data,
-    rows,
-    environmentId,
-    combinedUnavailable,
-  });
   const editCreatedToken = (
     serverId: string,
     origin: EnvironmentCloud,
@@ -1135,6 +1136,7 @@ function EnvironmentMcpServers({
         server !== undefined &&
         (server.authType !== "OAUTH" || server.ownCredential);
       setDisconnect({
+        ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
         opener,
@@ -1146,6 +1148,7 @@ function EnvironmentMcpServers({
     if (toolsServerId === null) return;
     const tools = query.data.find((item) => item.serverId === toolsServerId);
     setDisconnect({
+      ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
       opener,
@@ -1274,6 +1277,7 @@ function EnvironmentMcpServers({
     if (model.connected) {
       const { environmentId } = source;
       setDisconnect({
+        ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
         opener,

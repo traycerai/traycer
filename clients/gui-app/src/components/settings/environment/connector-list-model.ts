@@ -15,7 +15,12 @@ import {
   connectorUsageBots,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
-import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
+import {
+  CONNECTOR_LIST_SERVICES,
+  connectorAddress,
+  connectorFailureLine,
+  type ConnectorFailureLine,
+} from "@traycer/protocol/environment/connector-list";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
@@ -30,6 +35,7 @@ import {
   ownedCatalogueId,
   unifiedConnectStep,
 } from "./connector-selection";
+import type { ReturnView } from "./connector-return-broker";
 
 export interface ListedConnectorModel {
   readonly service: EnvironmentConnectorSummary | undefined;
@@ -277,6 +283,7 @@ export function githubServerRows(
     }
   }
   return {
+    listed,
     genericServers,
     githubServers: { hasService: githubService !== undefined, managed, legacy },
   };
@@ -413,18 +420,6 @@ export interface ConnectorListing {
   readonly words: readonly string[];
 }
 
-/** Where a server is: its host, or the command that runs it. */
-export function serverAddress(server: EnvironmentMcpServer): string {
-  if (server.transport !== "http")
-    return [server.command ?? "", ...server.args].join(" ").trim();
-  const url = server.url ?? "";
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-}
-
 function serverStanding(
   server: ConfigurationConnectorServer,
   model: ListedConnectorModel,
@@ -459,15 +454,17 @@ function serviceStanding(
 function serverWords(
   server: ConfigurationConnectorServer | undefined,
 ): readonly string[] {
-  return server === undefined
-    ? []
-    : [server.name, server.url ?? "", serverAddress(server)];
+  return server === undefined ? [] : [server.name, connectorAddress(server)];
 }
 
 /** The key of a listing that has no service to name it. */
 export function serverListingKey(serverId: string): string {
   return `server:${serverId}`;
 }
+
+const LISTED_SERVICE_IDS: ReadonlySet<string> = new Set(
+  CONNECTOR_LIST_SERVICES.map(({ id }) => id),
+);
 
 /** Every connector but GitHub, each once: the services in the list's order, then the rest. */
 export function connectorListings(input: {
@@ -499,6 +496,7 @@ export function connectorListings(input: {
     const catalogueId =
       service?.catalogueId ?? catalogueEntry(server.url)?.id ?? null;
     const name = connectorDisplayName(server);
+    const standing = serverStanding(server, model, managed);
     const listing: ConnectorListing = {
       key: service?.catalogueId ?? serverListingKey(server.serverId),
       name,
@@ -507,13 +505,13 @@ export function connectorListings(input: {
       server,
       folded: undefined,
       model,
-      standing: serverStanding(server, model, managed),
+      standing,
       managed,
       blocked: serviceActionUnavailable(service, server),
       words: [
         name,
         catalogueCategory(catalogueId),
-        connectorShownAccount(service) ?? "",
+        ...accountWords(standing, service),
         ...serverWords(server),
       ],
     };
@@ -537,6 +535,7 @@ export function connectorListings(input: {
             (entry !== undefined || service.events !== null);
       if (!offered) return [];
       const unfinished = folded.get(id);
+      const standing = serviceStanding(service);
       return [
         {
           key: id,
@@ -546,7 +545,7 @@ export function connectorListings(input: {
           server: undefined,
           folded: unfinished,
           model: null,
-          standing: serviceStanding(service),
+          standing,
           managed: true,
           blocked:
             serviceActionUnavailable(service, unfinished) ||
@@ -558,14 +557,46 @@ export function connectorListings(input: {
           words: [
             name,
             category ?? "",
-            connectorShownAccount(service) ?? "",
+            ...accountWords(standing, service),
             ...serverWords(unfinished),
           ],
         },
       ];
     },
   );
-  return [...services, ...own];
+  // The server can name a service that this app is too old to know.
+  const unlisted = [...named].flatMap(([id, listing]) =>
+    LISTED_SERVICE_IDS.has(id) ? [] : [listing],
+  );
+  return [...services, ...unlisted, ...own];
+}
+
+export interface ConnectorEnds {
+  readonly catalogueId: string | null;
+  readonly serverId: string | null;
+}
+
+/** Whether the row that holds a service or its tools server can't be confirmed. */
+export function rowUnsure(
+  listings: readonly ConnectorListing[],
+  { catalogueId, serverId }: ConnectorEnds,
+): boolean {
+  return listings.some(
+    ({ key, server, standing }) =>
+      standing === "unsure" &&
+      (key === catalogueId ||
+        (server !== undefined && server.serverId === serverId)),
+  );
+}
+
+/** An account is found by its name only while the row shows it. */
+function accountWords(
+  standing: ConnectorStanding,
+  service: EnvironmentConnectorSummary | undefined,
+): readonly string[] {
+  const account =
+    standing === "connected" ? connectorShownAccount(service) : null;
+  return account === null ? [] : [account];
 }
 
 /** The services that stand as tiles whose press connects them. */
@@ -606,6 +637,17 @@ export function serverActionOffered(listing: ConnectorListing): boolean {
     server !== undefined &&
     !isGithubMcpUrl(server.url) &&
     (server.authType === "OAUTH" || (service?.events ?? null) !== null)
+  );
+}
+
+/** How a failed attempt reads in this list, and what its row offers. */
+export function attemptFailure(
+  { failure }: Pick<ReturnView, "failure">,
+  connector: Parameters<typeof connectorFailureLine>[1],
+): ConnectorFailureLine {
+  return connectorFailureLine(
+    failure ?? { code: "unknown", reason: null, approvalUrl: null },
+    connector,
   );
 }
 

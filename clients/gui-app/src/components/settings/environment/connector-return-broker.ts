@@ -53,7 +53,6 @@ import {
 } from "@traycer/protocol/environment/connector-list";
 import type {
   ConnectorReturnEnvelope,
-  ConnectorReturnPurpose,
   ConnectorReturnResult,
   ConnectorReturnSelection,
 } from "@traycer/protocol/environment/connector-returns";
@@ -103,7 +102,6 @@ export interface ConnectorRuntime {
 interface GithubTarget {
   readonly kind: "github";
   readonly row: GithubConnectorSummary;
-  readonly purpose: "install" | "person-link";
   /** The account on whose own line it was pressed, null for any. */
   readonly account: Pick<
     GithubConnectorAccount,
@@ -144,18 +142,13 @@ type Origin =
   | { readonly kind: "custom"; readonly serverId: string }
   | {
       readonly kind: "github";
-      readonly purpose: GithubTarget["purpose"];
       readonly account: GithubTarget["account"];
     };
 
 function pressedOrigin(target: ConnectorPress["target"]): Origin {
   switch (target.kind) {
     case "github":
-      return {
-        kind: "github",
-        purpose: target.purpose,
-        account: target.account,
-      };
+      return { kind: "github", account: target.account };
     case "custom":
       return { kind: "custom", serverId: target.serverId };
     case "service":
@@ -205,12 +198,6 @@ export interface ReturnView {
   readonly workspace: string | null;
   /** Whether the open browser trip asks for the bot's approval. */
   readonly asksForEvents: boolean;
-  /**
-   * GitHub refused this Connect's claim because the person's own sign-in,
-   * no longer linked, is another GitHub user. Only an explicit Link my
-   * account can replace it.
-   */
-  readonly relink: boolean;
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -236,10 +223,6 @@ export function connectorKey(
     catalogueId,
     catalogueId === null ? serverId : null,
   ]);
-}
-
-export function githubPersonKey(environmentId: string): string {
-  return JSON.stringify([environmentId, "github", "person"]);
 }
 
 function genericServer(server: ConfigurationConnectorServer): boolean {
@@ -348,9 +331,11 @@ async function restoreRecord(
   record: Attempt,
 ): Promise<void> {
   const { environmentId, selection } = record;
+  // An app before this one could link the person's own GitHub account. Such an
+  // attempt still finishes, apart from GitHub's row, which has no place for it.
   const key =
     selection.part === "person"
-      ? githubPersonKey(environmentId)
+      ? JSON.stringify([environmentId, "github", "person"])
       : connectorKey(environmentId, selection.catalogueId, selection.serverId);
   // An owner that is only rereading for its refusal line gives way to a saved attempt.
   const held = () => {
@@ -389,18 +374,20 @@ async function restoreRecord(
   await owner.restore(record);
 }
 
-/** A saved attempt holds no reconnect or pressed account: older apps refuse both. */
+/**
+ * A saved attempt names no reconnect or pressed account: older apps refuse
+ * both. What it was offered tells a reconnect: the bots were connected then.
+ */
 function savedOrigin(selection: Attempt["selection"]): Origin {
-  const { catalogueId, part, serverId } = selection;
-  if (catalogueId === "github")
-    return {
-      kind: "github",
-      purpose: part === "person" ? "person-link" : "install",
-      account: null,
-    };
+  const { catalogueId, part, serverId, offer } = selection;
+  if (catalogueId === "github") return { kind: "github", account: null };
   return catalogueId === null
     ? { kind: "custom", serverId: serverId ?? "" }
-    : { kind: "service", catalogueId, reconnect: false };
+    : {
+        kind: "service",
+        catalogueId,
+        reconnect: part !== "tools" && offer.events === "connected",
+      };
 }
 
 const listeners = new Set<() => void>();
@@ -466,10 +453,6 @@ export function dismissFailedReturn(view: ReturnView): void {
   const owner = owners.get(view.key);
   if (view.state.kind === "failed" && owner?.view === view && owner.live())
     owner.remove();
-}
-/** Ends the relink offer of `environmentId`'s GitHub install, if any, for good. */
-export function withdrawGithubRelink(environmentId: string): void {
-  owners.get(connectorKey(environmentId, "github", null))?.withdrawRelink();
 }
 export function ownedAttempts(): string[] {
   const ids = new Set<string>();
@@ -574,16 +557,6 @@ function refuseCapability(error: unknown): never {
     throw new SetupRefusal(error.kind, null);
   throw new SetupRefusal("connector_return_unavailable", null);
 }
-
-const purposeByPart: Record<
-  ConnectorReturnSelection["part"],
-  ConnectorReturnPurpose
-> = {
-  person: "person-link",
-  events: "install",
-  combined: "install",
-  tools: "tools",
-};
 
 type ReturnSource =
   | "start"
@@ -700,15 +673,11 @@ async function freshTarget(input: {
   }
   if (!("github" in row))
     throw new SetupRefusal("connector_return_unavailable", null);
-  const { purpose, account } = origin;
-  const done =
-    purpose === "person-link"
-      ? row.github.personLinked
-      : row.github.accounts.some(
-          (item) =>
-            item.linkId === account?.linkId && item.status === "connected",
-        );
-  return done ? null : { kind: "github", row, purpose, account, connected };
+  const { account } = origin;
+  const done = row.github.accounts.some(
+    (item) => item.linkId === account?.linkId && item.status === "connected",
+  );
+  return done ? null : { kind: "github", row, account, connected };
 }
 
 function matchesCommittedInstall(
@@ -846,20 +815,6 @@ function nonFinalReturnResult(result: ConnectorReturnResult): boolean {
   );
 }
 
-function githubOutcomeMatches(
-  part: ConnectorReturnSelection["part"],
-  kind: ConnectorReturnResult["kind"],
-): boolean {
-  if (kind === "linked") return part === "person";
-  if (
-    kind === "choose-github" ||
-    kind === "connected" ||
-    kind === "awaiting_approval"
-  )
-    return part === "events";
-  return true;
-}
-
 /** The connector an attempt is for, and what it was started from. */
 interface ConnectionSubject {
   readonly key: string;
@@ -885,8 +840,6 @@ class Connection {
   private checking: number | null = null;
   private restored = false;
   private previewing: number | null = null;
-  private relink = false;
-  private relinkWithdrawn = false;
   private launched = false;
   /** Whether the browser trip under way asks for the events approval. */
   private askedForEvents = false;
@@ -940,7 +893,6 @@ class Connection {
       line: null,
       workspace: null,
       asksForEvents: false,
-      relink: false,
     };
   }
   /** The trip's return link always names its first attempt. */
@@ -980,11 +932,11 @@ class Connection {
       line,
       catalogueId: this.attempt?.selection.catalogueId ?? null,
       asksForEvents: this.askedForEvents,
-      relink: state.kind === "failed" && this.relink,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
     this.watch();
     publish();
+    if (doing === null) this.readEnd();
   }
   /**
    * Reads an undecided status again with no press until it changes: every
@@ -1050,16 +1002,6 @@ class Connection {
       });
     }
   }
-  /** Ends this install's relink offer for good, one its claim has yet to answer included. */
-  withdrawRelink(): void {
-    this.relinkWithdrawn = true;
-    if (!this.relink) return;
-    this.relink = false;
-    if (this.view.relink) {
-      this.view = { ...this.view, relink: false };
-      publish();
-    }
-  }
   private rememberEnded(attempt: Attempt, expiresAtMs: number): void {
     if (!this.live()) return;
     const deadline = Math.max(attempt.expiresAtMs, expiresAtMs);
@@ -1083,6 +1025,8 @@ class Connection {
    * that was pressed may be gone, so then the sign-in alone bounds it.
    */
   private beginAgain(): void {
+    // The rows it starts from are being read again. It starts once they are.
+    if (this.view.state.kind === "rereading") this.againOnceEnded = true;
     if (activeOwner(this.key)) return;
     const { app, cloud, press } = this;
     const session = () => app.stillCurrent(cloud);
@@ -1124,21 +1068,23 @@ class Connection {
   /** Cancels this attempt on the server, then starts the same connector again. */
   restart(): void {
     if (!this.attempt || !this.prepared || this.cancelling) return;
-    this.againOnceEnded = true;
     this.cancel();
+    this.againOnceEnded = true;
   }
 
-  /** The page's Try again, for an attempt whose end this app hasn't read yet. */
+  /**
+   * The page's Try again, for an attempt whose end this app hasn't read yet.
+   * A page can send it only once, so it holds until a read answers.
+   */
   startAgainIfEnded(): void {
-    if (
-      !this.attempt ||
-      this.view.busy ||
-      this.cancelling ||
-      this.previewing === this.epoch
-    )
-      return;
+    if (!this.attempt || this.cancelling) return;
     this.againOnceEnded = true;
-    this.refresh();
+    this.readEnd();
+  }
+
+  /** Reads whether the attempt a new one waits for is over, unless busy. */
+  private readEnd(): void {
+    if (this.againOnceEnded && !this.cancelling) this.refresh();
   }
 
   async startFresh(): Promise<void> {
@@ -1224,7 +1170,7 @@ class Connection {
       .refresh(this.environmentId, false, false, true)
       .catch(() => undefined)
       .then(async () => {
-        if (!this.live() || epoch !== this.epoch) return;
+        if (!this.live() || epoch !== this.epoch || this.gaveWay()) return;
         this.update({ kind: "failed" }, null, line);
         if (this.press.lifetime())
           this.press.refused(code, serverId, this.view);
@@ -1236,12 +1182,7 @@ class Connection {
     const { environmentId, cloud } = this;
     const fresh = await readService(cloud, environmentId, "github");
     if (!current()) throw new SetupRefusal("revision_conflict", null);
-    const selection = githubSelection(
-      target.row,
-      fresh,
-      target.purpose,
-      target.account,
-    );
+    const selection = githubSelection(target.row, fresh, target.account);
     // An older server connects any account, so its refusal may mean another.
     if (selection.githubLinkId && target.account)
       this.boundLogin = target.account.accountLogin;
@@ -1334,7 +1275,7 @@ class Connection {
         attemptId,
         challenge,
         scheme: this.app.scheme,
-        purpose: purposeByPart[selection.part],
+        purpose: selection.part === "tools" ? "tools" : "install",
         selection: asked,
       });
     const draft = await prepare(selection).catch((error: unknown) => {
@@ -1538,25 +1479,22 @@ class Connection {
 
   private async verifyGithub(
     attempt: Attempt,
-    result: Extract<ConnectorReturnResult, { kind: "connected" | "linked" }>,
+    { githubLink }: Extract<ConnectorReturnResult, { kind: "connected" }>,
   ): Promise<void> {
     const epoch = this.epoch;
     const current = () =>
       this.live() && this.attempt === attempt && epoch === this.epoch;
-    const { selection } = attempt;
     const row = await readService(this.cloud, this.environmentId, "github");
     if (!current()) return;
-    const choice: GithubChoice | null =
-      result.kind === "connected" && result.githubLink
-        ? { kind: "connected", ...result.githubLink }
-        : null;
+    const choice: GithubChoice | null = githubLink && {
+      kind: "connected",
+      ...githubLink,
+    };
     if (
       !row ||
       !("github" in row) ||
-      (choice
-        ? !githubChoiceMatches(row, choice)
-        : !row.github.personLinked ||
-          row.github.selectionVersion === selection.selectionVersion)
+      choice === null ||
+      !githubChoiceMatches(row, choice)
     ) {
       this.fail("revision_conflict", null);
       return;
@@ -1564,11 +1502,9 @@ class Connection {
     await this.app.refresh(this.environmentId, true, true, false);
     if (!current()) return;
     const notify =
-      choice && !this.cancelling && this.press.lifetime()
-        ? this.github?.connected
-        : null;
+      !this.cancelling && this.press.lifetime() ? this.github?.connected : null;
     this.remove();
-    if (choice) notify?.(choice);
+    notify?.(choice);
   }
 
   private async connected(
@@ -1789,16 +1725,15 @@ class Connection {
         return;
     }
     const { result } = envelope;
-    if (this.github) {
-      if (!githubOutcomeMatches(attempt.selection.part, result.kind)) {
-        this.fail("connector_not_ready", null);
-        return;
-      }
-      if (result.kind === "linked" || result.kind === "connected") {
-        this.update({ kind: "pending" }, "connecting", null);
-        await this.verifyGithub(attempt, result);
-        return;
-      }
+    if (this.github && result.kind === "connected") {
+      this.update({ kind: "pending" }, "connecting", null);
+      await this.verifyGithub(attempt, result);
+      return;
+    }
+    if (result.kind === "linked" && attempt.selection.part === "person") {
+      this.remove();
+      await this.app.refresh(this.environmentId, true, true, false);
+      return;
     }
     if (result.kind === "cancelled" && this.withdrawn !== null) {
       this.fail(this.withdrawn, null);
@@ -1824,7 +1759,6 @@ class Connection {
         await this.connected(attempt, result);
         return;
       case "refused":
-        this.relink = source === "claim" && this.needsRelink(attempt, result);
         this.fail(
           { ...result, approvalUrl: result.approvalUrl ?? null },
           attempt.selection.serverId,
@@ -1858,24 +1792,6 @@ class Connection {
     this.update({ kind: "pending" }, null, null);
   }
 
-  /**
-   * For a redeem or choose answer, which keeps the typed refusal whole. Start,
-   * status, preview, relaunch and cancel answers drop the linked login, so its
-   * absence there proves nothing.
-   */
-  private needsRelink(
-    attempt: Attempt,
-    refusal: Extract<ConnectorReturnResult, { kind: "refused" }>,
-  ): boolean {
-    return (
-      !this.relinkWithdrawn &&
-      this.github !== null &&
-      purposeByPart[attempt.selection.part] === "install" &&
-      refusal.code === "github_identity_mismatch" &&
-      refusal.linkedLogin === undefined
-    );
-  }
-
   async restore(attempt: Attempt): Promise<void> {
     this.restored = true;
     this.prepared = true;
@@ -1893,6 +1809,8 @@ class Connection {
       });
       if (this.live() && this.attempt === attempt && epoch === this.epoch)
         await this.accept(attempt, answer, "status");
+      // Still here, so the attempt hasn't ended.
+      if (epoch === this.epoch) this.againOnceEnded = false;
     } catch (error) {
       if (!this.live() || epoch !== this.epoch || this.attempt !== attempt)
         return;
@@ -1912,7 +1830,6 @@ class Connection {
       if (this.checking === epoch) {
         this.checking = null;
         this.resend = false;
-        this.againOnceEnded = false;
       }
     }
   }
@@ -1945,6 +1862,7 @@ class Connection {
       return;
     const attempt = this.attempt;
     this.withdrawn = null;
+    this.againOnceEnded = false;
     this.cancelling = true;
     this.claimingReceipt = null;
     this.proof = null;
@@ -2083,7 +2001,10 @@ class Connection {
         if (!live()) return;
         this.previewFailed(error, report);
       } finally {
-        if (this.previewing === epoch) this.previewing = null;
+        if (this.previewing === epoch) {
+          this.previewing = null;
+          this.readEnd();
+        }
       }
     });
     return epoch;
@@ -2348,14 +2269,11 @@ export async function beginConnector(
     return;
   const { target, environmentId } = press;
   const github = target.kind === "github" ? target : null;
-  const key =
-    github?.purpose === "person-link"
-      ? githubPersonKey(environmentId)
-      : connectorKey(
-          environmentId,
-          target.kind === "custom" ? null : target.row.catalogueId,
-          target.kind === "custom" ? target.serverId : null,
-        );
+  const key = connectorKey(
+    environmentId,
+    target.kind === "custom" ? null : target.row.catalogueId,
+    target.kind === "custom" ? target.serverId : null,
+  );
   const prior = activeOwner(key);
   if (prior) {
     prior.refresh();
