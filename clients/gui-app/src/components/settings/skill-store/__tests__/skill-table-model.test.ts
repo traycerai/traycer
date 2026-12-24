@@ -493,7 +493,7 @@ describe("a task or bot the person may not open", () => {
 
 describe("headings", () => {
   function headings(table: TableContents, column: ValueColumn) {
-    return groupedRows(table, table.rows, column).map(
+    return groupedRows(table, table.rows, column, NO_TICKS).map(
       ({ value, how, rows }) => [value.label, how, names(rows)],
     );
   }
@@ -550,16 +550,15 @@ describe("headings", () => {
     const imported = matchingRows(table, "imported", NO_TICKS, null);
 
     expect(
-      groupedRows(table, imported, "source").map(({ value, how }) => [
-        value.label,
-        how,
-      ]),
+      groupedRows(table, imported, "source", NO_TICKS).map(
+        ({ value, how }) => [value.label, how],
+      ),
     ).toEqual([["acme/skills", "Followed"]]);
   });
 
   it("starts a repository's heading folded unless it is ticked, and keeps what Fold all, Open all or a press set", () => {
     const table = bySourceWorld();
-    const groups = groupedRows(table, table.rows, "source");
+    const groups = groupedRows(table, table.rows, "source", NO_TICKS);
     const folded = (folding: Folding, ticks: SkillTicks) =>
       groups
         .filter((group) => isFolded(group, { folding, ticks }))
