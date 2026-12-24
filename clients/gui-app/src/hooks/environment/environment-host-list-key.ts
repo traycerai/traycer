@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -12,6 +13,24 @@ const MCP_SERVERS_LIST_METHOD = "environment.configuration.mcpServers.list";
  * It takes no `environmentId`, so it is matched by method alone.
  */
 const ENVIRONMENT_LIST_METHOD = "environment.list";
+
+/**
+ * What a host list's key adds after the viewer: nothing for the Settings pages'
+ * list, so the list that also carries idle sandboxes is an entry apart.
+ */
+export function hostListKeyIdentity(
+  idleSandboxes: IdleSandboxes,
+): readonly IdleSandboxes[] {
+  return idleSandboxes === "listed" ? [idleSandboxes] : [];
+}
+
+/** Either of an environment's two host lists, not its reports or a host's variables. */
+function isHostList(queryKey: readonly unknown[]): boolean {
+  return (
+    hostListEnvironmentId(queryKey) !== null &&
+    (queryKey.length === 5 || queryKey[5] === "listed")
+  );
+}
 
 /**
  * The environment a `method` key asks about, under any host scope
@@ -120,7 +139,7 @@ export function confirmInitialConfiguration(
         queryKey,
         ENVIRONMENT_LIST_METHOD,
       ) &&
-      !(hostListEnvironmentId(queryKey) !== null && queryKey.length === 5),
+      !isHostList(queryKey),
   });
 }
 
