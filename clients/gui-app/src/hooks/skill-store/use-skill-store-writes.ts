@@ -41,7 +41,6 @@ import {
   skillName,
   skillSettingFields,
   type ListedSkill,
-  type NewSkillsMode,
   type SkillInUse,
   type SkillMode,
   type SkillRepositoryImportAnswer,
@@ -983,12 +982,8 @@ export interface SkillRepositoryFollowInput {
   readonly source: SkillRepositorySource;
   readonly appliesTo: AppliesTo;
   readonly setting: SkillSetting;
-  /**
-   * New skills are to be raised as pull requests in this repository from now
-   * on. The mode the environment has for them goes with that request; null
-   * leaves where they are made.
-   */
-  readonly newSkillsHere: { readonly mode: NewSkillsMode } | null;
+  /** New skills are to be raised as pull requests in this repository from now on. */
+  readonly newSkillsHere: boolean;
 }
 
 export interface SkillRepositoryFollowed {
@@ -1042,8 +1037,7 @@ export function useSkillRepositoryFollow(
               ...skillSettingFields(input.setting),
             }),
         );
-        const { newSkillsHere } = input;
-        if (newSkillsHere === null)
+        if (!input.newSkillsHere)
           return { sourceId, added, newSkillsFailed: false };
         const newSkillsFailed = await sendOnPress(
           write,
@@ -1052,8 +1046,9 @@ export function useSkillRepositoryFollow(
           async () => {
             if (sourceId === null) throw new Error();
             await writeNewSkillsSetting(caller, {
-              mode: newSkillsHere.mode,
+              mode: undefined,
               createdIn: { sourceId, folder: null },
+              followedSkillsPropose: undefined,
             });
           },
         ).then(
@@ -1098,8 +1093,8 @@ export function useSkillRepositoryFollow(
 /** When to look for the skills that come with a followed repository's first check, which nothing tells the page of. */
 const SKILLS_ARRIVE_AFTER_SECONDS = [10, 20, 40, 60];
 
-/** Everything a follow or an import changes is read again, and with it the bell's rounds. */
-async function rereadAfterRepositoryWrite(
+/** Everything a write about a repository changes is read again, and with it the bell's rounds. */
+export async function rereadAfterRepositoryWrite(
   queryClient: QueryClient,
   userId: string | null,
   environmentId: string,

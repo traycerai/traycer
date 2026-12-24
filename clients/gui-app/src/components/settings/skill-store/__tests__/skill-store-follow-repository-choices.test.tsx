@@ -223,14 +223,14 @@ describe("New skills become pull requests here", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
-    // The mode new skills start on is kept.
+    // Only where they are made: the mode new skills start on is not sent.
     expect(shell.callsTo("new-skills").map((call) => call.body)).toEqual([
       {
         caller: { as: "person", environmentId: ENVIRONMENT_ID },
-        mode: "supervised",
         createdIn: { sourceId: "source-1", folder: null },
       },
     ]);
+    expect(shell.newSkillsMode).toBe("supervised");
     expect(noticeIsShown(COULD_NOT_SET_NEW_SKILLS)).toBe(false);
 
     const next = await openAddSkillDialog(user);

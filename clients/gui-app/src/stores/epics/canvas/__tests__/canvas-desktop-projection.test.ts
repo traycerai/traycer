@@ -34,6 +34,11 @@ import {
   type TileFindAdapter,
   type TileFindInput,
 } from "@/stores/tile-find";
+import {
+  SAVED_BOT_MARK,
+  savedCanvasWithMark,
+  savedMarkOf,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { CHAT_A } from "./canvas-test-fixtures";
 
 const TAB_ID = "view-tab-1";
@@ -429,6 +434,26 @@ describe("buildDesktopProjectionPatch", () => {
     expect(
       patch.canvasByTabId?.[TAB_ID]?.tilesByInstanceId[node.instanceId],
     ).toMatchObject({ sessionId: "sess-1", tabId: "tab-1" });
+  });
+
+  it("replaces a tab's remembered mark with the next account's on an account change", () => {
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, CHAT_A);
+    const nextAccount = (mark: DesktopJsonValue | undefined) => {
+      applyEpicCanvasDesktopProjection({
+        ...echoSnapshot(),
+        canvasByTabId: { [TAB_ID]: savedCanvasWithMark(CHAT_A, mark) },
+        landingAccountChanged: true,
+      });
+      return savedMarkOf(
+        useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId[
+          CHAT_A.instanceId
+        ],
+      );
+    };
+
+    expect(nextAccount(SAVED_BOT_MARK)).toMatchObject({ kind: "bot" });
+    expect(nextAccount(undefined)).toBeUndefined();
+    expect(nextAccount(SAVED_BOT_MARK)).toMatchObject({ kind: "bot" });
   });
 
   it("resets the store's hidden tabs and canvases on an account change", () => {

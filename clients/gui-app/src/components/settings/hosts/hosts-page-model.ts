@@ -296,6 +296,8 @@ export interface BuildHostsPageRowsInput {
     readonly name: string;
     readonly isThisComputer: boolean;
     readonly kind: "personal" | "sandbox";
+    /** Its status read failed: it keeps the row its last known environment gave it. */
+    readonly statusUnavailable?: boolean;
   }>;
   readonly stillLocalRows: ReadonlyArray<{
     readonly hostId: string;
@@ -886,6 +888,19 @@ function buildSingleHostRow(
   };
 }
 
+/**
+ * The directory can still show a live relay while this client cannot reach
+ * the computer. Keep it in view and show the failed read.
+ */
+function withFailedRead(
+  row: HostListRowItem,
+  statusUnavailable: boolean,
+): HostListRowItem {
+  return statusUnavailable && row.isOnline
+    ? { ...row, dotTone: "idle", statusWord: "Can't reach", canUpdate: false }
+    : row;
+}
+
 export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   readonly envHosts: readonly HostListRowItem[];
   readonly stillLocalHosts: readonly HostListRowItem[];
@@ -923,10 +938,16 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
     shortIds,
   };
 
+  const unavailableMemberIds = new Set(
+    input.fallbackMembers
+      .filter((member) => member.statusUnavailable === true)
+      .map((member) => member.hostId),
+  );
   const envHosts: HostListRowItem[] = [];
   for (const hostId of orderedEnvIds) {
     const row = buildSingleHostRow(ctx, hostId, false, null);
-    if (row !== null) envHosts.push(row);
+    if (row !== null)
+      envHosts.push(withFailedRead(row, unavailableMemberIds.has(hostId)));
   }
   envHosts.sort(
     (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
@@ -943,17 +964,8 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
       scopeHost?.name ?? localRow.name,
     );
     if (row === null) continue;
-    // The directory can still show a live relay while this client cannot
-    // reach the computer. Keep it in view and show the failed read.
     stillLocalHosts.push(
-      localRow.statusUnavailable && row.isOnline
-        ? {
-            ...row,
-            dotTone: "idle",
-            statusWord: "Can't reach",
-            canUpdate: false,
-          }
-        : row,
+      withFailedRead(row, localRow.statusUnavailable === true),
     );
   }
   stillLocalHosts.sort(

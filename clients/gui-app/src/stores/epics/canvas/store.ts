@@ -43,6 +43,7 @@ import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/pl
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import { basePersistOptions, epicCanvasKey } from "@/lib/persist";
 import { appLogger } from "@/lib/logger";
+import { whenIdle } from "@/lib/when-idle";
 import {
   DEFAULT_EPIC_NODE_NAMES,
   type EpicNodeKind,
@@ -162,6 +163,7 @@ import {
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
+  type ChatTabTileRef,
   type EdgeDropPosition,
   type EpicCanvasTileRef,
   type MobileSecondaryTile,
@@ -186,6 +188,7 @@ import {
   projectTabsForDesktop,
 } from "@/stores/epics/canvas/canvas-desktop-projection";
 import { serializeEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import type { ChatTileMark } from "@/stores/epics/canvas/tile-schema/chat-tile-mark";
 import {
   isTabCloseLocked,
   isTabStructurallyLocked,
@@ -4442,6 +4445,55 @@ export function persistChatTileTitle(
   );
 }
 
+/** Marks learnt since the last save, by the tile instance that wears them. */
+const learntChatMarks = new Map<
+  string,
+  { readonly tile: ChatTabTileRef; readonly mark: ChatTileMark | null }
+>();
+
+/**
+ * Saves the mark `tile`'s tab wears, or forgets it (`null`). Marks learnt
+ * together go out as one write once the app is idle, so opening a chat waits
+ * for none.
+ */
+export function saveChatTileMark(
+  tile: ChatTabTileRef,
+  mark: ChatTileMark | null,
+): void {
+  if (learntChatMarks.size === 0) whenIdle(saveLearntChatMarks);
+  learntChatMarks.set(tile.instanceId, { tile, mark });
+}
+
+function saveLearntChatMarks(): void {
+  const learnt = [...learntChatMarks.values()];
+  learntChatMarks.clear();
+  setGuardedCanvasState(
+    (state) => {
+      const saved: Record<string, EpicCanvasState> = {};
+      for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
+        if (canvas === undefined) continue;
+        const worn: Record<string, EpicCanvasTileRef> = {};
+        for (const { tile, mark } of learnt) {
+          // A tile replaced since its mark was learnt is skipped: its tab
+          // learns the mark again for the tile it now has.
+          if (canvas.tilesByInstanceId[tile.instanceId] !== tile) continue;
+          worn[tile.instanceId] = { ...tile, chatMark: mark ?? undefined };
+        }
+        if (Object.keys(worn).length === 0) continue;
+        saved[tabId] = {
+          ...canvas,
+          tilesByInstanceId: { ...canvas.tilesByInstanceId, ...worn },
+        };
+      }
+      return Object.keys(saved).length === 0
+        ? state
+        : { canvasByTabId: { ...state.canvasByTabId, ...saved } };
+    },
+    undefined,
+    undefined,
+  );
+}
+
 /**
  * Tags the untagged chat tile `instanceId`, created under the expectation
  * `token`, with the owner its own pool read matched, in one guarded write the
@@ -4483,7 +4535,8 @@ export function tagMatchedChatTile(input: {
           ...canvas,
           tilesByInstanceId: {
             ...canvas.tilesByInstanceId,
-            [instanceId]: { ...held, ownerUserId },
+            // Learnt before the owner was known, so perhaps another's chat.
+            [instanceId]: { ...held, ownerUserId, chatMark: undefined },
           },
         };
       }),

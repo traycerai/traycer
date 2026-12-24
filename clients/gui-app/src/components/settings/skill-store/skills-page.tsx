@@ -63,6 +63,7 @@ import {
 } from "./skill-open-selection";
 import { viewForBot } from "./skill-table-model";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
+import { SkillsOffNote } from "./skills-off-note";
 import { SkillsPageShell } from "./skills-page-shell";
 import { SkillsSettingsTab } from "./skills-settings-tab";
 import { TraycerSkillDialog } from "./traycer-skill-dialog";
@@ -80,6 +81,7 @@ import type {
 import {
   listRows,
   skillListsForActions,
+  TRAYCER_SOURCE,
   waitingRows,
   type DeletedRow,
   type ListRow,
@@ -194,6 +196,9 @@ export function SkillsPage(props: {
           <TabsTrigger value="deleted">Deleted</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
+        {tab === "settings" ? null : (
+          <SkillsOffNote environmentId={environmentId} />
+        )}
         <TabsContent value="skills">
           <SkillListTab
             environment={environment}
@@ -249,16 +254,17 @@ export function SkillsPage(props: {
             onRetry={lists.reread}
           />
         </TabsContent>
-        <TabsContent value="settings">
-          <SkillListRead
-            environmentName={environment.name}
+        {/* Its controls are the stops for Tab. The panel itself would be one that nothing shows. */}
+        <TabsContent value="settings" tabIndex={-1}>
+          <SkillsSettingsTab
+            environment={environment}
             failed={failed}
             onRetry={lists.reread}
-          >
-            {read === null ? null : (
-              <SkillsSettingsTab environment={environment} />
-            )}
-          </SkillListRead>
+            onShowTraycerSkills={() =>
+              showList({ ...NO_TICKS, source: new Set([TRAYCER_SOURCE]) })
+            }
+            onImportMore={addSkill.openAddSkill}
+          />
         </TabsContent>
       </Tabs>
       {read === null ? null : (
