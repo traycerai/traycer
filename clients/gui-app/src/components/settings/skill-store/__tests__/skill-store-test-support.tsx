@@ -883,11 +883,11 @@ export class SkillStoreShell {
     return this.personReadAnswer(route, body);
   }
 
-  /** The store takes the mode each time and the rest only where it changes, and answers all three. */
+  /** The store takes only what changes, and answers all three. */
   private newSkillsAnswer(body: Record<string, unknown>): ShellAnswer {
-    this.newSkillsMode =
-      body.mode === "supervised" ? "supervised" : "self_evolving";
-    // Left out, where new skills are made stays as it is.
+    // Left out, a setting stays as it is.
+    if (body.mode === "supervised" || body.mode === "self_evolving")
+      this.newSkillsMode = body.mode;
     if (body.createdIn === null) this.newSkillsIn = null;
     else if (body.createdIn !== undefined) {
       const { sourceId, folder } = recordOf(body.createdIn);

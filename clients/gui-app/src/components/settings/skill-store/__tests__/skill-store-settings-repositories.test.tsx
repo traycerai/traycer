@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  BRANCH_GONE,
   GITHUB_LIMITS,
   importedRepository,
   readOnlyRepository,
@@ -231,6 +232,16 @@ describe("the Repositories block", () => {
       }),
       states: ["Couldn't check"],
       why: [["Couldn't check", GITHUB_LIMITS]],
+    },
+    {
+      repository: "one whose branch is gone",
+      name: "acme/skills",
+      row: (): RepositoryRow => ({
+        ...writableRepository(),
+        failure: BRANCH_GONE,
+      }),
+      states: ["Couldn't check"],
+      why: [["Couldn't check", BRANCH_GONE.message]],
     },
     {
       repository: "one whose check failed",
@@ -498,6 +509,38 @@ describe("Check now", () => {
   );
 });
 
+describe("the row's menu button", () => {
+  it("keeps the keyboard while Check now runs, with the menu's two entries off", async () => {
+    const shell = shellWith([writableRepository()]);
+    const release = shell.hold("repository/check");
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    const more = screen.getByRole("button", {
+      name: "More actions for acme/skills",
+    });
+
+    await pickAction(user, "acme/skills", "Check now");
+
+    await waitFor(() => {
+      expect(shell.callsTo("repository/check")).toHaveLength(1);
+      expect(document.activeElement).toBe(more);
+    });
+    expect(more.hasAttribute("disabled")).toBe(false);
+    const off = within(await openActions(user, "acme/skills"))
+      .getAllByRole("menuitem")
+      .map((item) => [item.textContent, item.getAttribute("aria-disabled")]);
+    expect(off).toEqual([
+      ["Check now", "true"],
+      ["Stop following", "true"],
+    ]);
+    await user.keyboard("{Escape}");
+
+    release();
+    await findNotice("Checked acme/skills.");
+    expect(document.activeElement).toBe(more);
+  });
+});
+
 describe("Stop following", () => {
   it.each([
     {
@@ -606,6 +649,10 @@ describe("Stop following", () => {
           screen.queryByRole("heading", { name: "Repositories" }),
         ).toBeNull();
         expect(modeValue(madeHere())).toBe("Wait for approval");
+        // Its row is gone, so the keyboard goes to the open tab.
+        expect(document.activeElement).toBe(
+          screen.getByRole("tab", { name: "Settings" }),
+        );
       });
       expect(
         screen.queryByRole("combobox", { name: "From a followed repository" }),

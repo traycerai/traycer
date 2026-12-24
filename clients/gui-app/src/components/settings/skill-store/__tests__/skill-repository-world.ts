@@ -3,6 +3,12 @@ import { minutesAgo, type RepositoryRow } from "./skill-store-test-support";
 /** The store's own words for a repository GitHub is limiting. */
 export const GITHUB_LIMITS = "GitHub is limiting requests. Try again later.";
 
+/** A check that found the followed branch gone. */
+export const BRANCH_GONE = {
+  kind: "ref_not_found",
+  message: "There is no branch or tag main in acme/skills.",
+};
+
 /**
  * Twelve minutes ago with half a minute to spare, so the row still reads "12m"
  * however long the case has run.
