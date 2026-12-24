@@ -9,6 +9,7 @@ import type {
   SandboxSecretComputerRelease,
   SandboxSecretComputers,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import type { ComputerSecretMissingCode } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   formatSettingsDate,
   onSettingsDate,
@@ -297,6 +298,21 @@ export function secretSandboxesOnlyLine(
     case "withheld":
       return "Sandboxes only.";
   }
+}
+
+const NOT_ON_COMPUTER_REASONS: Readonly<
+  Record<ComputerSecretMissingCode, string>
+> = {
+  too_large: "too long",
+  not_text: "not plain text",
+  unreadable: "couldn't be read",
+};
+
+/** On a computer's own list, for a secret it says it lacks. */
+export function secretNotOnComputerLine(
+  code: ComputerSecretMissingCode,
+): string {
+  return `Not on this computer: ${NOT_ON_COMPUTER_REASONS[code]}.`;
 }
 
 /**

@@ -158,11 +158,34 @@ export async function readConfigurationHostSummaries(
   };
 }
 
+/** Why a computer lacks a secret it should have. */
+const computerSecretMissingCodeSchema = z
+  .enum(["unreadable", "too_large", "not_text"])
+  .catch("unreadable");
+export type ComputerSecretMissingCode = z.infer<
+  typeof computerSecretMissingCodeSchema
+>;
+
 const hostVariablesSchema = z.object({
   hostId: z.string().min(1),
   kind: authnHostRowSchema.shape.hostKind,
   hasLocalRow: z.boolean().nullable(),
   variableNames: z.array(z.string()),
+  /**
+   * The secrets this computer says it lacks. Null from a host that takes no
+   * secrets, or an authn that doesn't say.
+   */
+  computerSecrets: z
+    .object({
+      missing: z.array(
+        z.object({
+          secretId: z.string().min(1),
+          code: computerSecretMissingCodeSchema,
+        }),
+      ),
+    })
+    .nullable()
+    .catch(null),
 });
 export type HostVariables = z.infer<typeof hostVariablesSchema>;
 const variablesResponseSchema = z.union([
@@ -197,6 +220,7 @@ export async function readHostVariables(
               (item) => item.kind === "variable" && item.status === "applied",
             )
             .map((item) => item.key),
+    computerSecrets: null,
   };
 }
 

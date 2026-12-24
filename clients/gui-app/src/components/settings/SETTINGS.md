@@ -6511,7 +6511,12 @@ set-state-in-effect` forbids the effect form, and an effect would also
   The read-only list shows live secret names and their declared variables,
   excluding provider keys and removals. Applied variables come from that
   host's report in the same environment. Neither list shows values or grants
-  access. Costs holds the awake rate and the storage rate and, for a
+  access. While the server gives secrets to computers
+  (`useEnvironmentSecretsReachComputers`), a computer whose report has
+  `computerSecrets` no longer says "Viewing these names doesn’t grant this host
+  access.", and each secret it doesn't have says why: "Not on this computer: too
+  long.", or the Secrets page's "Sandboxes only: …". An older host keeps the
+  line. Costs holds the awake rate and the storage rate and, for a
   personal sandbox, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.

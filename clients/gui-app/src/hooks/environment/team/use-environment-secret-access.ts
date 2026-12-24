@@ -189,8 +189,7 @@ function secretsCloudQueryKey(
   return [...key, auth, ENVIRONMENT_CLOUD_QUERY_SCOPE];
 }
 
-function useSecretsCloudQuery<T>(input: {
-  readonly client: HostClient<HostRpcRegistry>;
+interface SecretsCloudQueryInput<T> {
   readonly keyOf: (
     environmentId: string,
     viewerId: string,
@@ -202,11 +201,25 @@ function useSecretsCloudQuery<T>(input: {
     previous: T | undefined,
   ) => Promise<T>;
   readonly enabled: boolean;
-}): SecretsCloudRead<T> {
-  const queryClient = useQueryClient();
+}
+
+/** The read in the environment the page is on. */
+function useSecretsCloudQuery<T>(
+  client: HostClient<HostRpcRegistry>,
+  input: SecretsCloudQueryInput<T>,
+): SecretsCloudRead<T> {
   const { environmentId, resolved } = useSecretsEnvironment(
-    usePoolTierHostClient(input.client),
+    usePoolTierHostClient(client),
   );
+  return useSecretsCloudQueryIn(environmentId, resolved, input);
+}
+
+function useSecretsCloudQueryIn<T>(
+  environmentId: string | null,
+  resolved: boolean,
+  input: SecretsCloudQueryInput<T>,
+): SecretsCloudRead<T> {
+  const queryClient = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
@@ -307,15 +320,16 @@ async function readCapabilities(
   return { answer, refused: previous?.refused === true };
 }
 
+const CAPABILITIES_READ: SecretsCloudQueryInput<SecretsCapabilities> = {
+  keyOf: settingsDetailsQueryKeys.secretCapabilities,
+  read: readCapabilities,
+  enabled: true,
+};
+
 function useSecretsCapabilitiesRead(
   client: HostClient<HostRpcRegistry>,
 ): SecretsCloudRead<SecretsCapabilities> {
-  return useSecretsCloudQuery({
-    client,
-    keyOf: settingsDetailsQueryKeys.secretCapabilities,
-    read: readCapabilities,
-    enabled: true,
-  });
+  return useSecretsCloudQuery(client, CAPABILITIES_READ);
 }
 
 function bulkRemoveMaxOf(
@@ -368,7 +382,22 @@ export function useEnvironmentSecretsWriter(
 export function useSecretsReachComputers(
   client: HostClient<HostRpcRegistry>,
 ): boolean | null {
-  const { query, canAsk } = useSecretsCapabilitiesRead(client);
+  return reachOf(useSecretsCapabilitiesRead(client));
+}
+
+/** {@link useSecretsReachComputers} for one environment, whichever the page is on. */
+export function useEnvironmentSecretsReachComputers(
+  environmentId: string,
+): boolean | null {
+  return reachOf(
+    useSecretsCloudQueryIn(environmentId, true, CAPABILITIES_READ),
+  );
+}
+
+function reachOf({
+  query,
+  canAsk,
+}: SecretsCloudRead<SecretsCapabilities>): boolean | null {
   if (!canAsk || query.data === undefined) return null;
   return query.data.answer?.environmentSecretsReachComputers === true;
 }
@@ -467,8 +496,7 @@ export function useEnvironmentSecretsAccess(
   );
   const [wantedIn, setWantedIn] = useState<string | null>(null);
   const wanted = wantedIn !== null && wantedIn === environmentId;
-  const { query } = useSecretsCloudQuery({
-    client,
+  const { query } = useSecretsCloudQuery(client, {
     keyOf: settingsDetailsQueryKeys.secretAccessList,
     read: readAccessFields,
     enabled: wanted,
