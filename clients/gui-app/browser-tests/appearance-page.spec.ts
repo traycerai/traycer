@@ -1,7 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
-import { contrastRatio, type Rgb } from "./support/layout-editor/pixels.ts";
+import { PAGE_TOOLS } from "./support/layout-editor/pages.ts";
+import {
+  contrastRatio,
+  samplePixelAt,
+  type Rgb,
+} from "./support/layout-editor/pixels.ts";
 import {
   pictureColors,
   readThemePair,
@@ -1347,22 +1352,35 @@ test.describe("landing, focus and fit", () => {
     ).toHaveText("See through");
     const scope = page.locator('[data-theme-scope="light"]');
     await scope.scrollIntoViewIfNeeded();
-    const box = await scope.boundingBox();
-    if (box === null) throw new Error("no light picture");
-    const inset = 8;
-    const clip = {
-      x: box.x + inset,
-      y: box.y + inset,
-      width: box.width - inset * 2,
-      height: box.height - inset * 2,
-    };
-    await setMode(page, "dark");
-    await nextFrames(page, 2);
-    const dark = await page.screenshot({ clip });
-    await setMode(page, "light");
-    await nextFrames(page, 2);
-    const light = await page.screenshot({ clip });
-    expect(Buffer.compare(dark, light)).toBe(0);
+    // Bare ground: no words, icon or motion stands on these.
+    const spots = await scope.evaluate((picture) =>
+      [
+        { part: ".bg-canvas", across: 0.25, down: 0.07 },
+        { part: ".bg-\\(--sidebar\\)", across: 0.5, down: 0.7 },
+        { part: '[data-testid="app-miniature"]', across: 0.09, down: 0.7 },
+      ].map(({ part, across, down }) => {
+        const box = picture.querySelector(part)?.getBoundingClientRect();
+        if (box === undefined) throw new Error(`the picture draws no ${part}`);
+        return {
+          x: box.left + box.width * across,
+          y: box.top + box.height * down,
+        };
+      }),
+    );
+    await page.evaluate(PAGE_TOOLS);
+    // The theme's own background, which leaves no page colour to see.
+    const background: Rgb = [0xf0, 0xf2, 0xf6];
+    for (const mode of ["dark", "light"] as const) {
+      await setMode(page, mode);
+      await nextFrames(page, 2);
+      const grounds: Rgb[] = [];
+      for (const { x, y } of spots) {
+        grounds.push(await samplePixelAt(page, x, y));
+      }
+      expect
+        .soft(grounds, `in a ${mode} window`)
+        .toEqual([background, background, background]);
+    }
   });
 
   test("Traycer Green fits under both pictures", async () => {
