@@ -1329,9 +1329,10 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       return this.coverage;
     }
     // The host looked to the chat's start and each message it named has been
-    // read. A bot conversation draws none of the text it does not look in.
+    // read. How much of a bot conversation it looks in depends on its version,
+    // which it does not say.
     return answer.corpus === "conversation"
-      ? null
+      ? this.coverage
       : CHAT_FIND_INDEX_UNSEARCHED_MESSAGE;
   }
 

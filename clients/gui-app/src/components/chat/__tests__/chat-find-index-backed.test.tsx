@@ -896,7 +896,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     expect(adapter.getSnapshot()).toMatchObject({ total: 1 });
   });
 
-  it("says nothing is left out of a bot conversation once the host has looked through it", async () => {
+  it("keeps the caveat on a bot conversation, since an older host reads less than is drawn", async () => {
     viewCorpus = "conversation";
     const host = hostFixture(
       fakeFind([{ messageId: "u-new", createdAt: 100, text: NEW_TEXT }]),
@@ -915,9 +915,24 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     });
 
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBeNull();
+      expect(adapter.getSnapshot()).toMatchObject({
+        status: "partial",
+        total: 1,
+        coverageMessage: "Partial results: 1 older message is not loaded.",
+      });
     });
-    expect(adapter.getSnapshot().total).toBe(1);
+
+    act(() => {
+      void adapter.search({ requestId: 2, query: "absent", matchCase: false });
+    });
+
+    await waitFor(() => {
+      expect(adapter.getSnapshot()).toMatchObject({
+        status: "partial",
+        total: 0,
+        coverageMessage: "Partial results: 1 older message is not loaded.",
+      });
+    });
   });
 
   it("says it is searching, not that nothing matches, until the host answers", async () => {

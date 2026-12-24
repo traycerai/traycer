@@ -438,20 +438,28 @@ function TileFindStatusLabel(props: {
 function useSettledSnapshot(
   snapshot: TileFindStateSnapshot,
 ): TileFindStateSnapshot {
-  const [shown, setShown] = useState(snapshot);
+  const [answered, setAnswered] = useState(snapshot);
+  const [searchIsSlow, setSearchIsSlow] = useState(false);
   const searching = snapshot.status === "searching";
   useEffect(() => {
-    if (!searching) {
-      const frame = requestAnimationFrame(() => setShown(snapshot));
-      return () => cancelAnimationFrame(frame);
-    }
+    if (searching) return undefined;
+    const frame = requestAnimationFrame(() => setAnswered(snapshot));
+    return () => cancelAnimationFrame(frame);
+  }, [searching, snapshot]);
+  // Once per search, whatever the search reports meanwhile: a reply that
+  // streams in reports on every update.
+  useEffect(() => {
+    if (!searching) return undefined;
     const timer = setTimeout(
-      () => setShown(snapshot),
+      () => setSearchIsSlow(true),
       SEARCHING_LABEL_DELAY_MS,
     );
-    return () => clearTimeout(timer);
-  }, [searching, snapshot]);
-  return searching ? shown : snapshot;
+    return () => {
+      clearTimeout(timer);
+      setSearchIsSlow(false);
+    };
+  }, [searching]);
+  return searching && !searchIsSlow ? answered : snapshot;
 }
 
 function statusLabel(
