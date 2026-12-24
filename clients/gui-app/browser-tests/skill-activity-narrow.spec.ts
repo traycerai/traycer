@@ -13,9 +13,7 @@ const HEADS = ["Skill", "What happened", "Who", "When"] as const;
 const NARROW_WIDTHS = [276, 360] as const;
 
 async function openActivity(page: Page, width: number): Promise<Locator> {
-  await page.goto(
-    `${fixture("skill-activity-narrow")}?width=${String(width)}`,
-  );
+  await page.goto(`${fixture("skill-activity-narrow")}?width=${String(width)}`);
   const table = page.getByRole("table", { name: "Activity" });
   // The head row and the three things that happened.
   await expect(table.getByRole("row")).not.toHaveCount(0);
@@ -25,10 +23,7 @@ async function openActivity(page: Page, width: number): Promise<Locator> {
 
 /** The cells of the row saying `happened`: name, what, who, when, View. */
 function cellsOf(table: Locator, happened: string): Locator {
-  return table
-    .getByRole("row")
-    .filter({ hasText: happened })
-    .getByRole("cell");
+  return table.getByRole("row").filter({ hasText: happened }).getByRole("cell");
 }
 
 const ROWS = [

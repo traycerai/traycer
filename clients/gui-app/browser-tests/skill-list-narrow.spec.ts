@@ -175,9 +175,7 @@ test("holds select-all at the left of the header and Decline, Accept and Review 
     await boxOf(selectAll),
     await boxOf(section.getByRole("button", { name: "Decline" })),
     await boxOf(section.getByRole("button", { name: "Accept" })),
-    await boxOf(
-      section.getByRole("button", { name: "Review with an agent" }),
-    ),
+    await boxOf(section.getByRole("button", { name: "Review with an agent" })),
   ];
   const [select, decline, accept, review] = boxes;
   expect(select.x - sectionBox.x).toBeLessThan(sectionBox.width / 4);

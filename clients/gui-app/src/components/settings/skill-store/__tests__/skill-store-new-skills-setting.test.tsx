@@ -15,7 +15,6 @@ import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
-  answered,
   byBot,
   findNotice,
   listedSkill,

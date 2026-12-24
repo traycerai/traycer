@@ -92,7 +92,9 @@ async function openActivity(user: UserEvent): Promise<HTMLElement> {
 function spoken(element: HTMLElement): string {
   const copy = element.cloneNode(true);
   if (!(copy instanceof HTMLElement)) throw new Error("not an element");
-  copy.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
+  copy
+    .querySelectorAll('[aria-hidden="true"]')
+    .forEach((node) => node.remove());
   return said(copy).trim();
 }
 
@@ -112,6 +114,27 @@ function readRow(row: HTMLElement) {
     when,
     isNew: name.includes(NEW_WORDS),
   };
+}
+
+/** What `readRow` reads of each row, written one line per row. */
+function rowsSaying(
+  lines: ReadonlyArray<
+    readonly [
+      name: string,
+      happened: string,
+      who: string,
+      when: string,
+      isNew: boolean,
+    ]
+  >,
+) {
+  return lines.map(([name, happened, who, when, isNew]) => ({
+    name,
+    happened,
+    who,
+    when,
+    isNew,
+  }));
 }
 
 function rowSaying(table: HTMLElement, happened: string): HTMLElement {
@@ -267,21 +290,16 @@ describe("the Activity tab", () => {
         .getAllByRole("columnheader")
         .map((head) => head.textContent),
     ).toEqual(["Skill", "What happened", "Who", "When", "Actions"]);
-    const row = (
-      name: string,
-      happened: string,
-      who: string,
-      when: string,
-      isNew: boolean,
-    ) => ({ name, happened, who, when, isNew });
-    expect(rowsOf(table).map(readRow)).toEqual([
-      row("triage", "Restored", "Scribe", "3m", true),
-      row("notes", "Edited · Applies to changed", "Ada", "5m", false),
-      row("checks", "Applies to changed", "Scribe", "10m", true),
-      row("checks", "Edited", "Scribe", "20m", false),
-      row("checks", "Created", "Scribe", "30m", false),
-      row("triage", "Removed", "Dana", "40m", false),
-    ]);
+    expect(rowsOf(table).map(readRow)).toEqual(
+      rowsSaying([
+        ["triage", "Restored", "Scribe", "3m", true],
+        ["notes", "Edited · Applies to changed", "Ada", "5m", false],
+        ["checks", "Applies to changed", "Scribe", "10m", true],
+        ["checks", "Edited", "Scribe", "20m", false],
+        ["checks", "Created", "Scribe", "30m", false],
+        ["triage", "Removed", "Dana", "40m", false],
+      ]),
+    );
   });
 
   it("draws who changed a skill beside their name: a person, a bot, a repository", async () => {
@@ -421,44 +439,33 @@ describe("the Activity tab", () => {
 
     const table = await openActivity(user);
 
-    const row = (
-      name: string,
-      happened: string,
-      who: string,
-      when: string,
-      isNew: boolean,
-    ) => ({ name, happened, who, when, isNew });
-    expect(rowsOf(table).map(readRow)).toEqual([
-      row(
-        "deploys",
-        "Pull request #8 closed",
-        "Proposed by A bot",
-        "5m",
-        true,
-      ),
-      row(
-        "deploys",
-        "Pull request #7 merged",
-        "Proposed by Scribe",
-        "10m",
-        true,
-      ),
-      row("deploys", "Edited", "Scribe", "20m", false),
-      row(
-        "new-runbook",
-        "Pull request #9 raised",
-        "Proposed by Scribe",
-        "25m",
-        false,
-      ),
-      row(
-        "deploys",
-        "Pull request #7 raised",
-        "Proposed by Scribe",
-        "30m",
-        false,
-      ),
-    ]);
+    expect(rowsOf(table).map(readRow)).toEqual(
+      rowsSaying([
+        ["deploys", "Pull request #8 closed", "Proposed by A bot", "5m", true],
+        [
+          "deploys",
+          "Pull request #7 merged",
+          "Proposed by Scribe",
+          "10m",
+          true,
+        ],
+        ["deploys", "Edited", "Scribe", "20m", false],
+        [
+          "new-runbook",
+          "Pull request #9 raised",
+          "Proposed by Scribe",
+          "25m",
+          false,
+        ],
+        [
+          "deploys",
+          "Pull request #7 raised",
+          "Proposed by Scribe",
+          "30m",
+          false,
+        ],
+      ]),
+    );
     expect(
       within(table).queryByRole("button", { name: "new-runbook" }),
     ).toBeNull();

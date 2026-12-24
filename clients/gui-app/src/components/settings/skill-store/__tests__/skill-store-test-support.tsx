@@ -1319,8 +1319,7 @@ export function needsApprovalRowButtons(
   return within(strip)
     .queryAllByRole("button", { hidden })
     .filter(
-      (button) =>
-        !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
+      (button) => !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
     );
 }
 
