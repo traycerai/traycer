@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { SINCE_SEEN } from "@/lib/skill-store/skill-activity";
@@ -49,7 +49,17 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-afterEach(unmountSkillsPage);
+// Which day a save is of follows the clock, so every case reads noon: what a
+// case puts minutes or hours ago is still today.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date().setHours(12, 0, 0, 0));
+});
+
+afterEach(() => {
+  unmountSkillsPage();
+  vi.useRealTimers();
+});
 
 const INFO = "A dot marks what is new since you last looked.";
 const NEW_WORDS = "New since you last looked";
@@ -118,15 +128,9 @@ function rowsOf(table: HTMLElement): HTMLElement[] {
   return within(table).getAllByRole("row").slice(1);
 }
 
-/**
- * A time on the reader's yesterday, so saves a case means as one day's never
- * straddle a midnight the clock happens to be near. An hour past either end of
- * the day rolls over: -1 is 23:00 the day before.
- */
-function yesterday(hours: number, minutes: number): number {
-  const day = new Date();
-  day.setDate(day.getDate() - 1);
-  return day.setHours(hours, minutes, 0, 0);
+/** A time on the clock's day, before its noon; hour -1 is 23:00 the day before. */
+function today(hours: number, minutes: number): number {
+  return new Date().setHours(hours, minutes, 0, 0);
 }
 
 /** Opens Activity on an answer that has all been seen, for an admin. */
@@ -1075,8 +1079,8 @@ describe("the Activity tab", () => {
   it("leaves out a change that is still waiting", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
-    // A declined change is never in the activity answer. A waiting one is on
-    // the list, and Activity does not grow a row for it.
+    // A waiting change is on the list and not yet in the activity answer, and
+    // Activity grows no row for it.
     shell.skills = [
       withWaiting(
         skillOn(TEAM_OWNER, "pending", [WHOLE_ENVIRONMENT]),
@@ -1117,22 +1121,22 @@ describe("Activity's runs of saves", () => {
         activitySkill({
           skillId: "notes",
           changes: [
-            activityChange({ at: yesterday(12, 30), by: scribe }),
-            activityChange({ at: yesterday(12, 10), by: scribe }),
-            activityChange({ at: yesterday(12, 0), by: scribe }),
+            activityChange({ at: today(11, 30), by: scribe }),
+            activityChange({ at: today(11, 10), by: scribe }),
+            activityChange({ at: today(11, 0), by: scribe }),
           ],
         }),
         // Another skill's row lies between a run's saves without ending it.
         activitySkill({
           skillId: "between",
-          changes: [activityChange({ at: yesterday(12, 20), by: scribe })],
+          changes: [activityChange({ at: today(11, 20), by: scribe })],
         }),
         activitySkill({
           skillId: "checks",
           changes: [
-            activityChange({ at: yesterday(11, 50), by: dana }),
+            activityChange({ at: today(10, 50), by: dana }),
             activityChange({
-              at: yesterday(11, 40),
+              at: today(10, 40),
               by: dana,
               kind: "created",
               before: null,
@@ -1161,18 +1165,18 @@ describe("Activity's runs of saves", () => {
         skillId,
         changes: [
           activityChange({
-            at: yesterday(hour, 30),
+            at: today(hour, 30),
             by: scribe,
             mine: newestMine,
           }),
-          activityChange({ at: yesterday(hour, 10), by: scribe }),
+          activityChange({ at: today(hour, 10), by: scribe }),
         ],
       });
     answerPeriod(shell, {
       readAt: Date.now(),
-      seenUpTo: yesterday(11, 0),
+      seenUpTo: today(10, 0),
       // Only the older save of `half` is new to the reader.
-      skills: [saves("half", 12, true), saves("seen", 10, false)],
+      skills: [saves("half", 11, true), saves("seen", 9, false)],
       pullRequests: [],
     });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
@@ -1197,14 +1201,14 @@ describe("Activity's runs of saves", () => {
     );
     const save = (to: number) =>
       activityChange({
-        at: yesterday(12, to * 10),
+        at: today(11, to * 10),
         by: scribe,
         before: `v${String(to - 1)}`,
         version: `v${String(to)}`,
       });
     answerPeriod(shell, {
       readAt: Date.now(),
-      seenUpTo: yesterday(12, 15),
+      seenUpTo: today(11, 15),
       skills: [
         activitySkill({
           skillId: "notes",
@@ -1260,9 +1264,9 @@ describe("Activity's runs of saves", () => {
         activitySkill({
           skillId: "notes",
           changes: [
-            activityChange({ at: yesterday(12, 30), by: scribe }),
-            activityChange({ at: yesterday(12, 15), ...between }),
-            activityChange({ at: yesterday(12, 0), by: scribe }),
+            activityChange({ at: today(11, 30), by: scribe }),
+            activityChange({ at: today(11, 15), ...between }),
+            activityChange({ at: today(11, 0), by: scribe }),
           ],
         }),
       ],
@@ -1280,8 +1284,8 @@ describe("Activity's runs of saves", () => {
         activitySkill({
           skillId: "notes",
           changes: [
-            activityChange({ at: yesterday(0, 1), by: scribe }),
-            activityChange({ at: yesterday(-1, 59), by: scribe }),
+            activityChange({ at: today(0, 1), by: scribe }),
+            activityChange({ at: today(-1, 59), by: scribe }),
           ],
         }),
       ],
@@ -1314,8 +1318,8 @@ describe("Activity's runs of saves", () => {
         activitySkill({
           skillId: "notes",
           changes: [
-            activityChange({ at: yesterday(12, 10), by }),
-            activityChange({ at: yesterday(12, 0), by }),
+            activityChange({ at: today(11, 10), by }),
+            activityChange({ at: today(11, 0), by }),
           ],
         }),
       ],
@@ -1338,15 +1342,15 @@ describe("Activity's runs of saves", () => {
         activitySkill({
           skillId: "notes",
           changes: [
-            activityChange({ at: yesterday(12, 20), by: scribe }),
-            activityChange({ at: yesterday(12, 10), by: scribe }),
-            activityChange({ at: yesterday(12, 0), by: scribe }),
+            activityChange({ at: today(11, 20), by: scribe }),
+            activityChange({ at: today(11, 10), by: scribe }),
+            activityChange({ at: today(11, 0), by: scribe }),
           ],
         }),
       ],
       decisions: [
         skillDecision({
-          at: yesterday(12, 15),
+          at: today(11, 15),
           kind: "change",
           outcome: "declined",
           skillId,
@@ -1369,24 +1373,24 @@ describe("Activity's rows for what admins decided", () => {
       skills: [
         activitySkill({
           skillId: "notes",
-          changes: [activityChange({ at: yesterday(12, 30), by: scout })],
+          changes: [activityChange({ at: today(11, 30), by: scout })],
         }),
         activitySkill({
           skillId: "guide",
-          changes: [activityChange({ at: yesterday(11, 0), by: scout })],
+          changes: [activityChange({ at: today(10, 0), by: scout })],
         }),
       ],
       decisions: [
         // It took effect as it was accepted: one moment, one row.
         skillDecision({
           ...acceptance,
-          at: yesterday(12, 30),
+          at: today(11, 30),
           skillId: "notes",
         }),
         // It was saved, and in use here, before an admin accepted it.
         skillDecision({
           ...acceptance,
-          at: yesterday(12, 0),
+          at: today(11, 0),
           skillId: "guide",
         }),
       ],
@@ -1411,6 +1415,8 @@ describe("Activity's rows for what admins decided", () => {
       ["change", "declined", "Change declined"],
       ["removal", "accepted", "Removal accepted"],
       ["removal", "declined", "Removal declined"],
+      ["restore", "accepted", "Restore accepted"],
+      ["restore", "declined", "Restore declined"],
       ["update", "accepted", "Updated from acme/skills"],
       ["update", "declined", "Update declined"],
     ] as const;
@@ -1419,7 +1425,7 @@ describe("Activity's rows for what admins decided", () => {
       skills: [],
       decisions: decided.map(([kind, outcome], index) =>
         skillDecision({
-          at: yesterday(12, 30 - index),
+          at: today(11, 30 - index),
           kind,
           outcome,
           skillId: `skill-${String(index)}`,
@@ -1436,7 +1442,7 @@ describe("Activity's rows for what admins decided", () => {
       skills: [],
       decisions: [
         skillDecision({
-          at: yesterday(12, 0),
+          at: today(11, 0),
           kind: "change",
           outcome: "accepted",
           skillId: "notes",
@@ -1453,7 +1459,7 @@ describe("Activity's rows for what admins decided", () => {
     );
   });
 
-  it("shows an accepted change before and after, a declined one kept beside declined, an accepted removal as the skill was, and nothing for a declined one", async () => {
+  it("shows an accepted change before and after, a declined one before beside declined, an accepted removal as the skill was, and nothing for a declined one", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     for (const [version, text] of [
@@ -1527,7 +1533,7 @@ describe("Activity's rows for what admins decided", () => {
         added: ["declined guide"],
       });
     });
-    expect(within(refused).getByText("Kept")).toBeTruthy();
+    expect(within(refused).getByText("Before")).toBeTruthy();
     expect(within(refused).getByText("Declined")).toBeTruthy();
     expect(
       within(refused).getByText("Change from Scout · Declined by Ada · 6m"),
@@ -1537,7 +1543,7 @@ describe("Activity's rows for what admins decided", () => {
     const gone = await viewRow(user, removed);
     expect(await within(gone).findByText("the steps")).toBeTruthy();
     expect(within(gone).getByText("All of Acme")).toBeTruthy();
-    expect(diffLines()).toEqual({ removed: [], added: [] });
+    expect(within(gone).queryByTestId("diff-patch")).toBeNull();
     await closeDialog(user, gone);
 
     expect(within(kept).queryByRole("button", { name: "View" })).toBeNull();
@@ -1604,8 +1610,8 @@ describe("Activity's rows for what admins decided", () => {
     },
   );
 
-  it("gives each of several decisions made at one moment its own row, beside the change that none of them accepted", async () => {
-    const moment = yesterday(12, 0);
+  it("gives every decision its own row, also several at one moment or on one request, beside the change none of them accepted", async () => {
+    const moment = today(11, 0);
     const decline = {
       at: moment,
       kind: "change",
@@ -1623,13 +1629,68 @@ describe("Activity's rows for what admins decided", () => {
       decisions: [
         skillDecision({ ...decline, request: "first" }),
         skillDecision({ ...decline, request: "second" }),
+        // A declined update can wait again and be declined once more.
+        skillDecision({ ...decline, request: "first", at: today(9, 0) }),
       ],
     });
 
     expect(happenedIn(table).toSorted()).toEqual([
       "Change declined",
       "Change declined",
+      "Change declined",
       "Edited",
     ]);
+  });
+
+  it("gives two rows when one of two changes is accepted, the declined one headed beside what it was decided against", async () => {
+    const shell = new SkillStoreShell();
+    shell.addVersion("n0", { "SKILL.md": "old notes\n" }, {});
+    shell.addVersion("n2", { "SKILL.md": "the other wording\n" }, {});
+    const moment = today(11, 0);
+    const request = {
+      at: moment,
+      kind: "change",
+      skillId: "notes",
+      before: "n0",
+    } as const;
+    answerPeriod(shell, {
+      readAt: Date.now(),
+      seenUpTo: Date.now(),
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [activityChange({ at: moment, by: scout })],
+        }),
+      ],
+      decisions: [
+        skillDecision({
+          ...request,
+          outcome: "accepted",
+          request: "n1",
+          version: "n1",
+        }),
+        skillDecision({
+          ...request,
+          outcome: "declined",
+          request: "n2",
+          version: "n2",
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+    const table = await openActivity(user);
+
+    expect(happenedIn(table)).toEqual(["Change accepted", "Change declined"]);
+    const dialog = await viewRow(user, rowSaying(table, "Change declined"));
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["old notes"],
+        added: ["the other wording"],
+      });
+    });
+    expect(within(dialog).getByText("Before")).toBeTruthy();
+    expect(within(dialog).getByText("Declined")).toBeTruthy();
   });
 });
