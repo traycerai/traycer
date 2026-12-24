@@ -85,6 +85,7 @@ function SettledSecretCard(props: {
   const detailed = !useCourierSkin();
   return (
     <RequestShell
+      find={null}
       label="Secret request from the agent"
       kind="Secret"
       askedAt={null}
@@ -243,6 +244,7 @@ function OpenSecretCard(props: {
   }
   return (
     <RequestShell
+      find={null}
       label="Secret request from the agent"
       kind="Secret"
       askedAt={props.askedAt}

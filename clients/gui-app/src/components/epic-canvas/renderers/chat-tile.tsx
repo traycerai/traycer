@@ -90,15 +90,18 @@ import {
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
+  boxSandboxOf,
+  footerReplacesBox,
   resolveChatSandbox,
-  wakeOf,
-  type RestingChatSandbox,
+  type ChatBoxSandbox,
+  type ChatSandboxLine,
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { chatSandboxStateLine } from "./chat-sandbox-state-line";
 import {
   ChatSandboxFooterBlocksComposerContext,
   ChatSandboxLineContext,
   ChatStateLineContext,
+  type ChatStateLine,
 } from "./chat-state-line";
 import {
   ChatTileCompositionContext,
@@ -108,6 +111,11 @@ import {
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { reportSentChatMessage } from "@/components/share-on-x/sent-messages";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
+import {
+  useChatSandboxStart,
+  useHeldChatMessage,
+} from "@/hooks/sandboxes/use-chat-sandbox-start";
+import { useSandboxSendRefusal } from "@/hooks/sandboxes/use-sandbox-send-refusal";
 import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
 import { TaskSandboxEndDetails } from "@/components/hosts/task-sandbox-end-details";
 import { Button } from "@/components/ui/button";
@@ -504,6 +512,7 @@ import {
   readKeptPicks,
   withPick,
   type KeptPick,
+  type KeptPicksChat,
 } from "@/stores/composer/kept-picks-store";
 import {
   NO_LOCAL_SLASH_COMMANDS,
@@ -575,6 +584,7 @@ import {
   useOpeningBinding,
   useOpeningWorktreeIntent,
   waitsForOpeningSend,
+  type ChatTileOpening,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import {
@@ -818,7 +828,11 @@ interface ChatTileSessionViewProps {
   readonly ownerHostId?: string;
   /** The person whose chat a published copy is, as its tile names them. */
   readonly ownerUserId?: string;
-  readonly restingSandbox?: RestingChatSandbox;
+  readonly restingSandbox?: ChatBoxSandbox;
+  /** Starts that sandbox with no message to hold. */
+  readonly onStartSandbox?: () => void;
+  /** The line under the chat, for what its sandbox is. */
+  readonly sandboxLine: ChatSandboxLine | null;
   /**
    * The road for a message to a chat its host may have dropped the records
    * of. Held by the live tile above its session, so a parked message outlives
@@ -1134,6 +1148,18 @@ function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
     connectionStatus,
     fatalClose,
   };
+}
+
+/** No later message may overtake the opening or its queued messages. */
+function openingHoldsMessage(
+  opening: ChatTileOpening | null,
+  state: ChatSessionState,
+  editingQueueItemId: string | null,
+): boolean {
+  return (
+    editingQueueItemId === null &&
+    waitsForOpeningSend(opening, state, selectUserMessageIds(state))
+  );
 }
 
 /** Whose chat the session says it is, once its snapshot is loaded. */
@@ -1781,7 +1807,7 @@ function LiveChatTile(props: ChatTileProps) {
   });
   const reachability = useHostReachability(servingHostId);
   const hostLabel = useChatTileHostLabel(reachability, servingHostId);
-  const { sandbox, sandboxState, explainsLoad, readOnlyNotice } =
+  const { sandbox, sandboxState, startSandbox, explainsLoad, readOnlyNotice } =
     useChatTileSandboxPresentation({
       epicId,
       node,
@@ -2009,10 +2035,7 @@ function LiveChatTile(props: ChatTileProps) {
       >
         <ChatSandboxLineContext value={sandbox.line !== null}>
           <ChatSandboxFooterBlocksComposerContext
-            value={
-              sandbox.line?.place === "footer" &&
-              !sandbox.line.allowsPoolActions
-            }
+            value={footerReplacesBox(sandbox)}
           >
             <ChatStateLineContext value={stateLine}>
               <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
@@ -2033,7 +2056,9 @@ function LiveChatTile(props: ChatTileProps) {
                           isActive={isActive}
                           currentEpicId={epicId}
                           ownerHostId={tabHostId}
-                          restingSandbox={wakeOf(sandbox)}
+                          restingSandbox={boxSandboxOf(sandbox)}
+                          onStartSandbox={startSandbox}
+                          sandboxLine={sandbox.line}
                           evictedSend={evictedSend}
                           readOnlyNotice={readOnlyNotice}
                           isLiveSession
@@ -2052,7 +2077,6 @@ function LiveChatTile(props: ChatTileProps) {
           </ChatSandboxFooterBlocksComposerContext>
         </ChatSandboxLineContext>
       </TombstonedProfileProvider>
-      <ChatSandboxFooter line={sandbox.line} />
     </div>
   );
 }
@@ -2101,6 +2125,7 @@ export function SubstitutedCatchingUpBanner(props: {
     reachable,
     ownedByViewer: false,
     environmentOwned: false,
+    startAsked: false,
   });
   if (view.line !== null) return null;
   return (
@@ -2146,9 +2171,14 @@ function useChatTileSandboxPresentation(input: {
     tabHostId,
     node.id,
   );
+  const start = useChatSandboxStart(
+    sandboxState,
+    useHeldChatMessage(epicId, node.id),
+  );
   const sandbox = resolveChatSandbox(sandboxState, {
     ...copyFacts,
     reachable: ownerReachable,
+    startAsked: start.asked,
   });
   const poolReadOnlyNotice = usePoolChatReadOnlyNotice({
     epicId,
@@ -2162,8 +2192,12 @@ function useChatTileSandboxPresentation(input: {
   return {
     sandbox,
     sandboxState,
+    startSandbox: start.start,
     explainsLoad: line?.place === "footer" && !ownerReachable,
-    readOnlyNotice: line?.place === "slot" ? line.text : poolReadOnlyNotice,
+    readOnlyNotice:
+      line?.place === "slot" || line?.state.kind === "moving"
+        ? line.text
+        : poolReadOnlyNotice,
   };
 }
 
@@ -2308,6 +2342,7 @@ export function ChatDeadTileBannerContainer(
     reachable: hostAnswered,
     ownedByViewer,
     environmentOwned,
+    startAsked: false,
   });
   const ownerName = useCollaboratorDisplayName(props.epicId, sourceOwnerUserId);
   const cloneTargetLabel = useChatCloneTargetLabel();
@@ -2785,6 +2820,33 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
 interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
   readonly transcriptStore: StoreApi<ChatSessionState>;
   readonly transcriptReveal: SurfaceReveal | null;
+}
+
+/**
+ * The sandbox's line stands under the chat. Someone with no box of their own
+ * reads a moving sandbox's in the box's place instead.
+ */
+function useSandboxLinePlace(
+  line: ChatSandboxLine | null,
+  isViewer: boolean,
+): {
+  readonly boxStateLine: ChatStateLine | null;
+  readonly footerLine: ChatSandboxLine | null;
+} {
+  const tileStateLine = use(ChatStateLineContext);
+  return useMemo(
+    () =>
+      isViewer && line?.place === "footer" && line.state.kind === "moving"
+        ? {
+            boxStateLine: chatSandboxStateLine(
+              { ...line, place: "slot" },
+              null,
+            ),
+            footerLine: null,
+          }
+        : { boxStateLine: tileStateLine, footerLine: line },
+    [isViewer, line, tileStateLine],
+  );
 }
 
 /** What picking a host in the message box's own computer control does. */
@@ -3601,6 +3663,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     [view.viewTabId, view.attending],
   );
 
+  const { boxStateLine, footerLine } = useSandboxLinePlace(
+    props.sandboxLine,
+    view.lower.access.isViewer,
+  );
+
   // The chat's reactions reach every bubble under it from here, around the
   // whole tile, so no part of the tree below is wrapped for them.
   const tile = (
@@ -3819,42 +3886,49 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                                       <ComposerStartupTileContext
                                         value={startupTile}
                                       >
-                                        <ChatTileLowerSurfaces
-                                          courierChat={courierChat}
-                                          epicId={view.currentEpicId}
-                                          viewTabId={view.viewTabId}
-                                          chatId={view.node.id}
-                                          hostId={hostId}
-                                          runtime={composerRuntime}
-                                          access={view.lower.access}
-                                          turn={view.lower.turn}
-                                          interview={view.lower.interview}
-                                          approvals={view.lower.approvals}
-                                          queue={view.lower.queue}
-                                          composer={view.lower.composer}
-                                          todo={view.todo}
-                                          codexGoal={view.lower.codexGoal}
-                                          restoreContext={view.restoreContext}
-                                          providerFallback={view.lower.fallback}
-                                          backgroundItems={
-                                            view.lower.backgroundItems
-                                          }
-                                          backgroundStopPendingTaskIds={
-                                            view.lower
-                                              .backgroundStopPendingTaskIds
-                                          }
-                                          backgroundStopAllPending={
-                                            view.lower.backgroundStopAllPending
-                                          }
-                                          backgroundSessionStopPending={
-                                            view.lower
-                                              .backgroundSessionStopPending
-                                          }
-                                          onBackgroundItemClick={
-                                            scrollToBackgroundItem
-                                          }
-                                          subagentView={subagentDockView}
-                                        />
+                                        <ChatStateLineContext
+                                          value={boxStateLine}
+                                        >
+                                          <ChatTileLowerSurfaces
+                                            courierChat={courierChat}
+                                            epicId={view.currentEpicId}
+                                            viewTabId={view.viewTabId}
+                                            chatId={view.node.id}
+                                            hostId={hostId}
+                                            runtime={composerRuntime}
+                                            access={view.lower.access}
+                                            turn={view.lower.turn}
+                                            interview={view.lower.interview}
+                                            approvals={view.lower.approvals}
+                                            queue={view.lower.queue}
+                                            composer={view.lower.composer}
+                                            todo={view.todo}
+                                            codexGoal={view.lower.codexGoal}
+                                            restoreContext={view.restoreContext}
+                                            providerFallback={
+                                              view.lower.fallback
+                                            }
+                                            backgroundItems={
+                                              view.lower.backgroundItems
+                                            }
+                                            backgroundStopPendingTaskIds={
+                                              view.lower
+                                                .backgroundStopPendingTaskIds
+                                            }
+                                            backgroundStopAllPending={
+                                              view.lower
+                                                .backgroundStopAllPending
+                                            }
+                                            backgroundSessionStopPending={
+                                              view.lower
+                                                .backgroundSessionStopPending
+                                            }
+                                            onBackgroundItemClick={
+                                              scrollToBackgroundItem
+                                            }
+                                            subagentView={subagentDockView}
+                                          />
+                                        </ChatStateLineContext>
                                       </ComposerStartupTileContext>
                                     </ChatReadOnlyReasonContext>
                                   </CourierBotDoingContext>
@@ -3867,6 +3941,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                     </CourierViewEyeScope>
                   </CourierSkinContext>
                 </ComposerDropPane>
+                <ChatSandboxFooter line={footerLine} />
                 <ChatTileErrorNoticeToasts handle={view.handle} />
                 <ChatTileRestoreResultToasts handle={view.handle} />
                 <RevertOnEditDialog
@@ -5694,10 +5769,11 @@ function useChatTileSessionViewModel(
   const keptPicks = useChatTileKeptPicks({
     chat: { epicId: currentEpicId, chatId: node.id, hostId: chatHostId },
     own: ownComposerSettings,
-    // With a sandbox's session down it may be going to sleep, and a write to
-    // it not arrive.
+    // A write to a sandbox that is going to sleep, or whose session is down,
+    // may not arrive.
     keeps:
       overCopy ||
+      props.restingSandbox !== undefined ||
       (props.onSandbox === true && state.connectionStatus !== "open"),
     autoLate: props.keptAutoLate === true,
     harnesses: displayCatalog,
@@ -5771,15 +5847,30 @@ function useChatTileSessionViewModel(
   // gating means an off-screen tile adds no `agent.gui.listCommands` subscription,
   // and when both are on, TanStack Query dedupes the subscribers into one fetch.
   const tabHostClient = useTabHostClient();
-  const agentInstall = useChatAgentInstall(
-    tabHostClient,
-    nextStepSettings.harnessId,
-    activationQueries.discoverActionSlashCommands,
-  );
+  const sandboxSend = useSandboxSendRefusal({
+    epicId: currentEpicId,
+    chatId: node.id,
+    box: props.restingSandbox,
+  });
+  const { refusalNow: sandboxSendRefusalNow } = sandboxSend;
+  const sendWait = useTileSendWait({
+    keptPicks,
+    sandboxSend,
+    agentInstall: useChatAgentInstall(
+      tabHostClient,
+      nextStepSettings.harnessId,
+      activationQueries.discoverActionSlashCommands,
+    ),
+  });
+  const { refusal: sendWaitsRefusal } = sendWait;
   const { refusal: sendNowInstallRefusal } = useChatAgentInstall(
     tabHostClient,
     sendNowSettings.harnessId,
     activationQueries.discoverActionSlashCommands,
+  );
+  const sendNowRefusal = useCallback(
+    () => sandboxSendRefusalNow() ?? sendNowInstallRefusal(),
+    [sandboxSendRefusalNow, sendNowInstallRefusal],
   );
   const {
     data: slashCommands,
@@ -6074,8 +6165,8 @@ function useChatTileSessionViewModel(
     dispatchUi,
     activeInlineEdit,
     canModifyMessages,
-    agentInstalling: agentInstall.installing,
-    agentInstallRefusal: agentInstall.refusal,
+    sendWaits: sendWait.waits,
+    sendWaitsRefusal,
     canAct,
     interviewDeliveryRetryProtocolSupported:
       state.interviewDeliveryRetryProtocolSupported,
@@ -6379,7 +6470,8 @@ function useChatTileSessionViewModel(
   const submitBoundSandboxMessage = useBoundSandboxSend({
     epicId: currentEpicId,
     chatId: node.id,
-    target: props.restingSandbox ?? null,
+    target:
+      props.restingSandbox?.kind === "resting" ? props.restingSandbox : null,
   });
   // The ordinary road for a message on this session: the parked message of an
   // evicted chat takes it too, once the session is the host's.
@@ -6520,11 +6612,7 @@ function useChatTileSessionViewModel(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
       const liveState = handle.store.getState();
-      // No later message may overtake the opening or its queued messages.
-      if (
-        activeEditingQueueItemId === null &&
-        waitsForOpeningSend(opening, liveState, selectUserMessageIds(liveState))
-      ) {
+      if (openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
         return queueOpeningFollowUp(
           openingChat,
           input,
@@ -6726,18 +6814,15 @@ function useChatTileSessionViewModel(
     activeEditingQueueItemId,
     queueEditWorkspace,
   });
-  const agentInstallRefusal = agentInstall.refusal;
-  const { chat: keptPicksChat, agentModelUnresolved } = keptPicks;
-  const canSendOnceInstalled =
+  const canSendOnceReady =
     canAct &&
     !inputClosed &&
-    !agentModelUnresolved &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
       state.pendingFileEditApprovals.length,
     );
-  const canSendNextStep = canSendOnceInstalled && !agentInstall.installing;
+  const canSendNextStep = canSendOnceReady && !sendWait.waits;
   // `canSendNextStep`, re-derived from LIVE store state for the consent
   // dialog's deferred dispatch. The render-scope boolean above is what the
   // click checked, and it can be a whole open dialog stale by confirm time —
@@ -6772,10 +6857,8 @@ function useChatTileSessionViewModel(
     ) {
       return "Resolve the pending approval before sending.";
     }
-    if (readKeptPicks(keptPicksChat)?.agent?.model === "")
-      return "The agent's model is loading — try again in a moment.";
-    return agentInstallRefusal();
-  }, [agentInstallRefusal, handle.store, keptPicksChat, personWriteRefusal]);
+    return sendWaitsRefusal();
+  }, [handle.store, personWriteRefusal, sendWaitsRefusal]);
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
@@ -6817,8 +6900,8 @@ function useChatTileSessionViewModel(
     viewerUserId: profile === null ? null : profile.userId,
     hostId: handle.servingHostId ?? chatHostId,
     settings: chatSettingsSeed,
-    canSend: canSendOnceInstalled,
-    agentInstallRefusal,
+    canSend: canSendOnceReady,
+    sendWaitsRefusal,
     chatActions,
     queue: state.queue,
   });
@@ -6950,7 +7033,7 @@ function useChatTileSessionViewModel(
     persistChatRunSettings,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
     personWriteRefusal,
-    agentInstallRefusal: sendNowInstallRefusal,
+    sendWaitsRefusal: sendNowRefusal,
   });
   const handleForkOpenChange = useCallback(
     (open: boolean): void => {
@@ -7118,6 +7201,8 @@ function useChatTileSessionViewModel(
       accessPending,
       onRetryAccess: retryAccessFromUser,
       restingSandbox: props.restingSandbox,
+      sandboxSendRefusal: sandboxSend.refusal,
+      onStartSandbox: props.onStartSandbox,
       parksEvictedSend: evictedSend?.parks,
     }),
     [
@@ -7135,6 +7220,8 @@ function useChatTileSessionViewModel(
       accessPending,
       retryAccessFromUser,
       props.restingSandbox,
+      sandboxSend.refusal,
+      props.onStartSandbox,
       evictedSend?.parks,
     ],
   );
@@ -7446,6 +7533,7 @@ function useChatTileSessionViewModel(
     chat: keptPicks.chat,
     keeps: keptPicks.keeps,
     own: ownComposerSettings,
+    record: overCopy ? null : state.chat,
   });
   const { inBox: keptInBox, repick } = keptPicks;
   const composerKeptPicks = useMemo(
@@ -7558,9 +7646,13 @@ function useChatTileSessionViewModel(
       toast("You don't have permission to send.");
       return null;
     }
-    // A blocking approval or a stopping turn can arrive while consent waits.
-    // Check before taking the armed send so a temporary refusal keeps it.
-    const armedRefusal = pendingSubmitRef.current?.input.send.refusal() ?? null;
+    // A blocking approval or a stopping turn can arrive while consent waits,
+    // and its sandbox can go to sleep. Check before taking the armed send so a
+    // temporary refusal keeps it.
+    const armedSend = pendingSubmitRef.current?.input.send;
+    const armedRefusal =
+      armedSend?.refusal() ??
+      (armedSend?.fromEviction === true ? null : sandboxSendRefusalNow());
     if (armedRefusal !== null) {
       toast(armedRefusal);
       return null;
@@ -7617,7 +7709,7 @@ function useChatTileSessionViewModel(
     restoreContext,
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
-    sendOffReason: canSendOnceInstalled ? agentInstall.reason : null,
+    sendOffReason: canSendOnceReady ? sendWait.reason : null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&
@@ -8016,6 +8108,58 @@ function useViewSwitchFade(input: {
   return setNode;
 }
 
+interface ChatAgentInstall {
+  readonly installing: boolean;
+  readonly reason: string | null;
+  readonly refusal: () => string | null;
+}
+
+const AGENT_MODEL_LOADING =
+  "The agent's model is loading — try again in a moment.";
+
+/**
+ * Whether a message of the tile's own has to wait: for the chat's sandbox, the
+ * model of a kept agent or the agent's install. `reason` is what a button says
+ * meanwhile, `null` where there is nothing to say; `refusal` answers it as of
+ * the call.
+ */
+function useTileSendWait(input: {
+  readonly keptPicks: {
+    readonly chat: KeptPicksChat;
+    readonly agentModelUnresolved: boolean;
+  };
+  readonly sandboxSend: {
+    readonly refusal: string | null;
+    readonly refusalNow: () => string | null;
+  };
+  readonly agentInstall: ChatAgentInstall;
+}): {
+  readonly waits: boolean;
+  readonly reason: string | null;
+  readonly refusal: () => string | null;
+} {
+  const { sandboxSend, agentInstall } = input;
+  const { chat, agentModelUnresolved } = input.keptPicks;
+  const { refusalNow: sandboxRefusal } = sandboxSend;
+  const { refusal: installRefusal } = agentInstall;
+  const refusal = useCallback(
+    () =>
+      sandboxRefusal() ??
+      (readKeptPicks(chat)?.agent?.model === ""
+        ? AGENT_MODEL_LOADING
+        : installRefusal()),
+    [chat, installRefusal, sandboxRefusal],
+  );
+  const reason =
+    sandboxSend.refusal ??
+    (agentModelUnresolved ? AGENT_MODEL_LOADING : agentInstall.reason);
+  return {
+    waits: reason !== null || agentInstall.installing,
+    reason,
+    refusal,
+  };
+}
+
 /**
  * Whether the chat's agent is still being installed on the tab's host. The
  * composer holds its Send for that; the sends that never touch it (next steps,
@@ -8027,11 +8171,7 @@ function useChatAgentInstall(
   client: HostClient<HostRpcRegistry> | null,
   harnessId: GuiHarnessId,
   active: boolean,
-): {
-  readonly installing: boolean;
-  readonly reason: string | null;
-  readonly refusal: () => string | null;
-} {
+): ChatAgentInstall {
   const { blocked, preparing } = useProviderPackGateForClient(
     client,
     harnessId,

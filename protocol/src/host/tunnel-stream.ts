@@ -49,6 +49,12 @@ export const LOOPBACK_SESSION_TUNNEL_OPEN_METHOD =
   "loopbackTunnel.openForSession";
 
 /**
+ * The stream that carries the rest of such a tab's traffic out through its
+ * computer (`page-egress.ts`), declared here for the same reason.
+ */
+export const PAGE_EGRESS_OPEN_METHOD = "pageEgress.openForSession";
+
+/**
  * Whether a stream of `method` is a byte tunnel: it carries these frames and
  * runs the per-stream window of `host-transport/remote/tunnel-stream.ts`, so
  * a dialer must not open one against a host that did not advertise
@@ -57,7 +63,8 @@ export const LOOPBACK_SESSION_TUNNEL_OPEN_METHOD =
 export function streamMethodIsTunnel(method: string): boolean {
   return (
     method === HOST_TUNNEL_OPEN_METHOD ||
-    method === LOOPBACK_SESSION_TUNNEL_OPEN_METHOD
+    method === LOOPBACK_SESSION_TUNNEL_OPEN_METHOD ||
+    method === PAGE_EGRESS_OPEN_METHOD
   );
 }
 

@@ -1,4 +1,5 @@
 import {
+  use,
   useCallback,
   useEffect,
   useId,
@@ -26,6 +27,7 @@ import {
   type MentionStepChromeStatus,
 } from "@/lib/composer/mentions";
 import type { MentionPreview } from "@/lib/composer/types";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 import { subscribeNativeKeyboardState } from "@/lib/native-keyboard";
 import { cn } from "@/lib/utils";
 
@@ -420,6 +422,7 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
             pickerStore={pickerStore}
             appendedStatus={chrome?.appendedStatus ?? null}
           />
+          <AsleepSandboxRow />
         </div>
       </div>
     </RemoveScroll>
@@ -452,6 +455,17 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
         />
       )}
     </>
+  );
+}
+
+/** Says that the list is what was read before the sandbox went to sleep. */
+function AsleepSandboxRow(): ReactNode {
+  const asleep = use(AsleepSandboxContext);
+  if (asleep === null || !asleep.listsFromIt) return null;
+  return (
+    <div className="px-3 py-2 text-ui-xs text-muted-foreground/80">
+      The rest is listed once {asleep.name} is running.
+    </div>
   );
 }
 

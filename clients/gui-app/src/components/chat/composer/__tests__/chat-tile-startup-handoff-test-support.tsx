@@ -123,6 +123,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
   // The chat's own sandboxes row: none of these chats has one.
   useSandboxListSelection: () => ({ data: undefined }),

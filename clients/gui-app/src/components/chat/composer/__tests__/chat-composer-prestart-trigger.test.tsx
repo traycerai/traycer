@@ -90,6 +90,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   },
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 
