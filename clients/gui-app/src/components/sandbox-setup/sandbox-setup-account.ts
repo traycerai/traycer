@@ -194,6 +194,14 @@ export class SandboxSetupAccountError extends Error {
   }
 }
 
+/** The write named an approved version that is no longer the approved one. */
+export function isStaleSetupError(error: unknown): boolean {
+  return (
+    error instanceof SandboxSetupAccountError &&
+    error.code === "setup_out_of_date"
+  );
+}
+
 function hasStringCode(body: unknown): boolean {
   return (
     typeof body === "object" &&

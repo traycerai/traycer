@@ -1,5 +1,5 @@
 import { Bot, FileText, GitBranch, MoreHorizontal, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -11,10 +11,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { SandboxSetupFix } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
-import {
-  useSandboxSetupRepositoriesEdit,
-  type SandboxSetupRepositoriesEdit,
-} from "@/hooks/sandbox-setup/use-sandbox-setup-repositories-edit";
+import type { SandboxSetupRepositoriesEdit } from "@/hooks/sandbox-setup/use-sandbox-setup-repositories-edit";
 import type { SandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import { cn } from "@/lib/utils";
 import {
@@ -102,30 +99,15 @@ function repositoryRows(
   return [...rows.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
-/** Why the repositories cannot be changed now, or null when they can. */
-function changeBlockedReason(setup: SandboxSetupTab): string | null {
-  if (setup.platforms.every(({ settings }) => settings.approved === null))
-    return "Set up a script first.";
-  // A change moves the approved version the draft was started from.
-  return setup.edits.linux.draft === null && setup.edits.windows.draft === null
-    ? null
-    : "Save or undo your script changes first.";
-}
-
 export function SandboxSetupRepositories(props: {
   readonly environmentId: string;
   readonly setup: SandboxSetupTab;
   readonly fix: SandboxSetupFix;
 }) {
-  const { environmentId, setup } = props;
-  const { platforms } = setup;
+  const { environmentId } = props;
+  const { platforms, repositories: edit } = props.setup;
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const canEdit = platforms.some(({ settings }) => settings.canEdit);
-  const blockedReason = changeBlockedReason(setup);
-  const edit = useSandboxSetupRepositoriesEdit({
-    environmentId,
-    platforms,
-    allowed: canEdit && blockedReason === null,
-  });
   const rows = repositoryRows(platforms);
   if (rows.length === 0 && !canEdit) return null;
   return (
@@ -137,7 +119,7 @@ export function SandboxSetupRepositories(props: {
             environmentId={environmentId}
             platforms={platforms}
             edit={edit}
-            blockedReason={blockedReason}
+            addButtonRef={addButtonRef}
           />
         ) : null}
       </div>
@@ -175,7 +157,7 @@ export function SandboxSetupRepositories(props: {
                   row={row}
                   edit={edit}
                   removeDisabled={
-                    blockedReason !== null || edit.pendingKey !== null
+                    edit.blocked !== null || edit.pendingKey !== null
                   }
                   fix={props.fix}
                 />
@@ -192,6 +174,7 @@ export function SandboxSetupRepositories(props: {
           edit={edit}
           repository={edit.surface.repository}
           opener={edit.surface.opener}
+          addButtonRef={addButtonRef}
         />
       ) : null}
     </section>
@@ -202,15 +185,24 @@ function RemoveRepositoryDialog(props: {
   readonly edit: SandboxSetupRepositoriesEdit;
   readonly repository: SandboxSetupRepository;
   readonly opener: HTMLElement | null;
+  readonly addButtonRef: RefObject<HTMLButtonElement | null>;
 }) {
-  const { edit, repository } = props;
+  const { edit, repository, opener } = props;
   return (
     <ConfirmDestructiveDialog
       open
       onOpenChange={(open) => {
         if (!open) edit.show(null);
       }}
-      returnFocusTo={props.opener}
+      returnFocusTo={opener}
+      onCloseAutoFocus={(event) => {
+        // The row of a repository being removed has no menu to go back to.
+        const add = props.addButtonRef.current;
+        const kept = edit.pendingKey === null && opener?.isConnected === true;
+        if (kept || add === null) return;
+        event.preventDefault();
+        add.focus();
+      }}
       title={`Remove ${repository.owner}/${repository.repo}?`}
       description="New sandboxes will no longer be set up for this repository."
       cascadeSummary={null}

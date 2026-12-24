@@ -1013,6 +1013,54 @@ describe("sandbox setup build failure in Settings", () => {
     });
   });
 
+  it("runs one fix for the failed repository's row menu and the Builds list", async () => {
+    state.logPages.set(null, {
+      text: "system step failed\n",
+      before: null,
+      detail: null,
+    });
+    const readStarted = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    state.logReadGate = () => {
+      readStarted.resolve();
+      return answer.promise;
+    };
+    const { approvedFailure } = renderSettingsWithFailedApproval(
+      "script",
+      null,
+      null,
+    );
+    const [buildMenu] = await findBuildMenus("Linux");
+    const repositoryMenu = await screen.findByRole("button", {
+      name: "Actions for acme/widget",
+    });
+    fireEvent.click(
+      within(openMenu(repositoryMenu)).getByRole("menuitem", {
+        name: "Fix with an agent",
+      }),
+    );
+    await readStarted.promise;
+
+    const menu = openMenu(buildMenu);
+    const buildFix = within(menu).getByRole("menuitem", {
+      name: "Fix with an agent",
+    });
+    await waitFor(() =>
+      expect(buildFix.getAttribute("aria-disabled")).toBe("true"),
+    );
+    fireEvent.keyDown(menu, { key: "Escape" });
+
+    const draftOpened = nextActiveDraft();
+    answer.resolve();
+    await draftOpened;
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].sandboxSetupFixFile).toMatchObject({
+      versionId: approvedFailure.versionId,
+      buildId: approvedFailure.buildId,
+    });
+  });
+
   it.each([
     { windowsFailureKind: "platform", windowsFix: false },
     { windowsFailureKind: "script", windowsFix: true },

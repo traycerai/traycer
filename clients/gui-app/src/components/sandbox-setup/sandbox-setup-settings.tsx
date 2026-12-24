@@ -25,7 +25,10 @@ import {
   SandboxSetupBuilds,
   type UseSetupBuildInput,
 } from "./sandbox-setup-builds";
-import { SandboxSetupError } from "./sandbox-setup-cards";
+import {
+  SandboxSetupError,
+  SandboxSetupReadFailed,
+} from "./sandbox-setup-cards";
 import type { PlatformSetupSettings } from "./sandbox-setup-platforms";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupRepositories } from "./sandbox-setup-repositories";
@@ -76,7 +79,7 @@ function SetupSettingsBody(props: SetupSettingsProps) {
       <SetupIntro
         canEdit={platforms.some(({ settings }) => settings.canEdit)}
       />
-      {setup.failed ? <SandboxSetupError operation="load" /> : null}
+      <SetupReadError setup={setup} />
       <SettingsWaiting platforms={platforms} onReview={setReview} />
       <SandboxSetupScriptBox
         setup={setup}
@@ -123,6 +126,19 @@ function SetupSettingsBody(props: SetupSettingsProps) {
       )}
     </section>
   );
+}
+
+/** The failed read, with Retry while a platform has no settings to show. */
+function SetupReadError(props: { readonly setup: SandboxSetupTab }) {
+  const { failed, unread } = props.setup;
+  if (unread !== null && unread.retry !== null)
+    return (
+      <SandboxSetupReadFailed
+        retrying={unread.retrying}
+        onRetry={unread.retry}
+      />
+    );
+  return failed ? <SandboxSetupError operation="load" /> : null;
 }
 
 function SetupIntro(props: { readonly canEdit: boolean }) {

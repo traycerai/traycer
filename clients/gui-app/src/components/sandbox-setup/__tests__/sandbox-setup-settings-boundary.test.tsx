@@ -17,6 +17,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { EditorView } from "@uiw/react-codemirror";
 import {
   defaultScheduler,
@@ -246,9 +247,7 @@ const approvedSettings = {
   },
 };
 
-function isWindowsRequest(
-  request: Parameters<EnvironmentCloud["transport"]>[0],
-): boolean {
+function isWindowsRequest(request: { readonly body: unknown }): boolean {
   const body = request.body;
   return (
     typeof body === "object" &&
@@ -319,6 +318,10 @@ function makeCloud(): EnvironmentCloud {
       if (state.offline)
         return Promise.reject(new Error("network disconnected"));
       if (state.heldOperations.has(operation)) {
+        if (operation === "repositories")
+          return new Promise((resolve) => {
+            state.heldActionResolvers.push(resolve);
+          });
         if (operation !== "settings" && operation !== "version")
           return new Promise(() => {});
         return new Promise((resolve) => {
@@ -5978,7 +5981,7 @@ describe("the setup's repositories", () => {
     ).toBeTruthy();
   });
 
-  it("lists only connected, unsuspended GitHub accounts, and searches them ignoring case", async () => {
+  it("lists the repositories of every connected, unsuspended GitHub account, and searches them ignoring case", async () => {
     serveLinux(linux);
     serveGithub(["Acme/Widget", "Acme/Gadget"]);
     serve("connector-services", {
@@ -5987,6 +5990,11 @@ describe("the setup's repositories", () => {
           [
             githubAccount(1, { accountLogin: "Acme" }),
             githubAccount(2, { accountLogin: "paused" }),
+            githubAccount(3, {
+              accountLogin: "pending",
+              status: "awaiting_approval",
+            }),
+            githubAccount(4, { accountLogin: "globex" }),
           ],
           true,
         ),
@@ -5997,15 +6005,22 @@ describe("the setup's repositories", () => {
         installation("100", "stranger", false),
         installation("101", "acme", false),
         installation("102", "paused", true),
+        installation("103", "pending", false),
+        installation("104", "globex", false),
       ],
     });
+    serve("github-repositories:104:1", repositoryPage(["globex/rocket"], null));
     renderSettings(queryClient());
     await openPicker();
     await option("Acme/Widget");
+    await option("globex/rocket");
     await waitFor(() =>
       expect(screen.queryByRole("status", { name: "Loading" })).toBeNull(),
     );
-    expect(repositoryReads()).toEqual(["github-repositories:101:1"]);
+    expect(repositoryReads()).toEqual([
+      "github-repositories:101:1",
+      "github-repositories:104:1",
+    ]);
 
     fireEvent.change(screen.getByRole("combobox"), {
       target: { value: "gADG" },
@@ -6079,5 +6094,282 @@ describe("the setup's repositories", () => {
       "github-repositories:101:1",
       "github-repositories:101:2",
     ]);
+  });
+
+  function serveScripted(platform: PlatformFixture): void {
+    const body = platformBody(platform);
+    serve("settings", {
+      ...body,
+      approved: { ...body.approved, script: "npm ci" },
+    });
+    state.accountResponses.set("windows-settings", missingRoute);
+  }
+
+  /** Answers the held change with what "repositories" now serves. */
+  function answerHeldChange(): void {
+    const reply = state.accountResponses.get("repositories");
+    act(() => {
+      state.heldActionResolvers[0]({
+        status: 200,
+        text: JSON.stringify(reply?.body),
+      });
+    });
+  }
+
+  it("locks the script box from a repository change until the settings shown have it", async () => {
+    serveScripted(linux);
+    serveGithub([widget]);
+    serveApproval(4);
+    state.heldOperations.add("repositories");
+    const client = queryClient();
+    renderSettings(client);
+    await repositoryRow(both);
+    const editor = scriptEditor("Linux");
+    // Enter goes through the editor's own commands, which a read-only box refuses.
+    const pressEnter = () => fireEvent.keyDown(editor, { key: "Enter" });
+    await openPicker();
+
+    fireEvent.click(await option(widget));
+    await act(() => callsReach(() => callsOf("repositories").length > 0));
+    pressEnter();
+    expect(scriptText(editor)).toBe("npm ci");
+
+    answerHeldChange();
+    await writeSettles(client);
+    pressEnter();
+    expect(scriptText(editor)).toBe("npm ci");
+
+    serveScripted({
+      ...linux,
+      versionId: movedVersion,
+      approvalNumber: 4,
+      approved: [both, widget],
+    });
+    // Saving waits for the new approved version's read.
+    const read = approvedVersionRead();
+    serve("version", {
+      ...read,
+      version: { ...read.version, versionId: movedVersion },
+    });
+    await rereadSettings(client);
+    pressEnter();
+    expect(scriptText(editor)).not.toBe("npm ci");
+    expect(screen.queryByText("The setup changed")).toBeNull();
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    fireEvent.click(saveButton());
+    await act(() => callsReach(() => callsOf("edit").length > 0));
+    expect(callsOf("edit")[0].body).toMatchObject({
+      baseVersionId: movedVersion,
+    });
+  });
+
+  it("cannot change repositories while a platform's settings could not be read, until Retry reads them", async () => {
+    serveLinux(linux);
+    state.accountResponses.set("windows-settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    serveGithub([widget]);
+    serveApproval(4);
+    renderSettings(queryClient());
+
+    expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+    const add = await addButton();
+    expect(add.disabled).toBe(true);
+    const menu = openMenu(
+      screen.getByRole("button", { name: `Actions for ${both}` }),
+    );
+    const remove = within(menu).getByRole("menuitem", { name: "Remove" });
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    closeMenu(menu);
+    expect(screen.queryByText("Set up a script first.")).toBeNull();
+    expect(callsOf("repositories")).toHaveLength(0);
+
+    serve(
+      "windows-settings",
+      platformBody({ ...linux, versionId: windowsVersion }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(add.disabled).toBe(false));
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await openPicker();
+    fireEvent.click(await option(widget));
+    await act(() => callsReach(() => callsOf("repositories").length > 0));
+    expect(callsOf("repositories")[0].body).toMatchObject({
+      bases: [
+        { os: "linux", baseVersionId: linuxVersion },
+        { os: "windows", baseVersionId: windowsVersion },
+      ],
+    });
+  });
+
+  it("does not ask for a script while a platform's settings are still loading", async () => {
+    const unapproved = platformBody({ ...linux, approved: null, running: [] });
+    state.heldOperations.add("settings");
+    renderSettings(queryClient());
+    await act(() => callsReach(() => callsOf("settings").length === 2));
+    const windows = callsOf("settings").findIndex(isWindowsRequest);
+    const answer = (index: number) =>
+      act(() => {
+        state.heldSettingsResolvers[index]({
+          status: 200,
+          text: JSON.stringify(unapproved),
+        });
+      });
+
+    answer(windows);
+    expect((await addButton()).disabled).toBe(true);
+    expect(screen.queryByText("Set up a script first.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    answer(1 - windows);
+    expect(await screen.findByText("Set up a script first.")).toBeTruthy();
+  });
+
+  it.each([
+    { when: "the removal lands", dismissed: false },
+    { when: "the dialog is dismissed while it is written", dismissed: true },
+  ])(
+    'moves focus to "Add repository" after Remove, when $when',
+    async ({ dismissed }) => {
+      const user = userEvent.setup();
+      const before = { ...linux, approved: [widget], running: [widget] };
+      serveLinux(before);
+      serveApproval(4);
+      if (dismissed) state.heldOperations.add("repositories");
+      renderSettings(queryClient());
+      await repositoryRow(widget);
+      const add = await addButton();
+      screen.getByRole("button", { name: `Actions for ${widget}` }).focus();
+      await user.keyboard("{Enter}");
+      await user.keyboard("{Enter}");
+      await screen.findByRole("dialog", { name: `Remove ${widget}?` });
+      serveLinux({ ...before, approvalNumber: 4, approved: [] });
+      await user.tab();
+      await user.keyboard("{Enter}");
+      if (dismissed) await user.keyboard("{Escape}");
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(add));
+      if (!dismissed) return;
+      answerHeldChange();
+      expect(
+        await within(await repositoryRow(widget)).findByText("Removing"),
+      ).toBeTruthy();
+      expect(document.activeElement).toBe(add);
+    },
+  );
+
+  it("reads a 403 for anything but an unlinked account as a failed read", async () => {
+    serveLinux(linux);
+    serveGithub([]);
+    state.accountResponses.set("installations", {
+      status: 403,
+      body: { code: "forbidden" },
+    });
+    renderSettings(queryClient());
+    await openPicker();
+
+    expect(await screen.findByText("Couldn't load repositories.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      screen.queryByText("Link your GitHub account to see repositories."),
+    ).toBeNull();
+  });
+
+  it.each([
+    { moment: "while it is being sent", held: true },
+    { moment: "until the settings shown have it", held: false },
+  ])("takes no other repository change $moment", async ({ held }) => {
+    const other = "acme/other";
+    serveLinux(linux);
+    serveGithub([widget, other]);
+    serveApproval(4);
+    if (held) state.heldOperations.add("repositories");
+    const client = queryClient();
+    renderSettings(client);
+    await openPicker();
+
+    fireEvent.click(await option(widget));
+    if (held)
+      await act(() => callsReach(() => callsOf("repositories").length > 0));
+    else await writeSettles(client);
+
+    const next = await option(other);
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(next);
+    // A second change would reach the service before this read's answer does.
+    await rereadSettings(client);
+    expect(callsOf("repositories")).toHaveLength(1);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    const menu = openMenu(
+      screen.getByRole("button", { name: `Actions for ${both}` }),
+    );
+    expect(
+      within(menu)
+        .getByRole("menuitem", { name: "Remove" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("leaves a picker opened again open when the earlier one's change lands", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    serveApproval(4);
+    const client = queryClient();
+    renderSettings(client);
+    await openPicker();
+    fireEvent.click(await option(widget));
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    await openPicker();
+    await writeSettles(client);
+
+    serveLinux({ ...linux, approvalNumber: 4, approved: [both, widget] });
+    await rereadSettings(client);
+
+    expect(
+      within(await repositoryRow(widget)).getByText("Adding"),
+    ).toBeTruthy();
+    expect(picker()).toBeTruthy();
+  });
+
+  it.each([
+    {
+      when: "the right to edit is lost",
+      lose: async (client: QueryClient) => {
+        serve("settings", { ...platformBody(linux), canEdit: false });
+        await rereadSettings(client);
+      },
+      regain: async (client: QueryClient) => {
+        serveScripted(linux);
+        await rereadSettings(client);
+      },
+    },
+    {
+      when: "a script draft starts",
+      lose: () => {
+        typeScript(scriptEditor("Linux"), "npm install");
+        return Promise.resolve();
+      },
+      regain: () => {
+        typeScript(scriptEditor("Linux"), "npm ci");
+        return Promise.resolve();
+      },
+    },
+  ])("closes the picker for good when $when", async ({ lose, regain }) => {
+    serveScripted(linux);
+    serveGithub([widget]);
+    const client = queryClient();
+    renderSettings(client);
+    await openPicker();
+    await option(widget);
+
+    await lose(client);
+    expect(picker()).toBeNull();
+
+    await regain(client);
+    expect((await addButton()).disabled).toBe(false);
+    expect(picker()).toBeNull();
   });
 });

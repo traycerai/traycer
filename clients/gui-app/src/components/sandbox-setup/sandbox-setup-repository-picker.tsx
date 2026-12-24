@@ -1,5 +1,11 @@
 import { GitBranch, Plus } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,7 +21,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useGithubRepositoriesQuery } from "@/hooks/sandbox-setup/use-github-repositories-query";
-import type { SandboxSetupRepositoriesEdit } from "@/hooks/sandbox-setup/use-sandbox-setup-repositories-edit";
+import type {
+  SandboxSetupRepositoriesBlock,
+  SandboxSetupRepositoriesEdit,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-repositories-edit";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { sandboxSetupRepositoryKey } from "./sandbox-setup-account";
 import { SandboxSetupError } from "./sandbox-setup-cards";
@@ -25,15 +34,25 @@ import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 /** About a row: the next page is asked for before the list runs out. */
 const nextPageMarginPx = 36;
 
+/** Unread settings have none here: a failed read has its own line above. */
+const blockedReasons: Readonly<
+  Record<SandboxSetupRepositoriesBlock, string | null>
+> = {
+  unread: null,
+  "no-script": "Set up a script first.",
+  draft: "Save or undo your script changes first.",
+};
+
 /** "Add repository" and the list it opens. */
 export function SandboxSetupRepositoryPicker(props: {
   readonly environmentId: string;
   readonly platforms: readonly PlatformSetupSettings[];
   readonly edit: SandboxSetupRepositoriesEdit;
-  /** Why nothing can be added now, or null when it can. */
-  readonly blockedReason: string | null;
+  readonly addButtonRef: RefObject<HTMLButtonElement | null>;
 }) {
-  const { edit, blockedReason } = props;
+  const { environmentId, platforms, edit, addButtonRef } = props;
+  const blockedReason =
+    edit.blocked === null ? null : blockedReasons[edit.blocked];
   const reasonId = useId();
   return (
     <div className="ms-auto flex flex-wrap items-center justify-end gap-x-2">
@@ -48,10 +67,11 @@ export function SandboxSetupRepositoryPicker(props: {
       >
         <PopoverTrigger asChild>
           <Button
+            ref={addButtonRef}
             type="button"
             variant="ghost"
             size="sm"
-            disabled={blockedReason !== null}
+            disabled={edit.blocked !== null}
             aria-describedby={blockedReason === null ? undefined : reasonId}
           >
             <Plus aria-hidden />
@@ -64,7 +84,11 @@ export function SandboxSetupRepositoryPicker(props: {
           aria-label="Add a repository"
           className="w-[min(90vw,20rem)]"
         >
-          <RepositoryList {...props} />
+          <RepositoryList
+            environmentId={environmentId}
+            platforms={platforms}
+            edit={edit}
+          />
         </PopoverContent>
       </Popover>
     </div>

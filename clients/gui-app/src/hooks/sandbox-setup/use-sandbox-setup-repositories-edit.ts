@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   changeSandboxSetupRepositories,
+  isStaleSetupError,
   sandboxSetupRepositoryKey,
   type SandboxSetupApprovedVersion,
   type SandboxSetupRepositoriesChange,
@@ -9,7 +10,6 @@ import {
 } from "@/components/sandbox-setup/sandbox-setup-account";
 import type { PlatformSetupSettings } from "@/components/sandbox-setup/sandbox-setup-platforms";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
-import { isStaleEdit } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
@@ -23,7 +23,15 @@ export type SandboxSetupRepositoriesSurface =
       readonly opener: HTMLElement | null;
     };
 
+/**
+ * What a change waits for: every platform's settings to have answered, a
+ * script to be approved, or the unsaved script to be saved or dropped.
+ */
+export type SandboxSetupRepositoriesBlock = "unread" | "no-script" | "draft";
+
 export interface SandboxSetupRepositoriesEdit {
+  /** Why nothing can be changed now, or null when it can. */
+  readonly blocked: SandboxSetupRepositoriesBlock | null;
   readonly surface: SandboxSetupRepositoriesSurface | null;
   readonly show: (surface: SandboxSetupRepositoriesSurface | null) => void;
   /** The repository being written, until the setup shown has the change. */
@@ -42,11 +50,11 @@ export interface SandboxSetupRepositoriesEdit {
  * one waits until the shown setup has the first.
  */
 export function useSandboxSetupRepositoriesEdit(input: {
-  readonly environmentId: string;
+  readonly environmentId: string | null;
   readonly platforms: readonly PlatformSetupSettings[];
-  readonly allowed: boolean;
+  readonly blocked: SandboxSetupRepositoriesBlock | null;
 }): SandboxSetupRepositoriesEdit {
-  const { environmentId, platforms, allowed } = input;
+  const { environmentId, platforms, blocked } = input;
   const { auth, userId } = useSandboxSetupIdentity();
   const queryClient = useQueryClient();
   const [surface, setSurface] =
@@ -58,6 +66,8 @@ export function useSandboxSetupRepositoriesEdit(input: {
   } | null>(null);
   const { holder, take } = useWriteSlot<string>();
 
+  const allowed =
+    blocked === null && platforms.some(({ settings }) => settings.canEdit);
   if (surface !== null && !allowed) setSurface(null);
   if (
     written !== null &&
@@ -82,7 +92,7 @@ export function useSandboxSetupRepositoriesEdit(input: {
         changeSandboxSetupRepositories(cloud, request),
       onSuccess: refresh,
       onError: (error) => {
-        if (isStaleEdit(error)) return refresh();
+        if (isStaleSetupError(error)) return refresh();
         return undefined;
       },
     },
@@ -90,6 +100,7 @@ export function useSandboxSetupRepositoriesEdit(input: {
   const pendingKey = holder ?? written?.key ?? null;
 
   return {
+    blocked,
     surface,
     show: (next) => {
       if (pendingKey === null) change.reset();
@@ -105,10 +116,11 @@ export function useSandboxSetupRepositoriesEdit(input: {
       const key = sandboxSetupRepositoryKey(repository);
       const release = take(key);
       if (release === null) return;
+      const first = platforms[0];
       void change
         .mutateAsync({
-          environmentId,
-          turnOnCount: platforms[0].settings.setup.turnOnCount,
+          environmentId: first.target.environmentId,
+          turnOnCount: first.settings.setup.turnOnCount,
           bases: platforms.flatMap(({ target, settings }) =>
             settings.approved === null
               ? []
@@ -125,7 +137,7 @@ export function useSandboxSetupRepositoriesEdit(input: {
 }
 
 function failureOf(error: unknown, request: SandboxSetupRepositoriesChange) {
-  if (!isStaleEdit(error)) return "save";
+  if (!isStaleSetupError(error)) return "save";
   return request.add.length > 0 ? "addAgain" : "removeAgain";
 }
 

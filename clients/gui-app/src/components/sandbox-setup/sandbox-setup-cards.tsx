@@ -40,6 +40,28 @@ export function SandboxSetupRefused(props: SandboxSetupRefusal) {
   );
 }
 
+/** A failed setup read, with its Retry. */
+export function SandboxSetupReadFailed(props: {
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <SandboxSetupError operation="load" />
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={props.retrying}
+        onClick={props.onRetry}
+      >
+        Retry
+        {props.retrying ? <SandboxSetupWorking /> : null}
+      </Button>
+    </div>
+  );
+}
+
 export function SandboxSetupWaitingNotice(props: {
   readonly repository: SandboxSetupRepository;
 }) {
