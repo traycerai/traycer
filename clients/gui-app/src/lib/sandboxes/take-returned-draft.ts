@@ -52,7 +52,8 @@ type ReturnedDraftMove =
    */
   | "absent";
 
-const RETURNED_DRAFT_WAIT_MS = 10_000;
+/** How long a window waits to hear of a draft main put a message back in. */
+export const RETURNED_DRAFT_WAIT_MS = 10_000;
 const DELETE_RETRY_MS = 500;
 const DELETE_ATTEMPTS = 3;
 

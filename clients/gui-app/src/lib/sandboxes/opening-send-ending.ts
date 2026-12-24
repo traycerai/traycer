@@ -31,6 +31,7 @@ import {
 import { returnedNewChatDraftId } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   readReturnedStartPageDraft,
+  RETURNED_DRAFT_WAIT_MS,
   returnedStartPageDraft,
   takeReturnedDraft,
 } from "@/lib/sandboxes/take-returned-draft";
@@ -241,15 +242,49 @@ function returnedDraftGone(chatId: string, sendId: string): boolean {
 /** Whether the New bot draft the message was put in holds it, and not another tab's text. */
 async function placeInTask(send: PendingSandboxSend): Promise<MessagePlace> {
   const { id: sendId, epicId, userId } = send;
-  const draft = () =>
-    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  if (desktopLandingSends())
+    return (await newBotTextArrives(epicId, userId)) ? "new-bot" : "neither";
   const isMessage = (): boolean =>
-    desktopLandingSends()
-      ? isNewConversationDraftOccupied(draft(), userId)
-      : draft()?.draftId === returnedNewChatDraftId(sendId);
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+      ?.draftId === returnedNewChatDraftId(sendId);
   // Another window may have written it: this one reads the draft again.
   if (!isMessage()) await useNewConversationModalStore.persist.rehydrate();
-  return desktopLandingSends() || isMessage() ? "new-bot" : "neither";
+  return isMessage() ? "new-bot" : "neither";
+}
+
+/**
+ * Whether the task's New bot draft has a message in this window. Main puts one
+ * back in its own copy and tells the windows after it has answered. Until then
+ * the draft here can hold the message's settings alone, and any edit of it
+ * would replace the message.
+ */
+function newBotTextArrives(
+  epicId: string,
+  userId: string | null,
+): Promise<boolean> {
+  const arrived = (): boolean => {
+    const draft =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    return (
+      draft !== undefined &&
+      isNewConversationDraftOccupied(
+        { ...draft, settings: null, workspace: null },
+        userId,
+      )
+    );
+  };
+  if (arrived()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const settle = (): void => {
+      stop();
+      clearTimeout(timer);
+      resolve(arrived());
+    };
+    const stop = useNewConversationModalStore.subscribe(() => {
+      if (arrived()) settle();
+    });
+    const timer = setTimeout(settle, RETURNED_DRAFT_WAIT_MS);
+  });
 }
 
 /**
