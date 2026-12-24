@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { notifyManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1183,6 +1189,36 @@ describe("the folder new skills go to", () => {
     expect(changesAsked(shell)).toEqual([]);
   });
 
+  it("sends nothing for a folder left as it was while another admin chose one, and shows theirs", async () => {
+    const shell = shellRaisingIn("team/skills");
+    const { harness } = await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    await openFolderField(user);
+    shell.newSkillsIn = { sourceId: "repo-writable", folder: "ops" };
+    await act(() => harness.queryClient.invalidateQueries());
+
+    await user.tab();
+
+    expect(within(newSkillsBlock()).getByText("ops/")).toBeTruthy();
+    expect(changesAsked(shell)).toEqual([]);
+  });
+
+  it("keeps what is typed so far while another window has the keyboard", async () => {
+    const shell = shellRaisingIn(null);
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    const field = await openFolderField(user);
+    await typeFolder(user, "team/sk");
+
+    // The browser leaves the field the active element then.
+    fireEvent.blur(field);
+    await drawn();
+
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("team/sk");
+    expect(changesAsked(shell)).toEqual([]);
+  });
+
   it("closes its field on Enter also when nothing was changed", async () => {
     const shell = shellRaisingIn(null);
     await openSettings(shell, "admin");
@@ -1275,6 +1311,51 @@ describe("the folder new skills go to", () => {
       await findNotice(`New skills: ${next}`);
     },
   );
+
+  describe("refused while it was being saved", () => {
+    async function saveRefusedFolder(user: UserEvent): Promise<() => void> {
+      const shell = shellRaisingIn(null);
+      shell.failing.set("new-skills", {
+        kind: "answered",
+        status: 409,
+        text: JSON.stringify({ code: "skill_new_skills_folder_refused" }),
+      });
+      const refuse = shell.hold("new-skills");
+      await openSettings(shell, "admin");
+      await openFolderField(user);
+      await typeFolder(user, ".github/workflows");
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(shell.callsTo("new-skills")).toHaveLength(1);
+      });
+      return refuse;
+    }
+
+    it("is said under the field also after an Escape", async () => {
+      const user = userEvent.setup();
+      const refuse = await saveRefusedFolder(user);
+
+      await user.keyboard("{Escape}");
+      refuse();
+
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        ".github/workflows can't hold skills. Choose another folder.",
+      );
+    });
+
+    it("is said in a notice once the person has left the tab", async () => {
+      const user = userEvent.setup();
+      const refuse = await saveRefusedFolder(user);
+
+      await openPageTab("Skills");
+      refuse();
+
+      const notice = await findNotice("Couldn't change how new skills start.");
+      expect(
+        within(notice).getByText(".github/workflows can't hold skills."),
+      ).toBeTruthy();
+    });
+  });
 });
 
 describe("Traycer's skills on the Settings tab", () => {

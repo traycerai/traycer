@@ -138,8 +138,8 @@ describe("the page and the sidebar's active Environment", () => {
       kind: "team",
       environmentId: "env-unnamed",
     });
-    expect(screen.queryByRole("combobox", { name: "Made here" })).toBeNull();
     expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
 
     act(() => {
       useSettingsEnvironmentPickStore
