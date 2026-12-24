@@ -50,6 +50,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -231,6 +232,13 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
+// `?rowTitle` puts a title over the row of boards where an agent puts one, 150
+// canvas pixels above them, and sizes text as the app does: the tools bar it
+// has to open clear of is sized in rem.
+const rowTitle = new URLSearchParams(window.location.search).has("rowTitle");
+if (rowTitle)
+  document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
+
 const canvasStore = openProofCanvas(ARTIFACT_ID, {
   v: 1,
   title: "Play",
@@ -255,7 +263,9 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
       pos: "1",
     },
   },
-  notes: {},
+  notes: rowTitle
+    ? { "row-title": { type: "title", x: 0, y: -150, text: "Sign-up flow" } }
+    : {},
   order: [BOARD_A_PATH, BOARD_B_PATH],
   extra: {},
 });
@@ -314,10 +324,10 @@ const THREAD_A_SECOND: CommentThreadWire = {
 // Pinned on empty canvas. It sits before the board threads in the page but is
 // created after them, so it is added by `addPointThread` only for the test
 // that needs it, not seeded. At the
-// initial viewport (60, 100, 0.6) its pin sits at the stage's right and bottom
+// initial viewport (60, 150, 0.6) its pin sits at the stage's right and bottom
 // edges, where a zoom-out would cut it off if its container clipped.
 const POINT_THREAD_X = 2200;
-const POINT_THREAD_Y = 1270;
+const POINT_THREAD_Y = 1187;
 const THREAD_POINT: CommentThreadWire = {
   threadId: "thread-point",
   resolved: false,
