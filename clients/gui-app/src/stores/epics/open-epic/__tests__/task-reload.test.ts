@@ -119,6 +119,75 @@ describe("a shown task loading again", () => {
     expect(broken(seen)).toEqual([]);
   });
 
+  it("keeps the old rows through a second drop and a third epoch in the gap", async () => {
+    const session = await openShownTask();
+    announceAuthorityEpoch(session, "epoch-2", "editor");
+    await settleSession(session);
+    const gap = { loaded: false, shown: true, rows: OLD };
+    expect(now(session)).toEqual(gap);
+    const seen = recordStates(session);
+
+    for (const status of ["reconnecting", "open"] as const) {
+      session.lanes
+        .statusCallbacks()
+        .onConnectionStatus(status, null, null, null);
+      session.lanes
+        .stateCallbacks()
+        .onConnectionStatus(status, null, null, null);
+      await settleSession(session);
+      expect(now(session)).toEqual(gap);
+    }
+    announceAuthorityEpoch(session, "epoch-3", "editor");
+    await settleSession(session);
+    expect(now(session)).toEqual(gap);
+    expect(seen.filter((state) => !state.shown || state.loaded)).toEqual([]);
+
+    replaceRows(session, {
+      authorityEpoch: "epoch-3",
+      basis: "authorityEpochChanged",
+      rows: NEW_ROWS,
+    });
+    await settleSession(session);
+    expect(now(session)).toEqual({ loaded: true, shown: true, rows: NEW });
+    expect(broken(seen)).toEqual([]);
+  });
+
+  it("keeps the old rows beside the error of a failed reload, until Retry loads the task again", async () => {
+    const session = await openShownTask();
+    announceAuthorityEpoch(session, "epoch-2", "editor");
+    await settleSession(session);
+
+    session.lanes.stateCallbacks().onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        details: {
+          code: "INTERNAL",
+          reason: "records failed",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+        signInVerdict: null,
+      },
+      null,
+      null,
+    );
+    await settleSession(session);
+    expect(now(session)).toEqual({ loaded: false, shown: true, rows: OLD });
+    expect(session.handle.store.getState().snapshotFetchError).not.toBeNull();
+
+    session.handle.store.getState().requestFreshSnapshot();
+    await settleSession(session);
+    expect(now(session)).toEqual({ loaded: false, shown: false, rows: [] });
+
+    session.lanes.serve(
+      laneTask({ authorityEpoch: "epoch-2", artifactRecords: NEW_ROWS }),
+    );
+    await settleSession(session);
+    expect(now(session)).toEqual({ loaded: true, shown: true, rows: NEW });
+    expect(session.handle.store.getState().snapshotFetchError).toBeNull();
+  });
+
   it("takes the task off screen while a fresh snapshot it asked for is on its way", async () => {
     const session = await openShownTask();
 

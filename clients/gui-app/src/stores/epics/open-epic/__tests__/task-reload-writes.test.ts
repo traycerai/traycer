@@ -1,6 +1,6 @@
 /**
- * A rename and a delete made while a shown task loads again: each shows at
- * once and goes to the host once, after the new load has answered.
+ * A rename, a delete and a move made while a shown task loads again: each
+ * shows at once and goes to the host once, after the new load has answered.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
@@ -19,13 +19,23 @@ import {
 } from "../test-support/task-reload-rig";
 
 const ARTIFACT_ID = "artifact";
-const ROWS = [reloadSpec(ARTIFACT_ID, "Old title")];
+const PARENT_ID = "parent";
+const ROWS = [
+  reloadSpec(ARTIFACT_ID, "Old title"),
+  reloadSpec(PARENT_ID, "Parent"),
+];
+
+/** What the screen says about the artifact; `undefined` once it is gone. */
+interface Shown {
+  readonly title: string;
+  readonly parentId: string | null;
+}
 
 const WRITES: readonly {
   readonly write: string;
   readonly intent: EpicWriteCommandIntent;
-  /** The artifact's title on screen once the write shows. */
-  readonly shows: string | undefined;
+  /** The artifact on screen once the write shows. */
+  readonly shows: Shown | undefined;
 }[] = [
   {
     write: "a rename",
@@ -34,12 +44,21 @@ const WRITES: readonly {
       artifactId: ARTIFACT_ID,
       title: "New title",
     },
-    shows: "New title",
+    shows: { title: "New title", parentId: null },
   },
   {
     write: "a delete",
     intent: { kind: "delete-artifact", artifactId: ARTIFACT_ID },
     shows: undefined,
+  },
+  {
+    write: "a move",
+    intent: {
+      kind: "reparent-artifact",
+      artifactId: ARTIFACT_ID,
+      parentId: PARENT_ID,
+    },
+    shows: { title: "Old title", parentId: PARENT_ID },
   },
 ];
 
@@ -77,11 +96,11 @@ async function openReloadingTask(
   return session;
 }
 
-function title(session: LaneServedSession): string | undefined {
+function shown(session: LaneServedSession): Shown | undefined {
   const { artifacts } = session.handle.store.getState();
-  return artifacts.allIds.includes(ARTIFACT_ID)
-    ? artifacts.byId[ARTIFACT_ID].title
-    : undefined;
+  if (!artifacts.allIds.includes(ARTIFACT_ID)) return undefined;
+  const { title, parentId } = artifacts.byId[ARTIFACT_ID];
+  return { title, parentId };
 }
 
 async function write(
@@ -113,12 +132,12 @@ describe("a write made while a shown task loads again", () => {
       const session = await openReloadingTask(sent);
 
       await write(session, intent);
-      expect(title(session)).toBe(shows);
+      expect(shown(session)).toEqual(shows);
       expect(sent).toEqual([]);
 
       await land(session, ROWS);
       expect(sent).toEqual([intent]);
-      expect(title(session)).toBe(shows);
+      expect(shown(session)).toEqual(shows);
     },
   );
 });
