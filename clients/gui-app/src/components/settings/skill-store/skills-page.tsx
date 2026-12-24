@@ -389,7 +389,7 @@ function OpenedOverTabs(props: {
       {shown?.kind === "skill" ? (
         <SkillDialog
           key={`${shown.skill.skillId}:${askCount}`}
-          environmentId={environmentId}
+          environment={environment}
           skill={shown.skill}
           historyAt={shown.historyAt}
           onClose={close}
@@ -573,11 +573,8 @@ function usePageSelection(input: {
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
   if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
-  else if (goneFromLists(open, list, shown, deletedRead)) {
+  else if (goneFromLists(open, list, shown, deletedRead))
     setOpen(writing || list === null ? null : { kind: "gone" });
-    // One of Traycer's skills leaves the list only for Deleted.
-    if (writing && open?.kind === "traycer-skill") setTab("deleted");
-  }
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);

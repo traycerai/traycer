@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -19,6 +19,7 @@ import type {
   DeletedSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import { RemovedBy } from "./changed-by";
+import { focusOpenTab } from "./focus-open-tab";
 import { TRAYCER_SKILL_MARK } from "./skill-dialog-words";
 import type {
   DeletedRow,
@@ -132,16 +133,11 @@ function DeletedTraycerSkillRow(props: {
       builtIn
     >
       {locked === null ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={changing}
-          onClick={() => change.mutate(true)}
-        >
-          Restore
-          {change.isPending ? <MutedAgentSpinner /> : null}
-        </Button>
+        <RestoreAction
+          writing={changing}
+          pending={change.isPending}
+          onRestore={() => change.mutate(true)}
+        />
       ) : (
         <LockedRestore reason={locked} />
       )}
@@ -233,20 +229,50 @@ function RestoreButton(props: {
   const restore = useSkillRestore(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      disabled={writing}
-      onClick={() =>
+    <RestoreAction
+      writing={writing}
+      pending={restore.isPending}
+      onRestore={() =>
         restore.mutate({
           base: props.skill.deleted.version,
           version: props.version,
         })
       }
+    />
+  );
+}
+
+/**
+ * Restore. Its row goes once the skill is back, and the button that has the
+ * focus with it, so it hands the keyboard to the open tab. While the write is
+ * out it is `aria-disabled`, not `disabled`, which would drop the focus.
+ */
+function RestoreAction(props: {
+  readonly writing: boolean;
+  readonly pending: boolean;
+  readonly onRestore: () => void;
+}): ReactNode {
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const node = button.current;
+    return () => {
+      if (node === document.activeElement) focusOpenTab(node);
+    };
+  }, []);
+  return (
+    <Button
+      ref={button}
+      type="button"
+      variant="ghost"
+      size="sm"
+      aria-disabled={props.writing || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={() => {
+        if (!props.writing) props.onRestore();
+      }}
     >
       Restore
-      {restore.isPending ? <MutedAgentSpinner /> : null}
+      {props.pending ? <MutedAgentSpinner /> : null}
     </Button>
   );
 }

@@ -129,7 +129,7 @@ describe("Traycer's skills on the Skills page", () => {
     ).toEqual(["Remove"]);
   });
 
-  it("can be removed and restored by a member, at once, with nothing left waiting", async () => {
+  it("can be removed and restored by a member, at once, from the tab they are on, with nothing left waiting", async () => {
     const shell = shellWithTraycers(traycerSkill({ name: "traycer-review" }));
     shell.reviewer = false;
     mountSkillsPage(shell, "team", "editor");
@@ -152,9 +152,11 @@ describe("Traycer's skills on the Skills page", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(
       screen
-        .getByRole("tab", { name: /^Deleted/ })
+        .getByRole("tab", { name: /^Skills/ })
         .getAttribute("aria-selected"),
     ).toBe("true");
+    const deletedTab = screen.getByRole("tab", { name: /^Deleted/ });
+    await user.click(deletedTab);
     const removed = rowUnderDeleted("traycer-review");
     expect(within(removed).getByText("Built-in")).toBeTruthy();
     expect(await tooltipOf(within(removed).getByText("Me"))).toMatch(
@@ -167,6 +169,7 @@ describe("Traycer's skills on the Skills page", () => {
 
     await findNotice("Restored");
     expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+    expect(document.activeElement).toBe(deletedTab);
     await user.click(screen.getByRole("tab", { name: /^Skills/ }));
     expect(await findListRow("traycer-review")).toBeTruthy();
     expect(switched(shell)).toEqual(

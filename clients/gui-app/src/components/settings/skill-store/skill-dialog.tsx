@@ -47,6 +47,7 @@ import {
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useOpenLink } from "@/lib/links/open-link";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   skillIsCustomized,
   skillIsFollowed,
@@ -79,8 +80,7 @@ import {
   derivedFromLine,
   followedSkillOptions,
   pullRequestLine,
-  removeDescription,
-  removeTitle,
+  removalQuestion,
   removedLine,
   skillModeOptions,
   sourceMark,
@@ -89,14 +89,16 @@ import {
   waitingLine,
   whileInUse,
   whileWaiting,
+  type RemovalQuestion,
   type SkillMark,
   type SkillSettingOption,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
 import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
-import type { DeletedRow } from "./skill-list-model";
+import { ownedHere, type DeletedRow } from "./skill-list-model";
 import { SkillModeSelect } from "./skill-mode-select";
+import { SkillValueMark } from "./skill-value-mark";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
 
@@ -108,12 +110,14 @@ function focusPanelRatherThanAppliesTo(event: Event): void {
 }
 
 /**
- * The marks beside an opened skill's name. `chips`: that it is Traycer's, or
+ * The marks beside an opened skill's name. `team`: in Personal, the team whose
+ * skill it is, as the list's "Source" says it. `chips`: that it is Traycer's, or
  * the repository it was imported from and whether it was edited here since.
  * `derivedFrom`: the skill a copy started from, with what opens it, null
  * where it cannot be opened from here.
  */
 type SkillMarks = {
+  readonly team: string | null;
   readonly chips: readonly SkillMark[];
   readonly derivedFrom: {
     readonly label: string;
@@ -123,7 +127,8 @@ type SkillMarks = {
 
 /** One in-use copy over the list. */
 export function SkillDialog(props: {
-  readonly environmentId: string;
+  /** The page's environment: in Personal a team's skill says whose it is. */
+  readonly environment: SkillsPickEnvironment;
   readonly skill: SkillWithCopy;
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
   readonly historyAt: string | null;
@@ -132,24 +137,26 @@ export function SkillDialog(props: {
   /** What opens a copy's source, or null where the source cannot be opened from here. */
   readonly openSource: (source: SkillDerivation) => (() => void) | null;
 }): ReactNode {
-  const { skill } = props;
+  const { skill, environment } = props;
+  const { environmentId } = environment;
+  const team = ownedHere(environment, skill.owner) ? null : skill.owner;
   const changeable = changeableSkill(skill);
   const version = useSkillVersionQuery(
-    props.environmentId,
+    environmentId,
     skill.skillId,
     skill.inUse.version,
   );
   // History's own read: a copy's source is History's first entry, and the
   // header names it too.
-  const history = useSkillHistoryQuery(props.environmentId, skill.skillId);
+  const history = useSkillHistoryQuery(environmentId, skill.skillId);
   const target = changeable ?? {
     skillId: skill.skillId,
     name: skill.inUse.name,
     base: skill.shared ?? skill.inUse.version,
   };
-  const setMode = useSkillSetMode(props.environmentId, skill);
-  const options = useSkillSettingOptions(props.environmentId, skill);
-  const remove = useSkillRemove(props.environmentId, target);
+  const setMode = useSkillSetMode(environmentId, skill);
+  const options = useSkillSettingOptions(environmentId, skill);
+  const remove = useSkillRemove(environmentId, target);
   const writing = useSkillWriteOnItsWay(skill.skillId);
   const locked = useViewerLock();
   // Also in Personal, where nothing is locked on a team's skill.
@@ -159,11 +166,12 @@ export function SkillDialog(props: {
       name={skill.inUse.name}
       marks={copyMarks(
         skill,
+        team === null ? null : (team.name ?? "A team"),
         history.data?.derivedFrom ?? null,
         props.openSource,
       )}
       appliesTo={
-        <CopyAppliesTo pageEnvironmentId={props.environmentId} skill={skill} />
+        <CopyAppliesTo pageEnvironmentId={environmentId} skill={skill} />
       }
       reviewer={skill.reviewer}
       personal={skill.owner.kind === "user"}
@@ -177,24 +185,28 @@ export function SkillDialog(props: {
       settingPending={setMode.isPending}
       canRemove={changeable !== null && !skillIsFollowed(skill)}
       removalBase={target.base}
-      removeDescription={removeDescription(skill, viewer)}
+      removalQuestion={removalQuestion(
+        skill,
+        team === null ? null : ownerEnvironmentName(team),
+        viewer,
+      )}
       lines={
         <SkillOpenChanges
-          environmentId={props.environmentId}
+          environmentId={environmentId}
           skill={skill}
           onReview={props.onReview}
         />
       }
       files={
         <SkillFilesTab
-          environmentId={props.environmentId}
+          environmentId={environmentId}
           skillId={skill.skillId}
           version={version}
         />
       }
       history={
         <SkillHistoryTab
-          environmentId={props.environmentId}
+          environmentId={environmentId}
           skill={skill}
           openedAt={props.historyAt}
         />
@@ -297,11 +309,13 @@ function whileChangeWaits(skill: SkillWithCopy): string | null {
 /** Marks beside an opened skill's name: source chip, Customized (when edited), and derivation link. */
 function copyMarks(
   skill: SkillWithCopy,
+  team: string | null,
   source: SkillDerivation | null,
   openSource: (source: SkillDerivation) => (() => void) | null,
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
   return {
+    team,
     chips: importedMarks(skill.source, skill.mode),
     derivedFrom:
       source === null || label === null
@@ -338,7 +352,7 @@ type SkillDialogViewProps = {
   /** Why Remove is drawn off, which it then says; null while it is offered. */
   readonly removeUnavailable: string | null;
   readonly removalBase: string;
-  readonly removeDescription: string | null;
+  readonly removalQuestion: RemovalQuestion;
   readonly lines: ReactNode;
   readonly files: ReactNode;
   readonly history: ReactNode;
@@ -354,7 +368,7 @@ function SkillDialogLayer(props: {
   readonly personal: boolean;
   readonly pending: boolean;
   readonly settingPending: boolean;
-  readonly removeDescription: string | null;
+  readonly removalQuestion: RemovalQuestion;
   readonly removal: { readonly base: string } | null;
   readonly showRemoval: boolean;
   readonly takeAgainFrom: SkillSource | null;
@@ -371,8 +385,8 @@ function SkillDialogLayer(props: {
         onOpenChange={(open) => {
           if (!open) props.onCancelRemoval();
         }}
-        title={removeTitle(props.name)}
-        description={props.removeDescription}
+        title={props.removalQuestion.title}
+        description={props.removalQuestion.description}
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={props.pending}
@@ -454,7 +468,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           personal={props.personal}
           pending={props.pending}
           settingPending={props.settingPending}
-          removeDescription={props.removeDescription}
+          removalQuestion={props.removalQuestion}
           removal={removal}
           showRemoval={showRemoval}
           takeAgainFrom={askTakeAgain ? props.editedFrom : null}
@@ -495,7 +509,7 @@ export function RemovedSkillDialog(props: {
   return (
     <SkillDialogFrame
       name={skill.name}
-      marks={{ chips: [], derivedFrom: null }}
+      marks={{ team: null, chips: [], derivedFrom: null }}
       appliesTo={null}
       controls={null}
       lines={
@@ -611,9 +625,15 @@ export function SkillDialogFrame(props: {
 }
 
 function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
-  const { chips, derivedFrom } = props.marks;
+  const { team, chips, derivedFrom } = props.marks;
   return (
     <>
+      {team === null ? null : (
+        <Badge variant="muted" wrap>
+          <SkillValueMark mark={{ kind: "team" }} />
+          {team}
+        </Badge>
+      )}
       {chips.map((chip) => (
         <SkillMarkChip key={chip.label} {...chip} />
       ))}

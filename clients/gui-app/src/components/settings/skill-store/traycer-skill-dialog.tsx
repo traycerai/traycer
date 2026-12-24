@@ -34,7 +34,7 @@ export function TraycerSkillDialog(props: {
   return (
     <SkillDialogFrame
       name={skill.name}
-      marks={{ chips: [TRAYCER_SKILL_MARK], derivedFrom: null }}
+      marks={{ team: null, chips: [TRAYCER_SKILL_MARK], derivedFrom: null }}
       appliesTo={null}
       controls={
         <SkillDialogMenu
