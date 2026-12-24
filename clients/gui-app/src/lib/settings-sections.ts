@@ -620,6 +620,13 @@ export function retiredHostTabState(
   return { retiredHostTab };
 }
 
+/** The same for the retired Machine setup page, now the Setup tab of Sandboxes. */
+export function retiredMachineSetupState(): HistoryState & {
+  readonly retiredMachineSetup: true;
+} {
+  return { retiredMachineSetup: true };
+}
+
 /**
  * The offered lists, resolved once at module load.
  *

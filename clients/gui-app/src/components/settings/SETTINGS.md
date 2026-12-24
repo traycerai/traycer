@@ -1087,14 +1087,32 @@ thing it held: its route, a remembered section and a host's "hooks removed"
 row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
 entries. The hooks' wire methods stay registered for released peers.
 
-Sandboxes (`sandboxes`) names the environment once in its header. Editors see
-the **Size**, **Suspend when idle for** and **Destroy when asleep for** rows
-with **Save defaults** on arrival; viewers see the same rows read-only. Viewers
-see the named editors and admins, with loading, failure and retry states, plus
-**Members**. The list heading is **Your
-sandboxes**, or **{team}'s sandboxes**. The line under it is the count and
-today's cost (UTC day), or the filter summary while a filter applies. Each row
-gives the full name its own wrapping line, then starter and keeper. The
+Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
+sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
+link to a row, or a search result on a tab, selects its tab first
+(`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
+**Setup**. Every tab stays mounted, so a row's result, the filter and an unsaved
+edit survive a look at another tab. On **Defaults**, editors see the **Size**,
+**Suspend when idle for** and **Destroy when asleep for** rows with **Save
+defaults**; viewers see the same rows read-only. Viewers see the named editors
+and admins, with loading, failure and retry states, plus **Members**.
+
+Above the list, a strip answers what is awake and what it costs (an empty
+Personal list that cost nothing today has none): **Awake now**; **Costing**, the
+awake rows' price ranges added up, over **{cost} today** and, on a team, **Team
+usage and credits**; and **Awake with nothing running**, whose **Review**
+filters the list to those rows. **Costing** reads **from {sum}** when an awake
+row has no known price, and **—** over **Billed by the hour while awake** when
+none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
+resuming or starting, not out of credits and not waiting for a machine. The
+strip, the **Awake** segment and the order all use it, and **Asleep** is every
+other row. The counts cover the whole list whatever the filter hides, so a
+hidden row still reads its host and publishes what it found
+(`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
+the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
+suspended and stopped sandboxes shown.
+
+Each row gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or
 **created by {agent} for {task}** on an agent sandbox. A personal Automations
