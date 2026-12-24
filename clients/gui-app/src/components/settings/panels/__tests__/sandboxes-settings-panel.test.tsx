@@ -4858,6 +4858,29 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(tab("Setup").getAttribute("aria-selected")).toBe("true");
     });
 
+    it("keeps the picked configuration's own tab while a link is still waiting for its row", () => {
+      addTeamConfiguration();
+      renderPanel([]);
+      pickTeam();
+      openTab("Setup");
+      act(() => {
+        useSettingsEnvironmentPickStore.setState({
+          pick: { kind: "personal" },
+        });
+      });
+
+      // No list holds this row, so nothing ends the reveal.
+      act(() => {
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("sandboxes", sandboxSettingsRowAnchor("not-listed"));
+      });
+      pickTeam();
+
+      expect(useSettingsSearchStore.getState().pendingReveal).not.toBeNull();
+      expect(tab("Setup").getAttribute("aria-selected")).toBe("true");
+    });
+
     const SETUP_TAB = /^Setup/;
     const PERSONAL_SCRIPT = "echo personal";
     const TYPED_SCRIPT = "echo typed";

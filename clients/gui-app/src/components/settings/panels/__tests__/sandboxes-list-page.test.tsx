@@ -16,6 +16,8 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 
 interface ListProps {
   readonly configurationKey: string;
+  /** Items drawn ahead of the rows. */
+  readonly leading: number;
   /** Every listed row, sorted. */
   readonly ids: readonly string[];
   readonly heldIds: readonly string[];
@@ -28,12 +30,12 @@ interface ListProps {
  * search, so a new filter and its matches arrive in one render.
  */
 function useList(props: ListProps) {
-  const { configurationKey, ids, heldIds, changedIds } = props;
+  const { configurationKey, leading, ids, heldIds, changedIds } = props;
   const { filter } = useSandboxesPageView(configurationKey);
   const page = useSandboxesListPage({
     configurationKey,
     read: true,
-    leading: 1,
+    leading,
     matchingIds: ids.filter(
       (id) => id.includes(filter.search) && !changedIds.includes(id),
     ),
@@ -42,7 +44,7 @@ function useList(props: ListProps) {
   useRevealSandboxRow({
     configurationKey,
     filter,
-    leading: 1,
+    leading,
     shownIds: page.shownIds,
     listedIds: ids,
   });
@@ -54,7 +56,13 @@ function renderList(initialProps: ListProps) {
 }
 
 function list(ids: readonly string[], heldIds: readonly string[]): ListProps {
-  return { configurationKey: "personal", ids, heldIds, changedIds: [] };
+  return {
+    configurationKey: "personal",
+    leading: 1,
+    ids,
+    heldIds,
+    changedIds: [],
+  };
 }
 
 /** `count` ids in sorted order. */
@@ -104,6 +112,38 @@ describe("the sandboxes list's pages", () => {
     rerender(list(["d", "c"], ["d"]));
 
     expect(result.current.shownIds).toEqual(["c", "d"]);
+  });
+
+  it("keeps a held row on its page when an item appears ahead of the rows", () => {
+    const ids = idsOf(11);
+    const before = { ...list(ids, []), leading: 0 };
+    const { result, rerender } = renderList(before);
+    goTo("personal", 2);
+    rerender({ ...before, heldIds: ["box-11"] });
+
+    rerender(list(ids, ["box-11"]));
+
+    // One item is ahead of the rows now, so each row's place is one further on.
+    expect(
+      result.current.shownIds.filter((_, index) =>
+        result.current.onPage(index + 1),
+      ),
+    ).toEqual(["box-11", "box-10"]);
+  });
+
+  it("keeps a held row on the page shown when the list shrinks and grows back", () => {
+    const ids = idsOf(25);
+    const { result, rerender } = renderList(list(ids, []));
+    goTo("personal", 3);
+    rerender(list(ids, ["box-22"]));
+
+    rerender(list([...idsOf(11), "box-22"], ["box-22"]));
+    expect(result.current.page).toBe(2);
+    rerender(list(ids, ["box-22"]));
+
+    expect(
+      result.current.onPage(1 + result.current.shownIds.indexOf("box-22")),
+    ).toBe(true);
   });
 
   it("shows a held row that stopped matching until it is let go", () => {
@@ -226,5 +266,19 @@ describe("the sandboxes list's pages", () => {
     goTo("personal", 1);
     rerender(list([...ids], []));
     expect(result.current.page).toBe(1);
+  });
+
+  it("opens a linked row's page after a search was typed and cleared again", () => {
+    const { result } = renderList(list(idsOf(25), []));
+    search("personal", "box-2");
+    search("personal", "");
+
+    act(() =>
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-20")),
+    );
+
+    expect(result.current.page).toBe(3);
   });
 });

@@ -40,6 +40,7 @@ function pageOf(index: number): number {
 /** `placeSandboxRows` against what the list showed last. */
 function useSandboxRowPlacement(input: {
   readonly filter: SandboxRowFilter;
+  readonly leading: number;
   readonly matchingIds: readonly string[];
   readonly heldIds: readonly string[];
 }): readonly string[] {
@@ -64,6 +65,7 @@ export function useSandboxesListPage(input: {
   const view = useSandboxesPageView(configurationKey);
   const shownIds = useSandboxRowPlacement({
     filter: view.filter,
+    leading,
     matchingIds: input.matchingIds,
     heldIds: input.heldIds,
   });

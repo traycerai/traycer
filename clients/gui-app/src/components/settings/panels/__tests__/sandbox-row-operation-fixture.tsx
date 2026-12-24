@@ -15,7 +15,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { create } from "zustand";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -57,8 +57,14 @@ const mocks = vi.hoisted(() => ({
   environmentListFailed: false,
 }));
 export { mocks };
-/** Whether the rows draw their controls, as a row on another page does not. */
-export const useRowDrawingStore = create(() => ({ drawn: true }));
+/**
+ * Whether the rows draw their controls, as a row on another page does not, and
+ * what they publish for the list around them.
+ */
+export const useRowDrawingStore = create(() => ({
+  drawn: true,
+  facts: createSandboxRowFactsStore(),
+}));
 const environmentListClientHosts: number[] = [];
 export let billingBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
@@ -179,7 +185,10 @@ beforeEach(() => {
   billingBinding = null;
   mocks.binding = createFakeSandboxBinding();
   mocks.entry = null;
-  useRowDrawingStore.setState({ drawn: true });
+  useRowDrawingStore.setState({
+    drawn: true,
+    facts: createSandboxRowFactsStore(),
+  });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
   mocks.configuration = { kind: "personal" };
   mocks.environmentRole = "admin";
@@ -271,7 +280,7 @@ export const LISTED_UNDER: SandboxPageConfiguration = { kind: "personal" };
 function Rows(): ReactNode {
   const list = useSandboxList();
   const now = useSampledNow();
-  const [facts] = useState(createSandboxRowFactsStore);
+  const facts = useRowDrawingStore((state) => state.facts);
   const drawn = useRowDrawingStore((state) => state.drawn);
   return list.data?.sandboxes.map((summary) => (
     <section key={summary.id} aria-label={summary.displayName}>

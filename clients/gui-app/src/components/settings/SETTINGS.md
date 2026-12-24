@@ -1095,15 +1095,17 @@ link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
 **Setup**. Every tab stays mounted, so a row's result and an unsaved edit
 survive a look at another tab; picking another configuration or leaving the page
-drops them. The tab, the segment, the filter, the search and the page are kept
-for the session, each configuration's its own
-(`stores/sandboxes/sandboxes-page-store.ts`); a host picker's **Manage
-sandboxes in Settings** opens the list whichever tab was last used, with the
-rest kept. A dot on **Setup** says a script
-there is unsaved. On **Defaults**, editors see the **Size**, **Suspend when idle
-for** and **Destroy when asleep for** rows with **Save defaults**; viewers see
-the same rows read-only. Viewers see the named editors and admins, with loading,
-failure and retry states, plus **Members**.
+drops them. The tab, the segment, the filter and the search are kept for the
+session, each configuration's its own
+(`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
+longer reaches it: the last page then takes its place for good. **Nothing
+running** can therefore reopen on page 1, since its rows match only once their
+hosts have answered. A host picker's **Manage sandboxes in Settings** opens the
+list whichever tab was last used, with the rest kept. A dot on **Setup** says a
+script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
+when idle for** and **Destroy when asleep for** rows with **Save defaults**;
+viewers see the same rows read-only. Viewers see the named editors and admins,
+with loading, failure and retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the

@@ -799,6 +799,46 @@ describe("sandbox row operations", () => {
     );
   });
 
+  it("keeps a row held while its capacity wait's Cancel is unanswered, though the list no longer has the wait", async () => {
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    const cancellation = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { client, main, other } = setup(SUSPEND_CASE, {
+      state: "starting",
+      capacityWait: { operationId, since: 1_791_000_020_000 },
+      wakeOperationId: operationId,
+      capacityWaitSupported: true,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Expected the signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
+    const inFlight = (): boolean | undefined =>
+      useRowDrawingStore.getState().facts.getState().get(main.id)?.inFlight;
+    const row = await screen.findByRole("region", { name: "build-box" });
+    await userEvent.click(
+      await within(row).findByRole("button", { name: "Cancel" }),
+    );
+
+    const { capacityWait: _capacityWait, ...activeWake } = main;
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [activeWake, other] },
+    });
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(within(row).queryByText("Waiting for room")).toBeNull(),
+    );
+    expect(inFlight()).toBe(true);
+
+    await act(async () => {
+      cancellation.resolve(refusal(503, "provider_unavailable"));
+      await cancellation.promise;
+    });
+    await waitFor(() => expect(inFlight()).toBe(false));
+  });
+
   it("closes force confirmation when a list refresh no longer offers Suspend", async () => {
     const { answer, binding, client, main, other } = setup(SUSPEND_CASE, null);
     const row = await press(SUSPEND_CASE);

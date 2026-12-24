@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import {
   sandboxSettingsRowAnchor,
@@ -6,7 +6,10 @@ import {
   useSandboxesPageView,
   type SandboxesTab,
 } from "@/stores/sandboxes/sandboxes-page-store";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
+  useSettingsSearchStore,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 
 const SANDBOXES_TABS: readonly SandboxesTab[] = ["list", "setup", "defaults"];
 
@@ -34,10 +37,14 @@ export function useSandboxesTab(configurationKey: string): {
 } {
   const { tab } = useSandboxesPageView(configurationKey);
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
+  const applied = useRef<SettingsRevealRequest | null>(null);
   // Before paint, so the tab that holds the target is drawn by the time the
-  // reveal looks for it.
+  // reveal looks for it. Once a request: one still waiting for its row must
+  // not move the tab of a configuration the person picks meanwhile.
   useLayoutEffect(() => {
     if (pendingReveal?.section !== "sandboxes") return;
+    if (applied.current === pendingReveal) return;
+    applied.current = pendingReveal;
     const revealTab = tabForAnchor(pendingReveal.anchor);
     if (revealTab !== null) selectSandboxesTab(configurationKey, revealTab);
   }, [pendingReveal, configurationKey]);

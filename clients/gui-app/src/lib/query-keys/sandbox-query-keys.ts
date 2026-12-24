@@ -193,6 +193,9 @@ export const sandboxMutationKeys = {
   verbs: () => sandboxVerbMutationPrefix,
   verb: (sandboxId: string) =>
     [...sandboxVerbMutationPrefix, sandboxId] as const,
+  /** Every cancel of a wait this account sent for the sandbox. */
+  cancelWakes: (userId: string | null, sandboxId: string) =>
+    ["auth", "sandbox", "cancel-wake", userId, sandboxId] as const,
   cancelWake: (userId: string | null, sandboxId: string, operationId: string) =>
     ["auth", "sandbox", "cancel-wake", userId, sandboxId, operationId] as const,
   // Per sandbox: a setup draft's release stopping the sandbox it made. Not

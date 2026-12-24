@@ -67,7 +67,9 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canceller";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useOpenLink } from "@/lib/links/open-link";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
@@ -204,6 +206,7 @@ function useRowCapacityWait(summary: SandboxSummary): {
   readonly waiting: boolean;
   /** `null` where the viewer has none to press. */
   readonly cancel: CapacityWaitCancel | null;
+  /** A Cancel has not settled, whether or not its wait is still listed. */
   readonly cancelling: boolean;
 } {
   const wait = sandboxCapacityWait(summary);
@@ -214,10 +217,13 @@ function useRowCapacityWait(summary: SandboxSummary): {
     userId,
     onCancelled: null,
   });
+  const cancels = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.cancelWakes(userId, summary.id),
+  });
   return {
     waiting: wait !== null,
     cancel: userId === null ? null : cancel,
-    cancelling: cancel.pending,
+    cancelling: cancels > 0,
   };
 }
 
