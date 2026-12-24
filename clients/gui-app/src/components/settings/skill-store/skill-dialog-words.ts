@@ -9,6 +9,7 @@ import type {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   DECIDE_FIRST,
+  frozenDescription,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 
@@ -90,7 +91,7 @@ export function skillModeOptions(
     return [
       option("self_evolving", "Agents change it at once."),
       option("supervised", `Nothing changes until ${acceptor} it.`),
-      option("frozen", "Agents can't change it."),
+      option("frozen", frozenDescription(source)),
     ];
   const waiter = personal ? "you" : "an admin";
   return [
@@ -106,7 +107,7 @@ export function skillModeOptions(
       "self_evolving",
       `Agents change it at once. An update from ${source.label} waits for ${waiter}.`,
     ),
-    option("frozen", frozenWithSource(source)),
+    option("frozen", frozenDescription(source)),
   ];
 }
 
@@ -155,12 +156,8 @@ export function followedSkillOptions(
           ),
         ]
       : []),
-    option("frozen", frozenWithSource(source)),
+    option("frozen", frozenDescription(source)),
   ];
-}
-
-function frozenWithSource(source: SkillSource): string {
-  return `Agents can't change it, and no update from ${source.label} arrives.`;
 }
 
 /** The question before Auto-update replaces the edits made here to an imported skill. */

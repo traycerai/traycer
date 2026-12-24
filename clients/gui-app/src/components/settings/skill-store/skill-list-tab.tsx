@@ -1,4 +1,4 @@
-import { useDeferredValue, useRef, type ReactNode, type Ref } from "react";
+import { useRef, type ReactNode, type Ref } from "react";
 import { Search } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
@@ -21,7 +21,13 @@ import {
 } from "./skill-list-view";
 import type { OpenOverList } from "./skill-open-selection";
 import { SkillTable } from "./skill-table";
-import { tableContents, ticksInTable } from "./skill-table-model";
+import {
+  markedForBot,
+  matchingRows,
+  placeValue,
+  tableContents,
+  ticksInTable,
+} from "./skill-table-model";
 
 interface SkillListTabProps {
   readonly environment: SkillsPickEnvironment;
@@ -53,11 +59,17 @@ function SkillList(
   props: SkillListTabProps & { readonly rows: readonly ListRow[] },
 ): ReactNode {
   const { environment, onView } = props;
-  // The table follows a moment later, so the search stays quick to type in
-  // over thousands of skills.
-  const shown = useDeferredValue(props.view);
-  const table = tableContents(environment, props.rows, shown.offered);
-  const view = { ...shown, ticks: ticksInTable(table, shown.ticks) };
+  const { openedFor } = props.view;
+  // Any change to "Who gets it" makes a new set, and the list is no longer
+  // about that bot.
+  const bot = openedFor?.who === props.view.ticks.who ? openedFor.bot : null;
+  const table = tableContents(
+    environment,
+    bot === null ? props.rows : markedForBot(bot, props.rows),
+    props.view.offered,
+  );
+  const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
+  const matching = matchingRows(table, view.search, view.ticks, null);
   const searchField = useRef<HTMLInputElement>(null);
   // "Clear" goes with what it cleared, so the keyboard goes on from the
   // search. On a touch screen that would open the keyboard over the list.
@@ -77,11 +89,11 @@ function SkillList(
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <SkillSearch
           field={searchField}
-          value={props.view.search}
+          value={view.search}
           onChange={(search) => onView((set) => ({ ...set, search }))}
         />
         <SkillGroupByMenu
-          groupBy={props.view.groupBy}
+          groupBy={view.groupBy}
           onGroupBy={(groupBy) =>
             onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
           }
@@ -99,9 +111,18 @@ function SkillList(
             }
           />
         ) : null}
+        <span className="ms-auto shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
+          {countWords(matching.length, table.rows.length)}
+        </span>
       </div>
+      {bot === null ? null : (
+        <p className="text-ui-sm wrap-anywhere text-muted-foreground">
+          Everything that reaches {placeValue(environment, bot).label}.
+        </p>
+      )}
       <SkillTable
         table={table}
+        matching={matching}
         view={view}
         onView={onView}
         onClear={() =>
@@ -114,21 +135,29 @@ function SkillList(
   );
 }
 
+/** "168 skills", or "3 of 168" while a search or a tick leaves some out. */
+function countWords(shown: number, all: number): string {
+  if (shown < all)
+    return `${shown.toLocaleString()} of ${all.toLocaleString()}`;
+  return all === 1 ? "1 skill" : `${all.toLocaleString()} skills`;
+}
+
 function SkillSearch(props: {
   readonly field: Ref<HTMLInputElement>;
   readonly value: string;
   readonly onChange: (value: string) => void;
 }): ReactNode {
+  const { field, value, onChange } = props;
   return (
     <InputGroup className="h-8 w-full sm:max-w-60">
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>
       <InputGroupInput
-        ref={props.field}
+        ref={field}
         type="search"
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
         placeholder="Search skills"
         aria-label="Search skills"
         autoComplete="off"

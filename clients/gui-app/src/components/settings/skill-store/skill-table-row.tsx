@@ -8,11 +8,12 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   skillName,
+  skillSourceOf,
   type ListedSkill,
   type SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  FROZEN_LOCK_TOOLTIP,
+  frozenDescription,
   reachesWholeEnvironment,
   skillModeLabel,
   sourceUpdateName,
@@ -45,6 +46,8 @@ export function SkillTableRow(props: {
   readonly columns: TableColumns;
   readonly environment: SkillsPickEnvironment;
   readonly row: ListRow;
+  /** Which of the table's rows it is; its heads are the first. */
+  readonly rowIndex: number;
   /** The heading it stands under, which its cell does not repeat; null without headings. */
   readonly under: { readonly column: ValueColumn; readonly key: string } | null;
   /** It was just added, first of those that were, so it comes into view. */
@@ -64,6 +67,7 @@ export function SkillTableRow(props: {
     <div
       ref={element}
       role="row"
+      aria-rowindex={props.rowIndex}
       className="scroll-my-12 border-t border-border/60"
     >
       <div role="cell" aria-colspan={props.columns.count}>
@@ -81,7 +85,7 @@ export function SkillTableRow(props: {
               environment={props.environment}
               places={row.places}
               // The heading says it all only where it is the row's one place.
-              blank={
+              said={
                 under?.column === "who" &&
                 whoKeys(row).every((key) => key === under.key)
               }
@@ -125,9 +129,9 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
         >
           {row.name}
         </span>
-        {row.mode === "frozen" ? (
+        {row.skill !== null && row.mode === "frozen" ? (
           <TooltipWrapper
-            label={FROZEN_LOCK_TOOLTIP}
+            label={`Frozen. ${frozenDescription(skillSourceOf(row.skill))}`}
             side="top"
             sideOffset={undefined}
             align="center"
@@ -162,13 +166,16 @@ const PLACES_NAMED = 2;
 function WhoCell(props: {
   readonly environment: SkillsPickEnvironment;
   readonly places: readonly SkillPlace[];
-  readonly blank: boolean;
+  /** The heading over the row says it already. */
+  readonly said: boolean;
 }): ReactNode {
   const { environment, places } = props;
   const titles = places.map((place) => placeValue(environment, place).title);
   return (
     <span className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-2 @xl/skills:row-start-1">
-      {props.blank ? null : (
+      {props.said ? (
+        <span aria-hidden>{wholeTask(places)}</span>
+      ) : (
         <TooltipWrapper
           label={
             <span className="whitespace-pre-line">{titles.join("\n")}</span>
@@ -194,6 +201,13 @@ function WhoCell(props: {
       <span className="sr-only">{titles.join(", ")}</span>
     </span>
   );
+}
+
+/** Under a task's heading an empty cell would look as if nobody gets the skill. */
+function wholeTask(places: readonly SkillPlace[]): string | null {
+  const [place] = places;
+  if (place.kind !== "factory") return null;
+  return place.taskKind === "factory" ? "Whole factory" : "Whole task";
 }
 
 /** Told apart even where this person cannot open the places, which look the same. */

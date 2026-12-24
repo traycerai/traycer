@@ -13,12 +13,15 @@ export interface TableColumns {
 
 export function TableBox(props: {
   readonly label: string;
+  /** Its heads' row and all others. Said, because a long table does not hold them all (`RowsNearScreen`). */
+  readonly rowCount: number;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <div
       role="table"
       aria-label={props.label}
+      aria-rowcount={props.rowCount}
       // `clip`, not `hidden`: a hidden box is a scrollport of its own, and a
       // heading that should stay in view would stick to it.
       className="@container/skills overflow-clip rounded-lg border border-border/60"
@@ -35,6 +38,7 @@ export function TableHeads(props: {
   return (
     <div
       role="row"
+      aria-rowindex={1}
       className={cn(
         "flex flex-wrap items-center gap-x-4 px-3 py-1 text-ui-xs text-muted-foreground @xl/skills:grid",
         props.columns.grid,
@@ -48,12 +52,15 @@ export function TableHeads(props: {
 /** One thing across every column: a heading, or what stands in place of rows. */
 export function TableSpan(props: {
   readonly columns: TableColumns;
+  /** Which of the table's rows it is; its heads are the first. */
+  readonly rowIndex: number;
   readonly className: string;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <div
       role="row"
+      aria-rowindex={props.rowIndex}
       className={cn("border-t border-border/60", props.className)}
     >
       <div role="cell" aria-colspan={props.columns.count}>
