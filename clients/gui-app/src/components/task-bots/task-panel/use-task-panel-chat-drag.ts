@@ -10,13 +10,13 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import {
   SIDEBAR_NODE_DND_TYPE,
+  TOUCH_HOLD_DRAG_TOLERANCE,
   getPaneScopedDndId,
   getTaskPanelChatDragId,
   type ChatNameJump,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
-import { TOUCH_HOLD_DRAG_TOLERANCE } from "@/components/epic-canvas/dnd/epic-canvas-touch-sensor";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import {
   pointerDragSource,
