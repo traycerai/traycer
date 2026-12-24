@@ -111,6 +111,7 @@ import {
   replacingLandingDraft,
   resolvePendingLandingDraftViews,
   restoreLandingMirrorsAfterAccountChange,
+  supersededDraftHoldsLocalWork,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -510,16 +511,23 @@ function rememberCloudDraftRowHost(key: string, hostId: string): boolean {
 }
 /**
  * View state of landing rows a successor may inherit, keyed by the
- * superseded id: a row a host `delete` frame removed while open in this
- * window before the `upsert` naming it arrived (a host that emits the old
- * frame order, or a delete that raced ahead). The successor takes over the
- * tab - open, and active if the ancestor was - so the user keeps looking at
- * what reads as the same draft. The primary path is the in-place re-key
- * (`rekeyLandingTabInPlace`), which needs the ancestor still open here.
- * Consumed on use; bounded.
+ * superseded id: a row removed while open in this window before the `upsert`
+ * naming it arrived, by a host `delete` frame (a host that emits the old frame
+ * order, or a delete that raced ahead) or by a listing without it. The
+ * successor takes over the tab - open, and active if the ancestor was - so the
+ * user keeps looking at what reads as the same draft. The primary path is the
+ * in-place re-key (`rekeyLandingTabInPlace`), which needs the ancestor still
+ * open here. Consumed on use; bounded.
  */
 const inheritableLandingTabs = new Map<string, { readonly active: boolean }>();
 const INHERITABLE_LANDING_TABS_CAP = 64;
+
+/**
+ * Successors that landed beside the draft they name, because it held unsent
+ * work here. A later frame of one still names that draft and must not take
+ * its tab.
+ */
+const successorsKeptApart = new Set<string>();
 
 /**
  * Stash ids whose source row this session has already asked its host to
@@ -969,7 +977,7 @@ const sink: DraftMirrorSink = {
     return write;
   },
   dropAbsentFromList(hostId, listedIds) {
-    dropLandingAbsentFromList(hostId, listedIds);
+    dropLandingAbsentFromList(hostId, listedIds, rememberInheritableLandingTab);
     dropComposerAbsentFromList(hostId, listedIds, composerHostByDraftKey);
     dropInterviewAbsentFromList(hostId, listedIds, interviewHostByKey);
     dropNewChatAbsentFromList(hostId, listedIds, newChatHostByEpicId);
@@ -1285,8 +1293,8 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
 }
 
 /**
- * Record the view state of an open landing row about to be removed by a
- * host tombstone, for a successor that names it (see
+ * Record the view state of an open landing row about to be removed by a host
+ * tombstone or a listing without it, for a successor that names it (see
  * `inheritableLandingTabs`).
  */
 function rememberInheritableLandingTab(draftId: string): void {
@@ -1294,11 +1302,10 @@ function rememberInheritableLandingTab(draftId: string): void {
     useLandingDraftStore.getState();
   const row =
     drafts.find((draft) => draft.id === draftId) ?? omittedDrafts.get(draftId);
-  if (row === undefined || !landingDraftOpenHere(row)) {
-    inheritableLandingTabs.delete(draftId);
-    return;
-  }
+  // Already gone: what its removal recorded still stands.
+  if (row === undefined) return;
   inheritableLandingTabs.delete(draftId);
+  if (!landingDraftOpenHere(row)) return;
   inheritableLandingTabs.set(draftId, { active: activeDraftId === draftId });
   for (const key of inheritableLandingTabs.keys()) {
     if (inheritableLandingTabs.size <= INHERITABLE_LANDING_TABS_CAP) break;
@@ -1791,6 +1798,18 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
 function installLandingSuccessor(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): boolean {
+  // The ancestor keeps its tab and its unsent words, so the successor lands
+  // as a draft of its own, in the Drafts control.
+  if (
+    successorsKeptApart.has(document.draftId) ||
+    supersededDraftHoldsLocalWork(document)
+  ) {
+    successorsKeptApart.add(document.draftId);
+    return applyLandingHostDocument(
+      { ...document, supersedes: null },
+      document.portable.content,
+    );
+  }
   // A re-key moves the row to this document's id; the row is live and its
   // hashes are rooted under the new identity.
   if (rekeyLandingTabInPlace(document)) return true;
@@ -2568,6 +2587,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   cloudDraftRowHosts.clear();
   cloudDraftHeadAbandonListeners.clear();
   inheritableLandingTabs.clear();
+  successorsKeptApart.clear();
   retiredStashIdsThisSession.clear();
   resetDraftBlobTransportForTests();
   resetCloudDraftImageRecoveryForTests();
@@ -3616,19 +3636,24 @@ export function sweepAbsentCloudDraftMirrors(
   listed: ReadonlyMap<string, ReadonlySet<string>>,
   fenceSeq: number,
 ): readonly string[] {
-  const dropped = dropForeignLandingMirrorsAbsent(hostId, listed, (draft) => {
-    if (cloudDraftFenceSeq(draft.id, draft.ownerHostId) > fenceSeq) {
-      return false;
-    }
-    if (draft.origin === "replica") return true;
-    // A row with no recorded publication state is treated as unpublished.
-    return (
-      draft.publication !== null &&
-      draft.publication.status !== "unpublished" &&
-      draft.adoption.state === "adopted" &&
-      !sessions.has(draft.adoption.hostId)
-    );
-  });
+  const dropped = dropForeignLandingMirrorsAbsent(
+    hostId,
+    listed,
+    (draft) => {
+      if (cloudDraftFenceSeq(draft.id, draft.ownerHostId) > fenceSeq) {
+        return false;
+      }
+      if (draft.origin === "replica") return true;
+      // A row with no recorded publication state is treated as unpublished.
+      return (
+        draft.publication !== null &&
+        draft.publication.status !== "unpublished" &&
+        draft.adoption.state === "adopted" &&
+        !sessions.has(draft.adoption.hostId)
+      );
+    },
+    rememberInheritableLandingTab,
+  );
   // A dropped mirror's head is no longer settled here: the same head listed
   // again later (a row that reappears) is read and applied again.
   if (dropped.length > 0) forgetCloudDraftHeadsOfMirrors(new Set(dropped));
