@@ -49,6 +49,7 @@ export function SandboxRowQuickLook(props: {
           hostId={props.hostId}
           sessions={sessions.kind === "live" ? sessions.sessions : NO_SESSIONS}
           itemRef={passing}
+          unnamed
         >
           {({ list, showAll }) => (
             <>

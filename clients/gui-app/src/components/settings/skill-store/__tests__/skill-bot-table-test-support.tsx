@@ -1,5 +1,6 @@
 import { act, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { RELEASE_BOT, RELEASE_TASK_ID } from "./skill-list-world";
@@ -36,7 +37,11 @@ export function mountBesideReleaseBot(
   mountSkillsPageBesideChat(
     shell,
     role,
-    <BotSkillsField taskId={RELEASE_TASK_ID} chatId={RELEASE_BOT.chatId} />,
+    <BotSkillsField
+      taskId={RELEASE_TASK_ID}
+      chatId={RELEASE_BOT.chatId}
+      hostId={mockLocalHostEntry.hostId}
+    />,
   );
   act(() => {
     useSettingsEnvironmentPickStore

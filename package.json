@@ -217,7 +217,7 @@
     "lucide-react": "^1.92.0",
     "marked": "^17.0.6",
     "material-file-icons": "^2.4.0",
-    "mermaid": "^11.17.2",
+    "mermaid": "11.17.2",
     "motion": "^12.43.0",
     "node-stream-zip": "^1.17.0",
     "pathe": "^2.0.3",
@@ -281,7 +281,8 @@
     "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch",
     "@radix-ui/react-tooltip@1.2.15": "patches/@radix-ui%2Freact-tooltip@1.2.15.patch",
     "motion-dom@12.43.0": "patches/motion-dom@12.43.0.patch",
-    "@dnd-kit/core@6.3.1": "patches/@dnd-kit%2Fcore@6.3.1.patch"
+    "@dnd-kit/core@6.3.1": "patches/@dnd-kit%2Fcore@6.3.1.patch",
+    "mermaid@11.17.2": "patches/mermaid@11.17.2.patch"
   },
   "trustedDependencies": [
     "electron"

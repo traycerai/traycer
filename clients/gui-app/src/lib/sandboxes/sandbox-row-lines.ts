@@ -1168,14 +1168,20 @@ export interface SandboxSessionPill {
 export function sandboxSessionPills(
   report: SandboxSessionReport,
 ): readonly SandboxSessionPill[] {
-  if (report.kind !== "live") return [];
+  return report.kind === "live" ? hostSessionPills(report.sessions) : [];
+}
+
+/** A host's sessions as pills, agents first, each by its name or its kind. */
+export function hostSessionPills(
+  sessions: HostStatusSessions,
+): readonly SandboxSessionPill[] {
   return [
-    ...report.sessions.agents.map((agent) => ({
+    ...sessions.agents.map((agent) => ({
       key: `agent:${agent.sessionId}`,
       label: sandboxAgentSessionName(agent) ?? "Agent",
       working: agent.working,
     })),
-    ...report.sessions.terminals.map((terminal) => ({
+    ...sessions.terminals.map((terminal) => ({
       key: `terminal:${terminal.sessionId}`,
       label: terminal.name ?? "Terminal",
       working: false,
