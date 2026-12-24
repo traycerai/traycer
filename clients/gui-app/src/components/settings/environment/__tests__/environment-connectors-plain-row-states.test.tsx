@@ -2025,22 +2025,25 @@ describe("Connected catalogue rows", () => {
       serverName: "pagerduty",
       toolsNamed: true,
       row: "PagerDuty",
+      named: "PagerDuty",
     },
     {
       shape: "its own renamed server",
       serverName: "team-pager",
       toolsNamed: true,
       row: "team-pager",
+      named: "team-pager",
     },
     {
       shape: "a server only its stamp names",
       serverName: "team-pager",
       toolsNamed: false,
       row: "PagerDuty",
+      named: "PagerDuty",
     },
   ])(
     "asks before disconnecting a service with connected events and a pasted token on $shape",
-    async ({ serverName, toolsNamed, row }) => {
+    async ({ serverName, toolsNamed, row, named }) => {
       const { harness, service } = mountPastedPagerDuty({
         serverName,
         toolsNamed,
@@ -2050,7 +2053,10 @@ describe("Connected catalogue rows", () => {
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
       await press(row, "Disconnect");
       const first = within(await screen.findByRole("dialog"));
-      expect(first.getByText("Disconnect PagerDuty?")).toBeTruthy();
+      expect(first.getByText(`Disconnect ${named}?`)).toBeTruthy();
+      expect(
+        first.getByText(`Bots in Acme stop working with ${named}.`),
+      ).toBeTruthy();
       fireEvent.click(first.getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settled(harness);
@@ -2461,7 +2467,7 @@ describe("Connected catalogue rows", () => {
 });
 
 /** A connector added by hand, signed in through the browser or holding only a leftover sign-in. */
-function mountHandAddedOAuth(signIn: "connected" | "leftover") {
+function mountHandAddedOAuth() {
   const declaration = serverDeclaration(
     SELECTED_TOOLS_SERVER_ID,
     CUSTOM_NAME,
@@ -2470,18 +2476,12 @@ function mountHandAddedOAuth(signIn: "connected" | "leftover") {
   );
   const signedOut = startedOAuthAuthnServer(declaration);
   let disconnected = false;
-  const before =
-    signIn === "connected"
-      ? connectedOAuthAuthnServer(declaration)
-      : {
-          ...signedOut,
-          credentials: { ...signedOut.credentials, oauth: { present: true } },
-        };
+  const connected = connectedOAuthAuthnServer(declaration);
   const harness = mountEnvPage({
     servers: () => [declaration],
     hostServers: [],
     revision: () => "1",
-    mcpServers: () => ({ servers: [disconnected ? signedOut : before] }),
+    mcpServers: () => ({ servers: [disconnected ? signedOut : connected] }),
     services: () => ({ connectors: [] }),
   });
   harness.cloudResponses.set(
@@ -2517,7 +2517,7 @@ const ASKED_PRESSES = [
     disconnect: "a connector added by hand",
     row: CUSTOM_NAME,
     named: CUSTOM_NAME,
-    mount: () => mountHandAddedOAuth("connected"),
+    mount: () => mountHandAddedOAuth(),
   },
 ];
 
@@ -2627,7 +2627,7 @@ describe("Disconnect asks before it sends", () => {
   );
 
   it("sends one request when the question's Disconnect for a connector added by hand is pressed twice before it redraws", async () => {
-    const harness = mountHandAddedOAuth("connected");
+    const harness = mountHandAddedOAuth();
     await renderReady(harness, CUSTOM_NAME);
     await press(CUSTOM_NAME, "Disconnect");
     const confirm = within(screen.getByRole("dialog")).getByRole("button", {
@@ -2850,19 +2850,6 @@ describe("Disconnect asks before it sends", () => {
       ]);
     },
   );
-
-  it("sends at once, with no question, from the Disconnect that only clears a leftover sign-in", async () => {
-    const harness = mountHandAddedOAuth("leftover");
-    await renderReady(harness, CUSTOM_NAME);
-
-    await press(CUSTOM_NAME, "Disconnect");
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await settled(harness);
-    expect(authnWritesSince(harness, 0).map(({ method }) => method)).toEqual([
-      "POST",
-    ]);
-  });
 });
 
 describe("A hand-named server at a service's address", () => {
