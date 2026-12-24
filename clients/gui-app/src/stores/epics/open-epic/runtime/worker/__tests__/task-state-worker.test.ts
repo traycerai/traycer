@@ -174,15 +174,42 @@ describe("a task-selected worker's state subscription", () => {
     });
   });
 
-  it("drops the open stream when the attested pair no longer matches, and reopens only on the new attestation", async () => {
+  it("follows a published task to state@2 only when its status attests a new authority epoch", async () => {
     const { worker } = await openTaskWorker();
     attest(worker, EPOCH, "state1");
     await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
-    const first = worker.latest(RECORDS);
+    const unpaged = worker.latest(RECORDS);
+    openOn(unpaged, 1, 7);
+    unpaged.emitFrame(
+      { ...stateSnapshot(EPOCH, "Unpublished task"), ...LEGACY_ROWS },
+      null,
+    );
+    await worker.settle();
+    expect(worker.view()).toMatchObject({
+      artifactRecordMode: { pair: "state1", authorityEpoch: EPOCH },
+      artifacts: { allIds: ["artifact"] },
+    });
+
+    worker.status.emitStatus("reconnecting", null);
+    openOn(worker.status, 1, 4);
+    attest(worker, EPOCH, "state2Index1");
+    await worker.settle();
+    expect(unpaged.closeCount()).toBe(1);
+    expect(worker.sessions(RECORDS)).toHaveLength(1);
+    expect(worker.view().artifactRecordMode).toBeNull();
 
     attest(worker, OTHER, "state2Index1");
-    await vi.waitFor(() => expect(first.closeCount()).toBeGreaterThan(0));
-    expect(worker.view().artifactRecordMode ?? null).toBeNull();
+    await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(2));
+    const paged = worker.latest(RECORDS);
+    expect(paged.requiredVersion).toEqual({ major: 2, minor: 0 });
+    expect(worker.view().artifactRecordMode).toBeNull();
+    openOn(paged, 2, 0);
+    paged.emitFrame(stateSnapshot(OTHER, "Published task"), null);
+    await worker.settle();
+    expect(worker.view()).toMatchObject({
+      artifactRecordMode: { pair: "state2Index1", authorityEpoch: OTHER },
+      artifacts: { allIds: [] },
+    });
   });
 
   it("follows a kept task to state@1 only when its status attests a new authority epoch", async () => {
