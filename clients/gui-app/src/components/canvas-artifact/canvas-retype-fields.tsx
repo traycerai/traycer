@@ -50,6 +50,7 @@ interface KeptField extends RetypeField {
 function hasUnansweredText(
   { selection, unanswered, sentOn }: KeptField,
   document: CanvasBoardDocument | undefined,
+  registry: CanvasFrameRegistry,
 ): boolean {
   if (
     unanswered === null ||
@@ -58,7 +59,10 @@ function hasUnansweredText(
     savedTid(selection.element.tid) === null
   )
     return false;
-  const element = canvasSourceElement(document, selection.element);
+  const element = canvasSourceElement(
+    registry.parsedText(selection.boardPath, document.text),
+    selection.element,
+  );
   return element !== null && canvasElementHasText(element, unanswered);
 }
 
@@ -124,7 +128,7 @@ export function CanvasRetypeFields({
   const current = keptFields.filter(
     (field) =>
       (!field.saved || sha256 === field.sentOn) &&
-      !hasUnansweredText(field, document),
+      !hasUnansweredText(field, document, registry),
   );
   if (current.length !== keptFields.length) setKeptFields(current);
   const isKept = current.some(
