@@ -422,6 +422,50 @@ describe("a change to one item", () => {
     );
   });
 
+  it("draws no board when someone else changes a note", () => {
+    const { store } = mountEditor({
+      boards: BOARDS,
+      liveSlotBudget: BOARDS.length,
+    });
+    drawn.length = 0;
+
+    act(() =>
+      store.changeElsewhere((layout) => {
+        // Every snapshot is read off the wire, so none of its objects are the
+        // ones before it.
+        const sent = structuredClone(layout);
+        const first = { ...sent.notes.first, text: "start over" };
+        return { ...sent, notes: { ...sent.notes, first } };
+      }),
+    );
+
+    expect(partsDrawn()).toEqual(["note:first"]);
+  });
+
+  it("moves a note along with someone else's drag, and draws no other", () => {
+    const { store } = mountEditor({
+      boards: BOARDS,
+      liveSlotBudget: BOARDS.length,
+    });
+    const dragTo = (x: number, y: number): void =>
+      act(() =>
+        store.peer.last.drag({
+          page: "page-1",
+          user: { name: "Grace", color: "#445566" },
+          items: [{ kind: "note", id: "first", x, y }],
+        }),
+      );
+    const first = element('.react-flow__node[data-id="note:first"]');
+    drawn.length = 0;
+
+    dragTo(40, 620);
+    expect(first.style.transform).toBe("translate(40px,620px)");
+
+    dragTo(90, 670);
+    expect(first.style.transform).toBe("translate(90px,670px)");
+    expect(partsDrawn()).toEqual(["note:first"]);
+  });
+
   it("draws only the note that is picked", () => {
     mountEditor({ boards: BOARDS, liveSlotBudget: BOARDS.length });
     drawn.length = 0;

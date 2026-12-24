@@ -725,8 +725,7 @@ function buildBoardFlowNode(input: {
   readonly local: NodeInteraction | undefined;
   readonly remoteDrag: CanvasDragItemWire | undefined;
   readonly editingDisabled: boolean;
-  readonly activeFullscreen: string | null;
-  readonly pageBoards: readonly (readonly [string, CanvasBoard])[];
+  readonly hidden: boolean;
   readonly live: boolean;
   readonly play: boolean;
 }): CanvasFlowNode {
@@ -744,15 +743,7 @@ function buildBoardFlowNode(input: {
     // its map entry would be immediately undone by layout repair.
     deletable: false,
     zIndex: input.index,
-    style: {
-      visibility: isBoardNodeHidden(
-        input.path,
-        input.activeFullscreen,
-        input.pageBoards,
-      )
-        ? "hidden"
-        : "visible",
-    },
+    style: { visibility: input.hidden ? "hidden" : "visible" },
     data: {
       path: input.path,
       board: input.board,
@@ -1114,8 +1105,7 @@ function CanvasEditorSurface({
             local: interactions[`board:${path}`],
             remoteDrag: remoteBoardDrags.get(path),
             editingDisabled,
-            activeFullscreen,
-            pageBoards: items.boards,
+            hidden: isBoardNodeHidden(path, activeFullscreen, items.boards),
             live: liveBoards.has(path),
             play: playingBoard === path,
           },
@@ -1293,7 +1283,15 @@ function CanvasEditorSurface({
       if (boardPage === page) startReveal({ kind: "point", x, y, zoom });
       else void flow?.setCenter(x, y, { zoom });
     },
-    [snapshot, flow, page, pageViews, cancelWheelSettlement, startReveal],
+    [
+      snapshot.boards,
+      snapshot.pages,
+      flow,
+      page,
+      pageViews,
+      cancelWheelSettlement,
+      startReveal,
+    ],
   );
   const stopPlay = useCallback((): void => {
     if (playingBoard === null) return;
@@ -1719,11 +1717,13 @@ function CanvasEditorSurface({
       },
       setNoteText: (id, text) => {
         if (viewOnly || activeStore.current !== store) return;
-        if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
+        if (Object.hasOwn(store.getLatestLayout().notes, id))
+          store.setNoteText(id, text);
       },
       removeNote: (id) => {
         if (viewOnly || activeStore.current !== store) return;
-        if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
+        if (Object.hasOwn(store.getLatestLayout().notes, id))
+          store.removeNotes([id]);
       },
       updateNote: (id, patch) => {
         // The item as the store has it now: the bar pressed may be of a
@@ -1739,7 +1739,7 @@ function CanvasEditorSurface({
           setInkColor(patch.color);
       },
       growNoteHeight: (id, height) => {
-        if (Object.hasOwn(snapshot.notes, id))
+        if (Object.hasOwn(store.getLatestLayout().notes, id))
           store.updateNote(id, { h: height }, true);
       },
       editingNote: commenting ? null : editingNote,
@@ -1803,7 +1803,6 @@ function CanvasEditorSurface({
       readOnly,
       onAddError,
       store,
-      snapshot,
       viewOnly,
       editingNote,
       commenting,

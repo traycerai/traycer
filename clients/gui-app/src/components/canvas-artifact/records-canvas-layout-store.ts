@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import type {
   IStreamSession,
@@ -440,7 +441,12 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         };
     this.state = {
       ...this.state,
-      layout: this.outstanding.over(this.served.layout),
+      // Every snapshot is new objects throughout. What it leaves as it was
+      // keeps its own, so the canvas draws only what changed.
+      layout: replaceEqualDeep(
+        this.state.layout,
+        this.outstanding.over(this.served.layout),
+      ),
       canUndo,
       canRedo,
       readOnly,
