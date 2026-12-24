@@ -1,0 +1,509 @@
+import {
+  expect,
+  test,
+  type CDPSession,
+  type Locator,
+  type Page,
+} from "@playwright/test";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  nextFrames,
+  recordTileCrashes,
+  wheelsDelivered,
+} from "./support/fixtures.ts";
+
+/**
+ * Two open tasks, each with its bot's chat, and the shortcut that switches
+ * between them (Alt and the tab's number). The page is
+ * `src/__tests__/browser/new-draft-shortcut.tsx`: the real keybinding provider,
+ * focus coordinator, `TopLevelTabHost` and `ChatTile`. Both tasks are made on
+ * the Start Page, as a person makes them.
+ *
+ * What a person must not notice of a switch, whatever way the hidden task is
+ * hidden: where focus and keys go, that nothing hidden can be clicked, scrolled
+ * or tabbed into, and that a task comes back with its draft, caret, selection
+ * and reading place. `kept-thread-switch.spec.ts` holds the transcript's own
+ * claims (content arriving and windows resized while hidden).
+ */
+
+const RECORD = '[data-testid^="stable-tile-surface-record-"]';
+const BOX = '[data-chat-composer] [contenteditable="true"]';
+const SCROLLER = '[data-testid="chat-messages-scroll"]';
+/** Subpixel layout only: two layouts of one box can round a top differently. */
+const HELD_PX = 1;
+
+interface Task {
+  /** The number the task's tab answers to. */
+  readonly digit: 1 | 2;
+  readonly record: Locator;
+  readonly box: Locator;
+  readonly scroller: Locator;
+}
+
+test.describe.configure({ mode: "default" });
+// A trace cannot survive a context that a group of tests shares.
+test.use({ trace: "off" });
+
+let page: Page;
+let keys: CDPSession;
+let first: Task;
+let second: Task;
+let tileCrashes: readonly string[] = [];
+
+function reply(name: string): string {
+  return Array.from(
+    { length: 60 },
+    (_unused, i) => `${name} paragraph ${String(i + 1)} of the answer.`,
+  ).join("\n\n");
+}
+
+/** The shown Start Page's first message, sent, and its task opened to an answered chat. */
+async function openTask(digit: 1 | 2, name: string): Promise<Task> {
+  const editor = page.locator(
+    '[data-visible="true"] [data-testid="composer-editor"]',
+  );
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.type(`${name} question`);
+  const earlier = await page.evaluate<string | null>(
+    "window.__newTaskRealScreen.created()?.epicId ?? null",
+  );
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    (before) =>
+      ![null, before].includes(
+        window.__newTaskRealScreen?.created()?.epicId ?? null,
+      ),
+    earlier,
+  );
+  if (digit === 1) {
+    await page.evaluate(
+      "window.__reserved = window.__newTaskRealScreen.reserved()",
+    );
+    await page.evaluate("window.__newTaskRealScreen.acknowledge()");
+    await page.waitForFunction(
+      "window.__newTaskRealScreen.claimsFor(window.__reserved.tabId, window.__reserved.epicId) === 1",
+    );
+    await page.evaluate("window.__newTaskRealScreen.grantOwnership()");
+  }
+  await page.waitForFunction(
+    `window.__newTaskChat.transport().filter((line) => line === "stream:chat.subscribe").length === ${String(digit)}`,
+  );
+  await page.evaluate("window.__newTaskRealScreen.deliverSnapshot()");
+  await page.evaluate("window.__newTaskChat.deliverChatSnapshot()");
+  await page.evaluate(
+    (text) => window.__newTaskChat?.deliverChatReply(text),
+    reply(name),
+  );
+  const shown = page.locator(`${RECORD}[aria-hidden="false"]`);
+  await expect(shown).toContainText(`${name} paragraph 60`);
+  const testId = await shown.getAttribute("data-testid");
+  const record = page.locator(`[data-testid="${String(testId)}"]`);
+  return {
+    digit,
+    record,
+    box: record.locator(BOX),
+    scroller: record.locator(SCROLLER),
+  };
+}
+
+async function show(task: Task): Promise<void> {
+  await page.keyboard.press(`Alt+Digit${String(task.digit)}`);
+  await expect(task.record).toHaveAttribute("aria-hidden", "false");
+  await nextFrames(page, 4);
+}
+
+/** Alt and the tab's number, and then `text`, with no wait between any of the keys. */
+async function switchAndTypeAtOnce(task: Task, text: string): Promise<void> {
+  const alt = { key: "Alt", code: "AltLeft", windowsVirtualKeyCode: 18 };
+  const digit = {
+    key: String(task.digit),
+    code: `Digit${String(task.digit)}`,
+    windowsVirtualKeyCode: 48 + task.digit,
+    modifiers: 1,
+  };
+  await Promise.all([
+    keys.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown",
+      modifiers: 1,
+      ...alt,
+    }),
+    keys.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...digit }),
+    keys.send("Input.dispatchKeyEvent", { type: "keyUp", ...digit }),
+    keys.send("Input.dispatchKeyEvent", { type: "keyUp", ...alt }),
+    ...Array.from(text).flatMap((char) => {
+      const key = {
+        key: char,
+        code: `Key${char.toUpperCase()}`,
+        windowsVirtualKeyCode: char.toUpperCase().charCodeAt(0),
+      };
+      return [
+        keys.send("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          text: char,
+          unmodifiedText: char,
+          ...key,
+        }),
+        keys.send("Input.dispatchKeyEvent", { type: "keyUp", ...key }),
+      ];
+    }),
+  ]);
+}
+
+async function clearBox(task: Task): Promise<void> {
+  await show(task);
+  await task.box.click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("Delete");
+  await expect(task.box).toHaveText("");
+}
+
+async function expectFocusIn(task: Task): Promise<void> {
+  await expect(task.box).toBeFocused();
+}
+
+/** Whether focus is anywhere inside a hidden task: its chat or its frame. */
+function focusIsHidden(): Promise<boolean> {
+  return page.evaluate(() => {
+    const hidden =
+      '[data-testid^="stable-tile-surface-record-"][aria-hidden="true"], [data-surface-ref][data-visible="false"]';
+    return document.activeElement?.matches(`:is(${hidden}) *`) === true;
+  });
+}
+
+interface PaintedFrame {
+  readonly scrollTop: number;
+  readonly fromEnd: number;
+  /** The first row the top of the transcript crosses, and where it stands. */
+  readonly row: string | null;
+  readonly rowTop: number;
+  /** Where the message box and all that is docked on it begin. */
+  readonly dockTop: number;
+}
+
+/**
+ * Every frame in which the task is painted, from now on, read after the
+ * frame's size callbacks have run: as the person sees it.
+ */
+async function recordFrames(task: Task): Promise<void> {
+  await task.record.evaluate((record) => {
+    const frames: PaintedFrame[] = [];
+    Reflect.set(window, "__paintedFrames", frames);
+    const read = (): void => {
+      const style = getComputedStyle(record);
+      if (
+        record.getAttribute("aria-hidden") === "true" ||
+        style.visibility === "hidden" ||
+        style.opacity === "0"
+      )
+        return;
+      const scroller = record.querySelector(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      const dock = record.querySelector("[data-chat-lower-surfaces-overlay]");
+      if (scroller === null || dock === null) return;
+      const top = scroller.getBoundingClientRect().top;
+      const row = Array.from(
+        scroller.querySelectorAll<HTMLElement>("[data-row-key]"),
+      ).find((each) => each.getBoundingClientRect().bottom > top + 1);
+      frames.push({
+        scrollTop: scroller.scrollTop,
+        fromEnd:
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+        row: row?.dataset.rowKey ?? null,
+        rowTop: (row?.getBoundingClientRect().top ?? top) - top,
+        dockTop: dock.getBoundingClientRect().top,
+      });
+    };
+    const tick = (): void => {
+      if (Reflect.get(window, "__paintedFrames") !== frames) return;
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        read();
+      });
+      observer.observe(document.documentElement);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function takeFrames(): Promise<readonly PaintedFrame[]> {
+  await nextFrames(page, 20);
+  const frames = await page.evaluate(() => {
+    const seen = Reflect.get(window, "__paintedFrames") as PaintedFrame[];
+    Reflect.deleteProperty(window, "__paintedFrames");
+    return seen;
+  });
+  expect(frames.length).toBeGreaterThan(5);
+  return frames;
+}
+
+/** The first painted frame already shows what the last one does. */
+function expectHeldFromFirstFrame(frames: readonly PaintedFrame[]): void {
+  const settled = frames[frames.length - 1];
+  frames.forEach((frame, index) => {
+    const where = `frame ${String(index)} of ${String(frames.length)}`;
+    expect(frame.row, where).toBe(settled.row);
+    expect(Math.abs(frame.rowTop - settled.rowTop), where).toBeLessThanOrEqual(
+      HELD_PX,
+    );
+    expect(
+      Math.abs(frame.dockTop - settled.dockTop),
+      where,
+    ).toBeLessThanOrEqual(HELD_PX);
+  });
+}
+
+test.beforeAll(async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  page = await context.newPage();
+  tileCrashes = recordTileCrashes(page);
+  keys = await context.newCDPSession(page);
+  await page.goto(`${fixture("new-draft-shortcut")}?ack=held&started=1`);
+  first = await openTask(1, "First");
+  await page.keyboard.press("ControlOrMeta+N");
+  second = await openTask(2, "Second");
+  await show(first);
+  await expect(second.record).toHaveAttribute("aria-hidden", "true");
+});
+
+test.afterAll(async () => {
+  await page.context().close();
+});
+
+test.beforeEach(async () => {
+  await clearBox(second);
+  await clearBox(first);
+});
+
+test.afterEach(() => {
+  expect(tileCrashes, "a tile crashed").toEqual([]);
+});
+
+test("keys pressed right behind a switch land in the arriving task's message box, and each task keeps its own draft", async () => {
+  await page.keyboard.type("kept");
+  await switchAndTypeAtOnce(second, "abc");
+  await expect(second.box).toHaveText("abc");
+  await expectFocusIn(second);
+  await expect(first.box).toHaveText("kept");
+
+  await switchAndTypeAtOnce(first, "xyz");
+  await expect(first.box).toHaveText("keptxyz");
+  await expectFocusIn(first);
+  await expect(second.box).toHaveText("abc");
+});
+
+test("keys pressed while passing through a task land in the one the person ends on", async () => {
+  await Promise.all([
+    switchAndTypeAtOnce(second, ""),
+    switchAndTypeAtOnce(first, "back"),
+  ]);
+  await expect(first.box).toHaveText("back");
+  await expectFocusIn(first);
+  await expect(second.box).toHaveText("");
+});
+
+/**
+ * The browser moves the caret at the key and tells the editor afterwards. No
+ * person leaves within the same frame, a test does.
+ */
+const CARET_KNOWN_FRAMES = 2;
+
+/** Leaves the task and comes back, `text` in its box and part of it selected. */
+async function leaveWithSelection(text: string, select: number): Promise<void> {
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(text);
+  await page.keyboard.press("Home");
+  for (let i = 0; i < select; i += 1)
+    await page.keyboard.press("Shift+ArrowRight");
+  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await show(second);
+  await show(first);
+}
+
+test("a task shown again has its selection and its caret where they were", async () => {
+  // The app puts the caret at the end the first time it gives a box the focus
+  // itself. This is about every return after that one.
+  await leaveWithSelection("the first return", 3);
+  await leaveWithSelection("one two three", 3);
+  await page.keyboard.type("X");
+  await expect(first.box).toHaveText("X two three");
+
+  for (let i = 0; i < 4; i += 1) await page.keyboard.press("ArrowRight");
+  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await show(second);
+  await show(first);
+  await page.keyboard.type("Y");
+  await expect(first.box).toHaveText("X twoY three");
+});
+
+test("undo in a task shown again takes back that task's typing and no other's", async () => {
+  await page.keyboard.type("alpha");
+  await show(second);
+  await page.keyboard.type("beta");
+  await show(first);
+  await expect(async () => {
+    await page.keyboard.press("ControlOrMeta+Z");
+    await expect(first.box).toHaveText("", { timeout: 100 });
+  }).toPass();
+  await expect(second.box).toHaveText("beta");
+});
+
+test("a click and a wheel reach the shown task and nothing of the hidden one", async () => {
+  for (const [shown, hidden] of [
+    [first, second],
+    [second, first],
+  ] as const) {
+    await show(shown);
+    await hidden.record.evaluate((record) => {
+      Reflect.set(window, "__hiddenEvents", 0);
+      for (const type of ["pointerdown", "click", "pointermove", "wheel"])
+        record.addEventListener(
+          type,
+          () => {
+            // Both rounds listen, and each task is the shown one in one of them.
+            if (record.getAttribute("aria-hidden") !== "true") return;
+            Reflect.set(
+              window,
+              "__hiddenEvents",
+              Reflect.get(window, "__hiddenEvents") + 1,
+            );
+          },
+          { capture: true, passive: true },
+        );
+    });
+    const found = await shown.record.evaluate((record) => {
+      const hiddenPart =
+        '[data-testid^="stable-tile-surface-record-"][aria-hidden="true"], [data-surface-ref][data-visible="false"]';
+      const { left, top, width, height } = record.getBoundingClientRect();
+      let inShown = 0;
+      let inHidden = 0;
+      for (let x = 0.05; x < 1; x += 0.1)
+        for (let y = 0.05; y < 1; y += 0.1) {
+          const stack = document.elementsFromPoint(
+            left + width * x,
+            top + height * y,
+          );
+          if (stack.some((each) => record.contains(each))) inShown += 1;
+          if (stack.some((each) => each.closest(hiddenPart) !== null))
+            inHidden += 1;
+        }
+      return { inShown, inHidden };
+    });
+    expect(found).toEqual({ inShown: 100, inHidden: 0 });
+
+    const hiddenTop = await hidden.scroller.evaluate((node) => node.scrollTop);
+    const middle = await centreOf(shown.scroller);
+    await page.mouse.move(middle.x, middle.y);
+    const before = await shown.scroller.evaluate((node) => node.scrollTop);
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: -300 }], 0);
+    await expect
+      .poll(() => shown.scroller.evaluate((node) => node.scrollTop))
+      .toBeLessThan(before);
+    expect(await hidden.scroller.evaluate((node) => node.scrollTop)).toBe(
+      hiddenTop,
+    );
+
+    const { x, y } = await centreOf(shown.box);
+    await page.mouse.click(x, y);
+    await expectFocusIn(shown);
+    expect(await page.evaluate("window.__hiddenEvents")).toBe(0);
+  }
+});
+
+test("Tab, Shift+Tab and code never move focus into the hidden task", async () => {
+  for (const [shown, hidden] of [
+    [first, second],
+    [second, first],
+  ] as const) {
+    await show(shown);
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await shown.box.focus();
+      for (let i = 0; i < 25; i += 1) {
+        await page.keyboard.press(key);
+        expect(await focusIsHidden(), `${key} ${String(i + 1)}`).toBe(false);
+      }
+      expect(await shown.box.evaluate((box) => box.matches(":focus"))).toBe(
+        false,
+      );
+    }
+    const took = await hidden.record.evaluate((record) => {
+      const candidates = Array.from(
+        record.querySelectorAll<HTMLElement>(
+          'button, a[href], [contenteditable="true"], [tabindex]',
+        ),
+      );
+      return {
+        candidates: candidates.length,
+        focused: candidates.filter((each) => {
+          each.focus();
+          return document.activeElement === each;
+        }).length,
+      };
+    });
+    expect(took.candidates).toBeGreaterThan(3);
+    expect(took.focused).toBe(0);
+  }
+});
+
+test("a task left in the middle of its transcript comes back there in its first painted frame", async () => {
+  const { x, y } = await centreOf(first.scroller);
+  await page.mouse.move(x, y);
+  const end = await first.scroller.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+    return node.scrollTop;
+  });
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY: -end / 2 }], 0);
+  await nextFrames(page, 20);
+  const left = await first.scroller.evaluate((node) => node.scrollTop);
+  expect(left).toBeGreaterThan(0);
+  expect(left).toBeLessThan(end);
+  await show(second);
+  await recordFrames(first);
+  await show(first);
+  const frames = await takeFrames();
+  expectHeldFromFirstFrame(frames);
+  expect(Math.abs(frames[0].scrollTop - left)).toBeLessThanOrEqual(HELD_PX);
+});
+
+test("a task whose message box gained a queued message while hidden comes back at its end, in place from its first painted frame", async () => {
+  await show(second);
+  // In the Detailed view a queued message is a row in the dock, which grows.
+  await second.record.getByTestId("courier-detailed-view-toggle").click();
+  await nextFrames(page, 10);
+  const { x, y } = await centreOf(second.scroller);
+  await page.mouse.move(x, y);
+  const height = await second.scroller.evaluate((node) => node.scrollHeight);
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY: height }], 0);
+  await expect
+    .poll(() =>
+      second.scroller.evaluate(
+        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+      ),
+    )
+    .toBeLessThanOrEqual(HELD_PX);
+  await second.box.click();
+  await page.keyboard.type("a follow-up");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    'window.__newTaskChat.transport().includes("chat.send a follow-up")',
+  );
+  await nextFrames(page, 20);
+  const dock = second.record.locator("[data-chat-lower-surfaces-overlay]");
+  const before = await boxOf(dock);
+  await show(first);
+  await page.evaluate("window.__newTaskChat.deliverFollowUpQueued()");
+  await nextFrames(page, 10);
+  await recordFrames(second);
+  await show(second);
+  const frames = await takeFrames();
+  expectHeldFromFirstFrame(frames);
+  expect(frames[0].fromEnd).toBeLessThanOrEqual(HELD_PX);
+  await expect(second.record.getByTestId("queued-message-row")).toHaveCount(1);
+  expect(frames[0].dockTop).toBeLessThan(before.y - 10);
+});
