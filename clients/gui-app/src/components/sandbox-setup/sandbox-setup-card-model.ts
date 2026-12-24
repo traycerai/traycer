@@ -17,12 +17,13 @@ export interface SandboxSetupInstalledTool {
   readonly repositories: readonly string[];
 }
 
-/** Short names, with the owner where two of the repositories share one. */
+/** Short names, with the owner where two of `among` share one. */
 function repositoryNames(
   repositories: readonly SandboxSetupRepository[],
+  among: readonly SandboxSetupRepository[],
 ): readonly string[] {
   const shared = (name: string) =>
-    repositories.filter(({ repo }) => repo.toLowerCase() === name.toLowerCase())
+    among.filter(({ repo }) => repo.toLowerCase() === name.toLowerCase())
       .length > 1;
   return repositories.map(({ owner, repo }) =>
     shared(repo) ? `${owner}/${repo}` : repo,
@@ -32,7 +33,7 @@ function repositoryNames(
 export function sandboxSetupRepositoryWords(
   repositories: readonly SandboxSetupRepository[],
 ): string {
-  return listWords(repositoryNames(repositories));
+  return listWords(repositoryNames(repositories, repositories));
 }
 
 export function sandboxSetupInstalledTools(
@@ -50,7 +51,10 @@ export function sandboxSetupInstalledTools(
     return {
       tool,
       version,
-      repositories: repositoryNames([...repositories.values()]),
+      repositories: repositoryNames(
+        [...repositories.values()],
+        content.repositories,
+      ),
     };
   });
 }
@@ -82,10 +86,14 @@ export function sandboxSetupCheckCounts(
 
 export const setupUpdatePrompt = "The setup changed. Update this proposal.";
 
-/** A check's name is the bot's text: its first line, marked as quoted. */
+/**
+ * A check's name is the bot's text: its first line in quotes, without the
+ * quote marks that would close them early.
+ */
 function quotedCheckName({ name }: SandboxSetupCheck): string {
   const [line] = name.trim().split(/[\n\r\u2028\u2029]/, 1);
-  return `“${line.trim()}”`;
+  const words = line.replace(/[“”"]/g, "").trim();
+  return words === "" ? "a check" : `“${words}”`;
 }
 
 /** Goes out as the person's own message. */

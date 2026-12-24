@@ -9,6 +9,7 @@ import { create } from "zustand";
 import { createStore, get, set, del, type UseStore } from "idb-keyval";
 import { z } from "zod";
 import { v4 as uuidv4 } from "uuid";
+import { closeTabsWhere } from "@/stores/epics/canvas/actions";
 import {
   isTextDiffTile,
   parseEpicCanvasState,
@@ -463,7 +464,7 @@ export function recordClosedHeaderTab(closed: ClosedHeaderTab): void {
   if (suppressed > 0) return;
   const item: ClosedHeaderTab =
     closed.kind === "epic"
-      ? { ...closed, canvas: canvasWithoutTiles(closed.canvas, isTextDiffTile) }
+      ? { ...closed, canvas: closeTabsWhere(closed.canvas, isTextDiffTile) }
       : closed;
   if (batch !== null) {
     batch.items.push({
@@ -500,23 +501,6 @@ export function pruneRecoveryEpics(epicIds: readonly string[]): void {
       }),
   );
 }
-function canvasWithoutTiles(
-  canvas: EpicCanvasState,
-  leavesOut: (tile: EpicCanvasTileRef) => boolean,
-): EpicCanvasState {
-  if (
-    !Object.values(canvas.tilesByInstanceId).some(
-      (tile) => tile !== undefined && leavesOut(tile),
-    )
-  )
-    return canvas;
-  const tilesByInstanceId = Object.fromEntries(
-    Object.entries(canvas.tilesByInstanceId).filter(
-      ([, tile]) => tile !== undefined && !leavesOut(tile),
-    ),
-  );
-  return parseEpicCanvasState({ ...canvas, tilesByInstanceId }) ?? canvas;
-}
 export function pruneRecoveryTiles(
   isDeleted: (tile: EpicCanvasTileRef, epicId: string) => boolean,
 ): void {
@@ -534,13 +518,25 @@ export function pruneRecoveryTiles(
       ),
     );
   if (!affected) return;
+  const clean = (canvas: EpicCanvasState, epicId: string): EpicCanvasState => {
+    if (
+      !Object.values(canvas.tilesByInstanceId).some(
+        (tile) => tile !== undefined && isDeleted(tile, epicId),
+      )
+    )
+      return canvas;
+    const tilesByInstanceId = Object.fromEntries(
+      Object.entries(canvas.tilesByInstanceId).filter(
+        ([, tile]) => tile !== undefined && !isDeleted(tile, epicId),
+      ),
+    );
+    return parseEpicCanvasState({ ...canvas, tilesByInstanceId }) ?? canvas;
+  };
   replaceEntries(
     useTabRecoveryHistory.getState().entries.map<TabRecoveryEntry>((entry) => {
       const items = entry.items.map((item) => {
         if (item.kind === "draft") return item;
-        const canvas = canvasWithoutTiles(item.canvas, (tile) =>
-          isDeleted(tile, item.tab.epicId),
-        );
+        const canvas = clean(item.canvas, item.tab.epicId);
         return canvas === item.canvas ? item : { ...item, canvas };
       });
       return items.every((item, index) => item === entry.items[index])

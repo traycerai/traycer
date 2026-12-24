@@ -22,7 +22,8 @@ vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-environment", () => ({
 const api = { owner: "acme", repo: "api" };
 const web = { owner: "acme", repo: "web" };
 
-function version(
+function versionFor(
+  repositories: SandboxSetupVersion["content"]["repositories"],
   content: Partial<SandboxSetupVersion["content"]["card"]>,
   repositoryVersions: SandboxSetupVersion["content"]["repositoryVersions"],
 ): SandboxSetupVersion {
@@ -38,12 +39,12 @@ function version(
     baseVersionId: null,
     sourceHostId: null,
     author: null,
-    proposalRepositories: [api, web],
+    proposalRepositories: repositories,
     baseScript: "echo base\n",
     content: {
       script: "echo proposed\n",
       needsSecrets: false,
-      repositories: [api, web],
+      repositories,
       repositoryVersions,
       card: {
         summary: "Install tools",
@@ -58,6 +59,13 @@ function version(
   };
 }
 
+function version(
+  content: Partial<SandboxSetupVersion["content"]["card"]>,
+  repositoryVersions: SandboxSetupVersion["content"]["repositoryVersions"],
+) {
+  return versionFor([api, web], content, repositoryVersions);
+}
+
 function card(shown: SandboxSetupVersion) {
   return (
     <SandboxSetupVersionCard
@@ -69,6 +77,18 @@ function card(shown: SandboxSetupVersion) {
       footer={null}
     />
   );
+}
+
+/** Opens the Installs row and reads each tool's line of its table. */
+function installedRows() {
+  fireEvent.click(screen.getByRole("button", { name: /^Installs/ }));
+  const rows = within(screen.getByRole("table")).getAllByRole("row");
+  return rows.slice(1).map((row) => [
+    within(row).getByRole("rowheader").textContent,
+    ...within(row)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent),
+  ]);
 }
 
 afterEach(() => {
@@ -99,22 +119,38 @@ describe("sandbox setup version card", () => {
       ),
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /^Installs\s*3 tools/ }),
-    );
-
-    const rows = within(screen.getByRole("table")).getAllByRole("row");
-    expect(
-      rows.slice(1).map((row) => [
-        within(row).getByRole("rowheader").textContent,
-        ...within(row)
-          .getAllByRole("cell")
-          .map((cell) => cell.textContent),
-      ]),
-    ).toEqual([
+    expect(installedRows()).toEqual([
       ["node", "22", "api"],
       ["node", "20", "web"],
       ["bun", "1.4", "api, web"],
+    ]);
+  });
+
+  it("names a repository's owner where another in the setup shares its name", () => {
+    const aWeb = { owner: "a", repo: "web" };
+    const bWeb = { owner: "b", repo: "web" };
+    render(
+      card(
+        versionFor(
+          [aWeb, bWeb, api],
+          {
+            installed: [
+              { tool: "node", version: "22" },
+              { tool: "bun", version: "1.4" },
+            ],
+          },
+          [
+            { tool: "node", version: "22", repository: aWeb },
+            { tool: "bun", version: "1.4", repository: bWeb },
+            { tool: "bun", version: "1.4", repository: api },
+          ],
+        ),
+      ),
+    );
+
+    expect(installedRows()).toEqual([
+      ["node", "22", "a/web"],
+      ["bun", "1.4", "b/web, api"],
     ]);
   });
 
