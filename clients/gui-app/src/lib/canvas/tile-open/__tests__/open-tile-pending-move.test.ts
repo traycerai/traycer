@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
@@ -11,7 +11,7 @@ import { MANUAL_TILE_OPEN, openTileWithNavigation } from "../open-tile";
 const EPIC_ID = "epic-pending-move-open-gate";
 const CHAT_ID = "chat-pending-move";
 
-const pendingChatRecord: ChatRecordSummaryV17 = {
+const pendingChatRecord: CompatibleChatRecordSummary = {
   chatId: CHAT_ID,
   ownerUserId: "user-test",
   originHostId: "host-test",
@@ -29,6 +29,7 @@ const pendingChatRecord: ChatRecordSummaryV17 = {
   docResident: false,
   evicted: false,
   pendingMove: true,
+  ownerEpoch: 0,
 };
 
 function chatNode(id: string) {
@@ -43,7 +44,7 @@ function chatNode(id: string) {
 
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  const session = newEmptyEpicSession(EPIC_ID, "host-test");
+  const session = newEmptyEpicSession(EPIC_ID, "host-test").handle;
   session.store.getState().applyChatRecords([pendingChatRecord], null);
 });
 

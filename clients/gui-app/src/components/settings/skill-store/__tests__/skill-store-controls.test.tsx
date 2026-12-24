@@ -1,15 +1,27 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import {
   SkillStoreShell,
+  answered,
+  chooseSkillMode,
+  expectRemoveOffForWaiting,
+  findNotice,
   historyVersion,
   listedSkill,
+  modeLabelOf,
+  modeSelectOf,
   findListRow,
   mountSkillsPage,
+  needsApprovalRowButton,
+  openMoreMenu,
+  tooltipOf,
+  UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
+  type SkillMode,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -28,15 +40,16 @@ afterEach(unmountSkillsPage);
  */
 function shellWithOneSkill(options: {
   readonly reviewer: boolean;
-  readonly frozen: boolean;
+  readonly mode: SkillMode;
   readonly waiting: boolean;
 }): SkillStoreShell {
   const shell = new SkillStoreShell();
+  shell.reviewer = options.reviewer;
   shell.skills = [
     listedSkill({
       skillId: "release-notes",
       reviewer: options.reviewer,
-      frozen: options.frozen,
+      mode: options.mode,
       shared: "v2",
       inUse: {
         version: "v2",
@@ -44,7 +57,6 @@ function shellWithOneSkill(options: {
         description: "Writes the release notes.",
         places: [{ kind: "environment" }],
         changedAt: Date.now() - 600_000,
-        usedInstead: null,
       },
       waiting: options.waiting
         ? [
@@ -84,7 +96,9 @@ async function chooseOlderVersion(
   await within(dialog).findByText("This version");
 }
 
-describe("a skill's Frozen switch follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
+const MEMBER_SETTING_TOOLTIP = "Only admins change this.";
+
+describe("a skill's setting dropdown follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
   // An editor may change other settings and is still not a reviewer; a
   // viewer's seat says nothing against a skill whose reviewer flag is set.
   it.each([
@@ -97,7 +111,7 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
     async ({ role, reviewer }) => {
       const shell = shellWithOneSkill({
         reviewer,
-        frozen: true,
+        mode: "supervised",
         waiting: false,
       });
       mountSkillsPage(shell, "team", role);
@@ -105,16 +119,14 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
 
       const dialog = await openSkill(user);
 
-      expect(
-        within(dialog).queryByRole("switch", { name: "Frozen" }) !== null,
-      ).toBe(reviewer);
+      // A person who may not decide still sees how the skill is set.
+      const select = modeSelectOf(dialog);
+      expect(modeLabelOf(dialog)).toBe("Supervised");
+      expect(select.hasAttribute("disabled")).toBe(!reviewer);
+      expect(tooltipTextNear(select)).toBe(
+        reviewer ? null : MEMBER_SETTING_TOOLTIP,
+      );
       expect(within(dialog).getByRole("button", { name: "More" })).toBeTruthy();
-      // A person who may not decide still sees that the skill is frozen.
-      expect(
-        within(dialog).queryByRole("button", {
-          name: "Frozen. Agents' changes need an admin's approval.",
-        }) !== null,
-      ).toBe(!reviewer);
 
       await chooseOlderVersion(user, dialog);
       expect(
@@ -123,10 +135,67 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
     },
   );
 
+  it("turns Restore this version off on a Frozen skill, saying why, and restores once an admin sets it to Supervised", async () => {
+    const shell = shellWithOneSkill({
+      reviewer: true,
+      mode: "frozen",
+      waiting: false,
+    });
+    shell.onWrite = (operation) => {
+      if (operation.kind !== "set_mode")
+        return answered({
+          outcome: "live",
+          skillId: "release-notes",
+          version: "v3",
+        });
+      shell.skills = shell.skills.map((skill) => ({
+        ...skill,
+        mode: "supervised",
+      }));
+      return answered({
+        outcome: "mode_set",
+        skillId: "release-notes",
+        mode: "supervised",
+        held: [],
+        released: [],
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+    await chooseOlderVersion(user, dialog);
+    const refused = within(dialog).getByRole("button", {
+      name: "Restore this version",
+    });
+    expect(refused.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(refused)).toBe("Unavailable while it is Frozen.");
+    await user.click(refused);
+    expect(shell.writes()).toEqual([]);
+
+    chooseSkillMode(dialog, "supervised");
+    await findNotice("Set to Supervised.");
+    const restore = () =>
+      within(dialog).getByRole("button", { name: "Restore this version" });
+    await waitFor(() => {
+      expect(restore().hasAttribute("aria-disabled")).toBe(false);
+      expect(restore().hasAttribute("disabled")).toBe(false);
+    });
+    await user.click(restore());
+
+    await findNotice("Restored");
+    expect(shell.writes().at(-1)).toEqual({
+      kind: "restore",
+      skillId: "release-notes",
+      base: "v2",
+      version: "v1",
+      reason: "Restored",
+    });
+  });
+
   it("offers Remove in the menu to the reviewer", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: false,
+      mode: "self_evolving",
       waiting: false,
     });
     mountSkillsPage(shell, "team", "admin");
@@ -143,7 +212,7 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
   it("has no Restore this version on the current version, even for the reviewer", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: false,
+      mode: "self_evolving",
       waiting: false,
     });
     mountSkillsPage(shell, "team", "admin");
@@ -164,10 +233,10 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
     ).toBeNull();
   });
 
-  it("leaves a reviewer the Frozen switch and Review, and no menu or Restore, while a change waits", async () => {
+  it("leaves a reviewer the setting and Review, Remove in the menu off and Restore this version off, each saying why, while a change waits", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: false,
+      mode: "self_evolving",
       waiting: true,
     });
     mountSkillsPage(shell, "team", "admin");
@@ -179,22 +248,32 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
       within(dialog).getByText("Scribe wants to change this."),
     ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
-    expect(within(dialog).getByRole("switch", { name: "Frozen" })).toBeTruthy();
-    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false);
+    expectRemoveOffForWaiting(await openMoreMenu(user, dialog));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
     await chooseOlderVersion(user, dialog);
-    expect(
-      within(dialog).queryByRole("button", { name: "Restore this version" }),
-    ).toBeNull();
+    const restore = within(dialog).getByRole("button", {
+      name: "Restore this version",
+    });
+    expect(restore.getAttribute("aria-disabled")).toBe("true");
+    expect(restore.hasAttribute("disabled")).toBe(false);
+    expect(restore.getAttribute("aria-description")).toBe(
+      UNAVAILABLE_WHILE_WAITING,
+    );
+    expect(await tooltipOf(restore)).toBe(UNAVAILABLE_WHILE_WAITING);
+    await user.click(restore);
+    expect(shell.writes()).toEqual([]);
   });
 });
 
 describe("a waiting change on the Needs approval strip", () => {
   it.each([{ reviewer: true }, { reviewer: false }])(
-    "ends in the right button for a skill with reviewer $reviewer",
+    "shows the right controls for a skill with reviewer $reviewer",
     async ({ reviewer }) => {
       const shell = shellWithOneSkill({
         reviewer,
-        frozen: true,
+        mode: "supervised",
         waiting: true,
       });
       mountSkillsPage(shell, "team", "editor");
@@ -204,17 +283,22 @@ describe("a waiting change on the Needs approval strip", () => {
       });
 
       expect(
-        within(strip).queryByRole("button", { name: "Review" }) !== null,
+        needsApprovalRowButton(strip, "release-notes", false),
+      ).toBeTruthy();
+      expect(
+        within(strip).queryByRole("checkbox", {
+          name: "Select release-notes",
+        }) !== null,
       ).toBe(reviewer);
       expect(
-        within(strip).queryByRole("button", { name: "View" }) !== null,
-      ).toBe(!reviewer);
-      expect(within(strip).queryByText("Waiting for an admin") !== null).toBe(
-        !reviewer,
-      );
+        within(strip).queryByRole("button", { name: "Accept" }) !== null,
+      ).toBe(reviewer);
+      expect(
+        within(strip).queryByRole("button", { name: "Decline" }) !== null,
+      ).toBe(reviewer);
       expect(
         within(strip).queryByRole("button", {
-          name: "Any admin can decide.",
+          name: "Review with an agent",
         }) !== null,
       ).toBe(reviewer);
       expect(
@@ -224,18 +308,33 @@ describe("a waiting change on the Needs approval strip", () => {
     },
   );
 
-  it("has no mark saying who decides in a person's own environment", async () => {
+  it("gives the person selection checkboxes and header actions in their own environment", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: true,
+      mode: "supervised",
       waiting: true,
     });
+    // A change to a team's skill is the team's to decide, so Personal lists
+    // only the person's own.
+    shell.skills = shell.skills.map((skill) => ({
+      ...skill,
+      owner: { kind: "user", name: null },
+    }));
     mountSkillsPage(shell, "personal", "owner");
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    expect(within(strip).getByRole("button", { name: "Review" })).toBeTruthy();
-    expect(within(strip).queryByRole("button", { name: /decide/ })).toBeNull();
+    expect(
+      within(strip).getByRole("checkbox", { name: "Select release-notes" }),
+    ).toBeTruthy();
+    expect(within(strip).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(within(strip).getByRole("button", { name: "Decline" })).toBeTruthy();
+    expect(
+      within(strip).getByRole("button", { name: "Review with an agent" }),
+    ).toBeTruthy();
+    expect(
+      within(strip).queryByRole("button", { name: "An admin decides." }),
+    ).toBeNull();
   });
 });
 
@@ -243,13 +342,14 @@ describe("the review of a waiting change", () => {
   it("gives the reviewer Decline and Accept, and leaves the change waiting on Close", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: true,
+      mode: "supervised",
       waiting: true,
     });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("button", { name: "Review" }));
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(needsApprovalRowButton(strip, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
     expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
@@ -261,32 +361,27 @@ describe("the review of a waiting change", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(shell.writes()).toEqual([]);
-    expect(screen.getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(
+      needsApprovalRowButton(
+        screen.getByRole("region", { name: "Needs approval" }),
+        "release-notes",
+        false,
+      ),
+    ).toBeTruthy();
   });
 
   it("shows anyone else the same change with no Accept or Decline and no notes about a decision", async () => {
-    // Not frozen, with a second change waiting: a reviewer would be told both.
+    // Self-evolving: a reviewer would see the "Already in use" note; a member does not.
     const shell = shellWithOneSkill({
       reviewer: false,
-      frozen: false,
+      mode: "self_evolving",
       waiting: true,
     });
-    const skill = shell.skills[0];
-    shell.skills = [
-      {
-        ...skill,
-        waiting: [
-          ...skill.waiting,
-          waitingChange({ version: "w2", at: Date.now() - 5 * 60_000 }),
-        ],
-      },
-    ];
-    shell.addVersion("w2", { "SKILL.md": "# Notes\nanother\n" }, {});
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(within(strip).getAllByRole("button", { name: "View" })[0]);
+    await user.click(needsApprovalRowButton(strip, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
     expect(
@@ -299,7 +394,6 @@ describe("the review of a waiting change", () => {
       within(review).queryByRole("button", { name: "Decline" }),
     ).toBeNull();
     expect(within(review).queryByText(/Already in use/)).toBeNull();
-    expect(within(review).queryByText(/Either choice drops/)).toBeNull();
 
     const closes = within(review).getAllByRole("button", { name: "Close" });
     await user.click(closes[closes.length - 1]);

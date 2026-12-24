@@ -43,11 +43,12 @@ const WHOLE_FILE_TYPES: Readonly<Record<string, string>> = {
  * inside the renderer working. `stream: true` enables ReadableStream
  * responses (required for large assets to stream).
  *
- * Only staging opts into `codeCache` to measure launch time. It deliberately
- * accepts the risk of storing compiled scripts in the user-writable profile.
- * Blink's source hash and V8's compatibility checks do not authenticate the
- * compiled code, so another program running as the user could supply code
- * that the signed app then runs.
+ * Production and staging builds opt into `codeCache` to speed up renderer
+ * launch. This deliberately accepts the trade-off of storing compiled scripts
+ * in the user-writable profile: Blink's source hash and V8's compatibility
+ * checks do not authenticate the compiled bytecode, so another program running
+ * as the same user could supply code that the signed app then runs. Dev builds
+ * stay uncached.
  *
  * The sandbox scheme rides the same call because Electron keeps only the
  * last raw registration (see `runPreReady`).
@@ -63,7 +64,10 @@ export function registerAppScheme(): void {
         corsEnabled: true,
         stream: true,
         bypassCSP: false,
-        ...(config.environment === "staging" ? { codeCache: true } : {}),
+        ...(config.environment === "staging" ||
+        config.environment === "production"
+          ? { codeCache: true }
+          : {}),
       },
     },
     SANDBOX_SCHEME_PRIVILEGES,

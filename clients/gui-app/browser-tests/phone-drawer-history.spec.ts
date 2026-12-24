@@ -62,6 +62,136 @@ test("lists History's first page only (3 pinned, Recent 1..9, Older 1..8) with n
   }
 });
 
+test.describe("the installed phone drawer at 320px", () => {
+  test.use({ viewport: { width: 320, height: 768 }, hasTouch: true });
+
+  async function openLocalPings(page: Page, width: number): Promise<Locator> {
+    await page.setViewportSize({ width, height: 768 });
+    await page.goto(`${fixture("phone-drawer")}?app=1&history=1&pings=1`);
+    await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
+    const row = page
+      .getByTestId("mobile-nav-drawer")
+      .getByTestId("mobile-nav-task-row")
+      .filter({ hasText: "Recent 4 · Launch notes" });
+    await expect(row).toBeVisible();
+    return row;
+  }
+
+  async function assertPingsAndTitle(row: Locator): Promise<void> {
+    const title = row.locator(":scope > span").nth(1);
+    const titleWidth = await title.evaluate(
+      (node) => node.getBoundingClientRect().width,
+    );
+    expect(titleWidth).toBeGreaterThanOrEqual(60);
+
+    const needs = row.getByTestId("mobile-nav-task-needs-you-ping");
+    const failed = row.getByTestId("mobile-nav-task-failed-ping");
+    await expect(needs.locator("[aria-hidden]")).toHaveText("2");
+    await expect(needs.locator(".sr-only")).toHaveText("2 need you");
+    await expect(failed.locator("[aria-hidden]")).toHaveText("1");
+    await expect(failed.locator(".sr-only")).toHaveText("Failed");
+  }
+
+  async function itemVisibility(
+    item: Locator,
+  ): Promise<"whole" | "outside" | "partial"> {
+    return item.evaluate((node) => {
+      const parent = node.parentElement;
+      if (parent === null) throw new Error("drawer detail has no group");
+      const box = node.getBoundingClientRect();
+      const clip = parent.getBoundingClientRect();
+      if (
+        box.left >= clip.left - 0.5 &&
+        box.right <= clip.right + 0.5 &&
+        box.top >= clip.top - 0.5 &&
+        box.bottom <= clip.bottom + 0.5
+      ) {
+        return "whole";
+      }
+      if (
+        box.right <= clip.left + 0.5 ||
+        box.left >= clip.right - 0.5 ||
+        box.bottom <= clip.top + 0.5 ||
+        box.top >= clip.bottom - 0.5
+      ) {
+        return "outside";
+      }
+      return "partial";
+    });
+  }
+
+  test("keeps the local task title and both count pings inside one row", async ({
+    page,
+  }) => {
+    const row = await openLocalPings(page, 320);
+    await assertPingsAndTitle(row);
+    const meta = row
+      .getByTestId("mobile-nav-task-provenance-label-local-only")
+      .locator("xpath=..");
+    const provenance = meta.getByTestId(
+      "mobile-nav-task-provenance-label-local-only",
+    );
+    const time = meta.locator(":scope > span").last();
+    const timeVisibility = await itemVisibility(time);
+    const provenanceVisibility = await itemVisibility(provenance);
+    // No room beside the title's floor and the pills: both drop out whole.
+    expect(timeVisibility).toBe("outside");
+    expect(provenanceVisibility).toBe("outside");
+    await expect(time).not.toContainText("…");
+    await expect(provenance).not.toContainText("…");
+    const boxes = await row.evaluate((node) => {
+      const rowBox = node.getBoundingClientRect();
+      const children = Array.from(node.children, (child) => {
+        const box = child.getBoundingClientRect();
+        return {
+          left: box.left,
+          right: box.right,
+          top: box.top,
+          bottom: box.bottom,
+        };
+      });
+      return {
+        row: {
+          left: rowBox.left,
+          right: rowBox.right,
+          top: rowBox.top,
+          bottom: rowBox.bottom,
+        },
+        children,
+      };
+    });
+    for (const child of boxes.children) {
+      expect(child.left).toBeGreaterThanOrEqual(boxes.row.left - 0.5);
+      expect(child.right).toBeLessThanOrEqual(boxes.row.right + 0.5);
+      expect(child.top).toBeGreaterThanOrEqual(boxes.row.top - 0.5);
+      expect(child.bottom).toBeLessThanOrEqual(boxes.row.bottom + 0.5);
+    }
+    for (let index = 1; index < boxes.children.length; index += 1) {
+      const before = boxes.children[index - 1];
+      const after = boxes.children[index];
+      expect(before.right).toBeLessThanOrEqual(after.left + 0.5);
+    }
+  });
+
+  test("drops the local task's time before its Not synced at 390px", async ({
+    page,
+  }) => {
+    const row = await openLocalPings(page, 390);
+    await assertPingsAndTitle(row);
+
+    const provenance = row.getByTestId(
+      "mobile-nav-task-provenance-label-local-only",
+    );
+    const meta = provenance.locator("xpath=..");
+    const time = meta.locator(":scope > span").last();
+    expect(await itemVisibility(time)).toBe("outside");
+    expect(await itemVisibility(provenance)).toBe("whole");
+    await expect(provenance).toHaveText("Not synced");
+    await expect(time).not.toContainText("…");
+    await expect(provenance).not.toContainText("…");
+  });
+});
+
 test.describe("by touch", () => {
   test.use({ hasTouch: true });
 

@@ -21,7 +21,6 @@ import type { IndicatorRunningKind } from "@/components/notifications/notificati
 
 const CLEAN_STATE: NotificationIndicatorState = {
   unreadFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,
@@ -46,6 +45,7 @@ function renderIcon(
       runningTitle="Task activity in progress"
       defaultIcon={<span data-testid="default-icon" />}
       agentSurface="gui"
+      presentation="glyph"
     />,
   );
 }

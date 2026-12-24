@@ -59,7 +59,7 @@ describe("sandbox row operations", () => {
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
         main.id,
         "start",
-        { gesture: null, waitForCapacity: true },
+        { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
         expect.any(Number),
       ),
     );
@@ -87,7 +87,7 @@ describe("sandbox row operations", () => {
       response: { sandboxes: [firstWait, other] },
     });
     await client.refetchQueries({ queryKey, exact: true });
-    const firstRow = await within(row).findByText("Waiting for capacity");
+    const firstRow = await within(row).findByText("Waiting for room");
     expect(firstRow).toBeTruthy();
 
     const newerWait = sandboxSummaryFixture({
@@ -133,7 +133,7 @@ describe("sandbox row operations", () => {
         ?.sandboxes.find((sandbox) => sandbox.id === main.id)?.capacityWait
         ?.operationId,
     ).toBe(newOperationId);
-    expect(await within(row).findByText("Waiting for capacity")).toBeTruthy();
+    expect(await within(row).findByText("Waiting for room")).toBeTruthy();
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
       main.id,
@@ -157,7 +157,7 @@ describe("sandbox row operations", () => {
     binding.auth.supportsCapacityWait.mockReturnValue(true);
     binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
     const row = await screen.findByRole("region", { name: "build-box" });
-    expect(await within(row).findByText("Waiting for capacity")).toBeTruthy();
+    expect(await within(row).findByText("Waiting for room")).toBeTruthy();
     const { capacityWait: _capacityWait, ...activeWake } = main;
     binding.auth.listSandboxes.mockClear();
     binding.auth.listSandboxes.mockResolvedValue({
@@ -179,7 +179,7 @@ describe("sandbox row operations", () => {
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
     );
     await waitFor(() =>
-      expect(within(row).queryByText("Waiting for capacity")).toBeNull(),
+      expect(within(row).queryByText("Waiting for room")).toBeNull(),
     );
     expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
       main.id,
@@ -192,6 +192,7 @@ describe("sandbox row operations", () => {
     const { answer, client, main } = setup(SUSPEND_CASE, null);
     const sandbox: HostScopeSandbox = {
       state: main.state,
+      registryState: main.state,
       frozen: false,
       summary: main,
       ownerKind: "unknown",
@@ -294,6 +295,7 @@ describe("sandbox row operations", () => {
       const row = await press(testCase);
       const sandbox: HostScopeSandbox = {
         state: testCase.initial,
+        registryState: testCase.initial,
         frozen,
         summary: main,
         ownerKind: "unknown",
@@ -376,11 +378,13 @@ describe("sandbox row operations", () => {
     await renderWithRunnerHost(
       <section aria-label="Another view">
         <SandboxRowActions
+          pod={null}
           summary={main}
           configuration={LISTED_UNDER}
           credits={mocks.configuration}
           unreachable={false}
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={false}
         />
       </section>,
@@ -491,6 +495,7 @@ describe("sandbox row operations", () => {
     const card = (state: HostSandboxState) => {
       const sandbox: HostScopeSandbox = {
         state,
+        registryState: state,
         frozen: false,
         summary: { ...main, state },
         ownerKind: "unknown",
@@ -580,6 +585,216 @@ describe("sandbox row operations", () => {
         .hasAttribute("disabled"),
     ).toBe(false);
   });
+
+  it("offers a confirmed force suspend only after an ordinary suspend is busy", async () => {
+    const { answer, binding, main, other } = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+      main.id,
+      "suspend",
+      { gesture: null, answerOnceRecorded: true },
+      expect.any(Number),
+    );
+    await act(async () => {
+      answer.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await answer.promise;
+    });
+
+    const failure = await within(row).findByRole("alert");
+    expect(failure.textContent).toContain("Support reference: SBX-0601");
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Suspend anyway" }),
+    );
+    const confirmation = await screen.findByRole("dialog");
+    expect(confirmation.textContent).toContain(
+      "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.",
+    );
+    expect(
+      within(confirmation).getByRole("button", { name: "Cancel" }),
+    ).toBeTruthy();
+    expect(
+      within(confirmation).getByRole("button", { name: "Suspend anyway" }),
+    ).toBeTruthy();
+
+    await userEvent.click(
+      within(confirmation).getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+    const forced = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(forced.promise);
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Suspend anyway" }),
+    );
+    const forceConfirmation = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(forceConfirmation).getByRole("button", {
+        name: "Suspend anyway",
+      }),
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      2,
+      main.id,
+      "suspend",
+      { gesture: null, answerOnceRecorded: true, force: true },
+      expect.any(Number),
+    );
+
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [{ ...main, state: "suspended" }, other] },
+    });
+    await act(async () => {
+      forced.resolve({ kind: "ok", settled: true, state: "suspended" });
+      await forced.promise;
+    });
+    expect(
+      await within(row).findByRole("button", { name: "Resume" }),
+    ).toBeTruthy();
+  });
+
+  it("does not offer force again after a forced busy answer until a fresh ordinary Retry is busy", async () => {
+    const { answer, binding, main } = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      answer.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await answer.promise;
+    });
+    const failure = await within(row).findByRole("alert");
+    const forced = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(forced.promise);
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Suspend anyway" }),
+    );
+    const confirmation = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(confirmation).getByRole("button", { name: "Suspend anyway" }),
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      2,
+      main.id,
+      "suspend",
+      { gesture: null, answerOnceRecorded: true, force: true },
+      expect.any(Number),
+    );
+    await act(async () => {
+      forced.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await forced.promise;
+    });
+
+    const repeatedFailure = await within(row).findByRole("alert");
+    expect(
+      within(repeatedFailure).queryByRole("button", {
+        name: "Suspend anyway",
+      }),
+    ).toBeNull();
+    const retried = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(retried.promise);
+    await userEvent.click(
+      within(repeatedFailure).getByRole("button", { name: "Retry" }),
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      3,
+      main.id,
+      "suspend",
+      { gesture: null, answerOnceRecorded: true },
+      expect.any(Number),
+    );
+    await act(async () => {
+      retried.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await retried.promise;
+    });
+    const freshFailure = await within(row).findByRole("alert");
+    expect(
+      within(freshFailure).getByRole("button", { name: "Suspend anyway" }),
+    ).toBeTruthy();
+  });
+
+  it("closes force confirmation when a list refresh no longer offers Suspend", async () => {
+    const { answer, binding, client, main, other } = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      answer.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await answer.promise;
+    });
+    const failure = await within(row).findByRole("alert");
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Suspend anyway" }),
+    );
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [{ ...main, state: "suspended" }, other] },
+    });
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    expect(
+      await within(row).findByRole("button", { name: "Resume" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(row).queryByRole("alert")).toBeNull();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      label: "a non-busy Suspend refusal with the hint",
+      testCase: SUSPEND_CASE,
+      code: "sandbox_transition_conflict",
+      forceSuspendSupported: true,
+    },
+    {
+      label: "an older Suspend refusal without the hint",
+      testCase: SUSPEND_CASE,
+      code: "sandbox_busy",
+      forceSuspendSupported: false,
+    },
+    {
+      label: "Stop on a busy sandbox with the hint",
+      testCase: STOP_CASE,
+      code: "sandbox_busy",
+      forceSuspendSupported: true,
+    },
+  ])(
+    "does not offer force suspend for $label",
+    async ({ testCase, code, forceSuspendSupported }) => {
+      const { answer } = setup(testCase, null);
+      const row = await press(testCase);
+      await act(async () => {
+        const refused = refusal(409, code);
+        answer.resolve(
+          forceSuspendSupported
+            ? { ...refused, forceSuspendSupported: true }
+            : refused,
+        );
+        await answer.promise;
+      });
+      const failure = await within(row).findByRole("alert");
+      expect(
+        within(failure).queryByRole("button", { name: "Suspend anyway" }),
+      ).toBeNull();
+    },
+  );
 
   it.each(CASES)(
     "shows $verb pending on its disabled button, leaves another sandbox alone, and settles on success",
@@ -707,8 +922,8 @@ describe("sandbox row operations", () => {
       expect(within(row).queryByRole("alert")).toBeNull();
       if (testCase.verb === "destroy") {
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          ["sbx-build", false],
-          ["sbx-build", false],
+          ["sbx-build", false, true],
+          ["sbx-build", false, true],
         ]);
       } else {
         expect(
@@ -729,4 +944,99 @@ describe("sandbox row operations", () => {
       expect(within(row).queryByRole("alert")).toBeNull();
     },
   );
+
+  it("asks for the pod's name again in the Overview header after its Destroy failed from the Settings row", async () => {
+    mocks.configuration = {
+      kind: "team",
+      teamId: "team-acme",
+      teamName: "Acme",
+      environmentId: "env-acme",
+    };
+    const { answer, binding, client, main } = setup(FROZEN_DESTROY_CASE, {
+      kind: "automation",
+      state: "awake",
+    });
+    const sandbox: HostScopeSandbox = {
+      state: "awake",
+      registryState: "awake",
+      frozen: false,
+      summary: main,
+      ownerKind: "unknown",
+      teamOwned: true,
+    };
+    await renderWithRunnerHost(
+      <>
+        <section aria-label="Settings pod row">
+          <SandboxRowActions
+            pod={{ name: "build-box (Pod 1)", lifecycle: true }}
+            summary={main}
+            configuration={LISTED_UNDER}
+            credits={mocks.configuration}
+            unreachable={false}
+            frozenOffersAddCredits={false}
+            now={Date.now()}
+            settingsFailed={false}
+          />
+        </section>
+        <div data-testid="sandbox-header-actions">
+          <SandboxHeaderActions
+            hostName={main.displayName}
+            sandbox={sandbox}
+            onDestroyed={null}
+            renderActions={null}
+          />
+        </div>
+      </>,
+      client,
+    );
+    const row = await screen.findByRole("region", {
+      name: "Settings pod row",
+    });
+    await userEvent.click(
+      within(row).getByRole("button", {
+        name: "More actions for build-box (Pod 1)",
+      }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Destroy" }),
+    );
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Destroy build-box (Pod 1)?",
+    );
+    await userEvent.type(
+      within(screen.getByRole("dialog")).getByRole("textbox", {
+        name: "Type the name to confirm",
+      }),
+      "build-box (Pod 1)",
+    );
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Destroy",
+      }),
+    );
+    await waitFor(() =>
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1),
+    );
+    await act(async () => {
+      answer.resolve(refusal(409, "sandbox_transition_conflict"));
+      await answer.promise;
+    });
+
+    const header = screen.getByTestId("sandbox-header-actions");
+    await userEvent.click(
+      await within(header).findByRole("button", { name: "Retry" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Type the name to confirm" }),
+      "build-box",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Destroy" }),
+    );
+    await waitFor(() =>
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(2),
+    );
+  });
 });

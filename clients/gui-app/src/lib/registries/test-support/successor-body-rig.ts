@@ -325,14 +325,6 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
       },
     };
     const factories: EpicRuntimeStreamFactories = {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
       laneSelection: workerLaneSelection,
     };
     const worker = createInProcessEpicRuntimeWorker(factories);
@@ -420,7 +412,7 @@ export function paragraphTexts(fragment: Y.XmlFragment): string[] {
   return texts;
 }
 
-function firstParagraphText(fragment: Y.XmlFragment): Y.XmlText {
+export function firstParagraphText(fragment: Y.XmlFragment): Y.XmlText {
   const paragraph = fragment.get(0);
   if (!(paragraph instanceof Y.XmlElement))
     throw new Error("expected the first paragraph");
@@ -637,6 +629,7 @@ export interface ProofScenario {
   reconnect(server: ProofServer): void;
   /** The server's task status fails for good: its status lane closes with a fatal that is not retryable. */
   fail(server: ProofServer): void;
+  faultWorker(server: ProofServer): void;
   retryAfterWorkerFault(server: ProofServer): void;
   /**
    * A server that lost its connection is back on the same session, maybe at
@@ -1040,6 +1033,14 @@ export async function openProofScenario(
     return true;
   };
 
+  function faultWorker(server: ProofServer): void {
+    const record = records.find((entry) => entry.server === server);
+    assertTestFixture(record, "expected a server of this scenario");
+    const fault = spy.workerFaults.at(record.sessionIndex);
+    assertTestFixture(fault, "expected the live runtime fault listener");
+    act(() => fault("test runtime worker exited"));
+  }
+
   return {
     artifactId,
     first: firstRecord.server,
@@ -1159,12 +1160,9 @@ export async function openProofScenario(
         for (const lane of session.bodyLanes) lane.setStatus("open");
       });
     },
+    faultWorker,
     retryAfterWorkerFault: (server) => {
-      const record = records.find((entry) => entry.server === server);
-      assertTestFixture(record, "expected a server of this scenario");
-      const fault = spy.workerFaults.at(record.sessionIndex);
-      assertTestFixture(fault, "expected the live runtime fault listener");
-      act(() => fault("test runtime worker exited"));
+      faultWorker(server);
       act(() => getEpicSessionController().retry(epicId));
     },
     fail: (server) => {

@@ -11,12 +11,8 @@ import type { McpScopeTarget } from "@/components/settings/panels/provider-mcp-s
 import { useProviderNativeScope } from "@/components/settings/panels/use-provider-native-scope";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { Button } from "@/components/ui/button";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import {
-  providerDisplayName,
-  providerIdToGuiHarnessId,
-} from "@/lib/provider-ordering";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { providerDisplayName } from "@/lib/provider-ordering";
+import { openHostPage } from "@/stores/settings/hosts-page-store";
 import { AddToConfigurationButton } from "./add-to-configuration-button";
 import {
   onHostOnlyHeading,
@@ -239,10 +235,19 @@ export function OnHostOnlyServersLine(props: {
         variant="link"
         size="inline-xs"
         onClick={() => {
-          const focus = useProvidersFocusStore.getState();
-          focus.setFocusHarnessId(providerIdToGuiHarnessId(providerId));
-          focus.setFocusTab("mcp");
-          navigateToSettingsSection("providers");
+          openHostPage({
+            hostId: host.hostId,
+            tab: "providers",
+            providerId,
+            segment: "connectors",
+            focusKey: null,
+            returnTo: {
+              section: "mcp-servers",
+              label: "Connectors",
+            },
+            hostFilter: null,
+            hostFilterLabel: null,
+          });
         }}
       >
         {onHostOnlyServersLink(found.count, providerDisplayName(providerId))}

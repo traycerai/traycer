@@ -1,5 +1,10 @@
 import { useCallback, useState, type ReactNode } from "react";
-import { PanelsTopLeft } from "lucide-react";
+import { PanelsTopLeft, TextQuote } from "lucide-react";
+import {
+  useArtifactExpanded,
+  useArtifactExpansion,
+} from "@/components/artifacts/artifact-expanded-context";
+import { appendArtifactMentionToDraft } from "@/components/chat/quote/append-artifact-quote-to-draft";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
@@ -9,6 +14,7 @@ import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-arti
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
 import { useChatCollapsibleTileInstanceId } from "@/stores/chats/chat-find-force-store-context";
+import { useArtifactDragSource } from "@/components/epic-canvas/dnd/use-artifact-drag-source";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactDownloadButton } from "@/components/html-artifact/html-artifact-download-button";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -234,12 +240,10 @@ function CardPage(props: {
           onStatus={props.onStatus}
           toolbarControls={
             <>
-              <CardVersionPicker
-                epicId={scope.epicId}
-                artifactId={stamp.artifactId}
-                html={view.html}
-                live={view.live}
-                selected={view.selected}
+              <CardVersionActions
+                scope={scope}
+                stamp={stamp}
+                view={view}
                 onPick={props.onPick}
               />
               {actions}
@@ -301,20 +305,89 @@ function CardVersionPicker(props: {
   return <HtmlArtifactVersionPicker version={version} />;
 }
 
+function CardVersionActions(props: {
+  readonly scope: ChatAttachmentScopeValue;
+  readonly stamp: ToolCallArtifactStamp;
+  readonly view: CardPageView;
+  readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
+}) {
+  const { scope, stamp, view } = props;
+  const expansion = useArtifactExpansion();
+  const coarsePointer = useCoarsePointer();
+  function quoteInChat(): void {
+    if (expansion?.expanded) expansion.collapse();
+    appendArtifactMentionToDraft(
+      { epicId: scope.epicId, chatId: scope.chatId },
+      {
+        epicId: scope.epicId,
+        artifactId: stamp.artifactId,
+        artifactKind: "html",
+        artifactTitle: stamp.title,
+        artifactStatus: null,
+      },
+    );
+  }
+  return (
+    <>
+      <CardVersionPicker
+        epicId={scope.epicId}
+        artifactId={stamp.artifactId}
+        html={view.html}
+        live={view.live}
+        selected={view.selected}
+        onPick={props.onPick}
+      />
+      <TooltipWrapper
+        label="Quote in chat"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size={coarsePointer ? "icon-touch" : "icon-sm"}
+          aria-label="Quote in chat"
+          onClick={quoteInChat}
+        >
+          <TextQuote className="size-4" />
+        </Button>
+      </TooltipWrapper>
+    </>
+  );
+}
+
 function InlineArtifactActions(props: {
   readonly source: ArtifactFrameSource;
   readonly scope: ChatAttachmentScopeValue;
   readonly title: string;
   /**
-   * The version Open in panel opens the tile on: the one this card shows, or
-   * `null` (Latest) when that is the artifact's current version, so the tile
-   * reads as Latest and follows the next save instead of freezing on the
-   * bundle that happened to be current at the click.
+   * The version Open in panel opens the tile on, clicked or dragged: the one
+   * this card shows, or `null` (Latest) when that is the artifact's current
+   * version, so the tile reads as Latest and follows the next save instead of
+   * freezing on the bundle that happened to be current at the click.
    */
   readonly htmlVersion: HtmlArtifactVersionSelection | null;
 }) {
   const { openTile } = useEpicTileNavigation();
   const coarsePointer = useCoarsePointer();
+  const viewTabId = useEpicViewTabId();
+  // The expanded view covers the panes, so a drag would have nowhere to land.
+  const expanded = useArtifactExpanded();
+  const artifact = {
+    id: props.source.artifactId,
+    type: "html" as const,
+    name: props.title,
+    hostId: props.scope.hostId,
+  };
+  const { isDraggable, setNodeRef, listeners, isDragging } =
+    useArtifactDragSource({
+      epicId: props.scope.epicId,
+      viewTabId,
+      identity: { ...artifact, shownHtmlVersion: props.htmlVersion },
+      enabled: !expanded,
+    });
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
     <>
       <HtmlArtifactDownloadButton
@@ -329,19 +402,22 @@ function InlineArtifactActions(props: {
         align={undefined}
       >
         <Button
+          ref={setNodeRef}
+          {...listeners}
+          // Enter and Space open the tile. The root KeyboardSensor's listener
+          // would make them start a drag instead.
+          onKeyDown={undefined}
           type="button"
           variant="ghost"
           size={coarsePointer ? "icon-touch" : "icon-sm"}
+          className={isDraggable ? grabCursor : undefined}
           aria-label="Open in panel"
           onClick={() => {
             openTile(
               {
                 node: {
-                  id: props.source.artifactId,
+                  ...artifact,
                   instanceId: crypto.randomUUID(),
-                  type: "html",
-                  name: props.title,
-                  hostId: props.scope.hostId,
                   ...(props.htmlVersion === null
                     ? {}
                     : { htmlVersion: props.htmlVersion }),

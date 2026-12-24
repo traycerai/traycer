@@ -8,7 +8,6 @@ import {
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { QueryClient } from "@tanstack/react-query";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -41,6 +40,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE TASK'S ARTIFACT TREE, in real Chrome, with a task big enough to need its
@@ -103,9 +103,12 @@ const DEFAULT_SPEC_COUNT = 60;
 const DEFAULT_FILE_COUNT = 2400;
 const PACKAGES = ["api", "app", "cli", "core", "docs", "infra", "sdk", "web"];
 const AREAS = ["src", "src/lib", "src/components", "test", "scripts", "config"];
-/** A drag from this row onto that one crosses most of the list. */
+/**
+ * A drag from this row onto that one leaves the rows mounted at the start and
+ * lands on one that was not mounted then: about twenty rows past them.
+ */
 const SOURCE_ID = "spec-3";
-const TARGET_ID = "spec-25";
+const TARGET_ID = "spec-12";
 const NESTED_SOURCE_ID = "spec-2-note-1";
 const INBOX_PATH = "inbox";
 const NOW = Date.now();
@@ -237,9 +240,7 @@ function folderKeys(): ReadonlyArray<string> {
   return [...keys];
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "artifact-tree",

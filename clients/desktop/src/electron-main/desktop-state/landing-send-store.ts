@@ -1,4 +1,9 @@
 import { chatDraftKey } from "@traycer-clients/shared/chat-draft-address";
+import {
+  isStampedDraftKey,
+  parseStampedDraftKey,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { z } from "zod";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -235,6 +240,7 @@ export interface LandingSendsLedger {
     | null;
   installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
+  sealRetiredDraftSlot?(address: DraftTakeAddress, draftId: string): void;
   reinstallDraftRestore?(
     restored: {
       readonly address: DraftTakeAddress;
@@ -243,6 +249,7 @@ export interface LandingSendsLedger {
       readonly row: string;
     },
     earlierEditIds: ReadonlySet<string>,
+    hasReceipt: (draftId: string) => boolean,
   ): "present" | "reinstalled" | "superseded";
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
@@ -488,9 +495,12 @@ export class LandingSendStore {
       if (!this.removeRetiredSends(fence)) return;
       this.freshDraftIds.clear();
     }
-    for (const { drafts } of this.readyState().chatSends)
+    for (const { accountId, drafts } of this.readyState().chatSends)
       for (const { take } of drafts)
-        if (take !== undefined) this.options.ledger.applyChatDraftTake?.(take);
+        if (take !== undefined)
+          this.options.ledger.applyChatDraftTake?.(
+            stampedDraftTake(accountId, take),
+          );
     this.reinstallSavedRestores();
     this.replayHeldChatSends();
     if (this.retirementReady()) {
@@ -554,24 +564,21 @@ export class LandingSendStore {
     if (this.retiredAccounts.size === 0) return true;
     const { state } = this.status;
     const deliveries = withoutConfirmedDeleteTargets(state);
-    // A queued sandbox send needs its reservation when its owner signs in again.
+    // A queued sandbox send needs its reservation when its owner signs in
+    // again. Saved restores stay too: they answer the account's own claims
+    // when it returns.
     const chatSends = state.chatSends.filter(
       ({ accountId, sandboxReservation }) =>
         sandboxReservation !== undefined || !this.isRetiredAccount(accountId),
     );
-    // A retired account's saved restore would put its prompt back on launch.
-    const restoreReceipts = state.restoreReceipts.filter(
-      ({ claim }) => !this.isRetiredAccount(claim.accountId),
-    );
     if (
       deliveries === state.deliveries &&
-      chatSends.length === state.chatSends.length &&
-      restoreReceipts.length === state.restoreReceipts.length
+      chatSends.length === state.chatSends.length
     )
       return true;
     if (
       this.commitAtGeneration(
-        { ...state, deliveries, chatSends, restoreReceipts },
+        { ...state, deliveries, chatSends },
         "retire-account",
         fence.generation,
       )
@@ -1091,13 +1098,16 @@ export class LandingSendStore {
   ): LandingSendsAnswer {
     if (request.kind === "author-draft") {
       const { edit, accountId } = request;
+      const address = requestDraftAddress(accountId, edit.address);
+      const normalizedEdit = address === null ? null : { ...edit, address };
       const authored =
+        normalizedEdit === null ||
         !this.isCurrentDraftAccount(accountId) ||
         this.isRetiredAccount(accountId) ||
-        (this.retiredState(edit.draftId) !== "retired" &&
-          !this.canUseComposerDraft(edit.draftId))
+        (this.retiredState(normalizedEdit.draftId) !== "retired" &&
+          !this.canUseComposerDraft(normalizedEdit.draftId))
           ? null
-          : this.options.ledger.admitDraftAuthorEdit?.(edit);
+          : this.options.ledger.admitDraftAuthorEdit?.(normalizedEdit);
       let changed = false;
       if (authored != null) {
         this.admittedComposerIds.add(authored.draftId);
@@ -1130,23 +1140,24 @@ export class LandingSendStore {
     if (request.kind === "read-chat-draft-return")
       return this.readChatDraftReturn(request);
     if (request.kind === "occupy-draft-slot") {
+      const address = requestDraftAddress(request.accountId, request.address);
       if (
+        address !== null &&
         this.isCurrentDraftAccount(request.accountId) &&
         !this.isRetiredAccount(request.accountId)
       )
-        this.options.ledger.occupyDraftSlot?.(
-          request.address,
-          request.clearRevision,
-        );
+        this.options.ledger.occupyDraftSlot?.(address, request.clearRevision);
       return unchanged({ kind: "chat-draft-send-settled" });
     }
     if (request.kind === "release-draft-slot") {
+      const address = requestDraftAddress(request.accountId, request.address);
       if (
+        address !== null &&
         this.isCurrentDraftAccount(request.accountId) &&
         !this.isRetiredAccount(request.accountId)
       )
         this.options.ledger.releaseDraftSlot?.(
-          request.address,
+          address,
           request.draftId,
           request.clearRevision,
         );
@@ -1304,11 +1315,14 @@ export class LandingSendStore {
   private restoreDraft(
     request: Extract<LandingSendsRequest, { kind: "restore-draft" }>,
   ): LandingSendsAnswer {
-    const { edit, accountId, expected, claim } = request;
+    const { accountId, expected, claim } = request;
     const refused = unchanged({
       kind: "unavailable",
       reason: "draft restore refused",
     });
+    const address = requestDraftAddress(accountId, request.edit.address);
+    if (address === null) return refused;
+    const edit = { ...request.edit, address };
     if (
       !this.isCurrentDraftAccount(accountId) ||
       this.isRetiredAccount(accountId) ||
@@ -1412,7 +1426,8 @@ export class LandingSendStore {
    * restore is put back keeps all its receipts until a later start finds that
    * restore in the preference file: the put-back is queued there, and the
    * earlier ones name what it may be put back over again if it does not land.
-   * A retired account's restores are never put back.
+   * A retired account's restores are kept as they are and not put back while
+   * it is retired in this run.
    */
   private reinstallSavedRestores(): void {
     const state = this.readyState();
@@ -1420,12 +1435,17 @@ export class LandingSendStore {
     if (state.restoreReceipts.length === 0) return;
     const cutoff = ledger.clearFence()?.cutoff ?? 0;
     const live = state.restoreReceipts.filter(
-      (receipt) =>
-        receipt.clearGeneration >= cutoff &&
-        !this.isRetiredAccount(receipt.claim.accountId),
+      (receipt) => receipt.clearGeneration >= cutoff,
     );
     const byRow = new Map<string, RestoreReceipt[]>();
-    for (const receipt of live) {
+    for (const rawReceipt of live) {
+      const receipt = stampedRestoreReceipt(rawReceipt);
+      if (this.isRetiredAccount(receipt.claim.accountId)) {
+        // The receipt still identifies the owner of a pre-update draft even
+        // while sign-out prevents replay of the receipt's saved content.
+        ledger.sealRetiredDraftSlot?.(receipt.address, receipt.draftId);
+        continue;
+      }
       const row = restoreReceiptRow(receipt);
       byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
     }
@@ -1435,13 +1455,17 @@ export class LandingSendStore {
       const earlier = new Set(saved.slice(0, -1).map(({ editId }) => editId));
       if (
         latest !== undefined &&
-        ledger.reinstallDraftRestore?.(latest, earlier) === "reinstalled"
+        ledger.reinstallDraftRestore?.(latest, earlier, (draftId) =>
+          byRow.has(restoreReceiptRow({ ...latest, draftId })),
+        ) === "reinstalled"
       )
         unsaved.add(row);
     }
     const kept = live.filter(
       (receipt) =>
-        unsaved.has(restoreReceiptRow(receipt)) || !receipt.acknowledged,
+        this.isRetiredAccount(receipt.claim.accountId) ||
+        unsaved.has(restoreReceiptRow(stampedRestoreReceipt(receipt))) ||
+        !receipt.acknowledged,
     );
     if (kept.length !== state.restoreReceipts.length && this.retirementReady())
       this.commit({ ...state, restoreReceipts: kept }, "prune");
@@ -1472,7 +1496,17 @@ export class LandingSendStore {
       (draft) => draft.take !== undefined,
     )?.take;
     if (tracked === undefined || take === undefined) {
-      const known = request.returnedTo;
+      const knownAddress =
+        request.returnedTo === undefined
+          ? null
+          : requestDraftAddress(
+              request.scope.accountId,
+              request.returnedTo.address,
+            );
+      const known =
+        request.returnedTo === undefined || knownAddress === null
+          ? undefined
+          : { ...request.returnedTo, address: knownAddress };
       return unchanged({
         kind: "chat-draft-return",
         returned: "gone",
@@ -1483,11 +1517,12 @@ export class LandingSendStore {
             known.draftId,
       });
     }
+    const normalizedTake = stampedDraftTake(tracked.accountId, take);
     const returned = tracked.returned;
     const returnedTo =
       returned === undefined
         ? null
-        : chatDraftReturnedTo(tracked, take, returned);
+        : chatDraftReturnedTo(tracked, normalizedTake, returned);
     const settled =
       held === undefined && this.isCurrentDraftAccount(tracked.accountId);
     return unchanged({
@@ -1585,7 +1620,11 @@ export class LandingSendStore {
           delivery.draftId,
           send.accountId,
         );
-        const take = this.options.ledger.prepareChatDraftTake?.(source);
+        const normalizedSource = requestDraftSource(send.accountId, source);
+        const take =
+          normalizedSource === null
+            ? null
+            : this.options.ledger.prepareChatDraftTake?.(normalizedSource);
         if (take == null || !this.canUseComposerDraft(take.draftId))
           return unchanged({
             kind: "unavailable",
@@ -1647,7 +1686,9 @@ export class LandingSendStore {
       this.servedComposerIds.delete(take.draftId);
       this.supersededByDraftId.delete(take.draftId);
       if (!this.retirementReady()) this.freshDraftIds.add(take.freshId);
-      this.options.ledger.applyChatDraftTake?.(take);
+      this.options.ledger.applyChatDraftTake?.(
+        stampedDraftTake(send.accountId, take),
+      );
       if (windowId === null) this.chatTakeOwners.delete(take.draftId);
       else this.chatTakeOwners.set(take.draftId, windowId);
     }
@@ -2005,10 +2046,16 @@ export class LandingSendStore {
         },
         undefined,
       );
+    const normalizedTake = stampedDraftTake(send.accountId, take);
+    const normalizedAddress =
+      request.address === null
+        ? null
+        : stampedDraftAddress(send.accountId, request.address);
     const canUseSlot =
-      request.address !== null &&
-      sameDraftTakeAddress(take.address, request.address) &&
-      this.options.ledger.canRestoreChatDraftTake?.(take, false) === true;
+      normalizedAddress !== null &&
+      sameDraftTakeAddress(normalizedTake.address, normalizedAddress) &&
+      this.options.ledger.canRestoreChatDraftTake?.(normalizedTake, false) ===
+        true;
     return this.refuseChatDraftSend(
       {
         kind: "refuse-chat-draft-send",
@@ -2076,6 +2123,7 @@ export class LandingSendStore {
         !cleared
       )
         return unchanged({ kind: "chat-draft-send-settled" });
+      const normalizedTake = stampedDraftTake(draftSend.accountId, take);
       const returned =
         request.savedHandBack && draftSend.returned !== "slot"
           ? "saved"
@@ -2083,8 +2131,12 @@ export class LandingSendStore {
               draftSend.returned === "retry-preparing"
             ? (sandboxReturn ??
               (boundChat && !cleared
-                ? this.boundChatReturnDestination(draftSend, take)
-                : this.chatDraftReturnDestination(take, cleared, canRestore)))
+                ? this.boundChatReturnDestination(draftSend, normalizedTake)
+                : this.chatDraftReturnDestination(
+                    normalizedTake,
+                    cleared,
+                    canRestore,
+                  )))
             : draftSend.returned;
       const saved = this.recordChatDraftReturn(draftSend, returned);
       this.settleReturnedChatDrafts();
@@ -2100,7 +2152,11 @@ export class LandingSendStore {
             : returned === "chat-displaced"
               ? "displaced"
               : returned;
-      const returnedTo = chatDraftReturnedTo(draftSend, take, returned);
+      const returnedTo = chatDraftReturnedTo(
+        draftSend,
+        normalizedTake,
+        returned,
+      );
       return {
         response:
           outcome === "slot" && returnedTo !== null
@@ -2160,10 +2216,11 @@ export class LandingSendStore {
     | "displaced"
     | "chat-slot"
     | "chat-displaced" {
-    const handBack = boundChatHandBack(send, take);
-    if (sameDraftTakeAddress(take.address, handBack.address)) {
+    const normalizedTake = stampedDraftTake(send.accountId, take);
+    const handBack = boundChatHandBack(send, normalizedTake);
+    if (sameDraftTakeAddress(normalizedTake.address, handBack.address)) {
       const returned = this.chatDraftReturnDestination(
-        take,
+        normalizedTake,
         false,
         this.isCurrentDraftAccount(send.accountId),
       );
@@ -2203,7 +2260,13 @@ export class LandingSendStore {
     if (!saved) this.holdChatSend(held?.[0], next, "pending");
 
     if (saved && this.isCurrentDraftAccount(send.accountId)) {
-      const take = send.drafts.find((draft) => draft.take !== undefined)?.take;
+      const rawTake = send.drafts.find(
+        (draft) => draft.take !== undefined,
+      )?.take;
+      const take =
+        rawTake === undefined
+          ? undefined
+          : stampedDraftTake(send.accountId, rawTake);
       if (take !== undefined && returned === "slot")
         this.options.ledger.restoreChatDraftTake?.(take, false);
       if (take !== undefined && returned === "chat-slot")
@@ -2336,8 +2399,10 @@ export class LandingSendStore {
   private revalidateHeldChatReturn(send: TrackedChatSend): TrackedChatSend {
     const newAddress = send.returned === "chat-slot";
     if (!newAddress && send.returned !== "slot") return send;
-    const take = send.drafts.find((draft) => draft.take !== undefined)?.take;
-    if (take === undefined || this.chatDraftTakeWasCleared(take)) return send;
+    const rawTake = send.drafts.find((draft) => draft.take !== undefined)?.take;
+    if (rawTake === undefined || this.chatDraftTakeWasCleared(rawTake))
+      return send;
+    const take = stampedDraftTake(send.accountId, rawTake);
     const destination = newAddress ? boundChatHandBack(send, take) : take;
     if (this.options.ledger.canRestoreChatDraftTake?.(destination, newAddress))
       return send;
@@ -2524,9 +2589,10 @@ export class LandingSendStore {
         )
           continue;
         if (take !== undefined) {
+          const normalizedTake = stampedDraftTake(send.accountId, take);
           if (
-            take.kept !== null &&
-            this.options.ledger.keptChatDraftIsSafe?.(take) === false
+            normalizedTake.kept !== null &&
+            this.options.ledger.keptChatDraftIsSafe?.(normalizedTake) === false
           ) {
             this.holdChatDelivery(scope, [send.messageId], queueEdit);
             this.scheduleRetirementRetry();
@@ -2580,7 +2646,8 @@ export class LandingSendStore {
           this.takenDraftReceipts.has(draftId)
         )
           continue;
-        if (!this.chatDraftTakeWasCleared(take)) {
+        const normalizedTake = stampedDraftTake(send.accountId, take);
+        if (!this.chatDraftTakeWasCleared(normalizedTake)) {
           if (
             send.returned === "awaiting-account" ||
             send.returned === "retry-preparing"
@@ -2592,7 +2659,7 @@ export class LandingSendStore {
               continue;
             if (this.isCurrentDraftAccount(send.accountId)) {
               const returned = this.chatDraftReturnDestination(
-                take,
+                normalizedTake,
                 false,
                 true,
               );
@@ -2609,7 +2676,7 @@ export class LandingSendStore {
             continue;
           if (
             send.returned === "chat-slot" &&
-            !this.boundChatHandBackSaved(send, take)
+            !this.boundChatHandBackSaved(send, normalizedTake)
           ) {
             retry ||= this.isCurrentDraftAccount(send.accountId);
             continue;
@@ -2619,14 +2686,17 @@ export class LandingSendStore {
             this.isCurrentDraftAccount(send.accountId);
           if (
             mayRestore &&
-            this.options.ledger.restoreChatDraftTake?.(take, false) === true
+            this.options.ledger.restoreChatDraftTake?.(
+              normalizedTake,
+              false,
+            ) === true
           ) {
             retry = true;
             continue;
           }
           if (
-            (send.returned === "slot" || take.kept !== null) &&
-            this.options.ledger.keptChatDraftIsSafe?.(take) === false
+            (send.returned === "slot" || normalizedTake.kept !== null) &&
+            this.options.ledger.keptChatDraftIsSafe?.(normalizedTake) === false
           ) {
             retry ||= mayRestore || send.returned === "saved";
             continue;
@@ -3662,6 +3732,62 @@ function settledChatDraftReturn(
   }
 }
 
+function stampedDraftAddress(
+  accountId: string,
+  address: DraftTakeAddress,
+): DraftTakeAddress {
+  return isStampedDraftKey(address.key)
+    ? address
+    : { kind: address.kind, key: stampDraftKey(accountId, address.key) };
+}
+
+/**
+ * The address a request names, stamped for the request's account, or `null`
+ * when its stamp names another account: a request reaches only its own
+ * account's slots.
+ */
+function requestDraftAddress(
+  accountId: string,
+  address: DraftTakeAddress,
+): DraftTakeAddress | null {
+  const stamp = parseStampedDraftKey(address.key);
+  if (stamp !== null && stamp.owner !== accountId) return null;
+  return stampedDraftAddress(accountId, address);
+}
+
+/**
+ * A send's draft source with its addresses stamped for the send's account, or
+ * `null` when one of them is stamped for another account.
+ */
+function requestDraftSource(
+  accountId: string,
+  source: DraftTakeSource,
+): DraftTakeSource | null {
+  const address = requestDraftAddress(accountId, source.address);
+  if (address === null) return null;
+  if (source.pendingEdit === undefined) return { ...source, address };
+  const pendingAddress = requestDraftAddress(
+    accountId,
+    source.pendingEdit.address,
+  );
+  if (pendingAddress === null) return null;
+  return {
+    ...source,
+    address,
+    pendingEdit: { ...source.pendingEdit, address: pendingAddress },
+  };
+}
+
+function stampedDraftTake(accountId: string, take: DraftTake): DraftTake {
+  const address = stampedDraftAddress(accountId, take.address);
+  return address === take.address ? take : { ...take, address };
+}
+
+function stampedRestoreReceipt(receipt: RestoreReceipt): RestoreReceipt {
+  const address = stampedDraftAddress(receipt.claim.accountId, receipt.address);
+  return address === receipt.address ? receipt : { ...receipt, address };
+}
+
 /** The slot and id a refused send's draft went back to, when main put it in one. */
 function chatDraftReturnedTo(
   send: TrackedChatSend,
@@ -3670,7 +3796,7 @@ function chatDraftReturnedTo(
 ): ChatDraftReturnDestination | null {
   const handBack =
     returned === "slot"
-      ? take
+      ? stampedDraftTake(send.accountId, take)
       : returned === "chat-slot"
         ? boundChatHandBack(send, take)
         : null;
@@ -3682,7 +3808,10 @@ function chatDraftReturnedTo(
 function boundChatHandBack(send: TrackedChatSend, take: DraftTake): DraftTake {
   return {
     ...take,
-    address: { kind: "chat-composer", key: chatDraftKey(send) },
+    address: {
+      kind: "chat-composer",
+      key: stampDraftKey(send.accountId, chatDraftKey(send)),
+    },
     freshId: chatRecoveryDraftId(send.clientActionId ?? send.messageId),
     kept: null,
   };
@@ -3879,8 +4008,14 @@ function sameChatDraftSubmission(
   current: TrackedChatSend,
   requested: ChatDraftSend,
 ): boolean {
+  const submissionMatches =
+    current.submissionFingerprint === requested.submissionFingerprint ||
+    (current.submissionFingerprint !== undefined &&
+      current.fallbackSubmissionFingerprint !== undefined &&
+      current.fallbackSubmissionFingerprint ===
+        requested.submissionFingerprint);
   if (
-    current.submissionFingerprint !== requested.submissionFingerprint ||
+    !submissionMatches ||
     current.queueEditProof?.messageId !== requested.queueEditProof?.messageId ||
     current.queueEditProof?.fingerprint !==
       requested.queueEditProof?.fingerprint
@@ -3917,7 +4052,7 @@ function readRestoreReceipts(value: unknown): readonly RestoreReceipt[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown) => {
     const parsed = restoreReceiptSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
+    return parsed.success ? [stampedRestoreReceipt(parsed.data)] : [];
   });
 }
 
@@ -3944,7 +4079,18 @@ function readChatDraftSends(value: unknown): readonly TrackedChatSend[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown) => {
     const parsed = trackedChatSendSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
+    if (!parsed.success) return [];
+    const send = parsed.data;
+    return [
+      {
+        ...send,
+        drafts: send.drafts.map((draft) =>
+          draft.take === undefined
+            ? draft
+            : { ...draft, take: stampedDraftTake(send.accountId, draft.take) },
+        ),
+      },
+    ];
   });
 }
 

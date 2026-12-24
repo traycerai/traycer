@@ -55,7 +55,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 // client. "No host has answered" is the honest empty answer; the picker's own
 // rows are covered by environment-picker.test.tsx.
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => new Map(),
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: new Map(),
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersions: () => new Map(),
@@ -68,7 +71,12 @@ vi.mock(
     useHostsRunningPersonal: () => ({
       hosts: [],
       state: "ready",
-      collisions: [],
+      retry: () => undefined,
+    }),
+    // The Hosts row's count reads this; "loading" draws no count.
+    useHostsRunningConfiguration: () => ({
+      hosts: [],
+      state: "loading",
       retry: () => undefined,
     }),
   }),
@@ -85,16 +93,10 @@ vi.mock("@/components/settings/move-sheet", () => ({
 vi.mock("@/components/settings/environment/team-pick-label", () => ({
   usePickedTeamLabel: () => null,
 }));
-vi.mock("@/components/settings/environment/team-rows", () => ({
-  TeamRows: () => null,
-}));
 // The Skills entry's count reads the skill store on the person's sign-in,
 // which this suite does not mount.
 vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
   SkillsSidebarCount: () => null,
-}));
-vi.mock("@/components/settings/members/invite-accept-dialog", () => ({
-  InviteAcceptDialog: () => null,
 }));
 // The Guide group leaves the rail once every Getting started step is done;
 // the real answer reads several `useQuery`s and this suite mounts no query

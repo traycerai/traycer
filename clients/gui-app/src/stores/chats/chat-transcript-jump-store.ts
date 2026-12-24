@@ -81,6 +81,9 @@ export type ChatTranscriptJumpTarget =
    */
   | { readonly kind: "approval"; readonly approvalId: string };
 
+/** The two ways a bot's chat or thread is drawn. */
+export type BotChatView = "conversation" | "detailed";
+
 export interface ChatTranscriptJumpRequest {
   readonly target: ChatTranscriptJumpTarget;
   readonly requestId: number;
@@ -93,10 +96,11 @@ export interface ChatTranscriptJumpRequest {
   readonly tileInstanceId: string | null;
   /**
    * The landing scrolls visibly to the row instead of appearing there, so the
-   * reader sees which way they moved: a reply's quote. Every other jump lands
+   * reader sees which way they moved: a reply's quote, with the view of the
+   * chat it was pressed in, the only one it lands in. Every other jump lands
    * in one frame.
    */
-  readonly glide?: true;
+  readonly glide?: BotChatView;
 }
 
 interface ChatTranscriptJumpStore {
@@ -120,7 +124,10 @@ interface ChatTranscriptJumpStore {
     hostId: string,
     chatId: string,
     tileInstanceId: string,
-    target: ChatTranscriptJumpTarget,
+    pressed: {
+      readonly target: ChatTranscriptJumpTarget;
+      readonly view: BotChatView;
+    },
   ) => void;
   readonly consumeJump: (
     hostId: string,
@@ -177,8 +184,12 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
       requestTileJump: (hostId, chatId, tileInstanceId, target) => {
         park(hostId, chatId, { target, tileInstanceId });
       },
-      requestTileGlideJump: (hostId, chatId, tileInstanceId, target) => {
-        park(hostId, chatId, { target, tileInstanceId, glide: true });
+      requestTileGlideJump: (hostId, chatId, tileInstanceId, pressed) => {
+        park(hostId, chatId, {
+          target: pressed.target,
+          tileInstanceId,
+          glide: pressed.view,
+        });
       },
       consumeJump: (hostId, chatId, requestId) =>
         set((state) => {

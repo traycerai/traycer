@@ -3,7 +3,10 @@ import {
   SIDEBAR_NODE_DND_TYPE,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { sourceToTileRef } from "@/components/epic-canvas/dnd/root-dnd-commits";
+import {
+  resolveOverlayTileForSource,
+  sourceToTileRef,
+} from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { displayTitle } from "@/lib/display-title";
 import {
   __getOpenEpicRegistryForTests,
@@ -13,7 +16,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const refusal = vi.hoisted(() => ({ refuses: false }));
 
@@ -33,15 +36,6 @@ const VIEW_TAB_ID = "task-chat-view";
 const HOST_ID = "host-h";
 const OWNER_ID = "owner-u";
 const CHAT_ID = "bot-1";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 function chat(title: string, chatKind: "bot" | "thread"): ChatProjection {
   return {
@@ -72,6 +66,8 @@ function rowSource(): EpicCanvasSidebarNodeDragData {
     nodeId: CHAT_ID,
     ownerUserId: OWNER_ID,
     chatRow: true,
+    rowKind: "bot",
+    title: null,
     mentionOnly: false,
   };
 }
@@ -86,10 +82,7 @@ function openTask(): void {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: OWNER_ID,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handleHostIds.set(handle, HOST_ID);
@@ -234,6 +227,8 @@ describe("sourceToTileRef for task chat rows", () => {
           nodeId: "artifact-1",
           ownerUserId: undefined,
           chatRow: false,
+          rowKind: null,
+          title: null,
         }),
       ),
     ).toMatchObject({
@@ -241,5 +236,17 @@ describe("sourceToTileRef for task chat rows", () => {
       type: "ticket",
       name: "Existing artifact",
     });
+  });
+
+  it("draws a teammate bot as its published chat chip but never opens it", () => {
+    const source = rowSourceWith({
+      rowKind: "teammate-bot",
+      title: "Shared builder",
+    });
+    const chip = resolveOverlayTileForSource(source);
+    expect(chip).not.toBeNull();
+    expect(chip === null ? null : isPublishedChatTileRef(chip)).toBe(true);
+    expect(chip).toMatchObject({ name: "Shared builder" });
+    expect(sourceToTileRef(source)).toBeNull();
   });
 });

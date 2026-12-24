@@ -17,12 +17,19 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
+  SINCE_SEEN,
+  type SkillActivitySince,
+} from "@/lib/skill-store/skill-activity";
+import {
   deletedSkillsSchema,
+  skillActivitySchema,
   skillFilesSchema,
   skillHistorySchema,
   skillListSchema,
   skillVersionSchema,
   type DeletedSkill,
+  type SkillActivity,
+  type SkillFiles,
   type SkillHistory,
   type SkillList,
   type SkillVersion,
@@ -52,8 +59,9 @@ export function useSkillStoreViewer(): SkillStoreViewer {
  * - `changing`: the list, Deleted, a history change under the person, so each
  *   is read again whenever it is shown and when the window regains focus
  *   ({@link useRereadSkillStoreOnFocus}).
- * - `opened`: a version never changes, but which of its places and names this
- *   person may see can, so it is read again each time a dialog shows it.
+ * - `opened`: a version changes only while it waits, but which of its places
+ *   and names this person may see can at any time, so it is read again each
+ *   time a dialog shows it.
  * - `fixed`: a file's text never changes under its fingerprint.
  */
 type SkillStoreFreshness = "changing" | "opened" | "fixed";
@@ -184,6 +192,70 @@ export function skillListQueryOptions(
     queryFn: () => {
       if (auth === null || userId === null) throw new Error();
       return readSkillList(auth, userId, environmentId);
+    },
+  });
+}
+
+/**
+ * An activity read as the store answered it, or `null` when it refused the
+ * person the environment, which replaces what it held as a list's refusal does.
+ */
+export type SkillActivityAnswer = SkillActivity | null;
+
+function refusedActivity(answer: SkillActivityAnswer): boolean {
+  return answer === null;
+}
+
+async function readSkillActivity(
+  auth: SkillStoreAuth,
+  userId: string,
+  environmentId: string,
+  since: SkillActivitySince,
+): Promise<SkillActivityAnswer> {
+  try {
+    return await readSkillStore(
+      { auth, environmentId, userId },
+      "activity",
+      { since },
+      skillActivitySchema,
+    );
+  } catch (error) {
+    if (error instanceof SkillStoreNotAdmittedError) return null;
+    throw error;
+  }
+}
+
+/** What changed in the environment after `since`, kept current while shown. */
+export function useSkillActivityQuery(
+  environmentId: string,
+  since: SkillActivitySince,
+): UseQueryResult<SkillActivityAnswer> {
+  return useSkillStoreRead(
+    (userId) => skillStoreQueryKeys.activity(userId, environmentId, since),
+    (auth, userId) => readSkillActivity(auth, userId, environmentId, since),
+    "changing",
+    refusedActivity,
+  );
+}
+
+/**
+ * What changed after the person's seen moment, as the bell's rounds and the
+ * Skills page share it: the same entry, so a read by either is the other's.
+ * Like the list's, it sets no freshness of its own.
+ */
+export function skillActivitySeenQueryOptions(
+  auth: SkillStoreAuth | null,
+  userId: string | null,
+  environmentId: string,
+) {
+  // `auth` only sends as the person the key already names.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return queryOptions({
+    queryKey: skillStoreQueryKeys.activity(userId, environmentId, SINCE_SEEN),
+    meta: signInReadMeta(userId, refusedActivity),
+    queryFn: () => {
+      if (auth === null || userId === null) throw new Error();
+      return readSkillActivity(auth, userId, environmentId, SINCE_SEEN);
     },
   });
 }
@@ -424,19 +496,43 @@ export function useSkillFileTextQuery(
             { skillId, version: file.version, sha256: [file.sha256] },
             skillFilesSchema,
           );
-          const read = answer.files.find(
-            (entry) => entry.sha256 === file.sha256,
-          );
-          if (read === undefined) throw new Error();
-          return textOf(decodeBase64(read.content));
+          return textIn(answer, file.sha256);
         },
     "fixed",
     null,
   );
 }
 
+/** One file's text of one of Traycer's skills, as {@link useSkillFileTextQuery} reads a store skill's. */
+export function useTraycerSkillFileTextQuery(
+  environmentId: string,
+  sha256: string,
+): UseQueryResult<string | null> {
+  return useSkillStoreRead(
+    (userId) => skillStoreQueryKeys.fileText(userId, sha256),
+    async (auth, userId) =>
+      textIn(
+        await readSkillStore(
+          { auth, environmentId, userId },
+          "traycer-files",
+          { sha256: [sha256] },
+          skillFilesSchema,
+        ),
+        sha256,
+      ),
+    "fixed",
+    null,
+  );
+}
+
+function textIn(answer: SkillFiles, sha256: string): string | null {
+  const read = answer.files.find((entry) => entry.sha256 === sha256);
+  if (read === undefined) throw new Error();
+  return textOf(decodeBase64(read.content));
+}
+
 /** Text when the bytes are UTF-8 with no NUL; anything else has no preview. */
-export function textOf(bytes: Uint8Array): string | null {
+function textOf(bytes: Uint8Array): string | null {
   let text: string;
   try {
     text = utf8Text(bytes);

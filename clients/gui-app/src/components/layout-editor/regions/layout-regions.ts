@@ -15,6 +15,7 @@ import {
   RUNNING_AGENTS_REGION,
   SANDBOXES_REGION,
   TODO_REGION,
+  GOAL_REGION,
 } from "@/components/layout-editor/regions/composer-regions";
 import {
   RAIL_ARTIFACTS_REGION,
@@ -45,7 +46,7 @@ import type { RegionId } from "@/lib/layout/region-id";
  * launch entries.
  *
  * An index rather than a table: each surface states its own regions in its own
- * file, and this map is where the twenty-seven are joined so a caller holding
+ * file, and this map is where the twenty-eight are joined so a caller holding
  * an id can look one up. A region missing from here is a compile error, which is
  * what keeps the five per-surface files from drifting into a partial registry.
  *
@@ -70,6 +71,7 @@ export const LAYOUT_REGIONS: {
   background: BACKGROUND_REGION,
   sandboxes: SANDBOXES_REGION,
   todo: TODO_REGION,
+  goal: GOAL_REGION,
   attachImage: ATTACH_IMAGE_REGION,
   access: ACCESS_REGION,
   model: MODEL_REGION,

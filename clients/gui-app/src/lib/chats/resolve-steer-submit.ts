@@ -59,9 +59,9 @@ function steersByDefaultInto(status: ChatActiveTurn["status"] | null): boolean {
  * explicit-steer signal the host resolves - jumping same-turn injection when it
  * can fold in, interrupt-restart on confirmed drift, or a labeled next-turn
  * fallback otherwise. Deliberately NOT gated on harness capability: an
- * unsupported harness still sends `after_safe_point` so the host records the
- * downgrade as a fallback (Queued) row (decisions 5, 11) rather than the
- * renderer erasing the steer intent into a plain `"auto"`. Capability gates only
+ * unsupported harness still sends `after_safe_point`, and the host ends the
+ * running turn at the gap between steps and runs the message next, rather than
+ * the renderer erasing the steer intent into a plain `"auto"`. Capability gates only
  * the discovery hints (see `steerHintIsActive`). It IS gated on
  * `steerProtocolSupported` - the negotiated wire version - so a new renderer
  * never speaks `after_safe_point` to a released <=1.4 host that predates

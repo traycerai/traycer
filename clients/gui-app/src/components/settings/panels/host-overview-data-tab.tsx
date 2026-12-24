@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HostScopeConnecting } from "@/components/settings/host-scope/host-scope-gate";
-import { ArtifactVersionSettingsSection } from "@/components/settings/panels/artifact-version-settings-section";
 import { HostFileEditSnapshotsSection } from "@/components/settings/panels/host-file-edit-snapshots-section";
 import { HostImportMigrationSection } from "@/components/settings/panels/host-import-migration-section";
 import { HostOverviewTabSections } from "@/components/settings/panels/host-overview-tabs";
@@ -56,11 +55,6 @@ export function HostOverviewDataTab(
           concealed wrapper. The section also checks that the stream beneath
           it names this host. */}
           {ready ? <HostImportMigrationSection hostId={props.hostId} /> : null}
-          <ArtifactVersionSettingsSection
-            client={ready ? props.client : null}
-            hostId={props.hostId}
-            enabled={ready}
-          />
           <HostFileEditSnapshotsSection
             client={ready ? props.client : null}
             hostId={props.hostId}

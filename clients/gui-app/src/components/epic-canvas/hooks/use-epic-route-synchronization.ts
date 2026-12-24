@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
@@ -70,6 +71,12 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  replaceMovedChatTabsInEpic,
+  resolveMovedChatOwnerHostId,
+  unseenTransferDeltaRefetchKey,
+} from "@/lib/chats/chat-tab-ownership";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
 import {
   CHAT_OPEN_EXPECTATION_REFUSED,
@@ -191,10 +198,8 @@ import {
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import {
-  taskChatCensus,
-  uncheckedTaskChatIds,
-} from "@/lib/bots-in-tasks/task-chat-census";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import type { TaskChatCensus } from "@/lib/bots-in-tasks";
 import { useStore } from "zustand";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -217,6 +222,15 @@ export interface EpicRouteFocusIntent {
   readonly poolChats?: readonly CloudChatSummary[] | null;
 }
 
+// A saved URL and the per-account task preference predate typed targets.
+// Only this task's synthetic phase chat can be identified from the ID alone.
+function restoredFocus<T extends string | null | undefined>(
+  epicId: string,
+  id: T,
+): string | T {
+  return id === `${epicId}-phase-conversation` ? cloudChatIdOf(id) : id;
+}
+
 /**
  * Keeps the route's focus intent, the live per-epic session store, and the
  * GUI-owned canvas/tab store synchronized after mount. These writes target
@@ -230,7 +244,7 @@ export function useEpicRouteSynchronization(
     epicId,
     tabId,
     focusedAt,
-    focusArtifactId,
+    focusArtifactId: routeFocus,
     focusAgentPublicId,
     focusThreadId,
     focusPaneId,
@@ -240,11 +254,11 @@ export function useEpicRouteSynchronization(
   const navigate = useNavigate();
   const handle = useOpenEpicHandle();
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const persistedFocus = useEpicLastFocusedArtifactId();
+  const focusArtifactId = restoredFocus(epicId, routeFocus);
+  const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
-  // The chats the task's computer could not check settle as bots only once
-  // its answer arrives, which changes no record: the landing reads it.
-  const uncheckedChatIds = useStore(handle.store, uncheckedTaskChatIds);
+  // A status answer can settle a bot without changing its record.
+  const census = useStore(handle.store, taskChatCensus);
   const heldRecordIds = useHeldArtifactRecordIds(snapshotLoaded);
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const chatRecordListFailed = useEpicChatRecordListFailed();
@@ -370,12 +384,8 @@ export function useEpicRouteSynchronization(
   // token rate.
   const landingChatsAnswered = areLandingChatsAnswered({
     chatRecordListAuthoritative,
-    records: autoOpenCandidates(
-      records,
-      false,
-      handle.store.getState(),
-      sessionHostId,
-    ),
+    hasLandingChat: () =>
+      landingHasChat(records, handle.store.getState(), sessionHostId),
     cloudChats,
     poolLandingAnswered: poolLanding?.answered,
   });
@@ -472,7 +482,7 @@ export function useEpicRouteSynchronization(
     root: canvas.root,
     ready: snapshotLoaded && chatRecordListAuthoritative,
     records,
-    uncheckedChatIds,
+    census,
     handle,
   });
   const nestedRouteTarget = useMemo(
@@ -536,13 +546,10 @@ export function useEpicRouteSynchronization(
   // standing.
   const lastReturnSeq = useSyncExternalStore(
     subscribeExplicitNestedFocusIntents,
-    useCallback(
-      () =>
-        routeRequest === null
-          ? 0
-          : lastReturnedToNestedFocusRequestSeq(epicId, tabId, routeRequest),
-      [epicId, tabId, routeRequest],
-    ),
+    () =>
+      routeRequest === null
+        ? 0
+        : lastReturnedToNestedFocusRequestSeq(epicId, tabId, routeRequest),
   );
   // Sampled the first time this key is RENDERED - before any effect, so before
   // the `snapshotLoaded` gate below: the task can still be loading when the
@@ -1206,7 +1213,7 @@ export function useEpicRouteSynchronization(
     cloudChatList,
     sessionHostId,
     servingWitnessPresent,
-    uncheckedChatIds,
+    census,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
@@ -1367,6 +1374,184 @@ export function useEpicRouteSynchronization(
     projectionHasArtifacts,
     artifactTabPins,
   ]);
+
+  useReconcileMovedChatTabs({
+    epicId,
+    tabId,
+    handle,
+    ...movedChatListOf(cloudChats),
+    armChats,
+  });
+}
+
+/** What the moved-chat reconcile reads of the task's cloud chat list. */
+function movedChatListOf(list: {
+  readonly data: { readonly chats: readonly CloudChatSummary[] } | undefined;
+  readonly isFetching: boolean;
+  readonly refetch: () => Promise<unknown>;
+}): {
+  readonly cloudChats: readonly CloudChatSummary[] | undefined;
+  readonly cloudChatsFetching: boolean;
+  readonly refetchCloudChats: () => Promise<unknown>;
+} {
+  return {
+    cloudChats: list.data?.chats,
+    cloudChatsFetching: list.isFetching,
+    refetchCloudChats: list.refetch,
+  };
+}
+
+function useReconcileMovedChatTabs(input: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly handle: OpenEpicStoreHandle;
+  readonly cloudChats: readonly CloudChatSummary[] | undefined;
+  readonly cloudChatsFetching: boolean;
+  readonly refetchCloudChats: () => Promise<unknown>;
+  readonly armChats: readonly CloudChatSummary[];
+}): void {
+  const {
+    epicId,
+    tabId,
+    handle,
+    cloudChats,
+    cloudChatsFetching,
+    refetchCloudChats,
+    armChats,
+  } = input;
+  const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const canvas = useEpicCanvas(tabId);
+  const refetchedMoveRef = useRef<{
+    epicId: string;
+    keys: Set<string>;
+  }>({ epicId, keys: new Set() });
+
+  useEffect(() => {
+    const reconcile = (epicState: OpenEpicState): void => {
+      const latestCanvas =
+        useEpicCanvasStore.getState().canvasByTabId[tabId] ?? canvas;
+      reconcileMovedChatTabsInCanvas({
+        epicId,
+        canvas: latestCanvas,
+        epicState,
+        viewerUserId,
+        cloudChats,
+        cloudChatsFetching,
+        refetchCloudChats,
+        armChats,
+        refetchedMoveRef,
+      });
+    };
+    reconcile(handle.store.getState());
+    return handle.store.subscribe((state, previous) => {
+      if (
+        state.chats !== previous.chats ||
+        state.chatRecordRefs !== previous.chatRecordRefs
+      ) {
+        reconcile(state);
+      }
+    });
+  }, [
+    epicId,
+    tabId,
+    handle,
+    canvas,
+    viewerUserId,
+    cloudChats,
+    cloudChatsFetching,
+    refetchCloudChats,
+    armChats,
+  ]);
+}
+
+function recordUnseenTransferRefetchKey(
+  ref: { current: { epicId: string; keys: Set<string> } },
+  epicId: string,
+  refetchKey: string | null,
+): boolean {
+  if (ref.current.epicId !== epicId) {
+    ref.current = { epicId, keys: new Set() };
+  }
+  if (refetchKey === null || ref.current.keys.has(refetchKey)) return false;
+  ref.current.keys.add(refetchKey);
+  return true;
+}
+
+function reconcileMovedChatTabsInCanvas(input: {
+  readonly epicId: string;
+  readonly canvas: EpicCanvasState;
+  readonly epicState: OpenEpicState;
+  readonly viewerUserId: string | null;
+  readonly cloudChats: readonly CloudChatSummary[] | undefined;
+  readonly cloudChatsFetching: boolean;
+  readonly refetchCloudChats: () => Promise<unknown>;
+  readonly armChats: readonly CloudChatSummary[];
+  readonly refetchedMoveRef: { current: { epicId: string; keys: Set<string> } };
+}): void {
+  const {
+    epicId,
+    canvas,
+    epicState,
+    viewerUserId,
+    cloudChats,
+    cloudChatsFetching,
+    refetchCloudChats,
+    armChats,
+    refetchedMoveRef,
+  } = input;
+  let shouldRefetchCloudChats = false;
+  for (const pane of collectPanes(canvas.root)) {
+    for (const instanceId of pane.tabInstanceIds) {
+      const tile = canvas.tilesByInstanceId[instanceId];
+      if (tile?.type !== "chat") continue;
+      const projectedChat = Object.hasOwn(epicState.chats.byId, tile.id)
+        ? epicState.chats.byId[tile.id]
+        : null;
+      const movedHostId = resolveMovedChatOwnerHostId({
+        epicId,
+        chatId: tile.id,
+        tileHostId: tile.hostId,
+        tileOwnerUserId: tile.ownerUserId,
+        viewerUserId,
+        projectedChat,
+        chatRecordRefs: epicState.chatRecordRefs.byKey,
+        cloudChats,
+        cloudChatsFetching,
+        armChats,
+        witnessOwnerHostId: undefined,
+      });
+      if (movedHostId !== null) {
+        replaceMovedChatTabsInEpic({
+          epicId,
+          chatId: tile.id,
+          ownerHostId: movedHostId,
+          sourceHostId: tile.hostId,
+          ownerUserId: tile.ownerUserId,
+          name: projectedChat?.title,
+        });
+      }
+      if (!cloudChatsFetching) {
+        const refetchKey = unseenTransferDeltaRefetchKey({
+          epicId,
+          chatId: tile.id,
+          tileOwnerUserId: tile.ownerUserId,
+          viewerUserId,
+          chatRecordRefs: epicState.chatRecordRefs.byKey,
+          cloudChats,
+        });
+        // Once per unseen transfer delta, so a lagging cloud list catches up
+        // from the server without looping.
+        if (
+          recordUnseenTransferRefetchKey(refetchedMoveRef, epicId, refetchKey)
+        ) {
+          shouldRefetchCloudChats = true;
+        }
+      }
+    }
+  }
+  if (shouldRefetchCloudChats) {
+    void refetchCloudChats();
+  }
 }
 
 /**
@@ -1452,9 +1637,30 @@ function autoOpenCandidates(
   laneHostId: string | null,
 ): ReadonlyArray<AutoOpenRecord> {
   if (hasExplicitFocus) return records;
+  return records.filter(landingCandidate(epicState, laneHostId));
+}
+
+/**
+ * Whether a landing's {@link autoOpenCandidates} hold a chat, read up to the
+ * first one rather than over every record.
+ */
+function landingHasChat(
+  records: ReadonlyArray<AutoOpenRecord>,
+  epicState: OpenEpicState,
+  laneHostId: string | null,
+): boolean {
+  const candidate = landingCandidate(epicState, laneHostId);
+  return records.some((record) => record.type === "chat" && candidate(record));
+}
+
+/** Whether a landing keeps a record among {@link autoOpenCandidates}. */
+function landingCandidate(
+  epicState: OpenEpicState,
+  laneHostId: string | null,
+): (record: AutoOpenRecord) => boolean {
   const chats = epicState.chats.byId;
   const census = taskChatCensus(epicState);
-  return records.filter((record) => {
+  return (record) => {
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
     }
@@ -1464,7 +1670,7 @@ function autoOpenCandidates(
     }
     const role = settledTaskChatRole(classifiableChat(chat), census);
     return role !== null && role !== "thread" && role !== "agent";
-  });
+  };
 }
 
 /**
@@ -1740,10 +1946,10 @@ function useLegacyTaskPaneRoles(args: {
   readonly ready: boolean;
   readonly records: ReadonlyArray<AutoOpenRecord>;
   /** Read again when it changes, which changes no record. */
-  readonly uncheckedChatIds: ReadonlyArray<string>;
+  readonly census: TaskChatCensus;
   readonly handle: OpenEpicStoreHandle;
 }): void {
-  const { tabId, root, ready, records, uncheckedChatIds, handle } = args;
+  const { tabId, root, ready, records, census, handle } = args;
   useEffect(() => {
     if (!ready || root === null || records.length === 0) return;
     const epicState = handle.store.getState();
@@ -1754,7 +1960,7 @@ function useLegacyTaskPaneRoles(args: {
         census: taskChatCensus(epicState),
       }),
     );
-  }, [handle, ready, records, root, tabId, uncheckedChatIds]);
+  }, [handle, ready, records, root, tabId, census]);
 }
 
 /**
@@ -1881,12 +2087,12 @@ function boundHostOfRequest(
  * Whether every chat a landing may choose has been heard of: this device's
  * chat records, and the chats only the cloud lists, a collaborator's above
  * all. The cloud list is waited for only when the records hold no chat a
- * landing may open (`records` are its candidates): the viewer's own chat wins
- * whatever that list says.
+ * landing may open (`hasLandingChat`, read only once the rest leaves it to
+ * decide): the viewer's own chat wins whatever that list says.
  */
 function areLandingChatsAnswered(args: {
   readonly chatRecordListAuthoritative: boolean;
-  readonly records: ReadonlyArray<{ readonly type: string }>;
+  readonly hasLandingChat: () => boolean;
   readonly cloudChats: {
     readonly isEnabled: boolean;
     readonly isSuccess: boolean;
@@ -1896,14 +2102,15 @@ function areLandingChatsAnswered(args: {
 }): boolean {
   const {
     chatRecordListAuthoritative,
-    records,
+    hasLandingChat,
     cloudChats,
     poolLandingAnswered,
   } = args;
   if (!chatRecordListAuthoritative) return false;
   if (poolLandingAnswered !== undefined) return poolLandingAnswered;
-  if (records.some((record) => record.type === "chat")) return true;
-  return !cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError;
+  if (!cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError)
+    return true;
+  return hasLandingChat();
 }
 
 /** The resolver's chats input: `null` until the landing's chats are complete. */

@@ -9,14 +9,7 @@ import type { EnvironmentProviderComputer } from "./use-environment-provider-com
 export type ComputerProviderState = ProvidersListResponse["providers"][number];
 
 export interface LocalSignInRow {
-  readonly computer: Pick<
-    EnvironmentProviderComputer,
-    "hostId" | "name" | "offline"
-  > & {
-    readonly authorizeWrite:
-      | EnvironmentProviderComputer["authorizeWrite"]
-      | null;
-  };
+  readonly computer: EnvironmentProviderComputer;
   readonly state: ComputerProviderState;
   readonly profile: ProviderProfile | null;
 }
@@ -83,6 +76,19 @@ export function environmentProviderAccounts(
     ),
     localSignIns,
   };
+}
+
+export function matchedHostProfileForRow(
+  state: ComputerProviderState | undefined,
+  rowKey: string,
+  rows: ReadonlyMap<string, string>,
+): ProviderProfile | null {
+  if (state === undefined) return null;
+  for (const profile of state.profiles) {
+    if (profile.kind !== "managed") continue;
+    if (foldedRowId(profile, rows) === rowKey) return profile;
+  }
+  return null;
 }
 
 function foldedRowId(

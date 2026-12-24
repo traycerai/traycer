@@ -1,5 +1,6 @@
 import {
   artifactSeedCoverageSchema,
+  type ArtifactPlacing,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
@@ -195,23 +196,40 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * v27 worker throws on the unknown command, which is fatal for the runtime.
  * (It was 26 until main took 26 and 27.)
  *
- * Version 29 carries both state-resume candidates in provider-form params.
+ * Version 29 removes the root-state transfer calls and direct root mutations,
+ * scopes endpoint-change refresh requests to refused task lanes, and carries
+ * the status stream's own handshake evidence.
+ *
+ * Version 30 adds the remote archive confirmation variant. A v29 worker
+ * would dispatch it as a confirmed removal.
+ *
+ * Version 31 removes the attachment calls. A v30 renderer's picture read would
+ * come back `unserved` and reject, where it used to answer `null`.
+ *
+ * Version 32 adds the session records call. A v31 worker would leave it
+ * unserved, and every held edit would be placed again.
+ *
+ * Version 33 adds `body/placed-refused`, the position of a materialized copy
+ * and what a carry or replay states of the edits it places. A v32 renderer
+ * would keep showing a copy the host refused.
+ *
+ * Version 34 carries both state-resume candidates in provider-form params.
  * Main chooses by wire major and reports each state declaration to the worker.
  *
- * Version 30 adds `observe-lane-pins`, the index lane's pin answers for this
+ * Version 35 adds `observe-lane-pins`, the index lane's pin answers for this
  * device's lane writes and main's dispatch marks, the attempt on
  * `main/write-command`, and on its reply what main's pin showed of a lane
  * write's artifact. An older worker throws on the unknown command, which is
  * fatal for the runtime.
  *
- * Version 31 adds `proven` to the `command/adopt-replacement` activation: the
+ * Version 36 adds `proven` to the `command/adopt-replacement` activation: the
  * carried lane writes main's pins proved as its wait ended. An older worker
  * would send the rest.
  *
- * Version 32 binds a task-authorized state line to the status subscription
+ * Version 37 binds a task-authorized state line to the status subscription
  * cycle that selected it.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 32;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 37;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -470,6 +488,11 @@ export interface BodyCutCoverage {
    */
   readonly sequences: readonly number[];
   /**
+   * Edits acknowledged before without a position, which the version at
+   * `acknowledgement`'s position holds.
+   */
+  readonly savedSequences?: readonly number[];
+  /**
    * Present only when a `docAck` or a whole copy covered them; absent for a
    * delta seed or a replay.
    */
@@ -484,6 +507,15 @@ export interface BodyCutCoverage {
 export interface BodyOffered {
   readonly docKey: string;
   readonly offered: boolean;
+}
+
+/**
+ * The host refused a placing in `docGuid`. None of what this client placed
+ * there or typed on it since is in the document.
+ */
+export interface BodyPlacedRefused {
+  readonly docKey: string;
+  readonly docGuid: string;
 }
 
 export type WorkerToMainEvent =
@@ -558,6 +590,7 @@ export type WorkerToMainEvent =
     }
   | ({ readonly kind: "body/cuts-covered" } & BodyCutCoverage)
   | ({ readonly kind: "body/offered" } & BodyOffered)
+  | ({ readonly kind: "body/placed-refused" } & BodyPlacedRefused)
   | {
       /** A remote presence frame for one body, for main's `Awareness`. */
       readonly kind: "body/awareness-in";
@@ -627,9 +660,14 @@ export type WorkerToMainEvent =
  * have ZERO production callers on either side of the boundary - minting them
  * would be dead wire with a test-only reader.
  */
-/** Renderer-confirmed results; separate from the host stream's coarser deltas. */
+/** Renderer-confirmed results of this person's own writes, apart from the host stream's deltas. */
 export type ConfirmedChatMutation =
   | { readonly kind: "upsert"; readonly record: CompatibleChatRecordSummary }
+  | {
+      readonly kind: "remote-archive";
+      readonly record: CompatibleChatRecordSummary;
+      readonly viewerListFailed?: true;
+    }
   | {
       readonly kind: "remove";
       readonly ownerUserId: string;
@@ -748,7 +786,7 @@ export interface RuntimeCommandMap {
   "apply-chat-record-touches": {
     readonly touched: readonly RecordListRecencyPatch[];
   };
-  "apply-chat-record-delta": { readonly delta: ChatRecordDelta };
+  "apply-chat-record-deltas": { readonly deltas: readonly ChatRecordDelta[] };
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
   "mark-chat-records-authoritative": Record<string, never>;
   "mark-chat-records-not-authoritative": Record<string, never>;
@@ -782,7 +820,7 @@ export interface RuntimeCommandMap {
     readonly previousBinding?: WriteBinding;
     readonly nextBinding?: WriteBinding;
   };
-  "request-fresh-snapshot": Record<string, never>;
+  "request-fresh-snapshot": { readonly hostChanged?: true };
   "retry-migration": Record<string, never>;
   "retry-chat-migration": Record<string, never>;
   "retry-artifact-body": {
@@ -815,10 +853,7 @@ export interface RuntimeCommandMap {
    * the UI renders. A response would be a second, weaker copy of a channel
    * that already exists.
    *
-   * Ordering rides the pipe: commands apply in arrival order relative to
-   * calls, so a later `root/encode` - the window-repoint read - observes the
-   * detached, quiesced state. Idempotent at the far end, which is the worker's
-   * own latch rather than bookkeeping added for this.
+   * The worker closes the transport once, even if a caller detaches twice.
    */
   "detach-transport": Record<string, never>;
 }
@@ -840,7 +875,7 @@ const RUNTIME_COMMAND_COVERAGE: {
 } = {
   "apply-chat-records": true,
   "apply-chat-record-touches": true,
-  "apply-chat-record-delta": true,
+  "apply-chat-record-deltas": true,
   "apply-confirmed-chat-mutation": true,
   "mark-chat-records-authoritative": true,
   "mark-chat-records-not-authoritative": true,
@@ -893,22 +928,6 @@ export const RUNTIME_COMMAND_KINDS: readonly RuntimeCommandKind[] = Object.keys(
  * during render, so crossing them is a call-shape change and nothing more.
  */
 export interface EpicMutationMap {
-  "rename-artifact": {
-    request: { readonly artifactId: string; readonly title: string };
-    /** Whether the doc actually changed. Drives the caller's follow-on write. */
-    response: { readonly changed: boolean };
-  };
-  "delete-artifact": {
-    request: { readonly artifactId: string };
-    response: { readonly changed: boolean };
-  };
-  "reparent-artifact": {
-    request: {
-      readonly artifactId: string;
-      readonly newParentId: string | null;
-    };
-    response: { readonly changed: boolean };
-  };
   "begin-rename": {
     request: { readonly nodeId: string; readonly title: string };
     /** `null` when nothing was stamped - the caller skips its retire. */
@@ -984,10 +1003,6 @@ export function inertMutationResult(
   mutation: EpicMutation,
 ): EpicMutationResult {
   switch (mutation.kind) {
-    case "rename-artifact":
-    case "delete-artifact":
-    case "reparent-artifact":
-      return { kind: mutation.kind, value: { changed: false } };
     case "begin-rename":
     case "begin-epic-title":
     case "begin-reparent":
@@ -1002,9 +1017,6 @@ export function inertMutationResult(
 const EPIC_MUTATION_KIND_COVERAGE: {
   readonly [K in EpicMutationKind]: true;
 } = {
-  "rename-artifact": true,
-  "delete-artifact": true,
-  "reparent-artifact": true,
   "begin-rename": true,
   "begin-epic-title": true,
   "begin-reparent": true,
@@ -1062,6 +1074,7 @@ const WORKER_TO_MAIN_EVENT_COVERAGE: {
   "body/doc-in": true,
   "body/cuts-covered": true,
   "body/offered": true,
+  "body/placed-refused": true,
   "body/awareness-in": true,
 };
 
@@ -1115,7 +1128,7 @@ export function isStreamProxyEvent(
  * Every call the main thread may issue, paired with its answer.
  *
  * One map rather than two parallel unions so a request and its response cannot
- * drift: `call("attachment/read", ...)` is typed by construction, and adding a
+ * drift: `call("body/demote", ...)` is typed by construction, and adding a
  * member without its response arm does not compile.
  */
 export type RuntimeWriteAdoptionRequest =
@@ -1133,42 +1146,6 @@ export type RuntimeWriteAdoptionRequest =
 
 export interface RuntimeWorkerCallMap {
   /**
-   * Attachment bytes, WAITING for a hash that has not replicated yet.
-   *
-   * The other half of the attachment class, and not a flag on
-   * `attachment/read`: `lib/epic-replica-reads.ts`'s header says outright that
-   * the two "look like one function with a flag and they are not - collapsing
-   * them is a regression one way and a hang the other". Guarding the waiting
-   * leg turns "still replicating" into "missing" for exactly the images the
-   * design expects to be late; dropping the guard on the other parks the chat
-   * chain forever.
-   *
-   * `awaitId` is the CALLER's, minted per read, because the wait has to be
-   * cancellable and a call in flight has no other name. Without cancellation
-   * this is the indefinite park that `attachment/read` was fixed to avoid - a
-   * call slot held for the life of the worker.
-   */
-  "attachment/await": {
-    request: { readonly awaitId: number; readonly hash: string };
-    /** `null` when cancelled or when the runtime tore down. */
-    response: { readonly bytes: Uint8Array | null };
-  };
-  /**
-   * Stop waiting. The pending `attachment/await` settles `null`.
-   *
-   * Its own CALL rather than a `runtime/command` push, and the difference is
-   * delivery: a dropped push leaves the worker holding a wait forever, which
-   * is the exact leak this pair exists to prevent, while a call has an answer
-   * that says it arrived. `cancelled: false` for an id that was never pending
-   * or has already settled - that race is inherent (bytes can land while the
-   * cancel is in flight) and is a no-op, not a fault.
-   */
-  "attachment/cancel": {
-    request: { readonly awaitId: number };
-    response: { readonly cancelled: boolean };
-  };
-
-  /**
    * The chat creations the worker holds open, for a session swap to carry.
    *
    * A CALL rather than the projected state, because the answer is ordered: it
@@ -1181,38 +1158,6 @@ export interface RuntimeWorkerCallMap {
     request: Record<string, never>;
     response: { readonly creations: readonly unknown[] };
   };
-  /**
-   * The root replica's encoded state, for a transfer into another session.
-   *
-   * The two callers are the merge sites - the provider's replacement path and
-   * the registry's transfer - and both read from one session and apply into
-   * another. Post-relocation that is one worker's doc going to a different
-   * one, so the bytes have to cross main to get there.
-   */
-  "root/encode": {
-    request: Record<string, never>;
-    response: { readonly update: Uint8Array };
-  };
-  /**
-   * Take a root state in.
-   *
-   * `applied` is a CALL's answer and not a push's silence because it is a
-   * data-loss guard: `INERT_ROOT_STATE_PORT`'s own comment says a fixture
-   * claiming `true` "would let a retention decision retire the only copy of a
-   * document". The caller uses it to decide whether the source's edits are
-   * safely in the replacement.
-   *
-   * `asLocalEdit` is load-bearing: it decides whether the applied update is
-   * attributed to this client (and so re-sent) or treated as remote.
-   */
-  "root/apply": {
-    request: {
-      readonly update: Uint8Array;
-      readonly asLocalEdit: boolean;
-    };
-    response: { readonly applied: boolean };
-  };
-
   /**
    * Enqueue one epic write command on the runtime's queue.
    *
@@ -1263,19 +1208,6 @@ export interface RuntimeWorkerCallMap {
   };
 
   /**
-   * Content-addressed attachment bytes out of the worker-held root replica.
-   *
-   * The response carries bytes, so it is the call that exercises the transfer
-   * path. `bytes: null` means the worker cannot answer for this hash - either
-   * it holds no replica yet, or the hash is not in the one it holds. The
-   * caller cannot tell those apart and must not: both mean "not available from
-   * here", and the surviving read paths already treat that as a skip.
-   */
-  readonly "attachment/read": {
-    readonly request: { readonly hash: string };
-    readonly response: { readonly bytes: Uint8Array | null };
-  };
-  /**
    * Materialize an artifact body: the worker hands back the cold bytes, the
    * main thread builds the live `Y.Doc` from them.
    *
@@ -1320,6 +1252,8 @@ export interface RuntimeWorkerCallMap {
        * ruled that a null watermark is a state with its own meaning.
        */
       readonly hostStateVector: string | null;
+      /** The position the server named for the copy these bytes are. */
+      readonly publishedSeq?: number;
       /**
        * The room's currently-known REMOTE peers, for main's fresh `Awareness`.
        *
@@ -1434,6 +1368,8 @@ export interface RuntimeWorkerCallMap {
       readonly generation: number;
       readonly update: Uint8Array | null;
       readonly seedSnapshot: Uint8Array;
+      /** What `update` places of earlier documents, when that can be said. */
+      readonly placed?: ArtifactPlacing;
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
@@ -1472,6 +1408,19 @@ export interface RuntimeWorkerCallMap {
       readonly cursor: number | null | "release";
     };
     readonly response: { readonly seed: ArtifactBodyTakeoverSeed | null };
+  };
+  /**
+   * What the server holds of the documents held edits were made in, as said of
+   * the document `docGuid` it serves now. Only what it states: an empty answer
+   * proves nothing.
+   */
+  readonly "body/session-records": {
+    readonly request: {
+      readonly artifactId: string;
+      readonly docGuid: string;
+      readonly sessions: readonly string[];
+    };
+    readonly response: { readonly records: readonly ArtifactSeedCoverage[] };
   };
   readonly "body/read-carry": {
     readonly request: {
@@ -1542,6 +1491,11 @@ export interface ArtifactBodyReplaySource {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
   readonly includedLocalSequence: number;
+  /**
+   * Read back from the device: the app closed since the edit was typed, and no
+   * longer knows whether it had placed it in a later document already.
+   */
+  readonly restored?: true | undefined;
 }
 
 export interface ArtifactBodyTakeoverSeed {
@@ -1585,6 +1539,8 @@ export type CutUse = Readonly<{
 export type ReplayCompletion = Readonly<{
   id: CompletionId;
   target: BodyTarget;
+  /** What is stated of the edits placed here, for the server. */
+  placed?: ArtifactPlacing;
   sources: readonly CutUse[];
   rendererSequences: readonly number[];
   rendererUpdates?: readonly Readonly<{
@@ -2063,12 +2019,12 @@ export type RuntimeWorkerCallKind = keyof RuntimeWorkerCallMap;
 const RUNTIME_WORKER_CALL_COVERAGE: {
   readonly [K in RuntimeWorkerCallKind]: true;
 } = {
-  "attachment/read": true,
   "body/materialize": true,
   "body/release": true,
   "body/demote": true,
   "body/accept-carry": true,
   "body/takeover-seed": true,
+  "body/session-records": true,
   "body/read-carry": true,
   "body/pause-sending": true,
   "body/update": true,
@@ -2076,10 +2032,6 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "command/enqueue": true,
   "command/adopt-replacement": true,
   "chat-creations/read": true,
-  "root/encode": true,
-  "root/apply": true,
-  "attachment/await": true,
-  "attachment/cancel": true,
 };
 
 export const RUNTIME_WORKER_CALL_KINDS: readonly RuntimeWorkerCallKind[] =
@@ -2116,7 +2068,7 @@ export type RuntimeWorkerCallByKind = {
  * A call as it travels: the kind and its request, in one clonable value.
  *
  * Distributed over the map's keys so `kind` and `request` stay correlated
- * inside the union - a frame naming `"attachment/read"` cannot carry
+ * inside the union - a frame naming `"body/release"` cannot carry
  * `body/demote`'s request.
  */
 export type RuntimeWorkerCall = RuntimeWorkerCallByKind[RuntimeWorkerCallKind];
@@ -2127,7 +2079,7 @@ export type RuntimeWorkerCall = RuntimeWorkerCallByKind[RuntimeWorkerCallKind];
  * One line per call rather than one generic builder, and the repetition is the
  * safety. Inside each arrow `K` is a concrete literal, so TypeScript checks the
  * object against that call's own member of {@link RuntimeWorkerCallByKind} -
- * meaning a constructor that paired `"attachment/read"` with the probe's
+ * meaning a constructor that paired `"body/demote"` with the probe's
  * request would not compile. The generic alternative can only be made to
  * compile with an assertion, and an assertion here is the worst possible
  * place for one: the envelope's discriminant is the single point where a
@@ -2139,12 +2091,15 @@ const CALL_BUILDERS: {
     request: RuntimeWorkerCallRequest<K>,
   ) => RuntimeWorkerCallByKind[K];
 } = {
-  "attachment/read": (request) => ({ kind: "attachment/read", request }),
   "body/materialize": (request) => ({ kind: "body/materialize", request }),
   "body/release": (request) => ({ kind: "body/release", request }),
   "body/demote": (request) => ({ kind: "body/demote", request }),
   "body/accept-carry": (request) => ({ kind: "body/accept-carry", request }),
   "body/takeover-seed": (request) => ({ kind: "body/takeover-seed", request }),
+  "body/session-records": (request) => ({
+    kind: "body/session-records",
+    request,
+  }),
   "body/read-carry": (request) => ({ kind: "body/read-carry", request }),
   "body/pause-sending": (request) => ({ kind: "body/pause-sending", request }),
   "body/update": (request) => ({ kind: "body/update", request }),
@@ -2156,13 +2111,6 @@ const CALL_BUILDERS: {
   }),
   "chat-creations/read": (request) => ({
     kind: "chat-creations/read",
-    request,
-  }),
-  "root/encode": (request) => ({ kind: "root/encode", request }),
-  "root/apply": (request) => ({ kind: "root/apply", request }),
-  "attachment/await": (request) => ({ kind: "attachment/await", request }),
-  "attachment/cancel": (request) => ({
-    kind: "attachment/cancel",
     request,
   }),
 };
@@ -2294,6 +2242,8 @@ export function isWorkerToMainFrame(
         isBodyIdentity(value.event.docKey) &&
         typeof value.event.offered === "boolean"
       );
+    if (kind === "body/placed-refused")
+      return isBodyIdentity(value.event.docKey) && isBodyIdentity(docGuid);
     if (
       (kind === "body/doc-in" || kind === "body/awareness-in") &&
       attachment !== undefined
@@ -2319,7 +2269,7 @@ export function isWorkerToMainFrame(
 /**
  * Per-call response parsers, keyed by call kind.
  *
- * These exist so the endpoint can hand a caller of `call("attachment/read",
+ * These exist so the endpoint can hand a caller of `call("body/demote",
  * …)` a value of that call's response type without an assertion anywhere. The
  * pending-call table is keyed by call id and therefore cannot carry each
  * entry's response type; a parser indexed by the kind restores it, and does so
@@ -2336,31 +2286,10 @@ export const CALL_RESPONSE_PARSERS: {
     value: unknown,
   ) => RuntimeWorkerCallResponse<K> | null;
 } = {
-  "attachment/await": (value) => {
-    if (!isRecord(value)) return null;
-    if (value.bytes === null) return { bytes: null };
-    return isUint8Array(value.bytes) ? { bytes: value.bytes } : null;
-  },
-  "attachment/cancel": (value) => {
-    if (!isRecord(value)) return null;
-    return typeof value.cancelled === "boolean"
-      ? { cancelled: value.cancelled }
-      : null;
-  },
   "chat-creations/read": (value) => {
     if (!isRecord(value)) return null;
     const creations: unknown = value.creations;
     return Array.isArray(creations) ? { creations } : null;
-  },
-  "root/encode": (value) => {
-    if (!isRecord(value)) return null;
-    return isUint8Array(value.update) ? { update: value.update } : null;
-  },
-  "root/apply": (value) => {
-    if (!isRecord(value)) return null;
-    return typeof value.applied === "boolean"
-      ? { applied: value.applied }
-      : null;
   },
   "command/adopt-replacement": (value) => {
     if (!isRecord(value)) return null;
@@ -2380,19 +2309,6 @@ export const CALL_RESPONSE_PARSERS: {
     if (!isRecord(value)) return null;
     const { kind, value: answer } = value;
     if (typeof kind !== "string" || !isRecord(answer)) return null;
-    // Validated per kind against the SAME map the types come from, so a
-    // response whose shape does not match its kind is rejected rather than
-    // handed on as a widened record. The three answer shapes are the three
-    // this vocabulary has; a fourth arrives with its own line.
-    if (
-      kind === "rename-artifact" ||
-      kind === "delete-artifact" ||
-      kind === "reparent-artifact"
-    ) {
-      return typeof answer.changed === "boolean"
-        ? { kind, value: { changed: answer.changed } }
-        : null;
-    }
     if (
       kind === "begin-rename" ||
       kind === "begin-epic-title" ||
@@ -2414,12 +2330,6 @@ export const CALL_RESPONSE_PARSERS: {
     }
     return null;
   },
-
-  "attachment/read": (value) => {
-    if (!isRecord(value)) return null;
-    if (value.bytes === null) return { bytes: null };
-    return isUint8Array(value.bytes) ? { bytes: value.bytes } : null;
-  },
   "body/materialize": (value) => {
     if (!isRecord(value)) return null;
     const {
@@ -2428,6 +2338,7 @@ export const CALL_RESPONSE_PARSERS: {
       docGuid,
       seedMode,
       hostStateVector,
+      publishedSeq,
       awarenessFrames,
       replay,
       hold,
@@ -2441,6 +2352,8 @@ export const CALL_RESPONSE_PARSERS: {
       authoritySnapshot !== undefined &&
       (!isUint8Array(authoritySnapshot) || attachment === undefined)
     )
+      return null;
+    if (publishedSeq !== undefined && !isBodySequence(publishedSeq))
       return null;
     if (docKey !== null && typeof docKey !== "string") return null;
     if (update !== null && !isUint8Array(update)) return null;
@@ -2515,6 +2428,7 @@ export const CALL_RESPONSE_PARSERS: {
       docGuid,
       seedMode,
       hostStateVector,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
       awarenessFrames: frames,
       ...(hold === undefined ? {} : { hold }),
       ...(attachment === undefined ? {} : { attachment }),
@@ -2601,6 +2515,14 @@ export const CALL_RESPONSE_PARSERS: {
         ...(positioned === null ? {} : { publishedSeq: positioned }),
       },
     };
+  },
+  "body/session-records": (value) => {
+    if (!isRecord(value) || !Array.isArray(value.records)) return null;
+    const records = value.records.flatMap((entry: unknown) => {
+      const record = artifactSeedCoverageSchema.safeParse(entry);
+      return record.success ? [record.data] : [];
+    });
+    return { records };
   },
   "body/pause-sending": (value) => (isRecord(value) ? {} : null),
   "body/read-carry": (value) => {

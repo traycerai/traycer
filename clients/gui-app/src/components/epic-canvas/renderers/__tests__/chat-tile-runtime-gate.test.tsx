@@ -48,6 +48,8 @@ import {
   type ChatLoadWait,
   type ChatTilePreContentFrame,
 } from "../chat-pre-content";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: vi.fn(),
@@ -236,6 +238,7 @@ beforeEach(() => {
   requestHostUpdate.mockClear();
   vi.mocked(useOlderHostUpdate).mockReturnValue({
     update: requestHostUpdate,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -344,7 +347,7 @@ describe("<ChatTilePreContent />: a chat its own host set aside", () => {
 });
 
 describe("<ChatTilePreContent />: the calm waits", () => {
-  it("names the host from the first frame, spins politely, and offers nothing", () => {
+  it("shows neutral conversation copy without the host from the first frame, spins politely, and offers nothing", () => {
     renderPreContent(
       frameFor(firstRenderWait(), "reachable", vi.fn()),
       session({}),
@@ -353,9 +356,8 @@ describe("<ChatTilePreContent />: the calm waits", () => {
     expect(arm()).toBe("loading");
     expect(body().getAttribute("role")).toBe("status");
     expect(body().getAttribute("aria-live")).toBe("polite");
-    expect(
-      screen.getByText(`Loading this agent from "${LABEL}"…`),
-    ).toBeTruthy();
+    expect(screen.getByText("Loading conversation…")).toBeTruthy();
+    expect(body().textContent).not.toContain(LABEL);
     expect(screen.getByTestId(SPINNER_ID)).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
@@ -375,6 +377,7 @@ describe("<ChatTilePreContent />: the calm waits", () => {
     act(() => {
       vi.advanceTimersByTime(1);
     });
+    expect(screen.getByText("Loading conversation…")).toBeTruthy();
     expect(screen.getByText(line)).toBeTruthy();
     expect(arm()).toBe("loading");
     expect(screen.queryByRole("button")).toBeNull();
@@ -493,9 +496,7 @@ describe("<ChatTilePreContent />: the calm waits", () => {
       firstWaitBeganAt,
     );
     expect(arm()).toBe("loading");
-    expect(
-      screen.getByText(`Loading this agent from "${LABEL}"…`),
-    ).toBeTruthy();
+    expect(screen.getByText("Loading conversation…")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 
     act(() => {
@@ -517,10 +518,24 @@ describe("<ChatTilePreContent />: the calm waits", () => {
       vi.advanceTimersByTime(15_000);
     });
     expect(arm()).toBe("loading");
+    expect(screen.getByText("Loading conversation…")).toBeTruthy();
+    expect(body().textContent).not.toContain(LABEL);
     expect(screen.queryByRole("button")).toBeNull();
 
     act(() => {
-      vi.advanceTimersByTime(CHAT_LOAD_DEADLINE_MS - 15_000);
+      vi.advanceTimersByTime(STALLED_CHAT_LOAD_ELAPSED_MS - 15_000);
+    });
+    expect(arm()).toBe("loading");
+    expect(screen.getByText("Loading conversation…")).toBeTruthy();
+    expect(
+      screen.getByText(`Taking longer than usual. Waiting for "${LABEL}".`),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(
+        CHAT_LOAD_DEADLINE_MS - STALLED_CHAT_LOAD_ELAPSED_MS,
+      );
     });
     expect(arm()).toBe("taking-too-long");
     expect(screen.getByText(`"${LABEL}" hasn't answered.`)).toBeTruthy();
@@ -840,17 +855,19 @@ describe("<ChatTilePreContent />: verdicts", () => {
       host: "pool",
       hostKind: "pool",
       title: "This agent could not be opened.",
+      detail: "Incompatible methods: chat.subscribe",
       offersHostUpdate: false,
     },
     {
       host: "computer",
       hostKind: "local",
       title: "Host update needed",
+      detail: olderComputerNotice(LABEL, "chat"),
       offersHostUpdate: true,
     },
   ] as const)(
     "uses the $host remedy for a producer-shaped chat.subscribe incompatibility when no published copy can open",
-    ({ hostKind, title, offersHostUpdate }) => {
+    ({ hostKind, title, detail, offersHostUpdate }) => {
       renderPreContent(
         frameForHostKind(firstRenderWait(), "reachable", vi.fn(), hostKind),
         session({
@@ -861,9 +878,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
       expect(arm()).toBe(offersHostUpdate ? "failed-host-update" : "failed");
       expect(screen.getByText(title)).toBeTruthy();
-      expect(
-        screen.getByText("Incompatible methods: chat.subscribe"),
-      ).toBeTruthy();
+      expect(screen.getByText(detail)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
       if (offersHostUpdate) {
@@ -1013,17 +1028,7 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
     const handle = openStoreForTest({
       epicId: "epic-kinds",
       userId: null,
-      factories: {
-        streamClientFactory: () => ({
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        }),
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     opened.push(handle);
@@ -1093,27 +1098,47 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
     expect(screen.getByText(/^This agent couldn't be updated/)).toBeTruthy();
   });
 
+  it.each(["chat-1", "chat-2", "chat-3", "missing"] as const)(
+    "keeps the loading headline neutral for %s without naming the kind or host",
+    (chatId) => {
+      inTask(
+        taskWithKinds(),
+        <ChatTilePreContent
+          calmWait="body"
+          chatId={chatId}
+          testId={TEST_ID}
+          frame={frameFor(firstRenderWait(), "reachable", vi.fn())}
+          session={session({})}
+        />,
+      );
+      expect(screen.getByText("Loading conversation…")).toBeTruthy();
+      expect(body().textContent).not.toContain(LABEL);
+    },
+  );
+
   it.each([
     ["chat-1", "bot"],
     ["chat-2", "thread"],
-  ] as const)("names %s a %s in the loading headline", (chatId, noun) => {
-    inTask(
-      taskWithKinds(),
-      <ChatTilePreContent
-        calmWait="body"
-        chatId={chatId}
-        testId={TEST_ID}
-        frame={frameFor(firstRenderWait(), "reachable", vi.fn())}
-        session={session({})}
-      />,
-    );
-    expect(
-      screen.getByText(`Loading this ${noun} from "${LABEL}"…`),
-    ).toBeTruthy();
-    expect(
-      screen.queryByText(/^Loading this (?!bot|thread)\w+ from/),
-    ).toBeNull();
-  });
+    ["chat-3", "worker"],
+  ] as const)(
+    "names %s a %s in the stalled headline while keeping the host in the detail",
+    (chatId, noun) => {
+      inTask(
+        taskWithKinds(),
+        <ChatTilePreContent
+          calmWait="body"
+          chatId={chatId}
+          testId={TEST_ID}
+          frame={frameFor(firstRenderWait(), "reachable", vi.fn())}
+          session={session({ connectionStatus: "closed" })}
+        />,
+      );
+      expect(screen.getByText(`This ${noun} hasn't loaded yet.`)).toBeTruthy();
+      expect(
+        screen.getByText(`The connection to "${LABEL}" was lost.`),
+      ).toBeTruthy();
+    },
+  );
 
   it("names the kind in the set-aside notice a fatal close reaches", () => {
     inTask(

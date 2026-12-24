@@ -99,3 +99,19 @@ export const chatMessageDeliverySchemaV142 = lazySchema(() =>
 export type ChatMessageDeliveryV142 = z.infer<
   typeof chatMessageDeliverySchemaV142
 >;
+
+/**
+ * The delivery as `chat.subscribe@1.69` publishes it: `senderUserId` is the
+ * person who sent the opening. A chat on a Team computer belongs to the
+ * computer, so its owner cannot say whose composer a withdrawn prompt returns
+ * to. Absent from an older host, and for an opening whose sender the host does
+ * not know; the prompt then belongs to the chat's owner.
+ */
+export const chatMessageDeliverySchemaV169 = lazySchema(() =>
+  chatMessageDeliverySchemaV142.extend({
+    senderUserId: z.string().min(1).optional(),
+  }),
+);
+export type ChatMessageDeliveryV169 = z.infer<
+  typeof chatMessageDeliverySchemaV169
+>;

@@ -1,7 +1,10 @@
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
+  MASCOT_ACCESSORIES,
   MASCOT_AT_REST,
+  MASCOT_EYEWEAR,
+  MASCOT_SHAPES,
   chatMascot,
   mascotFills,
   savedChatAppearance,
@@ -9,9 +12,11 @@ import {
 } from "@/lib/task-bots/mascot-mark";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 
-const SIDE = 256;
-const CELL = 24;
-const MARGIN = 8;
+const SIDE = 512;
+const CELL = 48;
+const MARGIN = 16;
+/** A row: its filter byte, then two pixels to a byte. */
+const STRIDE = SIDE / 2 + 1;
 
 function lookOfColor(hex: string): MascotLook {
   return chatMascot("png-test-bot", {
@@ -82,7 +87,10 @@ function indexesOf(png: Uint8Array): Uint8Array {
   const raw = inflateSync(chunkNamed(png, "IDAT").data);
   const rows = new Uint8Array(SIDE * SIDE);
   for (let y = 0; y < SIDE; y += 1) {
-    rows.set(raw.subarray(y * (SIDE + 1) + 1, (y + 1) * (SIDE + 1)), y * SIDE);
+    for (let x = 0; x < SIDE; x += 1) {
+      const pair = raw[y * STRIDE + 1 + Math.floor(x / 2)];
+      rows[y * SIDE + x] = x % 2 === 0 ? pair >> 4 : pair & 15;
+    }
   }
   return rows;
 }
@@ -140,7 +148,7 @@ function firstFilled(look: MascotLook, wanted: RegExp) {
 const BLUE = lookOfColor("#6aa7f5");
 
 describe("mascotPng", () => {
-  it("is a 256 by 256 indexed PNG of 8-bit colour", () => {
+  it("is a 512 by 512 indexed PNG of 4-bit colour", () => {
     const png = mascotPng(BLUE);
 
     expect([...png.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -148,7 +156,7 @@ describe("mascotPng", () => {
     const view = new DataView(header.buffer, header.byteOffset);
     expect(view.getUint32(0)).toBe(SIDE);
     expect(view.getUint32(4)).toBe(SIDE);
-    expect(header[8]).toBe(8);
+    expect(header[8]).toBe(4);
     expect(header[9]).toBe(3);
     expect(chunksOf(png).map((chunk) => chunk.type)).toEqual([
       "IHDR",
@@ -166,11 +174,11 @@ describe("mascotPng", () => {
     }
   });
 
-  it("holds one filter byte and 256 indexes for each of the 256 rows", () => {
+  it("holds one filter byte and 512 indexes for each of the 512 rows", () => {
     const raw = inflateSync(chunkNamed(mascotPng(BLUE), "IDAT").data);
 
-    expect(raw.length).toBe(SIDE * (SIDE + 1));
-    for (let y = 0; y < SIDE; y += 1) expect(raw[y * (SIDE + 1)]).toBe(0);
+    expect(raw.length).toBe(SIDE * STRIDE);
+    for (let y = 0; y < SIDE; y += 1) expect(raw[y * STRIDE]).toBe(0);
   });
 
   it("is clear in the margin and colours a filled cell from the palette", () => {
@@ -186,6 +194,41 @@ describe("mascotPng", () => {
     paletteColour(png, index).forEach((channel, at) => {
       expect(Math.abs(channel - wanted[at])).toBeLessThanOrEqual(1);
     });
+  });
+
+  it("draws every cell of the grid in its own fill, from edge to edge", () => {
+    const png = mascotPng(HEX_LOOK);
+    const indexes = indexesOf(png);
+
+    for (const [cellY, row] of mascotFills(
+      HEX_LOOK,
+      MASCOT_AT_REST,
+    ).entries()) {
+      for (const [cellX, fill] of row.entries()) {
+        const left = MARGIN + cellX * CELL;
+        const top = MARGIN + cellY * CELL;
+        const wanted = fill === null ? [0, 0, 0] : channelsOfHex(fill);
+        for (const at of [
+          top * SIDE + left,
+          (top + CELL - 1) * SIDE + left + CELL - 1,
+        ]) {
+          expect(indexes[at] === 0).toBe(fill === null);
+          expect(paletteColour(png, indexes[at])).toEqual(wanted);
+        }
+      }
+    }
+  });
+
+  it("draws every look the app offers in the colours four bits can name", () => {
+    for (const shape of MASCOT_SHAPES) {
+      for (const eyewear of MASCOT_EYEWEAR) {
+        for (const accessory of MASCOT_ACCESSORIES) {
+          expect(() =>
+            mascotPng({ ...HEX_LOOK, shape, eyewear, accessory }),
+          ).not.toThrow();
+        }
+      }
+    }
   });
 
   it("reads a #rrggbb fill exactly", () => {

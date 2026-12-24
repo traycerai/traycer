@@ -125,8 +125,10 @@ export function chatForkHostRefusals(input: {
 
 /**
  * The host a fork dialog opens on: the host-switch gesture's own pick, else
- * the source chat's. When the source's runs an older Traycer, this window's
- * computer instead, if the picker lists and allows it and it does not.
+ * the source chat's. When the source's runs an older Traycer, or is not one of
+ * the person's (another person's computer is never listed), this window's
+ * computer instead, if the picker lists and allows it and it does not run an
+ * older Traycer.
  */
 export function chatForkInitialHostId(input: {
   readonly initialHostId: string | null;
@@ -137,12 +139,15 @@ export function chatForkInitialHostId(input: {
   readonly olderHostIds: ReadonlySet<string>;
 }): string {
   if (input.initialHostId !== null) return input.initialHostId;
-  const { sourceHostId, windowHostId, onlyHostIds, olderHostIds } = input;
+  const { sourceHostId, windowHostId, listedHostIds } = input;
+  const { onlyHostIds, olderHostIds } = input;
+  const sourceTakesFork =
+    listedHostIds.includes(sourceHostId) && !olderHostIds.has(sourceHostId);
   if (
-    !olderHostIds.has(sourceHostId) ||
+    sourceTakesFork ||
     windowHostId === null ||
     olderHostIds.has(windowHostId) ||
-    !input.listedHostIds.includes(windowHostId) ||
+    !listedHostIds.includes(windowHostId) ||
     (onlyHostIds !== null && !onlyHostIds.has(windowHostId))
   ) {
     return sourceHostId;

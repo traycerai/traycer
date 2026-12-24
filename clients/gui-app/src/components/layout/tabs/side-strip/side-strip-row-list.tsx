@@ -26,9 +26,9 @@ import { useSectionScroll } from "./use-section-scroll";
  * active row in view (L-146). There is no hidden-tabs menu: the column
  * scrolls, and every row is reachable by wheel and by the leader badges.
  *
- * The Layered view lists the rows in the user's order; the Activity view lists
- * them in its sections, where the expanded list fades at its bottom edge while
- * more lies below, and the rail runs its tiles in the same sections.
+ * The phone's strip lists the rows in the user's order. The desktop's collapsed
+ * rail runs its tiles in sections (`useSectionedStrip`); an expanded list in
+ * sections fades at its bottom edge while more lies below.
  */
 export function SideStripRowList(props: {
   readonly controller: TabStripController;

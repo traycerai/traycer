@@ -51,7 +51,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: null,
   },
   { key: "traycer-gui-app:command-palette", scope: "device", members: null },
-  { key: "traycer-gui-app:history-search", scope: "device", members: null },
   {
     key: "traycer-gui-app:rate-limit-popover",
     scope: "device",
@@ -94,6 +93,11 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
 
   // Seen and told
   { key: "traycer-gui-app:onboarding", scope: "device", members: null },
+  {
+    key: "traycer-gui-app:one-plan-kept-local",
+    scope: "device",
+    members: null,
+  },
   {
     key: "traycer-gui-app:feature-announcements",
     scope: "device",
@@ -164,6 +168,7 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   },
 
   // Per-account memory
+  { key: "traycer-gui-app:history-search", scope: "account", members: null },
   {
     key: "traycer-gui-app:composer-run-settings",
     scope: "account",

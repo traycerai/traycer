@@ -15,6 +15,7 @@ export const devicePreferenceListSchema = z.enum([
   "worktree-tiers",
   "folded-sections",
   "notification-categories",
+  "notification-severities",
 ]);
 
 export type DevicePreferenceList = z.infer<typeof devicePreferenceListSchema>;
@@ -64,12 +65,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     list: devicePreferenceListSchema,
   }),
   z.strictObject({ kind: z.literal("notification-filters-reset") }),
-  z.strictObject({
-    kind: z.literal("environment-tick"),
-    id: z.string(),
-    ticked: z.boolean(),
-    visibleIds: z.array(z.string()).readonly(),
-  }),
   z.strictObject({
     kind: z.literal("workspace-folders-add"),
     hostId: z.string(),
@@ -156,6 +151,7 @@ const LIST_ROUTES: Readonly<Record<DevicePreferenceList, string>> = {
   "worktree-tiers": "traycer-gui-app:worktrees-settings-view",
   "folded-sections": "traycer-gui-app:side-tab-strip",
   "notification-categories": "traycer-gui-app:notifications-filter",
+  "notification-severities": "traycer-gui-app:notifications-filter",
 };
 
 /** The routed key whose record the operation changes. */
@@ -167,8 +163,6 @@ export function devicePreferenceOperationKey(
     case "list-remove":
     case "list-clear":
       return LIST_ROUTES[operation.list];
-    case "environment-tick":
-      return "traycer-gui-app:side-tab-strip";
     case "notification-filters-reset":
       return "traycer-gui-app:notifications-filter";
     case "workspace-folders-add":
@@ -195,6 +189,8 @@ export function devicePreferenceOperationKey(
       return "traycer-gui-app:theme-library";
     case "draft-fences-move":
       return COMPOSER_DRAFTS_KEY;
+    case "drafts-claim-ownerless":
+      return operation.record;
   }
 }
 
@@ -238,10 +234,7 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("landingDismissedAttemptIds"),
   ],
   "traycer-gui-app:settings": [operations("browserDevOrigins")],
-  "traycer-gui-app:side-tab-strip": [
-    operations("excludedEnvironmentIds"),
-    operations("foldedSectionKeys"),
-  ],
+  "traycer-gui-app:side-tab-strip": [operations("foldedSectionKeys")],
   "traycer-gui-app:worktrees-settings-view": [operations("tierFilters")],
   "traycer-gui-app:notifications-filter": [operations("categories")],
   // One pick each, whose fields describe each other: a field-by-field merge of
@@ -272,13 +265,16 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   // window that never held a draft never deletes it. A window's own canvas
   // annotations are its to delete.
   "traycer-gui-app:composer-drafts-by-task": [
+    operations("ownerlessClaim"),
     whole("named-only", "drafts", "*"),
     whole("named-only", "pendingSubmittedDraftDeletes", "*"),
     whole("diff", "canvasByWindow", "*", "*"),
   ],
   "traycer-gui-app:new-conversation-drafts": [
+    operations("ownerlessClaim"),
     whole("named-only", "draftPatchesByEpicId", "*"),
   ],
+  "traycer-gui-app:interview-drafts-by-task": [operations("ownerlessClaim")],
 };
 
 /** The policy of the longest-matching path at or above `path`, if any. */

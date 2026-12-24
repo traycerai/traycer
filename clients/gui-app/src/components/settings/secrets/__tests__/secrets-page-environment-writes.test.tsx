@@ -566,6 +566,34 @@ describe("Secrets page where the environment takes keys by name", () => {
       expect(plainListReads(harness)).toBe(reads + 1);
     });
 
+    it("still writes an ordinary key's reach beside a managed GitHub key, and sends nothing for the GitHub key", async () => {
+      const user = userEvent.setup();
+      const { state } = mountSecretsPage({
+        source: personalPoolSource(),
+        secrets: [
+          makeSecret({ name: "API_KEY", patterns: ["a.example"] }),
+          makeSecret({
+            secretId: SECRET_2_ID,
+            name: "GH_TOKEN",
+            kind: "github",
+            versionId: VERSION_2_ID,
+          }),
+        ],
+      });
+      const ordinary = await environmentRow("API_KEY");
+      const github = await environmentRow("GH_TOKEN");
+
+      await saveLimits(user, ordinary, "b.example");
+
+      expect(state.putBodies).toEqual([
+        {
+          secretId: SECRET_1_ID,
+          body: { accessRevision: 1, destinationPatterns: ["b.example"] },
+        },
+      ]);
+      expect(within(github).queryByTestId("secret-row-menu")).toBeNull();
+    });
+
     it("reads the list once after Remove settles", async () => {
       const user = userEvent.setup();
       const { harness } = mountOne([]);

@@ -1,24 +1,3 @@
-/**
- * The core ports, and one property that a defect proved is worth its own file.
- *
- * `attachments.read` must SETTLE for a hash the replica does not hold. The
- * runtime's own read waits indefinitely for a hash that has not synced and
- * resolves only when its abort signal fires; across the bridge there is no
- * signal to abort, so an unguarded read holds a call slot open for the life of
- * the worker and the caller's `attachment/read` never answers.
- *
- * That is not hypothetical. It SHIPPED in the first cut of this seam, which
- * called the runtime with a freshly constructed, never-aborted signal and
- * carried a comment explaining why the fresh signal was fine - the comment
- * reasoned about the response being dropped if the caller went away, and never
- * about the promise not settling at all. It was latent only because nothing
- * called `attachment/read` yet.
- *
- * So the pin below is written the way that defect would have failed it: a
- * runtime whose waiting read NEVER resolves, and an assertion that the port
- * answers anyway. A test that used a resolving fake would pass against the
- * defect.
- */
 import { describe, expect, it, vi } from "vitest";
 
 import type { EpicRuntimeCorePortSource } from "../epic-runtime-core-ports";
@@ -40,21 +19,13 @@ function buildPorts(source: EpicRuntimeCorePortSource): EpicRuntimeCorePorts {
   });
 }
 
-/** Never resolves. The whole point: a park is observable only against this. */
-function neverResolves(): Promise<Uint8Array | null> {
-  return new Promise<Uint8Array | null>(() => {});
-}
-
 function createSource(
   overrides: Partial<EpicRuntimeCorePortSource>,
 ): EpicRuntimeCorePortSource {
   return {
-    hasAttachmentBytes: () => false,
-    readAttachmentBytes: neverResolves,
     acquireBodyLease: () => () => {},
     bodyDocKey: () => null,
     encodeColdState: () => null,
-    encodeForwardOnly: () => null,
     observeBodyDoc: () => () => {},
     applyBodyAwareness: () => {},
     observeBodyAwareness: () => () => {},
@@ -65,9 +36,6 @@ function createSource(
     readBodyReplaySource: () => null,
     retryArtifactBody: () => {},
     setArtifactPublishedSeqDemand: () => {},
-    renameArtifact: () => false,
-    deleteArtifact: () => false,
-    reparentArtifact: () => false,
     beginRenameMutation: () => null,
     beginEpicTitleMutation: () => null,
     beginReparentMutation: () => null,
@@ -75,7 +43,7 @@ function createSource(
     isLatestRenameStamp: () => false,
     applyChatRecords: () => {},
     applyChatRecordTouches: () => {},
-    applyChatRecordDelta: () => {},
+    applyChatRecordDeltas: () => {},
     applyConfirmedChatMutation: () => {},
     markChatRecordListAuthoritative: () => {},
     markChatRecordListNotAuthoritative: () => {},
@@ -98,52 +66,11 @@ function createSource(
     adoptReplacementWrites: () => false,
     observeLanePins: () => {},
     readWriteCommandIntent: () => null,
-    encodeRootState: () => Promise.resolve(new Uint8Array()),
-    applyRootUpdate: () => Promise.resolve(false),
     detachTransport: () => {},
     dispose: () => {},
     ...overrides,
   };
 }
-
-describe("attachments.read", () => {
-  it("settles with null for a hash the replica does not hold", async () => {
-    const source = createSource({ hasAttachmentBytes: () => false });
-    const ports = buildPorts(source);
-
-    // `await` is the assertion. Against the parking version this line never
-    // returns and the test fails on the suite timeout rather than on a value,
-    // which is the honest shape for "it did not answer".
-    await expect(ports.attachments.read("missing-hash")).resolves.toBeNull();
-  });
-
-  it("does not call the waiting read at all when the hash is not held", async () => {
-    // Stronger than the outcome: the guard must short-circuit BEFORE the
-    // waiting read, not race it. A version that started the read and then
-    // resolved null separately would leak a pending promise per miss.
-    const readAttachmentBytes = vi.fn(neverResolves);
-    const ports = buildPorts(
-      createSource({ hasAttachmentBytes: () => false, readAttachmentBytes }),
-    );
-
-    await expect(ports.attachments.read("missing-hash")).resolves.toBeNull();
-    expect(readAttachmentBytes).not.toHaveBeenCalled();
-  });
-
-  it("reads through for a hash the replica does hold", async () => {
-    // The other direction, so the pin above cannot be satisfied by a port that
-    // answers null for everything.
-    const bytes = new Uint8Array([1, 2, 3]);
-    const ports = buildPorts(
-      createSource({
-        hasAttachmentBytes: () => true,
-        readAttachmentBytes: () => Promise.resolve(bytes),
-      }),
-    );
-
-    await expect(ports.attachments.read("present-hash")).resolves.toBe(bytes);
-  });
-});
 
 describe("the shutdown order", () => {
   it("closes the transport before the durable store", () => {
@@ -388,7 +315,7 @@ describe("commands.apply", () => {
       createSource({
         applyChatRecords: record("applyChatRecords"),
         detachTransport: record("detachTransport"),
-        applyChatRecordDelta: record("applyChatRecordDelta"),
+        applyChatRecordDeltas: record("applyChatRecordDeltas"),
         applyConfirmedChatMutation: record("applyConfirmedChatMutation"),
         markChatRecordListAuthoritative: record("markAuthoritative"),
         markChatRecordListNotAuthoritative: record("markNotAuthoritative"),
@@ -439,6 +366,10 @@ describe("commands.apply", () => {
     ports.commands.apply({ kind: "reproject-for-viewer-change", payload: {} });
     ports.commands.apply({ kind: "discard-unsynced-edits", payload: {} });
     ports.commands.apply({ kind: "request-fresh-snapshot", payload: {} });
+    ports.commands.apply({
+      kind: "request-fresh-snapshot",
+      payload: { hostChanged: true },
+    });
     ports.commands.apply({ kind: "retry-migration", payload: {} });
     ports.commands.apply({ kind: "retry-chat-migration", payload: {} });
     ports.commands.apply({
@@ -460,7 +391,8 @@ describe("commands.apply", () => {
       "republish()",
       "reproject()",
       "discardUnsyncedEdits()",
-      "requestFreshSnapshot()",
+      "requestFreshSnapshot(false)",
+      "requestFreshSnapshot(true)",
       "retryMigration()",
       "retryChatMigration()",
       'retryWriteCommand("cmd-1")',
@@ -507,6 +439,7 @@ describe("commands.apply", () => {
       parentChatId: null,
       title: "",
       ownerUserId: "user-1",
+      harnessId: "codex",
     };
 
     ports.commands.apply({
@@ -515,6 +448,31 @@ describe("commands.apply", () => {
     });
 
     expect(begun).toEqual([pending]);
+  });
+
+  it("drops a pending creation whose harness id is not a string", () => {
+    const begun: unknown[] = [];
+    const ports = buildPorts(
+      createSource({
+        beginPendingChatCreation: (pending) => begun.push(pending),
+      }),
+    );
+
+    ports.commands.apply({
+      kind: "begin-pending-chat-creation",
+      payload: {
+        pending: {
+          chatId: "chat-1",
+          hostId: "host-1",
+          parentChatId: null,
+          title: "",
+          ownerUserId: "user-1",
+          harnessId: false,
+        },
+      },
+    });
+
+    expect(begun).toEqual([]);
   });
 
   it("carries each retained creation that narrows and drops the rest", () => {
@@ -974,63 +932,49 @@ describe("bodies.materialize — the lease it stands on", () => {
   });
 });
 
-describe("bodies.materialize — forward-only vs not-held", () => {
-  /**
-   * The discrimination that matters, both directions.
-   *
-   * `encodeColdState` refuses for two reasons and only one of them may become
-   * a forward-only install. Giving an identity-STATED room the forward-only
-   * treatment would retire its settle path silently - the demote invariant
-   * dying for that room with nothing to say so.
-   */
-  function coldRefusingSource(
-    forwardOnly: Uint8Array | null,
-  ): EpicRuntimeCorePortSource {
-    return createSource({
-      acquireBodyLease: () => () => {},
-      bodyDocKey: (artifactId) => `room-${artifactId}`,
-      encodeColdState: () => null,
-      encodeForwardOnly: () => forwardOnly,
-    });
-  }
-
-  it("serves an identity-ABSENT room forward-only, with a null guid", async () => {
-    // The `@1` arm: its adapter states no identity by design, so cold state
-    // refuses and the live bytes are the only way across. Refusing here takes
-    // the whole arm dark.
-    const ports = buildPorts(coldRefusingSource(new Uint8Array([7])));
+describe("bodies.materialize — cold state vs awaiting seed", () => {
+  it("serves an identity-stated body from cold state", async () => {
+    const ports = buildPorts(
+      createSource({
+        acquireBodyLease: () => () => {},
+        bodyDocKey: (artifactId) => artifactId,
+        encodeColdState: () => ({
+          update: new Uint8Array([7]),
+          seedMode: "full",
+          hostStateVector: "sv-1",
+          docGuid: "guid-1",
+        }),
+      }),
+    );
 
     const materialized = await ports.bodies.materialize({
       artifactId: "art-1",
       sourceDocGuid: null,
     });
 
-    expect(materialized).not.toBeNull();
-    expect(materialized?.docGuid).toBeNull();
-    expect(materialized?.update).toEqual(new Uint8Array([7]));
+    expect(materialized).toMatchObject({
+      docKey: "art-1",
+      docGuid: "guid-1",
+      seedMode: "full",
+      hostStateVector: "sv-1",
+      update: new Uint8Array([7]),
+    });
   });
 
-  it("answers AWAITING when the source offers no forward-only bytes either", async () => {
-    // PLUMBING ONLY, and named that way deliberately. This drives
-    // `encodeForwardOnly` at the SOURCE, so it pins the ports' both-directions
-    // wiring and NOT the discrimination that decides which rooms get here.
-    //
-    // That discrimination - identity-absent serves forward-only, identity-
-    // STATED answers not-held - lives in `encodeArtifactBodyForwardOnly`
-    // (`epic-replica-runtime.ts`), which reads `tier.statedDocGuid`. Ablating
-    // that check leaves THIS suite green, which is how the gap was found. Its
-    // pin is owed at the runtime level, against a real tier.
-    //
-    // NEITHER path has bytes, and that is AWAITING rather than not-held: the
-    // artifact HAS a doc key, so this is a body whose seed has not arrived, not
-    // a body that does not exist. Only a `null` doc key is not-held now, and
-    // the pin above (`bodyDocKey: () => null`) is the one that covers it.
-    const ports = buildPorts(coldRefusingSource(null));
+  it("answers awaiting-seed with null update and null docGuid before the body lane seeds", async () => {
+    const ports = buildPorts(
+      createSource({
+        acquireBodyLease: () => () => {},
+        bodyDocKey: (artifactId) => artifactId,
+        encodeColdState: () => null,
+      }),
+    );
 
     await expect(
       ports.bodies.materialize({ artifactId: "art-1", sourceDocGuid: null }),
     ).resolves.toMatchObject({
-      docKey: "room-art-1",
+      docKey: "art-1",
+      docGuid: null,
       update: null,
     });
   });

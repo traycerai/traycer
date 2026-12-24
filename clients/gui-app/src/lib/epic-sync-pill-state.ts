@@ -322,6 +322,17 @@ export interface EpicSyncPillInputs {
    * keeps today's behaviour.
    */
   readonly artifactSync: EpicArtifactSync | undefined;
+  /**
+   * Whether the task's outbound sync batch is blocked by a refusal
+   * (`epic.status.subscribe@1.3`). Drops the green `synced` claim to neutral
+   * `connected` so a refused batch is never masked behind "All changes synced".
+   */
+  readonly outboundSyncBlocked?: boolean;
+  /**
+   * Whether changes of the reader were refused after they had been accepted
+   * and are not dismissed yet. Drops the green `synced` claim in the same way.
+   */
+  readonly hasRefusedChanges?: boolean;
 }
 
 /**
@@ -414,7 +425,9 @@ function cloudUpState(inputs: EpicSyncPillInputs): EpicSyncPillState {
     // SYNCED claim is gated; the risk arms below (`unprotected`,
     // `storedLocally`) stay, because the alert is reported beside the pill
     // rather than allowed to mask a durability risk.
-    return deriveEpicWriteCommandAlert(inputs.writeCommands) === null
+    return deriveEpicWriteCommandAlert(inputs.writeCommands) === null &&
+      inputs.outboundSyncBlocked !== true &&
+      inputs.hasRefusedChanges !== true
       ? "synced"
       : "connected";
   }

@@ -60,7 +60,7 @@ function lastDrawnSegment(row: ChatMessage): MessageSegment | undefined {
  */
 export function requestAnswerPlacements(
   rows: ReadonlyArray<ChatMessage>,
-  rowIds: ReadonlyArray<string> | null,
+  rowIds: Iterable<string> | null,
 ): ReadonlyMap<string, RequestAnswerPlacement> {
   const placements = new Map<string, RequestAnswerPlacement>();
   for (const id of rowIds ?? []) {

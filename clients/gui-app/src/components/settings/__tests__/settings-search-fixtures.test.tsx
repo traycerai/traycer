@@ -18,7 +18,7 @@ import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
-import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
+import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
@@ -116,19 +116,30 @@ const hostScopeState = vi.hoisted((): { current: "connecting" | null } => ({
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture: fixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  const useScope = () =>
-    fixture(
+  const useScope = () => ({
+    ...fixture(
       hostScopeState.current === "connecting" ? { status: "connecting" } : {},
-    );
+    ),
+    shownFromRow: false,
+    waitingPersonalHost: false,
+    accountListsAnswered: true,
+  });
+  // Every panel mounts here without a host runtime. Check the entire mock
+  // when a new scope is added, before a panel tries to call it.
   return {
     WINDOW_HOST_SELECTION: {
       scopedHostId: null,
       setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
     },
     useHostScope: useScope,
     usePersonalHostScope: useScope,
+    usePersonalComputerScope: useScope,
+    useNamedHostScope: useScope,
+    useAccountHostScope: useScope,
     useHostScopeFor: useScope,
-  };
+    useStillLocalHostScope: useScope,
+  } satisfies typeof import("@/components/settings/host-scope/use-host-scope");
 });
 
 // The Layout panel wraps itself directly in the shared watched-usage read
@@ -184,7 +195,7 @@ const MOUNTS: {
   alerts: <AlertsSettingsPanel />,
   "app-notifications": <AppNotificationsSettingsPanel />,
   "app-diagnostics": <AppDiagnosticsSettingsPanel />,
-  host: <HostSettingsPanel />,
+  host: <HostsPage />,
 };
 
 const executed = new Set<string>();

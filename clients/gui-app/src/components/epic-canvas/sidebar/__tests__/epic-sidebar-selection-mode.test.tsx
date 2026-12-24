@@ -1,3 +1,4 @@
+import { createStore } from "zustand";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
   act,
@@ -29,7 +30,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
-import type { ProviderId } from "@/components/home/data/landing-options";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import type { HoverCardProps } from "@/components/ui/hover-card";
@@ -175,7 +175,6 @@ interface TestState {
   activityTierById: Map<string, "turn" | "background">;
   /** Subscribers of the tier mock, as the activity store's would be. */
   activityTierListeners: Set<() => void>;
-  chatHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
   permissionRole: "owner" | "editor" | null;
   connectionStatus: "open" | "closed";
   /**
@@ -248,7 +247,6 @@ const testState = vi.hoisted<TestState>(() => ({
   activeAgentIds: new Set<string>(),
   activityTierById: new Map<string, "turn" | "background">(),
   activityTierListeners: new Set<() => void>(),
-  chatHarnessIds: {},
   permissionRole: "owner",
   connectionStatus: "open",
   archiveSupport: true,
@@ -374,6 +372,7 @@ vi.mock(
           readonly hostId: string;
           readonly chatIds: ReadonlyArray<string>;
         }>;
+        readonly unaskedHostIds: ReadonlySet<string>;
         readonly chatEpicIds: Readonly<Record<string, string>> | undefined;
         readonly freshnessMode: "base" | "activity";
         readonly isCloud: boolean;
@@ -403,6 +402,7 @@ vi.mock(
             chatIds: scope.chatIds,
             dead: false,
             reachable: true,
+            asked: !args.unaskedHostIds.has(scope.hostId),
             data,
             hasAnswer: true,
             isPending: false,
@@ -642,7 +642,7 @@ vi.mock(
 // suite's eager hover-card mock mounts that card on every agent row. Keep the
 // list empty because this fixture has no host binding for the real query.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: undefined }),
+  useSandboxRow: () => undefined,
 }));
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
@@ -1065,8 +1065,6 @@ vi.mock("@/lib/epic-selectors", async () => {
     useEpicFileArtifactViewer: () => null,
     useEpicArtifactStatus: (artifactId: string) =>
       testState.tree.nodeById[artifactId]?.status ?? null,
-    useEpicChatHarnessId: (nodeId: string) =>
-      testState.chatHarnessIds[nodeId] ?? null,
     useEpicConnectionStatus: () => testState.connectionStatus,
     useEpicNodeArchived: (nodeId: string) =>
       testState.archivedIds.includes(nodeId),
@@ -1113,7 +1111,7 @@ function fakeEpicStoreState() {
     chatPublicationRedirectRevisionSupported:
       testState.chatPublicationRedirectRevisionSupported,
     chatPublicationTargetCoverage: [],
-    chatRecordListAnswerSequence: 0,
+    chatRecordListAnswerSequence: createStore<number>(() => 0),
     recordChatPublicationRedirectRevision: () => undefined,
     // The list's sort-clock override reads the record heads, which these
     // fixtures still publish none of, so the override stays empty and every
@@ -1369,7 +1367,6 @@ describe("epic sidebar selection mode", () => {
     testState.indicatorChatsByHost = {};
     testState.activeAgentIds = new Set<string>();
     testState.activityTierById = new Map();
-    testState.chatHarnessIds = {};
     testState.permissionRole = "owner";
     testState.connectionStatus = "open";
     testState.archiveSupport = true;
@@ -2447,15 +2444,14 @@ describe("artifact tree on a mounting surface", () => {
   it("shows the row's controls with their own row-tall hit area when the surface reveals them", () => {
     renderArtifactsOnSurface(mountedArtifactSurface({}));
 
-    for (const id of [
-      "epic-sidebar-more-spec-root",
-      "epic-sidebar-add-spec-root",
-    ]) {
-      const control = screen.getByTestId(id);
-      expect(control.className).not.toContain("opacity-0");
-      expect(control.className).toContain("before:inset-x-[calc(");
-      expect(control.hasAttribute("data-own-hit-area")).toBe(true);
-    }
+    const more = screen.getByTestId("epic-sidebar-more-spec-root");
+    expect(more.hasAttribute("data-row-press-trigger")).toBe(true);
+    expect(more.querySelector("svg")).toBeNull();
+
+    const add = screen.getByTestId("epic-sidebar-add-spec-root");
+    expect(add.className).not.toContain("opacity-0");
+    expect(add.className).toContain("before:inset-x-[calc(");
+    expect(add.hasAttribute("data-own-hit-area")).toBe(true);
   });
 
   it("keeps the row 28px tall on touch too", () => {
@@ -2493,6 +2489,7 @@ describe("artifact tree on a mounting surface", () => {
 
     fireEvent.pointerDown(screen.getByTestId("epic-sidebar-item-spec-root"), {
       pointerType: "touch",
+      isPrimary: true,
       clientX: 60,
       clientY: 120,
     });
@@ -2550,6 +2547,7 @@ describe("artifact tree on a mounting surface", () => {
       try {
         fireEvent.pointerDown(row, {
           pointerType: "pen",
+          isPrimary: true,
           clientX: 60,
           clientY: 120,
         });

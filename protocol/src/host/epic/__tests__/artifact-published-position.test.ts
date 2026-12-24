@@ -229,7 +229,6 @@ describe("artifact.subscribe@1.6 minimum position", () => {
       hasBinaryPayload: false,
     };
     const registry = hostStreamRpcRegistry["artifact.subscribe"][1];
-    expect(registry.latestMinor).toBe(7);
     expect(registry.versions[6].contract).toBe(artifactSubscribeV16);
     expect(artifactSubscribeV16.clientFrameSchema.parse(frame)).toEqual(frame);
     expect(
@@ -283,7 +282,6 @@ describe("artifact.subscribe@1.6 minimum published sequence", () => {
       major: 1,
       minor: 6,
     });
-    expect(line.latestMinor).toBe(7);
     expect(
       contract.openRequestSchema.parse({
         epicId: "epic-1",

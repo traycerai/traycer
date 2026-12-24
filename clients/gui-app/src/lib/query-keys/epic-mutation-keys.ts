@@ -4,6 +4,7 @@ export const epicMutationKeys = {
   discardCreated: () => ["epic.discardCreated"] as const,
   sweepWorktrees: () => ["epic.sweepWorktrees"] as const,
   setPinned: () => ["epic.setPinned"] as const,
+  reorderPinned: () => ["epic.reorderPinned"] as const,
   recordViewed: () => ["epic.recordViewed"] as const,
   sendQueuedInvites: () => ["epic.sendQueuedInvites"] as const,
   createChat: () => ["epic.createChat"] as const,
@@ -18,6 +19,7 @@ export const epicMutationKeys = {
   updateChatProfile: () => ["epic.updateChatProfile"] as const,
   setChatArchived: () => ["epic.setChatArchived"] as const,
   setChatAppearance: () => ["epic.setChatAppearance"] as const,
+  dismissRefusedChanges: () => ["epic.refusedChanges.dismiss"] as const,
   setChatDescription: () => ["epic.setChatDescription"] as const,
   setCloudChatVisibility: () => ["epic.setCloudChatVisibility"] as const,
   setChatSharingDefault: () => ["epic.setChatSharingDefault"] as const,
@@ -43,12 +45,6 @@ export const epicMutationKeys = {
     ["epic.reviveDeletedObjectArtifact", hostId, epicId] as const,
   restoreKeptFile: () => ["epic.restoreKeptFile"] as const,
   removeKeptFile: () => ["epic.removeKeptFile"] as const,
-  setArtifactVersionCaptureEnabled: () =>
-    ["epic.setArtifactVersionCaptureEnabled"] as const,
-  setArtifactVersionRetentionPolicy: () =>
-    ["epic.setArtifactVersionRetentionPolicy"] as const,
-  clearArtifactVersionHistory: () =>
-    ["epic.clearArtifactVersionHistory"] as const,
   deleteArtifact: () => ["epic.deleteArtifact"] as const,
   deleteAgentSubtree: () => ["epic.deleteAgentSubtree"] as const,
 };

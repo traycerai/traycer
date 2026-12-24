@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry, hostStreamRpcRegistry } from "../../registry";
-import { epicListCloudChatsUpgradeV12ToV13 } from "../contracts";
+import { epicResolveCloudChatHeadUpgradeV12ToV13 } from "../contracts";
 import {
   resolveCloudChatHeadResponseSchema,
   type CloudChatSummary,
@@ -69,7 +69,7 @@ describe("resolveCloudChatHeadResponseSchema chat/outcome invariant", () => {
   });
 });
 
-describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
+describe("cloud chat creator attribution on the read surfaces", () => {
   const creatorSummary: CloudChatSummary = {
     ...SUMMARY,
     identity: { ...SUMMARY.identity, ownerUserId: "owner-2" },
@@ -81,36 +81,29 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     creatorUserId: null,
   };
 
-  it("retains creator, explicit null, and legacy omission on the registered list", () => {
-    const line = hostRpcRegistry["epic.listCloudChats"][1];
-    const v11 = line.versions[1].contract;
-    const v10 = line.versions[0].contract;
-    const response = {
-      chats: [creatorSummary, nullCreatorSummary, SUMMARY],
-    };
+  it.each([3, 6] as const)(
+    "retains creator, explicit null, and omission on list 1.%i",
+    (minor) => {
+      const line = hostRpcRegistry["epic.listCloudChats"][1];
+      const contract = line.versions[minor].contract;
+      const response = {
+        chats: [creatorSummary, nullCreatorSummary, SUMMARY],
+      };
 
-    const current = v11.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(3);
-    expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
-      "creator-1",
-      null,
-      undefined,
-    ]);
-    expect(current.chats[2]).not.toHaveProperty("creatorUserId");
-    expect(current.chats[0]).toMatchObject({
-      identity: { ownerUserId: "owner-2" },
-      visibility: "task",
-      isOwnedByViewer: false,
-    });
-
-    const released = v10.responseSchema.parse(response);
-    expect(released.chats[0]).not.toHaveProperty("creatorUserId");
-    expect(released.chats[0]).toMatchObject({
-      identity: { ownerUserId: "owner-2" },
-      visibility: "task",
-      isOwnedByViewer: false,
-    });
-  });
+      const current = contract.responseSchema.parse(response);
+      expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
+        "creator-1",
+        null,
+        undefined,
+      ]);
+      expect(current.chats[2]).not.toHaveProperty("creatorUserId");
+      expect(current.chats[0]).toMatchObject({
+        identity: { ownerUserId: "owner-2" },
+        visibility: "task",
+        isOwnedByViewer: false,
+      });
+    },
+  );
 
   it("retains creator attribution only in the registered 1.1 environment snapshot", () => {
     const line = hostStreamRpcRegistry["environment.chats.subscribe"][1];
@@ -152,25 +145,9 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     });
   });
 
-  it("keeps head resolution on its frozen 1.0 response schema", () => {
+  it("retains creator states on the registered 1.2 resolve with its outcome invariant", () => {
     const line = hostRpcRegistry["epic.resolveCloudChatHead"][1];
-    const resolved = line.versions[0].contract.responseSchema.parse({
-      chat: creatorSummary,
-      outcome: { status: "unpublished" },
-    });
-
-    expect(line.latestMinor).toBe(2);
-    expect(resolved.chat).not.toHaveProperty("creatorUserId");
-    expect(resolved.chat).toMatchObject({
-      identity: { ownerUserId: "owner-2" },
-      visibility: "task",
-      isOwnedByViewer: false,
-    });
-  });
-
-  it("retains creator states on the registered 1.1 resolve with its outcome invariant", () => {
-    const line = hostRpcRegistry["epic.resolveCloudChatHead"][1];
-    const responseSchema = line.versions[1].contract.responseSchema;
+    const responseSchema = line.versions[2].contract.responseSchema;
     const responses = [creatorSummary, nullCreatorSummary, SUMMARY].map(
       (chat) =>
         responseSchema.parse({
@@ -179,7 +156,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
         }),
     );
 
-    expect(line.latestMinor).toBe(2);
+    expect(line.latestMinor).toBe(3);
     expect(responses.map((response) => response.chat?.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -210,13 +187,12 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     ).toBe(true);
   });
 
-  it("keeps visibility updates on their frozen 1.0 summary schema", () => {
+  it("keeps visibility updates on their 1.1 summary schema without creatorUserId", () => {
     const line = hostRpcRegistry["epic.setCloudChatVisibility"][1];
-    const response = line.versions[0].contract.responseSchema.parse({
+    const response = line.versions[1].contract.responseSchema.parse({
       chat: creatorSummary,
     });
 
-    expect(line.latestMinor).toBe(1);
     expect(response.chat).not.toHaveProperty("creatorUserId");
     expect(response.chat).toMatchObject({
       identity: { ownerUserId: "owner-2" },
@@ -264,19 +240,66 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
     expect(current.chats[2]).not.toHaveProperty("threadOf");
   });
 
-  it("drops both keys on the registered 1.2 line, which cannot state them", () => {
+  it("keeps firstMessageAt on 1.4 as a number or null, absent when unsaid, and 1.3 strips it", () => {
     const line = hostRpcRegistry["epic.listCloudChats"][1];
+    const stated = {
+      chats: [
+        { ...THREAD_ROW, firstMessageAt: null },
+        { ...BOT_ROW, firstMessageAt: 0 },
+        SUMMARY,
+        { ...THREAD_ROW, firstMessageWithoutTime: true },
+      ],
+    };
 
-    const released = line.versions[2].contract.responseSchema.parse(response);
+    const current = line.versions[4].contract.responseSchema.parse(stated);
+    expect(current.chats.map((chat) => chat.firstMessageAt)).toEqual([
+      null,
+      0,
+      undefined,
+      undefined,
+    ]);
+    expect(current.chats[2]).not.toHaveProperty("firstMessageAt");
+    expect(current.chats[3]).not.toHaveProperty("firstMessageWithoutTime");
+    expect(
+      line.versions[3].contract.responseSchema.parse(stated).chats[0],
+    ).not.toHaveProperty("firstMessageAt");
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, firstMessageAt: -1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, firstMessageAt: -2 }],
+      }).success,
+    ).toBe(false);
+  });
 
-    expect(line.versions[2].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 2,
-    });
-    for (const chat of released.chats) {
-      expect(chat).not.toHaveProperty("chatKind");
-      expect(chat).not.toHaveProperty("threadOf");
-    }
+  it("keeps anchorMessageId on 1.4 as an id or null, absent when unsaid, and 1.3 strips it", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+    const stated = {
+      chats: [
+        { ...THREAD_ROW, anchorMessageId: "message-1" },
+        { ...BOT_ROW, anchorMessageId: null },
+        SUMMARY,
+      ],
+    };
+
+    const current = line.versions[4].contract.responseSchema.parse(stated);
+    expect(current.chats.map((chat) => chat.anchorMessageId)).toEqual([
+      "message-1",
+      null,
+      undefined,
+    ]);
+    expect(current.chats[2]).not.toHaveProperty("anchorMessageId");
+    expect(
+      line.versions[3].contract.responseSchema.parse(stated).chats[0],
+    ).not.toHaveProperty("anchorMessageId");
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, anchorMessageId: "" }],
+      }).success,
+    ).toBe(false);
   });
 
   it("refuses a kind the line does not know", () => {
@@ -288,16 +311,59 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
 
     expect(parsed.success).toBe(false);
   });
+  it("keeps chatKind, threadOf and oldHistory on epic.resolveCloudChatHead 1.3 and strips them on 1.2", () => {
+    const line = hostRpcRegistry["epic.resolveCloudChatHead"][1];
+    const payload = {
+      chat: {
+        ...THREAD_ROW,
+        oldHistory: { version: 1, state: "unfolded" },
+      },
+      outcome: { status: "unpublished" },
+    };
 
-  it("upgrades a 1.2 response to 1.3 unchanged, and a 1.2 request too", () => {
-    const upgraded = epicListCloudChatsUpgradeV12ToV13.upgradeResponse({
-      chats: [SUMMARY],
+    const current = line.versions[3].contract.responseSchema.parse(payload);
+    expect(current.chat).toMatchObject({
+      chatKind: "thread",
+      threadOf: "bot-1",
+      oldHistory: { version: 1, state: "unfolded" },
     });
-    const request = { taskId: SUMMARY.identity.taskId };
 
-    expect(upgraded).toEqual({ chats: [SUMMARY] });
-    expect(epicListCloudChatsUpgradeV12ToV13.upgradeRequest(request)).toEqual(
-      request,
+    const older = line.versions[2].contract.responseSchema.parse(payload);
+    expect(older.chat).not.toHaveProperty("chatKind");
+    expect(older.chat).not.toHaveProperty("threadOf");
+    expect(older.chat).not.toHaveProperty("oldHistory");
+
+    expect(
+      epicResolveCloudChatHeadUpgradeV12ToV13.upgradeResponse({
+        chat: SUMMARY,
+        outcome: { status: "unpublished" },
+      }),
+    ).toEqual({
+      chat: SUMMARY,
+      outcome: { status: "unpublished" },
+    });
+  });
+});
+
+describe("cloud-chat first-message-without-time minor", () => {
+  const line = hostRpcRegistry["epic.listCloudChats"][1];
+  const answer = (fact: object) => ({ chats: [{ ...SUMMARY, ...fact }] });
+  const positive = { firstMessageWithoutTime: true };
+
+  it("accepts only literal positive evidence on cloud list 1.5", () => {
+    const entry = line.versions[5];
+    if (entry === undefined) throw new Error("cloud list 1.5 is missing");
+    const schema = entry.contract.responseSchema;
+    expect(schema.parse(answer(positive))).toEqual(answer(positive));
+    expect(schema.parse(answer({})).chats[0]).not.toHaveProperty(
+      "firstMessageWithoutTime",
     );
+    for (const fact of [
+      { firstMessageWithoutTime: false },
+      { ...positive, firstMessageAt: null },
+      { ...positive, firstMessageAt: 0 },
+      { firstMessageAt: -2 },
+    ])
+      expect(schema.safeParse(answer(fact)).success).toBe(false);
   });
 });

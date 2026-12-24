@@ -112,28 +112,6 @@ export const LAYOUT = defineSettingsSection("layout", {
     ],
   },
   /**
-   * What the side strip shows: a surface-level row beside Placement,
-   * drawn by `SideStripViewRow` on both hosts.
-   */
-  sideStripView: {
-    kind: "row",
-    group: "topBar",
-    search: { anchor: "layout-side-strip-view" },
-    label: "Side tab view",
-    description:
-      "Tabs and agents also lists the open task's active agents under its tab, with what each is doing or needs from you.",
-    availableWhen: isDesktopLayoutRowAvailable,
-    keywords: [
-      "view",
-      "activity",
-      "tabs only",
-      "live agents",
-      "agents",
-      "needs you",
-      "vertical tabs",
-    ],
-  },
-  /**
    * How tabs fit a top strip: the arrangement's `taskTabLayout`, drawn by
    * `TabOverflowRow` on both hosts.
    */

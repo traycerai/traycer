@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import {
   mentionAttachmentFromAttrs,
   type MentionAttachment,
@@ -8,10 +7,9 @@ import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/share
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import * as Y from "yjs";
 import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer/composer-content-renderer";
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
@@ -34,6 +32,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A SENT MESSAGE'S MENTION CHIPS, in real Chrome.
@@ -66,12 +65,7 @@ const HOST_ID = "sent-mention-open-host";
 const VIEW_TAB_ID = "sent-mention-open-tab";
 const TASK_ID = "task-2";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-const META: SnapshotMetaEpic = {
-  schemaVersion: "1.0",
+const META: EarlyMetaEpic = {
   epicLight: {
     id: EPIC_ID,
     title: "Task",
@@ -92,14 +86,12 @@ const META: SnapshotMetaEpic = {
   repoMapping: [],
   workspaceFolders: [],
   unresolvedRepos: [],
-  hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
 };
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: META,
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: META,
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -121,9 +113,7 @@ Object.assign(Analytics.getInstance(), {
   },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const VIEWER_ID = "sent-mention-viewer";
 const SIGN_IN_TOKEN = "sent-mention-token";
 const baseUser = createAuthenticatedUserFixture(undefined);

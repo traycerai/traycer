@@ -2,6 +2,8 @@
  * A reader of the held-body journal's database, over the installed
  * IndexedDB, with a connection of its own that it closes before it answers.
  */
+import { z } from "zod";
+
 /** The name Clear local app state deletes the journal by. */
 const HELD_BODY_JOURNAL_DB_NAME = "traycer-gui-app:held-body-journal";
 const HELD_BODY_JOURNAL_STORE = "cuts";
@@ -44,6 +46,75 @@ export async function journalKeys(): Promise<readonly (readonly unknown[])[]> {
   } finally {
     db.close();
   }
+}
+
+const headerSchema = z.record(z.string(), z.unknown());
+const placesSchema = z.array(
+  z.array(z.object({ docGuid: z.string(), as: z.unknown() })),
+);
+
+/** What the journal notes of each edit's places, batch by batch. */
+export async function journalPlaces() {
+  return (await journalHeaders()).flatMap(({ placed }) =>
+    placesSchema.parse(placed ?? []),
+  );
+}
+
+function isHeaderKey(key: IDBValidKey): boolean {
+  return Array.isArray(key) && key.length === 5;
+}
+
+/** Hands every batch's header to `change` and writes back what it answers. */
+export async function editJournalHeaders(
+  change: (header: Record<string, unknown>) => Record<string, unknown>,
+): Promise<void> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open(HELD_BODY_JOURNAL_DB_NAME);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(failure(open.error));
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(HELD_BODY_JOURNAL_STORE, "readwrite");
+      const store = transaction.objectStore(HELD_BODY_JOURNAL_STORE);
+      const cursor = store.openCursor();
+      cursor.onsuccess = () => {
+        const at = cursor.result;
+        if (at === null) return;
+        if (isHeaderKey(at.primaryKey))
+          store.put(change(headerSchema.parse(at.value)), at.primaryKey);
+        at.continue();
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(failure(transaction.error));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** Leaves the records as an app keeps them that notes no places. */
+export function forgetPlaces(): Promise<void> {
+  return editJournalHeaders((header) =>
+    Object.fromEntries(
+      Object.entries(header).filter(
+        ([name]) => name !== "placed" && name !== "notesEveryPlace",
+      ),
+    ),
+  );
+}
+
+/** The headers of the logical batches in the journal, in key order. */
+export async function journalHeaders(): Promise<
+  readonly Record<string, unknown>[]
+> {
+  const headers: Record<string, unknown>[] = [];
+  if (await journalExists())
+    await editJournalHeaders((header) => {
+      headers.push(header);
+      return header;
+    });
+  return headers;
 }
 
 /**

@@ -59,6 +59,7 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const fake = vi.hoisted(() => ({
   rows: [] as SandboxSummary[],
@@ -399,6 +400,21 @@ afterEach(() => {
 });
 
 describe("sandbox resource history", () => {
+  it("says the sandbox's whole size and when it suspends", async () => {
+    fake.rows = [
+      sandboxSummaryFixture({
+        id: "a",
+        hostId: "host-a",
+        displayName: "Sandbox A",
+        idleMinutes: 45,
+      }),
+    ];
+    mountUsage("a", false, "task");
+
+    await screen.findByText("awake · Linux · 2 vCPU · 4 GB");
+    expect(screen.getByText("Suspends after 45 idle min")).toBeDefined();
+  });
+
   it("leaves installed mobile usage unchanged", async () => {
     setMobileApp(true);
     mountUsage("a", false, "task");
@@ -2052,17 +2068,7 @@ function openTaskStore(rows: readonly ChatProjection[]): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: "epic-1",
     userId: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   openedStores.push(handle);

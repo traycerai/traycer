@@ -34,7 +34,13 @@ export function oldHistoryCut(input: {
   readonly window: TranscriptWindow | null;
 }): OldHistoryCut | null {
   const { oldHistory } = input;
-  if (oldHistory === null || oldHistory.state === "never") return null;
+  if (
+    oldHistory === null ||
+    oldHistory.state === "new" ||
+    oldHistory.state === "unavailable"
+  ) {
+    return null;
+  }
   if (oldHistory.state === "unfolded") return { kind: "whole" };
   const { messageId, at } = oldHistory;
   const held = input.messages.find(

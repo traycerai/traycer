@@ -43,7 +43,7 @@ export function revealChatInTaskPanel(
   if (row.published) return;
   const chatId = row.id;
   const state = handle.store.getState();
-  const phone = isMobileViewport();
+
   // The menu offers a reveal only where a row is (`useTaskPanelHasRow`);
   // this holds the same line for any other caller.
   if (
@@ -63,6 +63,7 @@ export function revealChatInTaskPanel(
     const starterUserId = recordedStarter(
       state.chatRecordStarters,
       chat.userId,
+      chat.hostId,
       chat.id,
     );
     if (
@@ -74,7 +75,12 @@ export function revealChatInTaskPanel(
       useTaskPanelStore.getState().setThreadFilter(tabId, "all");
     }
   }
-  if (phone) {
+  revealListedChat(tabId, chatId);
+}
+
+/** A thread in the attention set is already included under My threads. */
+export function revealListedChat(tabId: string, chatId: string): void {
+  if (isMobileViewport()) {
     useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
     useLeftPanelStore.getState().setMainCollapsed(tabId, false);
   } else {

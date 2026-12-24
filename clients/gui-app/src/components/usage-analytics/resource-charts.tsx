@@ -182,18 +182,25 @@ function option(
   }
   if (metric.write !== null)
     series.push(line("Write", values(metric.write, "avg"), writeColor));
+  const span = Math.max(1, data.at.length);
+  const interval =
+    data.grain === "day" && span > 3 ? Math.ceil(span / 2) : span;
   return {
     animation: false,
     grid: { left: 4, right: 12, top: 12, bottom: 4, containLabel: true },
     xAxis: {
       type: "value",
       min: 0,
-      max: Math.max(1, data.at.length),
+      max: span,
+      interval,
       axisLabel: {
         color: "var(--muted-foreground)",
         fontSize: 10,
         hideOverlap: true,
+        alignMinLabel: "left",
+        alignMaxLabel: "right",
         formatter: (value: number) => {
+          if (data.at.length <= 1 && value > 0) return "";
           const index = Math.min(data.at.length - 1, Math.floor(value));
           return index < 0 ? "" : date(data.at[index], data.grain);
         },
@@ -235,6 +242,7 @@ function option(
           add("Used", metric.used.avg[index]);
           add("Peak", metric.used.peak[index]);
           if (metric.given !== null) add("Given", metric.given.avg[index]);
+          if (metric.kept !== null) add("Kept asleep", metric.kept.avg[index]);
         }
         if (parts.length > 1) parts[parts.length - 1] += ` ${metric.unit}`;
         const coverage = totals ? totalCoverage(data, metric, index) : null;

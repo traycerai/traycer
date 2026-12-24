@@ -203,7 +203,6 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -242,6 +241,8 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   CourierSkinContext,
@@ -250,6 +251,7 @@ import {
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -359,15 +361,6 @@ const EMPTY_RESTORE: ChatRestoreContextValue = {
   accumulatedSetComplete: true,
   revertFileChanges: () => null,
 };
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 let epicHandle: OpenedStoreForTest;
 let managedCommandSession: ManagedCommandChatSessionStub;
@@ -558,6 +551,8 @@ function surfacesProps(patch: {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -634,6 +629,7 @@ function surfacesProps(patch: {
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: patch.restoreContext,
     backgroundItems: patch.backgroundItems,
     // No fallback in flight: this suite is about the dock chrome, and the
@@ -688,10 +684,7 @@ beforeEach(() => {
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -1818,6 +1811,7 @@ describe("useChatDockChrome's Sandboxes pill", () => {
         sandboxes,
         queue: { status: "idle", items: [] },
         todo: null,
+        codexGoal: null,
       }),
     ).result.current;
   }
@@ -1869,6 +1863,122 @@ describe("useChatDockChrome's Sandboxes pill", () => {
 
     expect(chrome.folded.has("sandboxes")).toBe(false);
     expect(chrome.hotspots.sandboxes.hasContent).toBe(true);
+  });
+});
+
+describe("useChatDockChrome's Goal pill", () => {
+  // Long enough that any fixed cut would show; the chip carries it whole.
+  const LONG_OBJECTIVE =
+    "Ship all release notes\nand tags for staging, then announce the release";
+
+  function chromeFor(goal: CodexGoal | null, snapshotLoaded: boolean) {
+    return renderHook(() =>
+      useChatDockChrome({
+        snapshotLoaded,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        restore: EMPTY_RESTORE,
+        selfAgent: null,
+        activeAgents: [],
+        activeAgentsVisible: false,
+        backgroundVisible: false,
+        backgroundItems: [],
+        runningManagedCommands: [],
+        heldManagedCommands: [],
+        backgroundFailureToken: null,
+        portForwardCount: 0,
+        sandboxes: [],
+        queue: { status: "idle", items: [] },
+        todo: null,
+        codexGoal: goal,
+      }),
+    ).result.current;
+  }
+
+  function foldToChip(): void {
+    useLayoutStore.getState().setRegionValues("goal", { size: "chip" });
+  }
+
+  it("prints the status as its short form and the whole objective on one line as its caption", () => {
+    foldToChip();
+
+    const chrome = chromeFor(
+      codexGoal({ status: "active", objective: LONG_OBJECTIVE }),
+      true,
+    );
+
+    expect(chrome.folded.has("goal")).toBe(true);
+    expect(chrome.strip.chips).toEqual([
+      expect.objectContaining({
+        section: "goal",
+        glyph: "goal",
+        text: "Active",
+        caption:
+          "Ship all release notes and tags for staging, then announce the release",
+        label:
+          "Goal. Active. Ship all release notes and tags for staging, then announce the release.",
+        working: true,
+        pulseToken: "goal:active",
+      }),
+    ]);
+  });
+
+  it("rests while the goal is not active, and rings on its status", () => {
+    foldToChip();
+
+    const chrome = chromeFor(codexGoal({ status: "blocked" }), true);
+
+    expect(chrome.strip.chips).toEqual([
+      expect.objectContaining({
+        text: "Blocked",
+        caption: "Ship the release notes",
+        working: false,
+        pulseToken: "goal:blocked",
+      }),
+    ]);
+  });
+
+  it.each<{
+    readonly goal: CodexGoal | null;
+    readonly snapshotLoaded: boolean;
+  }>([
+    { goal: null, snapshotLoaded: true },
+    { goal: codexGoal({}), snapshotLoaded: false },
+  ])(
+    "makes no pill and folds nothing with no goal to draw (snapshot loaded: $snapshotLoaded)",
+    ({ goal, snapshotLoaded }) => {
+      foldToChip();
+
+      const chrome = chromeFor(goal, snapshotLoaded);
+
+      expect(chrome.strip.chips).toEqual([]);
+      expect(chrome.folded.has("goal")).toBe(false);
+      expect(chrome.hotspots.goal.hasContent).toBe(false);
+    },
+  );
+
+  it("draws nothing for a Hidden goal, neither row nor pill", async () => {
+    renderSurfaces({
+      ...surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [],
+      }),
+      codexGoal: codexGoal({ status: "active" }),
+    });
+    expect(screen.getByTestId("codex-goal-panel")).toBeTruthy();
+
+    act(() => {
+      useLayoutStore.getState().setRegionValues("goal", { shown: "hidden" });
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull(),
+    );
+    expect(screen.queryByTestId("chat-dock-chip-goal")).toBeNull();
+    expect(
+      screen.getByTestId("composer-stub").getAttribute("data-top-spacing"),
+    ).toBe("normal");
   });
 });
 
@@ -1952,7 +2062,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
 
     expect(
       (await screen.findByTestId("sandbox-status-row-details")).textContent,
-    ).toBe("Linux · 2 vCPU · 4 GB · Destroys itself after 45 idle min");
+    ).toBe("Linux · 2 vCPU · 4 GB · Suspends after 45 idle min");
   });
 
   it("gives the composer its own top padding while the member is Hidden", async () => {

@@ -2,6 +2,11 @@ import { useCallback, useRef, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const KEY = "draft-intro-choice-submit";
 const DRAFT = { epicId: "task-intro-choice-submit", chatId: KEY } as const;
@@ -24,6 +29,16 @@ interface Modules {
 /** Every module of the choices and their composer, evaluated fresh: a reload. */
 async function loadModules(): Promise<Modules> {
   vi.resetModules();
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   const [
     choices,
     editor,
@@ -43,6 +58,7 @@ async function loadModules(): Promise<Modules> {
     import("@/lib/composer/composer-clipboard"),
     import("@/lib/chats/composer-send-gates"),
   ]);
+  await locks.idle();
   return {
     chooseIntroChoice: choices.chooseIntroChoice,
     useIntroChoiceSubmit: choices.useIntroChoiceSubmit,
@@ -262,13 +278,18 @@ async function mountComposer(
   };
 }
 
+let locks: ComposerWebLocks;
+
 beforeEach(() => {
   localStorage.clear();
+  locks = installComposerWebLocks();
   vi.useFakeTimers();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await locks.idle();
+  removeComposerWebLocks();
   vi.useRealTimers();
 });
 
@@ -311,6 +332,7 @@ describe("a landing greeting's choice sent through the composer", () => {
     expect(before.sent()).toEqual([]);
     before.unmount();
     cleanup();
+    await locks.idle();
 
     const composer = await mountComposer(await loadModules(), true);
     expect(composer.box()).toBe(CHOICE);

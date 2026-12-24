@@ -2,6 +2,12 @@ import "./stub-sweep-dialog-host-hooks";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
+import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import {
+  findFactoryBadge,
+  requireFactoryBadge,
+} from "@/components/task-bots/__tests__/factory-badge-probe";
 import {
   createTitleRequesterFixture,
   mountPoolServingWithHomeOffline,
@@ -13,7 +19,7 @@ import {
 
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
-    data: { epics: {}, chats: {} },
+    data: { epics: testState.notificationIndicatorsByEpicId, chats: {} },
     copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
@@ -86,6 +92,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
 import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
+import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -143,6 +150,7 @@ interface StagedOrganization {
 const testState = vi.hoisted(() => ({
   items: [] as HistoryItem[],
   completeness: null as ListTasksCompleteness | null,
+  filterUnsupported: null as UnsupportedHistoryFilterReason | null,
   cloudPagePending: false,
   mutate: vi.fn<(variables: DeleteEpicsMutationVariables) => void>(),
   titleClient: null as HostClient<HostRpcRegistry> | null,
@@ -151,6 +159,10 @@ const testState = vi.hoisted(() => ({
   fetchNextPage: vi.fn<() => void>(),
   /** Epics an agent is working on right now, per the agent-activity store. */
   workingEpicIds: new Set<string>() as ReadonlySet<string>,
+  /** Live agent activity status per epic id for leading-icon tests. */
+  activityByEpicId: new Map<string, EpicActivityStatus>(),
+  /** Notification indicator state per epic id for leading-icon tests. */
+  notificationIndicatorsByEpicId: {} as SurfaceNotificationIndicators["epics"],
   /** Rows `epic.getTaskContexts` can answer, keyed by epic id. */
   backfillTasks: new Map<string, ListTaskLight>(),
   /** The id lists the in-progress lift asked that batch about. */
@@ -201,6 +213,7 @@ vi.mock("@/hooks/home/use-history-query", () => ({
       facets: { repos: [], workspaces: [], ownershipScopes: [] },
       worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
       completeness: testState.completeness,
+      filterUnsupported: testState.filterUnsupported,
     },
     sort: params.search.sort,
     createdSortAvailable: true,
@@ -292,7 +305,10 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
-  useEpicActivityStatus: () => "idle",
+  useEpicActivityStatus: (epicId: string | null): EpicActivityStatus =>
+    epicId === null
+      ? "idle"
+      : (testState.activityByEpicId.get(epicId) ?? "idle"),
 }));
 
 // The panel binds a delete to the account it was chosen under, read by the
@@ -590,6 +606,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     window.localStorage.clear();
     testState.items = [historyItem({})];
     testState.completeness = null;
+    testState.filterUnsupported = null;
     testState.cloudPagePending = false;
     testState.mutate.mockReset();
     testState.titleClient = null;
@@ -598,6 +615,8 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     testState.refetch.mockReset();
     testState.refetch.mockResolvedValue(undefined);
     testState.workingEpicIds = new Set<string>();
+    testState.activityByEpicId.clear();
+    testState.notificationIndicatorsByEpicId = {};
     testState.backfillTasks = new Map<string, ListTaskLight>();
     testState.backfillIdCalls = [];
     testState.organization = null;
@@ -1989,7 +2008,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(screen.queryByRole("tablist")).toBeNull();
       expect(screen.queryByRole("tab")).toBeNull();
       expect(
-        screen.queryByRole("region", { name: /^Message matches/ }),
+        screen.queryByRole("region", { name: /^Agent matches/ }),
       ).toBeNull();
       const chrome = screen.getByTestId("panel-chrome-bar");
       expect(
@@ -2039,5 +2058,167 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         expect(screen.queryByText("activity just now")).toBeNull();
       },
     );
+  });
+
+  describe("factory badge leading icon", () => {
+    function rowForTitle(title: string): HTMLElement {
+      const row = screen
+        .getAllByTestId("epics-list-row")
+        .find((el) => el.textContent.includes(title));
+      if (row === undefined) throw new Error(`expected row for ${title}`);
+      return row;
+    }
+
+    it("renders coloured and unset FactoryBadge on idle factories without Layers", async () => {
+      testState.items = [
+        historyItem({
+          id: "history-factory-green",
+          epicId: "factory-green",
+          title: "Release Bot",
+          kind: "factory",
+          badgeColor: "green",
+        }),
+        historyItem({
+          id: "history-factory-unset",
+          epicId: "factory-unset",
+          title: "Unset Bot",
+          kind: "factory",
+          badgeColor: null,
+        }),
+      ];
+      renderPanel("page", "/");
+
+      await screen.findByText("Release Bot");
+      const greenRow = rowForTitle("Release Bot");
+      const unsetRow = rowForTitle("Unset Bot");
+
+      expect(requireFactoryBadge(greenRow).fill).toBe("#3fa66a");
+      expect(greenRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(greenRow.querySelector('[role="status"]')).toBeNull();
+
+      expect(requireFactoryBadge(unsetRow).fill).toBe("#7d8582");
+      expect(unsetRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(unsetRow.querySelector('[role="status"]')).toBeNull();
+    });
+
+    it("renders status indicator and FactoryBadge together before the title on active factories", async () => {
+      testState.items = [
+        historyItem({
+          id: "history-factory-running",
+          epicId: "factory-running",
+          title: "Running Bot",
+          kind: "factory",
+          badgeColor: "amber",
+        }),
+        historyItem({
+          id: "history-factory-failed",
+          epicId: "factory-failed",
+          title: "Failed Bot",
+          kind: "factory",
+          badgeColor: "blue",
+        }),
+      ];
+      testState.activityByEpicId.set("factory-running", "turn");
+      testState.notificationIndicatorsByEpicId = {
+        "factory-failed": {
+          unreadFailure: true,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      renderPanel("page", "/");
+
+      const runningTitle = await screen.findByText("Running Bot");
+      const runningRow = rowForTitle("Running Bot");
+      const runningStatus = within(runningRow).getByTestId(
+        "epics-list-row-activity-factory-running",
+      );
+      const runningBadge = requireFactoryBadge(runningRow);
+      expect(runningBadge.fill).toBe("#e0873f");
+      expect(runningRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(
+        runningStatus.compareDocumentPosition(runningBadge.svg) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        runningBadge.svg.compareDocumentPosition(runningTitle) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      const failedTitle = screen.getByText("Failed Bot");
+      const failedRow = rowForTitle("Failed Bot");
+      const failedStatus = within(failedRow).getByTestId(
+        "epics-list-row-failure-factory-failed",
+      );
+      const failedBadge = requireFactoryBadge(failedRow);
+      expect(failedBadge.fill).toBe("#3f82e0");
+      expect(failedRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(
+        failedStatus.compareDocumentPosition(failedBadge.svg) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        failedBadge.svg.compareDocumentPosition(failedTitle) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("keeps ordinary tasks unchanged on mobile History", async () => {
+      testState.items = [
+        historyItem({
+          id: "history-idle-task",
+          epicId: "idle-task",
+          title: "Plain idle",
+          kind: "task",
+          badgeColor: null,
+        }),
+        historyItem({
+          id: "history-busy-task",
+          epicId: "busy-task",
+          title: "Plain busy",
+          kind: "task",
+          badgeColor: null,
+        }),
+      ];
+      testState.activityByEpicId.set("busy-task", "turn");
+      renderPanel("page", "/");
+
+      await screen.findByText("Plain idle");
+      const idleRow = rowForTitle("Plain idle");
+      const busyRow = rowForTitle("Plain busy");
+
+      expect(idleRow.querySelector("svg.lucide-layers")).not.toBeNull();
+      expect(findFactoryBadge(idleRow)).toBeNull();
+
+      expect(
+        within(busyRow).getByTestId("epics-list-row-activity-busy-task"),
+      ).toBeTruthy();
+      expect(busyRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(findFactoryBadge(busyRow)).toBeNull();
+    });
+  });
+
+  describe("unsupported history filter", () => {
+    it("renders the unsupported filter message and withholds rows on mobile", async () => {
+      testState.items = [
+        historyItem({
+          id: "h-1",
+          epicId: "epic-1",
+          title: "Hidden Mobile Task",
+        }),
+      ];
+      testState.filterUnsupported = "environment";
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH, environmentIds: ["env-a"] },
+      });
+      renderPanel("page", "/");
+
+      const banner = await screen.findByTestId("epics-list-filter-unsupported");
+      expect(banner.getAttribute("data-reason")).toBe("environment");
+      expect(screen.queryByText("Hidden Mobile Task")).toBeNull();
+    });
   });
 });

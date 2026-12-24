@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn() },
+  toast: { success: vi.fn(), warning: vi.fn() },
 }));
 
 vi.mock("@/lib/logger", () => ({
@@ -59,6 +59,7 @@ vi.mock("@/lib/artifacts/artifact-export", () => ({
 }));
 
 const saveBlobToDisk = vi.hoisted(() => vi.fn());
+const pauseReason = vi.hoisted(() => ({ current: null as string | null }));
 
 vi.mock("@/lib/files/save-blob-to-disk", () => ({
   saveBlobToDisk,
@@ -74,11 +75,13 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
         getArtifactFragment,
         artifacts: { byId: artifactRecords.current },
         tree: artifactTree.current,
+        durabilityPauseReason: pauseReason.current,
       }),
     },
   }),
 }));
 
+import { toast } from "sonner";
 import { AnalyticsEvent } from "@/lib/analytics";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 
@@ -93,6 +96,8 @@ function makeWrapper(): ({ children }: { children: ReactNode }) => ReactNode {
 describe("useEpicExportArtifacts", () => {
   beforeEach(() => {
     artifactRecords.current = {};
+    pauseReason.current = null;
+    vi.mocked(toast.warning).mockReset();
     artifactTree.current = { rootIds: [], childrenByParent: {}, nodeById: {} };
     saveBlobToDisk.mockReset();
     saveBlobToDisk.mockResolvedValue(null);
@@ -382,4 +387,90 @@ describe("useEpicExportArtifacts", () => {
       }),
     ).rejects.toThrow("“Ticket”, nested under “Spec”, is still loading.");
   });
+
+  describe.each(["access-revoked", "orphaned-local-edits-after-cloud-delete"])(
+    "a task paused as %s",
+    (reason) => {
+      const documents = [
+        "First",
+        "Second",
+        "Third",
+        "Fourth",
+        "Fifth",
+        "Sixth",
+      ];
+      const exportWithout = (missing: readonly string[], count: number) => {
+        pauseReason.current = reason;
+        getArtifactFragment.mockImplementation((artifactId: string) =>
+          missing.includes(artifactId)
+            ? null
+            : new Y.Doc().getXmlFragment("body"),
+        );
+        saveBlobToDisk.mockResolvedValue({ name: "Epic.zip", path: null });
+        const { result } = renderHook(() => useEpicExportArtifacts(), {
+          wrapper: makeWrapper(),
+        });
+        return result.current.mutateAsync({
+          artifacts: documents
+            .slice(0, count)
+            .map((title) => ({ id: title, title })),
+          format: "markdown",
+          archive: true,
+          archiveTitle: "Epic",
+          includeNested: false,
+        });
+      };
+
+      it("exports the documents that are here and names the one left out", async () => {
+        await exportWithout(["Second"], 3);
+
+        expect(createArtifactExport).toHaveBeenCalledExactlyOnceWith({
+          artifacts: [
+            { id: "First", title: "First", parentId: null, markdown: "# body" },
+            { id: "Third", title: "Third", parentId: null, markdown: "# body" },
+          ],
+          format: "markdown",
+          archive: true,
+          archiveTitle: "Epic",
+        });
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+          "“Second” is not in the export because it was never downloaded to this computer.",
+          { duration: Infinity, closeButton: true },
+        );
+      });
+
+      it("names every document left out", async () => {
+        await exportWithout(["First", "Second"], 3);
+
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+          "“First” and “Second” are not in the export because they were never downloaded to this computer.",
+          { duration: Infinity, closeButton: true },
+        );
+      });
+
+      it("names three of many documents left out and counts the rest", async () => {
+        await exportWithout(documents.slice(1), 6);
+
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+          "“Second”, “Third”, “Fourth”, and 2 more are not in the export because they were never downloaded to this computer.",
+          { duration: Infinity, closeButton: true },
+        );
+      });
+
+      it("says nothing about left-out documents when all are here", async () => {
+        await exportWithout([], 3);
+
+        expect(createArtifactExport).toHaveBeenCalledTimes(1);
+        expect(toast.warning).not.toHaveBeenCalled();
+      });
+
+      it("fails as before when no document is here", async () => {
+        await expect(exportWithout(documents, 3)).rejects.toThrow(
+          "“First” is still loading.",
+        );
+        expect(createArtifactExport).not.toHaveBeenCalled();
+        expect(toast.warning).not.toHaveBeenCalled();
+      });
+    },
+  );
 });

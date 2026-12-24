@@ -1,3 +1,4 @@
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
 import type {
   OrganizationCommandAction,
@@ -8,15 +9,10 @@ import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-fo
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { LABEL_COLORS } from "./label-colors";
 
-/**
- * Names the system labels go by. Factory is the task's kind rather than a
- * catalog label, but the Labels menu lists it as a system label, so a label
- * of the person's own may not take its name either.
- */
+/** Names reserved for system labels. Factory is a system task type, not a label. */
 const SYSTEM_LABEL_NAMES: ReadonlySet<string> = new Set([
   "imported",
   "automation",
-  "factory",
 ]);
 
 export const SYSTEM_LABEL_NAME_REFUSAL =
@@ -32,11 +28,10 @@ export function refusesSystemLabelName(
   name: string,
   currentName: string | null,
 ): boolean {
-  // Not locale-aware: in Turkish, "IMPORTED" would lower to "ımported".
-  const normalized = name.trim().toLowerCase();
+  const key = labelNameKey(name.trim());
   return (
-    SYSTEM_LABEL_NAMES.has(normalized) &&
-    normalized !== currentName?.trim().toLowerCase()
+    SYSTEM_LABEL_NAMES.has(key) &&
+    (currentName === null || key !== labelNameKey(currentName))
   );
 }
 

@@ -1,5 +1,6 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
+import { useMeterStatusAnimation } from "@/lib/animation/status-animation-clock";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { cn } from "@/lib/utils";
 import type { RailBadgeKind } from "./rail-badge-kind";
@@ -25,14 +26,93 @@ export interface SideTabLiveAgents {
 
 /** The most pips a meter draws; the rest become "+N". */
 const METER_MAX_PIPS = 4;
-/** The breathing pips' stagger, so a run of them reads as a wave. */
+/** The breathing pips' 1.6 s period and stagger, so a run of them reads as a wave. */
+const BREATHE_CYCLE_MS = 1600;
+const BREATHE_HALF_CYCLE_MS = BREATHE_CYCLE_MS / 2;
 const BREATHE_STAGGER_MS = 250;
+const BREATHE_MIN_OPACITY = 0.35;
+const BREATHE_OPACITY_SPAN = 1 - BREATHE_MIN_OPACITY;
 
-const ATTENTION_PIP: Readonly<Record<RailBadgeKind, MeterPip>> = {
+/** CSS `ease-in-out` (`cubic-bezier(0.42, 0, 0.58, 1)`) solved for progress `x` in `[0, 1]`. */
+function cssEaseInOut(x: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  let lo = 0;
+  let hi = 1;
+  let t = x;
+  for (let step = 0; step < 10; step += 1) {
+    const bx = ((0.52 * t - 0.78) * t + 1.26) * t - x;
+    if (Math.abs(bx) < 1e-9) break;
+    if (bx < 0) lo = t;
+    else hi = t;
+    const dbx = (1.56 * t - 1.56) * t + 1.26;
+    const next = t - bx / dbx;
+    t = next > lo && next < hi ? next : 0.5 * (lo + hi);
+  }
+  return (3 - 2 * t) * t * t;
+}
+
+function pipBreathOpacity(elapsedMs: number, slot: number): number {
+  const shifted = elapsedMs - slot * BREATHE_STAGGER_MS;
+  const cycleMs =
+    ((shifted % BREATHE_CYCLE_MS) + BREATHE_CYCLE_MS) % BREATHE_CYCLE_MS;
+  const halfProgress =
+    cycleMs <= BREATHE_HALF_CYCLE_MS
+      ? cycleMs / BREATHE_HALF_CYCLE_MS
+      : (BREATHE_CYCLE_MS - cycleMs) / BREATHE_HALF_CYCLE_MS;
+  return (
+    BREATHE_MIN_OPACITY + BREATHE_OPACITY_SPAN * cssEaseInOut(halfProgress)
+  );
+}
+
+function formatPipOpacity(opacity: number): string {
+  return String(Math.round(opacity * 10_000) / 10_000);
+}
+
+function clearPipOpacity(element: HTMLSpanElement): void {
+  element.style.opacity = "";
+}
+
+function MeterPipDot(props: {
+  readonly kind: MeterPip;
+  readonly slot: number;
+  readonly size: "tile" | "row";
+  readonly breathing: boolean;
+}): ReactNode {
+  const { kind, slot, size, breathing } = props;
+  const write = useCallback(
+    (element: HTMLSpanElement, elapsedMs: number) => {
+      element.style.opacity = formatPipOpacity(
+        pipBreathOpacity(elapsedMs, slot),
+      );
+    },
+    [slot],
+  );
+  const ref = useMeterStatusAnimation(write, clearPipOpacity);
+  return (
+    <span
+      ref={breathing ? ref : undefined}
+      data-pip={kind}
+      data-breathing={breathing ? true : undefined}
+      className={cn(
+        "block shrink-0",
+        SIDE_TAB_METER_PIP_CLASS[size],
+        PIP_FILL[kind],
+      )}
+    />
+  );
+}
+
+/**
+ * What a meter's last pip can say. Never an unread reply: the row says that
+ * with its bold title.
+ */
+type MeterAttention = Exclude<RailBadgeKind, "unread">;
+
+const ATTENTION_PIP: Readonly<Record<MeterAttention, MeterPip>> = {
   approval: "waiting",
   reply: "waiting",
   failed: "failed",
-  unread: "unread",
 };
 
 /**
@@ -41,7 +121,7 @@ const ATTENTION_PIP: Readonly<Record<RailBadgeKind, MeterPip>> = {
  */
 function sideTabMeterLabel(
   agents: SideTabLiveAgents,
-  attention: RailBadgeKind | null,
+  attention: MeterAttention | null,
 ): string {
   const floor = sideTabAgentsAreFloor(agents) ? "+" : "";
   const parts: string[] = [];
@@ -53,11 +133,10 @@ function sideTabMeterLabel(
   return parts.join(", ");
 }
 
-const ATTENTION_LABEL: Readonly<Record<RailBadgeKind, string>> = {
+const ATTENTION_LABEL: Readonly<Record<MeterAttention, string>> = {
   approval: "waiting for your approval",
   reply: "waiting for your reply",
   failed: "failed",
-  unread: "done, unread",
 };
 
 /**
@@ -73,7 +152,7 @@ const ATTENTION_LABEL: Readonly<Record<RailBadgeKind, string>> = {
  */
 export function SideTabMeter(props: {
   readonly agents: SideTabLiveAgents;
-  readonly attention: RailBadgeKind | null;
+  readonly attention: MeterAttention | null;
   readonly size: "tile" | "row";
 }): ReactNode {
   const motionEnabled = useMotionEnabled();
@@ -99,25 +178,15 @@ export function SideTabMeter(props: {
       aria-label={pips.length === 0 ? undefined : label}
       className={cn("flex shrink-0 items-center", SIDE_TAB_METER_CLASS[size])}
     >
-      {pips.map((pip) => {
-        const breathing = pip.kind === "turn" && motionEnabled;
-        const style: CSSProperties & { "--pip-delay": string } = {
-          "--pip-delay": `${String(pip.slot * BREATHE_STAGGER_MS)}ms`,
-        };
-        return (
-          <span
-            key={pip.slot}
-            data-pip={pip.kind}
-            data-breathing={breathing ? true : undefined}
-            className={cn(
-              "block shrink-0",
-              SIDE_TAB_METER_PIP_CLASS[size],
-              PIP_FILL[pip.kind],
-            )}
-            style={breathing ? style : undefined}
-          />
-        );
-      })}
+      {pips.map((pip) => (
+        <MeterPipDot
+          key={pip.slot}
+          kind={pip.kind}
+          slot={pip.slot}
+          size={size}
+          breathing={pip.kind === "turn" && motionEnabled}
+        />
+      ))}
       {more > 0 ? (
         <span
           data-testid="side-tab-meter-more"

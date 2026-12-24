@@ -5,10 +5,6 @@ import {
   type CanvasZoomGesture,
 } from "./canvas-bridge";
 import {
-  parseCanvasSiblingLayout,
-  type CanvasSiblingLayout,
-} from "./canvas-layout-bridge";
-import {
   canvasRecord,
   parseCanvasBox,
   parseCanvasElement,
@@ -677,14 +673,6 @@ export class SandboxBridgeHost {
   }): Promise<boolean> {
     return this.canvasRequest("shift-markers", params).then(
       (result) => result?.shifted === true,
-    );
-  }
-
-  siblingLayout(
-    locator: CanvasElementLocator,
-  ): Promise<CanvasSiblingLayout | null> {
-    return this.canvasRequest("sibling-layout", locator).then((result) =>
-      parseCanvasSiblingLayout(result?.layout),
     );
   }
 

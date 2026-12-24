@@ -425,6 +425,114 @@ describe("marked driver writes against the real main and undelivered store", () 
     expect(retry(proved(retriedRaw, stageRaw, false))).toBe("held");
   });
 
+  /** The claim the renderer builds on a start whose settings it confirmed. */
+  const confirmed = {
+    ...dispatch,
+    confirmedStart: { lastTransitionAt: 8_000, stamp: 3, page: 1.5 },
+  };
+
+  it("claims, marks uncertain and retries a claim carrying the start it confirmed, which keeps that start", () => {
+    const raw = JSON.stringify(pending);
+    const stageRaw = JSON.stringify(stage);
+    put(pendingKey, raw, null);
+    put(stageKey, stageRaw, null);
+    const claimedRaw = JSON.stringify({
+      ...pending,
+      dispatch: confirmed,
+      observationRequestedAt: 10_000,
+    });
+
+    expect(
+      main.claimDriver(document, document.mainFrame, WINDOW, {
+        kind: "claim-driver",
+        pendingId: id,
+        token: proved(raw, stageRaw, false),
+        claimedRaw,
+      }),
+    ).toBe("claimed");
+    expect(
+      main.markDriverUncertain(document, document.mainFrame, WINDOW, {
+        kind: "uncertain-driver",
+        pendingId: id,
+        token: proved(claimedRaw, stageRaw, false),
+      }),
+    ).toBe("recorded");
+    const uncertainRaw = served(pendingKey) ?? "";
+    expect(JSON.parse(uncertainRaw)).toEqual({
+      ...pending,
+      dispatch: { ...confirmed, status: "uncertain" },
+      observationRequestedAt: 10_000,
+    });
+    put(
+      retryKey,
+      JSON.stringify({
+        id: "retry-1",
+        userId: accountId,
+        chatId: dispatch.input.chatId,
+        hostId: "host-1",
+      }),
+      null,
+    );
+    vi.setSystemTime(10_001);
+    expect(
+      main.retryDriver(document, document.mainFrame, WINDOW, {
+        kind: "retry-driver",
+        pendingId: id,
+        token: proved(uncertainRaw, stageRaw, false),
+        requestId: "retry-1",
+      }),
+    ).toBe("recorded");
+    expect(JSON.parse(served(pendingKey) ?? "")).toEqual({
+      ...pending,
+      dispatch: confirmed,
+      observationRequestedAt: 10_001,
+      retryHandledId: "retry-1",
+    });
+  });
+
+  it("records a refused wake and a host refusal on a claim carrying the start it confirmed", () => {
+    const claimedRaw = JSON.stringify({
+      ...pending,
+      dispatch: confirmed,
+      observationRequestedAt: 9_000,
+    });
+    const stageRaw = JSON.stringify(stage);
+    put(pendingKey, claimedRaw, null);
+    put(stageKey, stageRaw, null);
+
+    expect(
+      main.markDriverWakeFailed(document, document.mainFrame, WINDOW, {
+        kind: "wake-failed-driver",
+        pendingId: id,
+        token: proved(claimedRaw, stageRaw, false),
+        failureCode: "credits",
+      }),
+    ).toBe("recorded");
+    const heldRaw = served(pendingKey) ?? "";
+    expect(JSON.parse(heldRaw)).toEqual({
+      ...pending,
+      dispatch: { ...confirmed, blocker: "wake", wakeFailureCode: "credits" },
+      observationRequestedAt: 9_000,
+    });
+    put(pendingKey, claimedRaw, heldRaw);
+    expect(
+      main.refuseDriver(document, document.mainFrame, WINDOW, {
+        kind: "refuse-driver",
+        pendingId: id,
+        token: proved(claimedRaw, stageRaw, false),
+      }),
+    ).toBe("recorded");
+    expect(JSON.parse(served(pendingKey) ?? "")).toEqual({
+      ...pending,
+      dispatch: null,
+      observationRequestedAt: 9_000,
+    });
+    expect(JSON.parse(served(stageKey) ?? "")).toEqual({
+      ...stage,
+      failure: { kind: "not-sent" },
+    });
+  });
+
   it("tombstones a give-back once its recovery draft exists, whatever the person did to it", async () => {
     const returnedRaw = returned(pending, null);
     put(pendingKey, returnedRaw, null);

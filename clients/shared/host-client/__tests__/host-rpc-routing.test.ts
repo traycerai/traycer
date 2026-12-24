@@ -208,9 +208,6 @@ describe("stream-owned family negotiation", () => {
 const CONFIGURATION_ACCOUNT_WIDE = [
   "environment.configuration.a2aScreeningPolicy.get",
   "environment.configuration.a2aScreeningPolicy.put",
-  "environment.configuration.guide.get",
-  "environment.configuration.guide.reset",
-  "environment.configuration.guide.set",
   "environment.configuration.items",
   "environment.configuration.items.delete",
   "environment.configuration.items.put",
@@ -251,6 +248,8 @@ const EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS = [
 ].sort();
 
 const POOL_TASK_READ_UNARY = [
+  "browser.catalog.read",
+  "simulator.catalog.read",
   "epic.fetchArtifactAttachment",
   "epic.index.canExportSelection",
   "epic.listChatRecords",
@@ -260,6 +259,7 @@ const POOL_TASK_READ_UNARY = [
 ] as const;
 
 const POOL_TASK_READ_STREAMS = [
+  "host.catalog.subscribe",
   "artifact.subscribe",
   "epic.state.subscribe",
   "epic.status.subscribe",
@@ -320,7 +320,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes exactly the four pool-only streams to the pool", () => {
+  it("routes the four pool-only streams and the team guide to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -332,6 +332,9 @@ describe("host RPC routing table", () => {
       "chat.serving.subscribe",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
+      "environment.configuration.guide.get",
+      "environment.configuration.guide.reset",
+      "environment.configuration.guide.set",
       "environment.plainTerminals.subscribe",
     ]);
     expect(
@@ -339,7 +342,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(48);
+    ).toHaveLength(47);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -348,15 +351,6 @@ describe("host RPC routing table", () => {
 
   it("keeps environment.host.read on the target host for good", () => {
     expect(hostRpcRouteOf("environment.host.read")).toBe("target-host");
-  });
-
-  it("sends the built-in skills list and read to the host serving the configuration", () => {
-    expect(hostRpcRouteOf("environment.builtInSkills.list")).toBe(
-      "target-host",
-    );
-    expect(hostRpcRouteOf("environment.builtInSkills.read")).toBe(
-      "target-host",
-    );
   });
 });
 
@@ -391,14 +385,14 @@ describe("decideHostRpcDispatch", () => {
       current,
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
-    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 19]);
-    expect(accountWideMethods).toHaveLength(48);
+    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 18]);
+    expect(accountWideMethods).toHaveLength(47);
     expect(
       fixtures.map(
         (fixture) =>
           accountWideMethods.filter((method) => fixture.has(method)).length,
       ),
-    ).toEqual([6, 42, 11]);
+    ).toEqual([6, 39, 10]);
     expect(
       fixtures.map((fixture) =>
         [...fixture].filter(
@@ -408,15 +402,22 @@ describe("decideHostRpcDispatch", () => {
             hostRpcRouteOf(method) !== "account-wide-stream",
         ),
       ),
-    ).toEqual([[], EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS, []]);
+    ).toEqual([
+      [],
+      [
+        "environment.configuration.guide.get",
+        "environment.configuration.guide.reset",
+        "environment.configuration.guide.set",
+        ...EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS,
+      ],
+      [],
+    ]);
 
     for (const method of accountWideMethods) {
       const route =
         HOST_UNARY_RPC_ROUTES[method as keyof typeof HOST_UNARY_RPC_ROUTES];
       if (route === undefined) continue;
-      const teamScoped =
-        method.startsWith("environment.configuration.guide.") ||
-        method.startsWith("environment.configuration.skills.");
+      const teamScoped = method.startsWith("environment.configuration.skills.");
       for (const manifest of fixtures) {
         const servingOwn = {
           servingPeer: personalRemoteEntry,
@@ -572,6 +573,7 @@ describe("decideHostRpcDispatch", () => {
               let expected: typeof result;
               switch (route) {
                 case "account-wide-stream":
+                case "pool-only":
                   expected =
                     plan.pool !== null
                       ? { kind: "dispatch", entry: plan.pool }
@@ -679,6 +681,79 @@ describe("decideHostRpcDispatch", () => {
     }
   });
 
+  it("limits addressed-peer dispatch to the reviewed unary methods", () => {
+    const addressed = Object.entries(HOST_UNARY_RPC_ROUTES)
+      .filter(([, route]) => route === "addressed-peer")
+      .map(([method]) => method);
+    expect(addressed.sort()).toEqual([
+      "agent.resolveReference",
+      "browser.catalog.read",
+      "drafts.delete",
+      "drafts.list",
+      "drafts.mutateWhole",
+      "drafts.putBlob",
+      "drafts.readBlob",
+      "drafts.upsert",
+      "epic.batchDelete",
+      "epic.batchUpdateRoles",
+      "epic.createArtifact",
+      "epic.createCommentThread",
+      "epic.deleteArtifact",
+      "epic.deleteComment",
+      "epic.deleteCommentThread",
+      "epic.editArtboard",
+      "epic.editComment",
+      "epic.fetchArtifactAttachment",
+      "epic.finishArtifactImage",
+      "epic.getTaskContexts",
+      "epic.grantAccess",
+      "epic.listChatRecords",
+      "epic.listCloudChats",
+      "epic.listCollaborators",
+      "epic.listCommentThreads",
+      "epic.listTaskHosts",
+      "epic.prepareArtifactImage",
+      "epic.readArtifactObject",
+      "epic.recordViewed",
+      "epic.renameArtifact",
+      "epic.reparentArtifact",
+      "epic.replyToCommentThread",
+      "epic.retryMigration",
+      "epic.revokeCollaborator",
+      "epic.setCommentThreadResolved",
+      "epic.setPinned",
+      "epic.updateArtifactStatus",
+      "epic.updateTitle",
+      "host.communicationGraph.readPairPage",
+      "host.notifications.cloudFeed.clear",
+      "host.notifications.cloudFeed.clearAll",
+      "host.notifications.cloudFeed.markAllRead",
+      "host.notifications.cloudFeed.markRead",
+      "host.notifications.cloudFeed.resolve",
+      "host.status",
+      "host.usage.sandboxResources",
+      "host.usage.sandboxSummary",
+      "host.usage.summary",
+      "simulator.catalog.read",
+    ]);
+  });
+
+  it("requires a computer for chat migration retry even when the pool advertises it", () => {
+    const method = "epic.retryChatMigration";
+    expect(
+      decideHostRpcDispatch(
+        method,
+        HOST_UNARY_RPC_ROUTES[method],
+        poolEntry,
+        new Set([method]),
+        POOL_PLAN,
+        null,
+        NO_SERVING_PEER_DECISION,
+        null,
+      ),
+    ).toMatchObject({ kind: "refuse", code: "E_COMPUTER_NEEDED" });
+  });
+
   it("routes every pool task reader by its addressed peer", () => {
     for (const method of POOL_TASK_READ_UNARY)
       expect(hostRpcRouteOf(method)).toBe("addressed-peer");
@@ -768,14 +843,87 @@ describe("decideHostRpcDispatch", () => {
     }
   });
 
-  it("routes sandbox usage to the addressed peer and refuses an older pool before dispatch", () => {
+  const SANDBOX_USAGE_METHODS = [
+    "host.usage.sandboxResources",
+    "host.usage.sandboxSummary",
+  ] as const;
+  const SANDBOX_USAGE_MANIFEST = new Set<string>(SANDBOX_USAGE_METHODS);
+
+  it.each(SANDBOX_USAGE_METHODS)(
+    "sends %s from a pool-bound client to the pool, not E_COMPUTER_NEEDED",
+    (method) => {
+      const route = hostRpcRouteOf(method);
+      expect(route).toBe("addressed-peer");
+      if (route === null) throw new Error(`${method} has no route`);
+      expect(
+        decideHostRpcDispatch(
+          method,
+          route,
+          poolEntry,
+          SANDBOX_USAGE_MANIFEST,
+          POOL_PLAN,
+          null,
+          NO_SERVING_PEER_DECISION,
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: poolEntry });
+    },
+  );
+
+  it.each(SANDBOX_USAGE_METHODS)(
+    "sends %s to the computer that requests it, whatever serves the app",
+    (method) => {
+      const route = hostRpcRouteOf(method);
+      expect(route).toBe("addressed-peer");
+      if (route === null) throw new Error(`${method} has no route`);
+      for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
+        expect(
+          decideHostRpcDispatch(
+            method,
+            route,
+            personalRemoteEntry,
+            SANDBOX_USAGE_MANIFEST,
+            plan,
+            null,
+            {
+              servingPeer: poolEntry,
+              servingPeerMethods: SANDBOX_USAGE_MANIFEST,
+              servingPeerEnvironmentId: null,
+            },
+            null,
+          ),
+        ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
+      }
+    },
+  );
+
+  it.each(SANDBOX_USAGE_METHODS)(
+    "sends %s from a sandbox-bound client to that sandbox",
+    (method) => {
+      const route = hostRpcRouteOf(method);
+      expect(route).toBe("addressed-peer");
+      if (route === null) throw new Error(`${method} has no route`);
+      for (const entry of [personalSandboxEntry, teamSandboxEntry]) {
+        expect(
+          decideHostRpcDispatch(
+            method,
+            route,
+            entry,
+            SANDBOX_USAGE_MANIFEST,
+            POOL_PLAN,
+            null,
+            NO_SERVING_PEER_DECISION,
+            null,
+          ),
+        ).toEqual({ kind: "dispatch", entry });
+      }
+    },
+  );
+
+  it("refuses host.usage.sandboxSummary from an older pool before dispatch", () => {
     const method = "host.usage.sandboxSummary";
     const route = hostRpcRouteOf(method);
     if (route === null) throw new Error(`${method} has no route`);
-    expect(route).toBe("addressed-peer");
-    expect(hostRpcRouteOf("host.usage.sandboxResources")).toBe("target-host");
-    expect(hostRpcRouteOf("host.usage.summary")).toBe("addressed-peer");
-
     expect(
       decideHostRpcDispatch(
         method,
@@ -788,18 +936,6 @@ describe("decideHostRpcDispatch", () => {
         null,
       ),
     ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
-    expect(
-      decideHostRpcDispatch(
-        method,
-        route,
-        poolEntry,
-        new Set([method]),
-        POOL_PLAN,
-        null,
-        NO_SERVING_PEER_DECISION,
-        null,
-      ),
-    ).toEqual({ kind: "dispatch", entry: poolEntry });
   });
 
   it.each([
@@ -1207,57 +1343,64 @@ describe("isMachineHostDirectoryEntry", () => {
   });
 });
 
-describe("epic.listCloudChats addressed to a peer", () => {
-  const method = "epic.listCloudChats";
-  const dispatch = (
-    route: HostRpcRoute,
-    target: HostDirectoryEntry,
-    targetMethods: ReadonlySet<string> | null,
-    plan: typeof POOL_PLAN,
-  ) =>
-    decideHostRpcDispatch(
-      method,
-      route,
-      target,
-      targetMethods,
-      plan,
-      null,
-      NO_SERVING_PEER_DECISION,
-      null,
-    );
+describe.each(["epic.listCloudChats", "epic.retryMigration"] as const)(
+  "%s addressed to a peer",
+  (method) => {
+    const dispatch = (
+      route: HostRpcRoute,
+      target: HostDirectoryEntry,
+      targetMethods: ReadonlySet<string> | null,
+      plan: typeof POOL_PLAN,
+    ) =>
+      decideHostRpcDispatch(
+        method,
+        route,
+        target,
+        targetMethods,
+        plan,
+        null,
+        NO_SERVING_PEER_DECISION,
+        null,
+      );
 
-  it("goes to a computer target exactly as target-host did, stale manifest or none, with or without a pool", () => {
-    for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
-      for (const target of [localEntry, personalRemoteEntry]) {
-        for (const targetMethods of [
-          null,
-          new Set<string>(),
-          new Set([method]),
-        ]) {
-          expect(
-            dispatch(
-              HOST_UNARY_RPC_ROUTES[method],
-              target,
-              targetMethods,
-              plan,
-            ),
-          ).toEqual(dispatch("target-host", target, targetMethods, plan));
+    it("goes to a computer target exactly as target-host did, stale manifest or none, with or without a pool", () => {
+      for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
+        for (const target of [localEntry, personalRemoteEntry]) {
+          for (const targetMethods of [
+            null,
+            new Set<string>(),
+            new Set([method]),
+          ]) {
+            expect(
+              dispatch(
+                HOST_UNARY_RPC_ROUTES[method],
+                target,
+                targetMethods,
+                plan,
+              ),
+            ).toEqual(dispatch("target-host", target, targetMethods, plan));
+          }
         }
       }
-    }
-  });
+    });
 
-  it("dispatches to an explicitly addressed pool only when its manifest allows the method", () => {
-    expect(
-      dispatch(
-        HOST_UNARY_RPC_ROUTES[method],
-        poolEntry,
-        new Set([method]),
-        POOL_PLAN,
-      ),
-    ).toEqual({ kind: "dispatch", entry: poolEntry });
-    expect(
-      dispatch(HOST_UNARY_RPC_ROUTES[method], poolEntry, new Set(), POOL_PLAN),
-    ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
-  });
-});
+    it("dispatches to an explicitly addressed pool only when its manifest allows the method", () => {
+      expect(
+        dispatch(
+          HOST_UNARY_RPC_ROUTES[method],
+          poolEntry,
+          new Set([method]),
+          POOL_PLAN,
+        ),
+      ).toEqual({ kind: "dispatch", entry: poolEntry });
+      expect(
+        dispatch(
+          HOST_UNARY_RPC_ROUTES[method],
+          poolEntry,
+          new Set(),
+          POOL_PLAN,
+        ),
+      ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
+    });
+  },
+);

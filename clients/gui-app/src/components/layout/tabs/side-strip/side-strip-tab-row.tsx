@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { useTopLevelStripPairPreview } from "@/components/epic-canvas/dnd/dnd-store";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
@@ -32,12 +32,19 @@ import {
 import {
   SideTabRow,
   type SideTabRowShape,
+  type SideTabRowStatus,
   type SideTabRowVariant,
 } from "./side-tab-row";
 import { SplitPairPreview } from "../split-pair-preview";
 import { SideTabHoverCardBody } from "./side-tab-hover-card";
 import { joinedAttribute, type SheetJoin } from "./side-tab-join";
 import { sideTabTileOf, sideTabTitleIconOf } from "../tab-identity";
+import { useTaskNeedsYouReading } from "./task-needs-you-reading";
+import type { TaskCounts } from "./count-ping";
+import { useMobileStripForm } from "../mobile-strip-form-context";
+import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
+import { TaskFailedRead } from "./task-summary-bots";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 
 /**
  * One task tab's row over its `useStripTabItem` result, inside the tab's own
@@ -56,7 +63,7 @@ export function SideStripTabRow(props: {
   readonly joined: SheetJoin | null;
   /** The agents nested under this row, whose chevron and state it carries. */
   readonly group: StripTaskGroup | null;
-  /** The Activity view's section and what it draws on this row; `null` in the Layered view. */
+  /** The strip's section and what it draws on this row; `null` in a list with no sections. */
   readonly section: StripTaskRow | null;
 }): ReactNode {
   const { item, input, rootRef } = props;
@@ -66,7 +73,12 @@ export function SideStripTabRow(props: {
   const titleGenerating = useRegisteredEpicTitleGenerating(epicId);
   const pairPreview = useTopLevelStripPairPreview(tab.kind, tab.id);
   const agents = useSideTabLiveAgents(epicId);
-  // The Activity view shows a task's agents and state in the strip itself, so
+  const needsYou = useTaskNeedsYouReading(epicId, item.indicatorState);
+  // The phone's rows draw the amber flag; the desktop list draws only a
+  // counted number, so the desktop rail's tile does too.
+  const phone = useMobileStripForm() !== null;
+  const tileNeedsYou = phone || needsYou?.counted === true ? needsYou : null;
+  // A strip listing its agents shows a task's state in the strip itself, so
   // its card is only the full title of a name the row cuts short.
   const titleOnlyCard = useLiveAgentsInStrip();
   const badge = railBadgeOf(item.indicatorState);
@@ -74,16 +86,19 @@ export function SideStripTabRow(props: {
   const row = props.section;
   const half = props.shape !== "row";
   const section = row === null ? null : sectionStyleOf(row, half, props.group);
-  const status = taskStatusOf({
-    row,
-    tabId: tab.id,
-    indicator: item.indicatorState,
-    agents,
-    activityStatus,
-    titleGenerating,
-    group: props.group,
-    half,
-  });
+  const statusFor = (failed: TaskFailures | null): SideTabRowStatus | null =>
+    taskStatusOf({
+      row,
+      tabId: tab.id,
+      indicator: item.indicatorState,
+      agents,
+      needsYou,
+      failed,
+      activityStatus,
+      titleGenerating,
+      group: props.group,
+      half,
+    });
   // The rail's tile falls back on the status glyph for a title with no letter.
   const leading = (
     <TabLeadingIcon
@@ -102,9 +117,14 @@ export function SideStripTabRow(props: {
     badge,
     agents,
   });
-  return (
+  const rowFor = (failed: TaskFailures | null): ReactNode => (
     <StripTabContextMenu item={item} input={input}>
       <div className="contents">
+        <TileCountsCapture
+          publish={item.publishTileCounts}
+          needsYou={tileNeedsYou}
+          failed={failed}
+        />
         <SideTabRow
           frame={{
             ...item.dragListeners,
@@ -137,9 +157,11 @@ export function SideStripTabRow(props: {
                 })
           }
           badge={badge}
+          counts={{ needsYou: tileNeedsYou, failed }}
           agents={agents}
-          status={status}
+          status={statusFor(failed)}
           section={section}
+          unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
           disclosure={
             groupDisclosure === null
               ? null
@@ -208,12 +230,25 @@ export function SideStripTabRow(props: {
       </div>
     </StripTabContextMenu>
   );
+  const flagged = hasUnreadNonTerminalFailure(item.indicatorState);
+  // One failure reading for the row or tile, as the desktop task row reads
+  // it: an open task counts its failed bots, any other row has the tab's flag.
+  if (epicId === null) {
+    return rowFor(flagged ? FLAGGED_FAILURE : null);
+  }
+  return (
+    <TaskFailedRead taskId={epicId} fallback={flagged}>
+      {rowFor}
+    </TaskFailedRead>
+  );
 }
 
 /**
  * The card body a row or tile opens when it is not showing the title alone. The
  * Activity rail's tile has no second line of its own, so the card of a task
- * that needs the person carries the one its row would.
+ * that needs the person carries the one its row would. An expanded row's card
+ * leaves out an unread reply: the row's bold title says it, and the card is
+ * the row's description, so saying it again would repeat it.
  */
 function fullCardOf(input: {
   readonly tab: HeaderTab;
@@ -243,8 +278,28 @@ function fullCardOf(input: {
     <SideTabHoverCardBody
       title={title}
       epicId={tab.kind === "epic" ? tab.epicId : null}
-      badge={input.badge}
+      badge={
+        input.variant === "expanded" && input.badge === "unread"
+          ? null
+          : input.badge
+      }
       agents={input.agents}
     />
   );
+}
+
+/**
+ * Hands the strip item the counts its tile draws, so the dragged copy, drawn
+ * outside the strip's per-chat scopes, shows the same.
+ */
+function TileCountsCapture(props: {
+  readonly publish: (counts: TaskCounts) => void;
+  readonly needsYou: TaskCounts["needsYou"];
+  readonly failed: TaskCounts["failed"];
+}): null {
+  const { publish, needsYou, failed } = props;
+  useLayoutEffect(() => {
+    publish({ needsYou, failed });
+  }, [publish, needsYou, failed]);
+  return null;
 }

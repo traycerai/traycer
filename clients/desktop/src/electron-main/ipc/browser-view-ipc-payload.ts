@@ -10,6 +10,7 @@ import type {
   BrowserAnnotationSetTargetChatLabelInput,
   BrowserAnnotationStartInput,
 } from "../../ipc-contracts/browser-annotation-types";
+import type { BrowserGuestPressReport } from "../../ipc-contracts/browser-guest-press-types";
 import type {
   BrowserSessionsStreamKey,
   BrowserSessionsStreamSend,
@@ -116,6 +117,8 @@ const guestViewportResultSchema: z.ZodType<BrowserViewGuestViewportResult> = z
     registrationId: nonEmptyStringSchema,
     revision: z.number().int().nonnegative(),
     applied: z.boolean(),
+    squeeze: z.number().positive(),
+    corner: z.object({ x: z.number(), y: z.number() }).strict().nullable(),
   })
   .strict();
 const guestDrawHoldAppliedSchema: z.ZodType<BrowserViewGuestDrawHoldApplied> = z
@@ -159,6 +162,15 @@ const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
       })
       .strict(),
   ]);
+const guestPressReportSchema: z.ZodType<BrowserGuestPressReport> = z
+  .object({
+    button: z.enum(["left", "middle", "right"]),
+    pressedAt: z.number(),
+    x: z.number(),
+    y: z.number(),
+    registrationId: nonEmptyStringSchema.nullable(),
+  })
+  .strict();
 const pagePromptAnswerSchema: z.ZodType<BrowserViewPagePromptAnswer> = z
   .object({
     promptId: nonEmptyStringSchema,
@@ -186,6 +198,7 @@ const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
       .object({
         kind: z.literal("bracketOpened"),
         bracketId: nonEmptyStringSchema,
+        guestScale: z.number().finite().catch(1).optional(),
       })
       .strict(),
     z
@@ -387,6 +400,7 @@ export const browserViewIpcPayload = {
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
   guestFrameRehideResult: guestFrameRehideResultSchema,
   guestHeldInputReport: guestHeldInputReportSchema,
+  guestPressReport: guestPressReportSchema,
   pagePromptAnswer: pagePromptAnswerSchema,
   passkeyPickerAnswer: passkeyPickerAnswerSchema,
   agentFocusReport: agentFocusReportSchema,

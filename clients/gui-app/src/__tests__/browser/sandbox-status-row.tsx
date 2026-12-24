@@ -1,10 +1,13 @@
-import type { ReactElement, ReactNode } from "react";
+import { type ReactElement, type ReactNode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SegmentCard } from "@/components/chat/segments/segment-card";
 import {
   SandboxStatusRow,
   SandboxStatusRowButtonsView,
 } from "@/components/sandboxes/sandbox-status-row";
+import { Button } from "@/components/ui/button";
+import { SandboxTile } from "@/components/sandboxes/sandbox-tile";
+import { SandboxTileList } from "@/components/sandboxes/sandbox-tile-list";
 import {
   sandboxDestroyedPills,
   type SandboxCardOffer,
@@ -15,18 +18,18 @@ import { cn } from "@/lib/utils";
 import "@/index.css";
 
 /**
- * THE SANDBOX STATUS ROW AT BOTH DENSITIES, IN EVERY STATE IT DRAWS.
+ * THE SANDBOX STATUS ROW AND THE CHAT CARD'S TILES, IN EVERY STATE THEY DRAW.
  *
- * The presentational row alone, with the values a surface would hand it: the
- * card density in the chat card's frame at a phone's width, a tile's and a
- * wide tile's, and the row density in a panel. The page follows the system's
- * colour scheme, as the app does.
+ * The presentational pieces alone, with the values a surface would hand them:
+ * each row in a frame of its own at a phone's width and a wide tile's, the
+ * rows in a panel, and lists of one to six tiles at both widths. The page
+ * follows the system's colour scheme, as the app does.
  */
 const NOW = Date.now();
 const LINUX = ["Linux", "4 vCPU", "8 GB"];
 const WINDOWS = ["Windows", "8 vCPU", "16 GB"];
 // Only while the idle clock runs: up, or on its way up.
-const IDLE = ["Destroys itself after 45 idle min"];
+const IDLE = ["Suspends after 45 idle min"];
 
 // What the card offers its owner, as `sandboxCardOffer` answers for each state.
 const AWAKE: SandboxCardOffer = {
@@ -220,7 +223,6 @@ export function Cards(props: { readonly width: string }): ReactElement {
             )}
           >
             <SandboxStatusRow
-              density="card"
               name={item.name}
               pills={item.pills}
               timer={item.timer}
@@ -249,7 +251,6 @@ export function Panel(props: { readonly width: string }): ReactElement {
         {CASES.filter((item) => !item.quiet).map((item) => (
           <li key={item.id}>
             <SandboxStatusRow
-              density="row"
               name={item.name}
               pills={item.pills}
               timer={item.timer}
@@ -267,11 +268,99 @@ export function Panel(props: { readonly width: string }): ReactElement {
   );
 }
 
+/** Lists of one to six tiles, whose shares of a row are the page's to show. */
+export function Tiles(props: { readonly width: string }): ReactElement {
+  return (
+    <section
+      data-testid={`fixture-tiles-${props.width}`}
+      className="flex w-full flex-col gap-4"
+      style={{ maxWidth: props.width }}
+    >
+      {[1, 2, 3, 4, 5, 6].map((count) => (
+        <div key={count} data-testid={`fixture-tiles-of-${String(count)}`}>
+          <SandboxTileList
+            tiles={CASES.slice(0, count).map((item) => ({
+              id: item.id,
+              tile: (
+                <SandboxTile
+                  name={item.name}
+                  pills={item.pills}
+                  timer={item.timer}
+                  worker={<span className="truncate">Card layout</span>}
+                  shape={null}
+                  cost="$0.019"
+                  onSelect={() => undefined}
+                  actions={
+                    // As a wait for capacity whose cancel failed: longer than
+                    // the room beside a name.
+                    item.id === "suspended" ? (
+                      <span className="inline-flex flex-wrap items-center gap-2 text-ui-xs">
+                        <Button type="button" variant="outline" size="sm">
+                          Cancel
+                        </Button>
+                        <span>Couldn&apos;t cancel the wait. Try again.</span>
+                      </span>
+                    ) : null
+                  }
+                  notice={null}
+                  quiet={item.quiet}
+                />
+              ),
+            }))}
+          />
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** A list the page adds to, a button for each number of tiles at once. */
+export function GrowingTiles(): ReactElement {
+  const [count, setCount] = useState(1);
+  return (
+    <section data-testid="fixture-growing" style={{ maxWidth: "44rem" }}>
+      {[1, 3].map((more) => (
+        <Button
+          key={more}
+          type="button"
+          onClick={() => {
+            setCount((current) => current + more);
+          }}
+        >
+          {`Add ${String(more)}`}
+        </Button>
+      ))}
+      <SandboxTileList
+        tiles={CASES.slice(0, count).map((item) => ({
+          id: item.id,
+          tile: (
+            <SandboxTile
+              name={item.id}
+              pills={item.pills}
+              timer={null}
+              worker={null}
+              shape={null}
+              cost={null}
+              onSelect={null}
+              actions={null}
+              notice={null}
+              quiet={item.quiet}
+            />
+          ),
+        }))}
+      />
+    </section>
+  );
+}
+
 export function Fixture(): ReactElement {
   return (
     <main className="flex min-h-screen flex-col gap-6 bg-background p-4 text-foreground">
       <Cards width="22rem" />
       <Cards width="44rem" />
+      <Tiles width="22rem" />
+      <Tiles width="44rem" />
+      <GrowingTiles />
       <Panel width="22rem" />
       <Panel width="44rem" />
     </main>

@@ -96,7 +96,7 @@ export function useMentionNamesInText(
     [epicIdsKey, artifactsKey],
   );
   const getSnapshot = useCallback(
-    () => mentionNamesInText(text, OPEN_TASK_NAMES, marks),
+    () => mentionNamesFromOpenTasks(text, marks),
     [marks, text],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -105,6 +105,14 @@ export function useMentionNamesInText(
 /** Separators for the mentions key; no task or artifact id holds them. */
 const KEY_PART = "\u0000";
 const KEY_ENTRY = "\u0001";
+
+/** {@link useMentionNamesInText} as the names stand now, for a reader outside render. */
+export function mentionNamesFromOpenTasks(
+  text: string,
+  marks: MentionLineMarks,
+): string {
+  return mentionNamesInText(text, OPEN_TASK_NAMES, marks);
+}
 
 function openTask(epicId: string): OpenEpicState | null {
   return getOpenEpicRegistry().peek(epicId)?.store.getState() ?? null;

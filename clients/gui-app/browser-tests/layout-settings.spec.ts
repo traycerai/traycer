@@ -21,7 +21,7 @@ test.describe.configure({ mode: "default" });
 // (`settingsApp`). What is checked here is what jsdom cannot decide: where
 // things land, what fits in what, which control a width draws, and real
 // pointer, wheel and focus input. One test loads the REAL Settings > Providers
-// panel instead (`panel=providers`), to select a provider from its phone rail.
+// panel instead (`panel=providers`), to follow a provider selection from phone to desktop.
 //
 // WHAT IS NOT CHECKED HERE, AND WHERE IT LIVES INSTEAD (all jsdom):
 //  - every setting does something ("every setting changes the app column"):
@@ -40,7 +40,8 @@ test.describe.configure({ mode: "default" });
 // test needs are set live (`setWindow`, the area's tab, `probe.reset()`), so a
 // test never inherits what the last one left. Any uncaught error or unhandled
 // rejection raised during a test fails it (the fixture enforces that).
-// Below md the Providers page's rail is a Provider select of every provider.
+// Below md the Providers page starts with a provider list, then shows the
+// selected provider's detail with a Back control.
 
 const PANE = "[data-fixture-settings-pane]";
 const ACTIVE_PANEL = `${PANE} [role="tabpanel"]:not([hidden])`;
@@ -395,13 +396,8 @@ test.describe("below md, the area select", () => {
 const PROVIDERS_PAGE_QUERY =
   "settings=1&pane=full&panel=providers&account=1&hosts=1&readings=both";
 
-/** The Providers page's phone select. The desktop rail stays mounted, hidden. */
-function providerSelect(page: Page): Locator {
-  return page.locator(PANE).getByRole("combobox", { name: "Provider" });
-}
-
-test.describe("below md, the Providers page's rail", () => {
-  test("selects a provider and shows its pane", async ({
+test.describe("the Providers page's rail", () => {
+  test("shows the provider list, then its detail, across phone and desktop widths", async ({
     browser,
     baseURL,
   }) => {
@@ -423,22 +419,40 @@ test.describe("below md, the Providers page's rail", () => {
       const rail = page.locator(`${PANE} nav[aria-label="Providers"]`);
       await expect(rail).toHaveCount(1);
       await expect(rail).toBeHidden();
-      const select = providerSelect(page);
-      await expect(select, "the Provider select is not drawn").toBeVisible();
-      await expect(select).toContainText("Codex");
-      await select.click();
-      await expect(page.getByRole("listbox")).toBeVisible();
-      await page
-        .getByRole("option", { name: "Claude Code", exact: true })
-        .click();
-      await expect(page.getByRole("listbox")).toHaveCount(0);
-      await expect(select).toContainText("Claude Code");
+      await expect(
+        page.getByRole("combobox", { name: "Provider" }),
+      ).toHaveCount(0);
+      const phoneList = page.locator(`${PANE} [data-settings-provider-id]`);
+      const claude = phoneList.filter({
+        has: page.getByText("Claude Code", { exact: true }),
+      });
+      await expect(claude.first()).toBeVisible();
+      await claude.first().click();
+      await expect(page.getByTestId("providers-phone-back")).toBeVisible();
+      await page.getByRole("combobox", { name: "Section" }).click();
+      await page.getByRole("option", { name: "Account" }).click();
+      const apiKey = page
+        .locator(PANE)
+        .getByRole("textbox", { name: "API key" });
+      await expect(apiKey).toBeVisible();
+      await apiKey.fill("unsaved phone edit");
       await expect(
         page.locator(PANE).getByText("Anthropic's Claude Code CLI.", {
           exact: true,
         }),
-        "selecting Claude Code does not show its detail pane",
+        "choosing Claude Code shows its detail pane",
       ).toBeVisible();
+      await page.setViewportSize(DESKTOP);
+      await expect(page.getByTestId("providers-phone-back")).toBeHidden();
+      await expect(apiKey).toHaveValue("unsaved phone edit");
+      await expect(
+        rail.getByRole("textbox", { name: "Search providers" }),
+      ).toBeVisible();
+      const selected = rail.getByRole("button", { name: /^Claude Code/ });
+      await expect(selected).toHaveAttribute("aria-current", "true");
+      await page.setViewportSize(PHONE);
+      await expect(page.getByTestId("providers-phone-back")).toBeVisible();
+      await expect(apiKey).toHaveValue("unsaved phone edit");
       expect(
         errors,
         "the Providers page raised an uncaught error or an unhandled rejection during the test",

@@ -65,8 +65,7 @@ export function ScreencastPixels(props: {
                   }
             }
             className={cn(
-              "absolute inset-0 h-full w-full object-left-top",
-              props.frameSize === null ? "object-contain" : "object-cover",
+              "absolute inset-0 h-full w-full object-contain object-left-top",
               props.imageClassName,
             )}
             draggable={false}
@@ -99,7 +98,7 @@ export function ScreencastPixels(props: {
             playsInline
             muted
             className={cn(
-              "absolute inset-0 h-full w-full object-cover object-left-top",
+              "absolute inset-0 h-full w-full object-contain object-left-top",
               props.videoActive ? null : "opacity-0",
             )}
             onLoadedData={props.onVideoLoadedData ?? undefined}
@@ -146,16 +145,6 @@ export function ScreencastSurface(props: {
         cursor={session.presentation === "live" ? session.agentCursor : null}
         frameSize={session.frameSize}
       />
-      {props.showLoader ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-background">
-          <AgentSpinningDots
-            className={undefined}
-            testId="screencast-connecting"
-            variant={undefined}
-            tone="muted"
-          />
-        </div>
-      ) : null}
       {props.videoSnapshot !== null && !video.active ? (
         <div
           className="pointer-events-none absolute inset-0 overflow-hidden"
@@ -175,11 +164,26 @@ export function ScreencastSurface(props: {
                     transform: "translate(-50%, -50%)",
                   }
             }
-            className={cn(
-              "absolute inset-0 h-full w-full object-left-top",
-              session.frameSize === null ? "object-contain" : "object-cover",
-            )}
+            className="absolute inset-0 h-full w-full object-contain object-left-top"
             draggable={false}
+          />
+        </div>
+      ) : null}
+      {props.showLoader ? (
+        <div
+          className={cn(
+            "absolute inset-0 flex items-center justify-center",
+            session.presentation === "opening" &&
+              (image !== null || props.videoSnapshot !== null)
+              ? "bg-background/60"
+              : "bg-background",
+          )}
+        >
+          <AgentSpinningDots
+            className={undefined}
+            testId="screencast-connecting"
+            variant={undefined}
+            tone="muted"
           />
         </div>
       ) : null}

@@ -36,10 +36,6 @@ import {
   subscribeArtifactImageSettlement,
 } from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
 const sessionHost = vi.hoisted(() => ({
   activeHostId: null as string | null,
@@ -278,7 +274,6 @@ afterEach(() => {
   sessionHost.requestUserId = null;
   sessionHost.request.mockReset();
   activeSessionClient.current = sessionClient;
-  resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out" });
   resolveDroppedFilePaths.mockReset();
   resolveDroppedFilePaths.mockResolvedValue([]);
@@ -287,30 +282,19 @@ afterEach(() => {
 /** The host the tile's session is served by, unless a case names the pool. */
 const TILE_HOST_ID = "tile-host";
 
-/**
- * What `epic.fetchArtifactAttachment` answers for the session's server, and
- * the version it negotiated for that method.
- */
-function serveAttachment(
-  answer: Record<string, unknown> | Error,
-  version: { major: number; minor: number } | null,
-): void {
+/** What `epic.fetchArtifactAttachment` answers for the session's server. */
+function serveAttachment(answer: Record<string, unknown> | Error): void {
   const hostId = sessionHost.activeHostId ?? TILE_HOST_ID;
   sessionHost.activeHostId = hostId;
-  recordNegotiatedHostManifest(
-    hostId,
-    version === null ? {} : { "epic.fetchArtifactAttachment": version },
-  );
   if (answer instanceof Error) sessionHost.request.mockRejectedValue(answer);
   else sessionHost.request.mockResolvedValue(answer);
 }
 
 const ATTACHMENT_MISSING = { ok: false, reason: "missing" } as const;
-const NEGOTIATED_1_1 = { major: 1, minor: 1 } as const;
 
 beforeEach(() => {
-  // A server at 1.1 that holds no bytes for the hash: a refusal removes.
-  serveAttachment(ATTACHMENT_MISSING, NEGOTIATED_1_1);
+  // A server that holds no bytes for the hash: a refusal removes.
+  serveAttachment(ATTACHMENT_MISSING);
   prepareBytes.mockClear();
   commit.mockResolvedValue(
     artifactImageFinishResponseFixtures.commit.committed,
@@ -563,6 +547,50 @@ describe("useArtifactImagePaste", () => {
     expect(reportableErrorToast).not.toHaveBeenCalled();
     editor.destroy();
   });
+
+  it.each([
+    ["with the computer's reason", null, { description: "The disk is full." }],
+    ["without the pool's request to try again", POOL_HOST_ID, {}],
+  ])(
+    "says once that an image waits, %s, and inserts it when the host can store it",
+    async (_name, hostId, options) => {
+      sessionHost.activeHostId = hostId;
+      const gate = controllableReadiness(true);
+      prepareBytes
+        .mockRejectedValueOnce(
+          new ArtifactImagePrepareRefusal("io-error", "The disk is full."),
+        )
+        .mockRejectedValueOnce(
+          new ArtifactImagePrepareRefusal("io-error", "The disk is full."),
+        );
+      const editor = makeEditor();
+      const { result } = renderHook(() =>
+        useArtifactImagePaste(editor, "epic-1", "artifact-1", gate.readiness),
+      );
+      act(() =>
+        result.current.paste.attachImageFiles([tinyPngFile("shot.png")]),
+      );
+      await waitFor(() =>
+        expect(reportableErrorToast).toHaveBeenCalledTimes(1),
+      );
+      expect(reportableErrorToast).toHaveBeenCalledWith(
+        "The image isn't in this artifact yet. Keep the artifact open while Traycer tries again.",
+        options,
+        expect.anything(),
+      );
+      expect(countImages(editor)).toBe(0);
+
+      gate.set(false);
+      gate.set(true);
+      await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(2));
+      gate.set(false);
+      gate.set(true);
+      await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+      expect(countImages(editor)).toBe(1);
+      expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+      editor.destroy();
+    },
+  );
 
   it("holds a later file when admission closes during its byte read and prepares it when admission reopens", async () => {
     let resolveSecondBytes = (_bytes: ArrayBuffer): void => {
@@ -1262,7 +1290,7 @@ describe("useArtifactImagePaste", () => {
   it("removes only the new copy when both Finish and the attachment read are forbidden", async () => {
     const editor = editorWithEarlierCopy();
     const [earlier] = fragmentImageElements(editorFragment(editor));
-    serveAttachment(imageRefusal(), NEGOTIATED_1_1);
+    serveAttachment(imageRefusal());
     const { answer } = pasteWithHeldCommit(editor);
     await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
     expect(countImages(editor)).toBe(2);
@@ -1300,21 +1328,15 @@ describe("useArtifactImagePaste", () => {
   });
 
   it.each([
-    [
-      "found",
-      { ok: true, bytesBase64: "AQID", mediaType: "image/png" },
-      NEGOTIATED_1_1,
-    ],
+    ["found", { ok: true, bytesBase64: "AQID", mediaType: "image/png" }],
     [
       "downloading",
       { ok: false, reason: "downloading", receivedBytes: 1, totalBytes: 2 },
-      NEGOTIATED_1_1,
     ],
-    ["missing at 1.0", ATTACHMENT_MISSING, { major: 1, minor: 0 }],
   ] as const)(
     "a refused first commit removes nothing from the collaborative body when the attachment read answers %s, and shows today's message once",
-    async (_name, attachment, version) => {
-      serveAttachment(attachment, version);
+    async (_name, attachment) => {
+      serveAttachment(attachment);
       const editor = editorWithEarlierCopy();
       const { answer } = pasteWithHeldCommit(editor);
       await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
@@ -1336,7 +1358,7 @@ describe("useArtifactImagePaste", () => {
   ] as const)(
     "with no collaborative body a refused first commit removes every image node at its src only when the attachment is %s",
     async (_name, attachment, remaining) => {
-      serveAttachment(attachment, NEGOTIATED_1_1);
+      serveAttachment(attachment);
       const editor = new Editor({
         extensions: [StarterKit, ArtifactImageNode],
         content: "<p></p>",

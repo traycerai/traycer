@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createImageResolutionUpdatedFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -346,6 +348,83 @@ function hydrateTail(harness: ViewportHarness): void {
   );
 }
 
+function hydrateBot(harness: ViewportHarness): void {
+  hydrateBotSnapshot(harness, {
+    rowCount: 80,
+    tailFromOrdinal: 75,
+    tailMessages: [userMessage("tail", 75)],
+  });
+}
+
+function hydrateBotSnapshot(
+  harness: ViewportHarness,
+  input: Parameters<typeof snapshot>[0],
+): void {
+  const frame = snapshot(input);
+  harness.callbacks().onWindowedSnapshot({
+    ...frame,
+    snapshot: {
+      ...frame.snapshot,
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+    },
+  });
+}
+
+function hydrateIndexedBot(harness: ViewportHarness, rowCount: number): void {
+  hydrateBotWithSkeleton(harness, rowCount, true, () => 128);
+}
+
+function hydrateBotWithSkeleton(
+  harness: ViewportHarness,
+  rowCount: number,
+  completeSkeleton: boolean,
+  byteLengthAt: (ordinal: number) => number,
+): void {
+  const tailFromOrdinal = rowCount - 20;
+  hydrateBotSnapshot(harness, {
+    rowCount,
+    tailFromOrdinal,
+    tailMessages: Array.from({ length: 20 }, (_unused, index) => {
+      const ordinal = tailFromOrdinal + index;
+      return userMessage(`row-${ordinal}`, ordinal);
+    }),
+  });
+  const chunk = skeletonChunk(0, rowCount, completeSkeleton);
+  harness.callbacks().onSkeletonChunk({
+    ...chunk,
+    chunk: {
+      ...chunk.chunk,
+      entries: chunk.chunk.entries.map((entry, ordinal) => ({
+        ...entry,
+        byteLength: byteLengthAt(ordinal),
+      })),
+    },
+  });
+}
+
+function deliverRequestedRange(
+  harness: ViewportHarness,
+  request: ChatLoadRangeRequest,
+): void {
+  harness.deliverRange(
+    rangeAnswering(
+      request.requestId,
+      request.fromOrdinal,
+      request.toOrdinal + 1,
+    ),
+  );
+}
+
+const VIEWPORT_DEMAND_QUIET_MS = 100;
+const VIEWPORT_PRESSURE_SETTLE_MS = 750;
+function scrollOverlappingRows(harness: ViewportHarness): void {
+  const report = harness.handle.store.getState().reportVisibleTranscriptRange;
+  for (let fromOrdinal = 1; fromOrdinal <= 11; fromOrdinal += 1)
+    report({ fromOrdinal, toOrdinal: fromOrdinal + 8 });
+}
+
 describe("chat session viewport hydration", () => {
   it("requests an unhydrated tail when a snapshot has no tail bodies", () => {
     const harness = createViewportHarness();
@@ -483,6 +562,859 @@ describe("chat session viewport hydration", () => {
       expect(harness.rangeRequests).toHaveLength(1);
     } finally {
       harness.handle.dispose();
+    }
+  });
+});
+
+describe("chat session viewport hydration: viewport demand under pressure", () => {
+  it("coalesces rapid scrolling and lets a required jump take priority", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      scrollOverlappingRows(harness);
+      expect(harness.rangeRequests).toMatchObject([
+        { fromOrdinal: 1, toOrdinal: 8 },
+        { fromOrdinal: 2, toOrdinal: 9 },
+      ]);
+      harness.handle.store.getState().requestTranscriptOrdinal(0);
+      const jump = harness.rangeRequests[2];
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(jump).toMatchObject({ fromOrdinal: 0, toOrdinal: 0 });
+
+      const first = harness.rangeRequests[0];
+      deliverRequestedRange(harness, first);
+      expect(harness.rangeRequests).toHaveLength(3);
+
+      deliverRequestedRange(harness, jump);
+      const latest = harness.rangeRequests[3];
+      expect(harness.rangeRequests).toHaveLength(4);
+      expect(latest).toMatchObject({ fromOrdinal: 11, toOrdinal: 18 });
+      deliverRequestedRange(harness, latest);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some(
+            (span) =>
+              span.rowIds.includes("row-11") && span.rowIds.includes("row-18"),
+          ),
+      ).toBe(true);
+
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS);
+      expect(harness.rangeRequests).toHaveLength(4);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back after lost replies, resetting only for a changed viewport", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      scrollOverlappingRows(harness);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS / 2);
+      const changed = { fromOrdinal: 12, toOrdinal: 20 };
+      report(changed);
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS / 2 - 1);
+      report(changed);
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(2);
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS / 2 - 1);
+      expect(harness.rangeRequests).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 12,
+        toOrdinal: 19,
+      });
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops deferred demand when the viewport clears or the store is disposed", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const cleared = createViewportHarness();
+    const disposed = createViewportHarness();
+    try {
+      for (const harness of [cleared, disposed]) {
+        hydrateTail(harness);
+        scrollOverlappingRows(harness);
+      }
+
+      cleared.handle.store.getState().reportVisibleTranscriptRange(null);
+      disposed.handle.dispose();
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS);
+
+      expect(cleared.rangeRequests).toHaveLength(2);
+      expect(disposed.rangeRequests).toHaveLength(2);
+    } finally {
+      cleared.handle.dispose();
+      disposed.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("chat session viewport hydration: bot viewport read-ahead", () => {
+  it("loads the next bot rows while protecting only the visible range", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBot(harness);
+
+      const visible = { fromOrdinal: 10, toOrdinal: 12 };
+      harness.handle.store.getState().reportVisibleTranscriptRange(visible);
+      const request = harness.rangeRequests[0];
+      expect(request).toMatchObject({ fromOrdinal: 10, toOrdinal: 29 });
+      deliverRequestedRange(harness, request);
+
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(
+        harness.handle.store.getState().transcriptWindow.visibleOrdinals,
+      ).toEqual(visible);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some(
+            (span) =>
+              span.rowIds.includes("row-10") && span.rowIds.includes("row-29"),
+          ),
+      ).toBe(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("reads a run of rows above the end while the index still streams, and only the visible gap once an answer is cut short", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBotWithSkeleton(harness, 200, false, () => 128);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 177, toOrdinal: 200 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 160,
+        toOrdinal: 179,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[0]);
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      report({ fromOrdinal: 157, toOrdinal: 200 });
+      const cut = harness.rangeRequests[1];
+      expect(cut).toMatchObject({ fromOrdinal: 140, toOrdinal: 159 });
+      const answer = rangeAnswering(cut.requestId, 140, 142);
+      harness.deliverRange({
+        ...answer,
+        range: { ...answer.range, truncatedAtOrdinal: 142 },
+      });
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 157,
+        toOrdinal: 159,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("stops read-ahead at a hydrated span and keeps required jumps single-row", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBot(harness);
+      harness.handle.store.getState().requestTranscriptOrdinal(16);
+      const seed = harness.rangeRequests[0];
+      expect(seed).toMatchObject({ fromOrdinal: 16, toOrdinal: 16 });
+      deliverRequestedRange(harness, seed);
+
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 12 });
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 10,
+        toOrdinal: 15,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("keeps read-ahead out of the live tail", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBot(harness);
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 55, toOrdinal: 58 });
+
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 55,
+        toOrdinal: 59,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("retries only the visible gap after an extended answer goes stale", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBot(harness);
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 1, toOrdinal: 3 });
+      const extended = harness.rangeRequests[0];
+      expect(extended).toMatchObject({ fromOrdinal: 1, toOrdinal: 20 });
+      const changeOffscreenRow = (indexRevision: number): void => {
+        harness.deliverIndexChanged(
+          indexChanged({
+            epoch: 1,
+            rowCount: 80,
+            indexRevision,
+            changes: [
+              {
+                type: "updated",
+                entries: [
+                  {
+                    ordinal: 10,
+                    entry: {
+                      ...skeletonEntry(10),
+                      bodyDigest: `change-${indexRevision}`,
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+      };
+      changeOffscreenRow(1);
+      deliverRequestedRange(harness, extended);
+      const visibleRead = harness.rangeRequests[1];
+      expect(visibleRead).toMatchObject({ fromOrdinal: 1, toOrdinal: 2 });
+      changeOffscreenRow(2);
+      deliverRequestedRange(harness, visibleRead);
+
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some(
+            (span) =>
+              span.rowIds.includes("row-1") && span.rowIds.includes("row-2"),
+          ),
+      ).toBe(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+});
+
+describe("chat session viewport hydration: older history lookback", () => {
+  const UPCOMING_READ_SUPPRESS_MS = 750;
+
+  function activeTurnFrame(
+    turnId: string,
+  ): Parameters<ChatStreamCallbacks["onTurnStateChanged"]>[0] {
+    return {
+      kind: "turnStateChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      runStatus: "running",
+      activeTurn: {
+        agentMode: "regular",
+        sameTurnSteeringSupported: false,
+        turnId,
+        status: "running",
+        harnessId: "claude",
+        model: "claude-sonnet",
+        profileId: null,
+        userMessageId: "row-23",
+        startedAt: 1,
+        updatedAt: 1,
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+    };
+  }
+
+  function hasHydratedRowIds(
+    harness: ViewportHarness,
+    fromOrdinal: number,
+    toOrdinal: number,
+  ): boolean {
+    const spans = harness.handle.store.getState().transcriptWindow.spans;
+    return spans.some(
+      (span) =>
+        span.rowIds.includes(`row-${fromOrdinal}`) &&
+        span.rowIds.includes(`row-${toOrdinal - 1}`),
+    );
+  }
+
+  it("requests bounded adaptive lookback on overlapping upward scroll without repeating on reply", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateIndexedBot(harness, 300);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 282, toOrdinal: 300 });
+      expect(harness.rangeRequests).toHaveLength(0);
+
+      // Stationary lower edge (collapsed bot rows at bottom): 20-row lookback.
+      report({ fromOrdinal: 281, toOrdinal: 300 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 260,
+        toOrdinal: 279,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[0]);
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      // Small upward step (moved=3) floors moving lookback at 50 unhydrated rows.
+      report({ fromOrdinal: 278, toOrdinal: 295 });
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 210,
+        toOrdinal: 259,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[1]);
+      expect(harness.rangeRequests).toHaveLength(2);
+
+      // Medium upward step (moved=14) scales lookback to 5 * 14 = 70 rows.
+      report({ fromOrdinal: 264, toOrdinal: 281 });
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 140,
+        toOrdinal: 209,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[2]);
+      expect(harness.rangeRequests).toHaveLength(3);
+
+      // Large upward step (moved=49) clamps lookback at 80 rows.
+      report({ fromOrdinal: 215, toOrdinal: 265 });
+      expect(harness.rangeRequests).toHaveLength(4);
+      expect(harness.rangeRequests[3]).toMatchObject({
+        fromOrdinal: 60,
+        toOrdinal: 139,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[3]);
+      expect(harness.rangeRequests).toHaveLength(4);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("stops speculative lookback at the byte budget while still allowing a single oversized adjacent row", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBotWithSkeleton(harness, 100, true, (ordinal) => {
+        if (ordinal === 76 || ordinal === 77)
+          return TRANSCRIPT_RANGE_MAX_BYTES / 2;
+        if (ordinal === 75) return TRANSCRIPT_RANGE_MAX_BYTES;
+        return 128;
+      });
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 85, toOrdinal: 100 });
+      report({ fromOrdinal: 82, toOrdinal: 97 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 77,
+        toOrdinal: 79,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[0]);
+
+      report({ fromOrdinal: 79, toOrdinal: 94 });
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 76,
+        toOrdinal: 76,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[1]);
+
+      report({ fromOrdinal: 77, toOrdinal: 92 });
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 75,
+        toOrdinal: 75,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("skips speculative lookback on incomplete skeletons, beyond the watermark, on downward moves, on disjoint jumps, and while a prefetch is live", () => {
+    const partial = createViewportHarness();
+    const complete = createViewportHarness();
+    try {
+      hydrateBotWithSkeleton(partial, 120, false, () => 128);
+      partial.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 105, toOrdinal: 120 });
+      partial.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 102, toOrdinal: 117 });
+      expect(partial.rangeRequests).toHaveLength(0);
+
+      hydrateIndexedBot(complete, 120);
+      const report =
+        complete.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 112, toOrdinal: 120 });
+      // Stationary lower edge outside the 10-row watermark does not preload.
+      report({ fromOrdinal: 111, toOrdinal: 120 });
+      expect(complete.rangeRequests).toHaveLength(0);
+
+      report({ fromOrdinal: 102, toOrdinal: 120 });
+      expect(complete.rangeRequests).toHaveLength(1);
+      expect(complete.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 80,
+        toOrdinal: 99,
+      });
+      deliverRequestedRange(complete, complete.rangeRequests[0]);
+
+      // Disjoint move to [82, 100) and downward move to [88, 108) do not preload.
+      report({ fromOrdinal: 82, toOrdinal: 100 });
+      report({ fromOrdinal: 88, toOrdinal: 108 });
+      expect(complete.rangeRequests).toHaveLength(1);
+
+      // Disjoint jump asks only the visible/bot-read-ahead span, never a speculative older page.
+      report({ fromOrdinal: 60, toOrdinal: 75 });
+      expect(complete.rangeRequests).toHaveLength(2);
+      expect(complete.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 60,
+        toOrdinal: 79,
+      });
+      deliverRequestedRange(complete, complete.rangeRequests[1]);
+      expect(complete.rangeRequests).toHaveLength(2);
+
+      // An unexpired live prefetch suppresses another overlapping upward prefetch.
+      report({ fromOrdinal: 64, toOrdinal: 79 });
+      report({ fromOrdinal: 62, toOrdinal: 77 });
+      expect(complete.rangeRequests).toHaveLength(3);
+      expect(complete.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 10,
+        toOrdinal: 59,
+      });
+      report({ fromOrdinal: 61, toOrdinal: 76 });
+      expect(complete.rangeRequests).toHaveLength(3);
+    } finally {
+      partial.handle.dispose();
+      complete.handle.dispose();
+    }
+  });
+
+  it("prioritizes visible/required reads over open or truncated speculation and skips suppression when byte hints or updates disqualify the covering read", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const truncatedHarness = createViewportHarness();
+    const supersededHarness = createViewportHarness();
+    const oversizedHarness = createViewportHarness();
+    try {
+      // Required jump priority and immediate visible wake on truncated prefetch.
+      hydrateIndexedBot(truncatedHarness, 200);
+      const reportTruncated =
+        truncatedHarness.handle.store.getState().reportVisibleTranscriptRange;
+      reportTruncated({ fromOrdinal: 185, toOrdinal: 200 });
+      reportTruncated({ fromOrdinal: 182, toOrdinal: 197 });
+      const prefetch = truncatedHarness.rangeRequests[0];
+      expect(prefetch).toMatchObject({ fromOrdinal: 130, toOrdinal: 179 });
+
+      truncatedHarness.handle.store.getState().requestTranscriptOrdinal(176);
+      expect(truncatedHarness.rangeRequests).toHaveLength(2);
+      expect(truncatedHarness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 176,
+        toOrdinal: 176,
+      });
+      deliverRequestedRange(
+        truncatedHarness,
+        truncatedHarness.rangeRequests[1],
+      );
+
+      reportTruncated({ fromOrdinal: 174, toOrdinal: 190 });
+      expect(truncatedHarness.rangeRequests).toHaveLength(2);
+
+      const truncated = rangeAnswering(prefetch.requestId, 130, 150);
+      truncatedHarness.callbacks().onRange({
+        ...truncated,
+        range: { ...truncated.range, truncatedAtOrdinal: 150 },
+      });
+      expect(truncatedHarness.rangeRequests).toHaveLength(3);
+      expect(truncatedHarness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 174,
+        toOrdinal: 175,
+      });
+
+      // Superseded covering prefetch does not suppress visible demand.
+      hydrateIndexedBot(supersededHarness, 200);
+      const reportSuperseded =
+        supersededHarness.handle.store.getState().reportVisibleTranscriptRange;
+      reportSuperseded({ fromOrdinal: 185, toOrdinal: 200 });
+      reportSuperseded({ fromOrdinal: 182, toOrdinal: 197 });
+      expect(supersededHarness.rangeRequests).toHaveLength(1);
+      supersededHarness.deliverIndexChanged(
+        indexChanged({
+          epoch: 1,
+          rowCount: 200,
+          indexRevision: 1,
+          changes: [{ type: "updated", entries: [updatedEntry(140)] }],
+        }),
+      );
+      reportSuperseded({ fromOrdinal: 175, toOrdinal: 190 });
+      expect(supersededHarness.rangeRequests).toHaveLength(2);
+      expect(supersededHarness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 175,
+        toOrdinal: 179,
+      });
+
+      // Covering read whose byte hint reaches TRANSCRIPT_RANGE_MAX_BYTES does
+      // not suppress visible demand.
+      hydrateBotWithSkeleton(oversizedHarness, 200, true, (ordinal) =>
+        ordinal === 140 ? TRANSCRIPT_RANGE_MAX_BYTES : 128,
+      );
+      const reportOversized =
+        oversizedHarness.handle.store.getState().reportVisibleTranscriptRange;
+      reportOversized({ fromOrdinal: 140, toOrdinal: 180 });
+      expect(oversizedHarness.rangeRequests).toHaveLength(1);
+      reportOversized({ fromOrdinal: 170, toOrdinal: 180 });
+      expect(oversizedHarness.rangeRequests).toHaveLength(2);
+      expect(oversizedHarness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 170,
+        toOrdinal: 179,
+      });
+    } finally {
+      truncatedHarness.handle.dispose();
+      supersededHarness.handle.dispose();
+      oversizedHarness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("briefly suppresses duplicate visible demand behind a covering prefetch for 750 ms, replans on seat, and falls back at 750 ms while keeping late seating", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    try {
+      hydrateIndexedBot(harness, 240);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 225, toOrdinal: 240 });
+      report({ fromOrdinal: 222, toOrdinal: 237 });
+      const prefetch1 = harness.rangeRequests[0];
+      expect(prefetch1).toMatchObject({ fromOrdinal: 170, toOrdinal: 219 });
+
+      // Scrolling up into prefetch1 within 750 ms suppresses a duplicate read.
+      vi.advanceTimersByTime(100);
+      report({ fromOrdinal: 215, toOrdinal: 230 });
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      // Seating prefetch1 satisfies [215, 220) and immediately replans the next page.
+      deliverRequestedRange(harness, prefetch1);
+      expect(harness.rangeRequests).toHaveLength(2);
+      const prefetch2 = harness.rangeRequests[1];
+      expect(prefetch2).toMatchObject({ fromOrdinal: 120, toOrdinal: 169 });
+
+      // Dropping prefetch2 only suppresses [165, 170) until 750 ms after send.
+      vi.advanceTimersByTime(100);
+      report({ fromOrdinal: 165, toOrdinal: 180 });
+      expect(harness.rangeRequests).toHaveLength(2);
+      vi.advanceTimersByTime(UPCOMING_READ_SUPPRESS_MS - 100 - 1);
+      expect(harness.rangeRequests).toHaveLength(2);
+
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 165,
+        toOrdinal: 169,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[2]);
+
+      // Late arrival of prefetch2 still seats cleanly.
+      deliverRequestedRange(harness, prefetch2);
+      expect(hasHydratedRowIds(harness, 120, 170)).toBe(true);
+
+      // Clearing visible range cancels an armed upcomingReadTimer.
+      report({ fromOrdinal: 122, toOrdinal: 137 });
+      report({ fromOrdinal: 120, toOrdinal: 135 });
+      expect(harness.rangeRequests).toHaveLength(4);
+      expect(harness.rangeRequests[3]).toMatchObject({
+        fromOrdinal: 70,
+        toOrdinal: 119,
+      });
+      vi.advanceTimersByTime(100);
+      report({ fromOrdinal: 115, toOrdinal: 130 });
+      expect(harness.rangeRequests).toHaveLength(4);
+      report(null);
+      vi.advanceTimersByTime(UPCOMING_READ_SUPPRESS_MS);
+      expect(harness.rangeRequests).toHaveLength(4);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a lost speculative request stops blocking future speculation after 30 s, retains late seating, and does not loop", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    const blockedHarness = createViewportHarness();
+    try {
+      hydrateIndexedBot(harness, 240);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 225, toOrdinal: 240 });
+      report({ fromOrdinal: 222, toOrdinal: 237 });
+      const lostPrefetch = harness.rangeRequests[0];
+      expect(lostPrefetch).toMatchObject({ fromOrdinal: 170, toOrdinal: 219 });
+
+      // Passing 30 s on an idle viewport does not loop/retry the speculative read.
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      // Future speculation in another region is no longer blocked by the expired mark.
+      report({ fromOrdinal: 140, toOrdinal: 155 });
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 140,
+        toOrdinal: 159,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[1]);
+      report({ fromOrdinal: 143, toOrdinal: 155 });
+      report({ fromOrdinal: 141, toOrdinal: 154 });
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 90,
+        toOrdinal: 139,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[2]);
+
+      // The lost speculative request still seats if its answer arrives after 30 s.
+      deliverRequestedRange(harness, lostPrefetch);
+      expect(hasHydratedRowIds(harness, 170, 220)).toBe(true);
+      report({ fromOrdinal: 175, toOrdinal: 190 });
+      expect(harness.rangeRequests).toHaveLength(3);
+
+      vi.advanceTimersByTime(2 * HYDRATION_REQUEST_TIMEOUT_MS);
+      expect(harness.rangeRequests).toHaveLength(3);
+
+      // Before 30 s an open speculative request still blocks another prefetch.
+      hydrateIndexedBot(blockedHarness, 240);
+      const reportBlocked =
+        blockedHarness.handle.store.getState().reportVisibleTranscriptRange;
+      reportBlocked({ fromOrdinal: 225, toOrdinal: 240 });
+      reportBlocked({ fromOrdinal: 222, toOrdinal: 237 });
+      expect(blockedHarness.rangeRequests).toHaveLength(1);
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 1);
+      reportBlocked({ fromOrdinal: 221, toOrdinal: 236 });
+      expect(blockedHarness.rangeRequests).toHaveLength(1);
+    } finally {
+      harness.handle.dispose();
+      blockedHarness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back at 750 ms when an in-flight speculative read matches the visible gap exactly", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    try {
+      hydrateIndexedBot(harness, 24);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 7, toOrdinal: 24 });
+      report({ fromOrdinal: 6, toOrdinal: 23 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      const speculative = harness.rangeRequests[0];
+      expect(speculative).toMatchObject({ fromOrdinal: 0, toOrdinal: 3 });
+
+      // Visible [0, 17) has exact cold gap [0, 4). It must only wait for the
+      // 750 ms upcoming-read fallback rather than deduping for 30 s.
+      vi.advanceTimersByTime(100);
+      report({ fromOrdinal: 0, toOrdinal: 17 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      vi.advanceTimersByTime(UPCOMING_READ_SUPPRESS_MS - 100 - 1);
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 0,
+        toOrdinal: 3,
+      });
+
+      deliverRequestedRange(harness, speculative);
+      expect(hasHydratedRowIds(harness, 0, 4)).toBe(true);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not resume a displaced speculative read for 30 s, while keeping displaced regular exact dedup intact", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const speculativeHarness = createViewportHarness();
+    const regularHarness = createViewportHarness();
+    try {
+      // Displaced speculative read: seed [4, 24) and [25, 45) hydrated, leaving
+      // row 24 unhydrated so a jump to 24 displaces speculative [0, 4).
+      hydrateIndexedBot(speculativeHarness, 45);
+      const reportSpeculative =
+        speculativeHarness.handle.store.getState().reportVisibleTranscriptRange;
+      reportSpeculative({ fromOrdinal: 4, toOrdinal: 6 });
+      expect(speculativeHarness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 4,
+        toOrdinal: 23,
+      });
+      deliverRequestedRange(
+        speculativeHarness,
+        speculativeHarness.rangeRequests[0],
+      );
+
+      reportSpeculative({ fromOrdinal: 7, toOrdinal: 24 });
+      reportSpeculative({ fromOrdinal: 6, toOrdinal: 23 });
+      expect(speculativeHarness.rangeRequests).toHaveLength(2);
+      expect(speculativeHarness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 0,
+        toOrdinal: 3,
+      });
+
+      speculativeHarness.handle.store.getState().requestTranscriptOrdinal(24);
+      expect(speculativeHarness.rangeRequests).toHaveLength(3);
+      expect(speculativeHarness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 24,
+        toOrdinal: 24,
+      });
+      deliverRequestedRange(
+        speculativeHarness,
+        speculativeHarness.rangeRequests[2],
+      );
+
+      vi.advanceTimersByTime(100);
+      reportSpeculative({ fromOrdinal: 0, toOrdinal: 17 });
+      expect(speculativeHarness.rangeRequests).toHaveLength(3);
+      vi.advanceTimersByTime(UPCOMING_READ_SUPPRESS_MS - 100 - 1);
+      expect(speculativeHarness.rangeRequests).toHaveLength(3);
+
+      vi.advanceTimersByTime(1);
+      expect(speculativeHarness.rangeRequests).toHaveLength(4);
+      expect(speculativeHarness.rangeRequests[3]).toMatchObject({
+        fromOrdinal: 0,
+        toOrdinal: 3,
+      });
+
+      // Displaced regular visible read still deduplicates for the full 30 s.
+      hydrateTail(regularHarness);
+      const reportRegular =
+        regularHarness.handle.store.getState().reportVisibleTranscriptRange;
+      reportRegular({ fromOrdinal: 10, toOrdinal: 20 });
+      expect(regularHarness.rangeRequests).toHaveLength(1);
+      reportRegular({ fromOrdinal: 25, toOrdinal: 35 });
+      regularHarness.handle.store.getState().requestTranscriptOrdinal(5);
+      expect(regularHarness.rangeRequests).toHaveLength(2);
+      deliverRequestedRange(regularHarness, regularHarness.rangeRequests[1]);
+
+      vi.advanceTimersByTime(UPCOMING_READ_SUPPRESS_MS + 250);
+      reportRegular({ fromOrdinal: 10, toOrdinal: 20 });
+      vi.advanceTimersByTime(UPCOMING_READ_SUPPRESS_MS);
+      expect(regularHarness.rangeRequests).toHaveLength(2);
+    } finally {
+      speculativeHarness.handle.dispose();
+      regularHarness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("during an active turn, speculative exact-match reads do not block visible demand or lose late seating while regular exact dedup stays intact", () => {
+    const speculativeHarness = createViewportHarness();
+    const regularHarness = createViewportHarness();
+    const turnFrame = activeTurnFrame("t-active");
+    try {
+      hydrateIndexedBot(speculativeHarness, 24);
+      speculativeHarness.callbacks().onTurnStateChanged(turnFrame);
+      const reportSpeculative =
+        speculativeHarness.handle.store.getState().reportVisibleTranscriptRange;
+      reportSpeculative({ fromOrdinal: 7, toOrdinal: 24 });
+      reportSpeculative({ fromOrdinal: 6, toOrdinal: 23 });
+      expect(speculativeHarness.rangeRequests).toHaveLength(1);
+      const speculative = speculativeHarness.rangeRequests[0];
+      expect(speculative).toMatchObject({ fromOrdinal: 0, toOrdinal: 3 });
+
+      reportSpeculative({ fromOrdinal: 0, toOrdinal: 17 });
+      expect(speculativeHarness.rangeRequests).toHaveLength(2);
+      expect(speculativeHarness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 0,
+        toOrdinal: 3,
+      });
+
+      deliverRequestedRange(speculativeHarness, speculative);
+      expect(hasHydratedRowIds(speculativeHarness, 0, 4)).toBe(true);
+
+      hydrateTail(regularHarness);
+      regularHarness.callbacks().onTurnStateChanged(turnFrame);
+      const reportRegular =
+        regularHarness.handle.store.getState().reportVisibleTranscriptRange;
+      reportRegular({ fromOrdinal: 10, toOrdinal: 20 });
+      expect(regularHarness.rangeRequests).toHaveLength(1);
+      reportRegular({ fromOrdinal: 25, toOrdinal: 35 });
+      reportRegular({ fromOrdinal: 10, toOrdinal: 20 });
+      expect(regularHarness.rangeRequests).toHaveLength(1);
+    } finally {
+      speculativeHarness.handle.dispose();
+      regularHarness.handle.dispose();
+    }
+  });
+
+  it("flushes an already-held visible gap immediately when an active turn starts with no duplicate at the former 750 ms deadline", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    try {
+      hydrateIndexedBot(harness, 240);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 225, toOrdinal: 240 });
+      report({ fromOrdinal: 222, toOrdinal: 237 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 170,
+        toOrdinal: 219,
+      });
+
+      vi.advanceTimersByTime(100);
+      report({ fromOrdinal: 215, toOrdinal: 230 });
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      harness.callbacks().onTurnStateChanged(activeTurnFrame("t-active"));
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 215,
+        toOrdinal: 219,
+      });
+
+      vi.advanceTimersByTime(UPCOMING_READ_SUPPRESS_MS);
+      expect(harness.rangeRequests).toHaveLength(2);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 });
@@ -2019,6 +2951,9 @@ describe("chat session viewport hydration: the rebuild boundary subsumes in-flig
  */
 describe("chat session viewport hydration: the outstanding-request cap supersedes and replans", () => {
   it("replaces evicted entries with one wider request, discards their late answers, and seats the wider one", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const harness = createViewportHarness();
     try {
       hydrateTail(harness);
@@ -2039,6 +2974,7 @@ describe("chat session viewport hydration: the outstanding-request cap supersede
           fromOrdinal: ordinal,
           toOrdinal: ordinal + 1,
         });
+        vi.advanceTimersByTime(VIEWPORT_PRESSURE_SETTLE_MS + 1);
       }
 
       // One ordinary request per report, plus the ONE wider replacement
@@ -2078,6 +3014,7 @@ describe("chat session viewport hydration: the outstanding-request cap supersede
       ).toBe(true);
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 });
@@ -2230,6 +3167,93 @@ describe("chat session viewport hydration: resnapshot after invalidation", () =>
         .getState()
         .reportVisibleTranscriptRange({ fromOrdinal: 5, toOrdinal: 10 });
       expect(harness.resnapshotCount()).toBe(1);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("keeps a newer codexGoal across a refused same-epoch straggler snapshot while applying accepted snapshots including null", () => {
+    const olderGoal: CodexGoal = {
+      objective: "Initial goal",
+      status: "active",
+      tokenBudget: 50_000,
+      tokensUsed: 500,
+      timeUsedSeconds: 10,
+      updatedAt: 1_766_000_000,
+    };
+    const newerGoal: CodexGoal = {
+      ...olderGoal,
+      objective: "Newer goal from change frame",
+      status: "paused",
+      updatedAt: 1_766_000_100,
+    };
+    const acceptedGoal: CodexGoal = {
+      ...newerGoal,
+      objective: "Accepted revision 3 goal",
+      status: "complete",
+      updatedAt: 1_766_000_200,
+    };
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      harness.callbacks().onIndexChanged(
+        indexChanged({
+          epoch: 2,
+          rowCount: 40,
+          indexRevision: 1,
+          changes: [{ type: "reindexed" }],
+        }),
+      );
+      harness.callbacks().onIndexChanged(
+        indexChanged({
+          epoch: 2,
+          rowCount: 41,
+          indexRevision: 2,
+          changes: [{ type: "appended", entries: [skeletonEntry(40)] }],
+        }),
+      );
+
+      const base = snapshot({
+        rowCount: 41,
+        tailFromOrdinal: 20,
+        tailMessages: [userMessage("tail-goal", 20)],
+      });
+      const goalSnapshot = (
+        indexRevision: number,
+        codexGoal: CodexGoal | null,
+      ) => ({
+        ...base,
+        snapshot: {
+          ...base.snapshot,
+          transcriptEpoch: 2,
+          indexRevision,
+          codexGoal,
+        },
+      });
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(2, olderGoal));
+      expect(harness.handle.store.getState().codexGoal).toEqual(olderGoal);
+
+      harness.callbacks().onCodexGoalChanged({
+        kind: "codexGoalChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        codexGoal: newerGoal,
+      });
+      expect(harness.handle.store.getState().codexGoal).toEqual(newerGoal);
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(1, olderGoal));
+      expect(harness.handle.store.getState().codexGoal).toEqual(newerGoal);
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(1, null));
+      expect(harness.handle.store.getState().codexGoal).toEqual(newerGoal);
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(3, acceptedGoal));
+      expect(harness.handle.store.getState().codexGoal).toEqual(acceptedGoal);
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(4, null));
+      expect(harness.handle.store.getState().codexGoal).toBeNull();
     } finally {
       harness.handle.dispose();
     }
@@ -2733,6 +3757,9 @@ describe("chat session viewport hydration: a read made while the client holds an
   });
 
   it("stops charging a copy only an evicted request declared, at the eviction, on an idle store", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const before = hostTranscript("none", OVER_ONE_FRAME);
     const after = hostTranscript("slice", OVER_ONE_FRAME);
     const harness = createViewportHarnessOn(HELD_LINE);
@@ -2787,11 +3814,13 @@ describe("chat session viewport hydration: a read made while the client holds an
         let ordinal = 0;
         ordinal < MAX_OUTSTANDING_HYDRATION_REQUESTS;
         ordinal += 1
-      )
+      ) {
         harness.handle.store.getState().reportVisibleTranscriptRange({
           fromOrdinal: ordinal,
           toOrdinal: ordinal + 1,
         });
+        vi.advanceTimersByTime(VIEWPORT_PRESSURE_SETTLE_MS + 1);
+      }
       const wider = harness.requests().at(-1);
       expect(wider?.fromOrdinal).toBeLessThanOrEqual(SAVED_ROW);
       expect(wider?.held).toContainEqual({
@@ -2802,6 +3831,7 @@ describe("chat session viewport hydration: a read made while the client holds an
       expect(chatWindows.rawOwnedStateBytes()).toBe(unpinned);
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 

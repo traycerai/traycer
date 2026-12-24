@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useSyncExternalStore,
@@ -8,10 +9,8 @@ import {
   type RefObject,
 } from "react";
 import { cn } from "@/lib/utils";
-import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
+import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportHandles } from "./browser-viewport-handles";
-import { Button } from "@/components/ui/button";
-import { OverGuestPage } from "./over-guest-page";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import {
   readNativeKeyboardHeight,
@@ -21,47 +20,60 @@ import type {
   BrowserViewportOrigin,
   BrowserViewportPresentation,
 } from "./use-browser-viewport";
+import type { KeyboardBandPan } from "@/lib/browser-view/sessions/screencast-controller";
+
+interface PageRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A vertical extent in client pixels. */
+interface Span {
+  readonly top: number;
+  readonly height: number;
+}
 
 /** Shared geometry keeps native guests and streamed previews in the same frame. */
 export function BrowserViewportFrame({
   viewport,
   surfaceRef,
+  controlsDisabled,
+  notice,
   children,
+  focusTarget,
   focusRect,
+  caretRect,
   keyboardInputRef,
+  keyboardPanRef,
+  pinnedKeyboardInput,
   onPinchStart,
-  registrationId,
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
+  readonly controlsDisabled: boolean;
+  readonly notice?: ReactNode;
   readonly children: ReactNode;
   readonly keyboardInputRef?: RefObject<HTMLElement | null>;
-  readonly onPinchStart?: (pointerId: number, clientTimeMs: number) => void;
-  readonly focusRect?: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  } | null;
-  readonly registrationId?: string | null;
+  /** Set while a phone keyboard covers part of the frame; drags pan over it. */
+  readonly keyboardPanRef: RefObject<KeyboardBandPan | null> | null;
+  readonly pinnedKeyboardInput?: ReactNode;
+  readonly onPinchStart?: (pointerId: number) => boolean;
+  /** The focused field; another one taking focus pans it into view. */
+  readonly focusTarget: string | null;
+  readonly focusRect?: PageRect | null;
+  /** The focused field's caret line, in the same page coordinates. */
+  readonly caretRect?: PageRect | null;
 }) {
   const { areaRef, scrollRef, controller, paintedSize } = viewport;
   const { expanded, origin, width, height } = viewportFrameGeometry(viewport);
   const previousOrigin = useRef<BrowserViewportOrigin | null>(null);
-  const takingPressRef = useRef<{
-    readonly id: number;
-    readonly x: number;
-    readonly y: number;
-    lastX: number;
-    lastY: number;
-    moved: boolean;
-  } | null>(null);
   const fingers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{
     readonly distance: number;
     readonly scale: number;
   } | null>(null);
-  const pinchedRef = useRef(false);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const lastTap = useRef<{ x: number; y: number } | null>(null);
   useLayoutEffect(() => {
@@ -82,16 +94,18 @@ export function BrowserViewportFrame({
   }, [scrollRef, origin, width, height]);
   const { keyboardPanInset, panToInput } = useKeyboardPan({
     viewport,
+    focusTarget,
     focusRect,
+    caretRect,
     keyboardInputRef,
+    keyboardPanRef,
     frameRef,
     lastTap,
     width,
     height,
   });
-  return (
+  const picture = (
     <div
-      ref={areaRef}
       onFocus={(event) => {
         // The keyboard can already be visible when the host confirms the tap.
         if (event.target === keyboardInputRef?.current) panToInput();
@@ -120,43 +134,34 @@ export function BrowserViewportFrame({
         if (event.isPrimary) {
           fingers.current.clear();
           pinch.current = null;
-          pinchedRef.current = false;
         }
-        const frame = frameRef.current;
-        const applied = controller?.state.applied;
-        if (
-          fingers.current.size === 0 &&
-          frame !== null &&
-          applied !== null &&
-          applied !== undefined
-        ) {
-          const box = frame.getBoundingClientRect();
-          if (box.width > 0 && box.height > 0)
-            lastTap.current = {
-              x: ((event.clientX - box.left) / box.width) * applied.width,
-              y: ((event.clientY - box.top) / box.height) * applied.height,
-            };
-        }
+        if (fingers.current.size === 0)
+          lastTap.current = tapPoint(
+            frameRef.current,
+            controller?.state.applied,
+            event,
+          );
         fingers.current.set(event.pointerId, {
           x: event.clientX,
           y: event.clientY,
         });
         if (fingers.current.size < 2 || controller === null) return;
+        const [[firstId, first], [, second]] = fingers.current;
+        // A pinch ends the first finger's contact with the page, also while
+        // the agent's size holds and the pinch zooms only this picture.
+        const fingerEnded = onPinchStart?.(firstId) === true;
+        if (!viewport.agentHoldsSize && !fingerEnded) return;
         event.preventDefault();
         event.stopPropagation();
-        if (fingers.current.size !== 2) return;
-        const [[firstId, first], [, second]] = fingers.current;
-        onPinchStart?.(firstId, event.timeStamp);
-        // The page releases the first contact on cancellation. Keep the pinch
-        // local even if either finger now drifts outside the painted picture.
+        if (!viewport.agentHoldsSize || fingers.current.size !== 2) return;
+        // While the agent's size holds, a pinch zooms only this picture, even
+        // outside its painted area.
         try {
           event.currentTarget.setPointerCapture(firstId);
           event.currentTarget.setPointerCapture(event.pointerId);
         } catch {
           // A contact may already have ended outside the tile.
         }
-        pinchedRef.current = true;
-        takingPressRef.current = null;
         pinch.current = {
           distance: Math.hypot(first.x - second.x, first.y - second.y),
           scale: controller.previewScale,
@@ -172,6 +177,7 @@ export function BrowserViewportFrame({
         const points = [...fingers.current.values()];
         const [first, second] = points;
         if (
+          !viewport.agentHoldsSize ||
           gesture === null ||
           controller === null ||
           points.length < 2 ||
@@ -191,12 +197,10 @@ export function BrowserViewportFrame({
       onPointerUpCapture={(event) => {
         fingers.current.delete(event.pointerId);
         if (fingers.current.size < 2) pinch.current = null;
-        if (fingers.current.size === 0) pinchedRef.current = false;
       }}
       onPointerCancelCapture={(event) => {
         fingers.current.delete(event.pointerId);
         if (fingers.current.size < 2) pinch.current = null;
-        if (fingers.current.size === 0) pinchedRef.current = false;
       }}
       className={cn(
         "relative min-h-0 flex-1 overflow-hidden",
@@ -235,144 +239,43 @@ export function BrowserViewportFrame({
               scrollRef={scrollRef}
             />
             {children}
-            <ViewportGate
-              viewport={viewport}
-              registrationId={registrationId ?? null}
-              scrollRef={scrollRef}
-              takingPressRef={takingPressRef}
-              pinchedRef={pinchedRef}
-            />
           </div>
         </div>
         <div aria-hidden="true" style={{ height: keyboardPanInset }} />
       </div>
+      {pinnedKeyboardInput}
+    </div>
+  );
+  return (
+    <div
+      ref={areaRef}
+      data-browser-viewport-area
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <fieldset className="min-w-0 shrink-0" disabled={controlsDisabled}>
+        <BrowserViewportToolbar controller={controller} />
+      </fieldset>
+      {notice}
+      {picture}
     </div>
   );
 }
 
-interface TakingPress {
-  readonly id: number;
-  readonly x: number;
-  readonly y: number;
-  lastX: number;
-  lastY: number;
-  moved: boolean;
-}
-
-function ViewportGate({
-  viewport,
-  registrationId,
-  scrollRef,
-  takingPressRef,
-  pinchedRef,
-}: {
-  readonly viewport: BrowserViewportPresentation;
-  readonly registrationId: string | null;
-  readonly scrollRef: RefObject<HTMLDivElement | null>;
-  readonly takingPressRef: RefObject<TakingPress | null>;
-  readonly pinchedRef: RefObject<boolean>;
-}): ReactNode {
-  // Inline gates scroll natively. Only the desktop guest portal sits outside
-  // the scroller and needs to redirect wheel input to the preview.
-  const bindGuestWheel = useCallback(
-    (gate: HTMLDivElement | null) => {
-      if (gate === null || registrationId === null) return;
-      const pan = (event: WheelEvent): void => {
-        const scroll = scrollRef.current;
-        if (scroll === null || scroll.contains(gate)) return;
-        event.preventDefault();
-        scroll.scrollLeft += wheelDeltaToPixels(
-          event.deltaX,
-          event.deltaMode,
-          scroll.clientWidth,
-          16,
-        );
-        scroll.scrollTop += wheelDeltaToPixels(
-          event.deltaY,
-          event.deltaMode,
-          scroll.clientHeight,
-          16,
-        );
-      };
-      gate.addEventListener("wheel", pan, { passive: false });
-      return () => gate.removeEventListener("wheel", pan);
-    },
-    [registrationId, scrollRef],
-  );
-  return (
-    <ViewportGateLayer registrationId={registrationId}>
-      {viewport.takeoverRequired || viewport.claimRequired ? (
-        <div
-          ref={viewport.takeoverRequired ? bindGuestWheel : undefined}
-          className={cn(
-            "absolute inset-0 z-30 flex items-center justify-center",
-            viewport.claimRequired
-              ? "pointer-events-none opacity-0 focus-within:opacity-100"
-              : "pointer-events-auto",
-          )}
-        >
-          <Button type="button" onClick={viewport.takeOver}>
-            Take over
-          </Button>
-        </div>
-      ) : null}
-      {viewport.claimRequired ? (
-        <div
-          ref={bindGuestWheel}
-          aria-hidden="true"
-          className="pointer-events-auto absolute inset-0 z-30 touch-none"
-          onPointerDown={(event) => {
-            if (event.button !== 0 || pinchedRef.current) return;
-            event.preventDefault();
-            event.currentTarget.setPointerCapture(event.pointerId);
-            takingPressRef.current = {
-              id: event.pointerId,
-              x: event.clientX,
-              y: event.clientY,
-              lastX: event.clientX,
-              lastY: event.clientY,
-              moved: false,
-            };
-          }}
-          onPointerMove={(event) => {
-            const press = takingPressRef.current;
-            const scroll = scrollRef.current;
-            if (
-              press === null ||
-              press.id !== event.pointerId ||
-              scroll === null
-            )
-              return;
-            press.moved =
-              press.moved ||
-              Math.abs(event.clientX - press.x) > 4 ||
-              Math.abs(event.clientY - press.y) > 4;
-            if (press.moved) {
-              scroll.scrollLeft -= event.clientX - press.lastX;
-              scroll.scrollTop -= event.clientY - press.lastY;
-            }
-            press.lastX = event.clientX;
-            press.lastY = event.clientY;
-          }}
-          onPointerUp={(event) => {
-            const press = takingPressRef.current;
-            takingPressRef.current = null;
-            if (
-              press?.id === event.pointerId &&
-              event.button === 0 &&
-              !press.moved &&
-              Math.abs(event.clientX - press.x) <= 4 &&
-              Math.abs(event.clientY - press.y) <= 4
-            )
-              viewport.takeOver();
-          }}
-          onPointerCancel={() => {
-            takingPressRef.current = null;
-          }}
-        />
-      ) : null}
-    </ViewportGateLayer>
-  );
+function tapPoint(
+  frame: HTMLDivElement | null,
+  applied:
+    | { readonly width: number; readonly height: number }
+    | null
+    | undefined,
+  point: { readonly clientX: number; readonly clientY: number },
+): { x: number; y: number } | null {
+  if (frame === null || applied === null || applied === undefined) return null;
+  const box = frame.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return null;
+  return {
+    x: ((point.clientX - box.left) / box.width) * applied.width,
+    y: ((point.clientY - box.top) / box.height) * applied.height,
+  };
 }
 
 function viewportFrameGeometry(viewport: BrowserViewportPresentation): {
@@ -391,8 +294,11 @@ function viewportFrameGeometry(viewport: BrowserViewportPresentation): {
 
 function useKeyboardPan({
   viewport,
+  focusTarget,
   focusRect,
+  caretRect,
   keyboardInputRef,
+  keyboardPanRef,
   frameRef,
   lastTap,
   width,
@@ -400,15 +306,10 @@ function useKeyboardPan({
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly keyboardInputRef: RefObject<HTMLElement | null> | undefined;
-  readonly focusRect:
-    | {
-        readonly x: number;
-        readonly y: number;
-        readonly width: number;
-        readonly height: number;
-      }
-    | null
-    | undefined;
+  readonly keyboardPanRef: RefObject<KeyboardBandPan | null> | null;
+  readonly focusTarget: string | null;
+  readonly focusRect: PageRect | null | undefined;
+  readonly caretRect: PageRect | null | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
   readonly lastTap: RefObject<{ x: number; y: number } | null>;
   readonly width: number;
@@ -442,18 +343,23 @@ function useKeyboardPan({
         keyboardInputRef.current !== frame.ownerDocument.activeElement)
     )
       return;
-    const point = focusRect ?? lastTap.current;
-    if (point === null) return;
     const frameBox = frame.getBoundingClientRect();
     const scale = frameBox.height / applied.height;
+    const span = (y: number, extent: number): Span => ({
+      top: frameBox.top + y * scale,
+      height: extent * scale,
+    });
+    const field = focusRect ?? null;
+    const typing = typingLine(field, caretRect ?? null, lastTap.current);
     panFieldIntoView(
       scroll,
-      frameBox.top + point.y * scale,
-      (focusRect?.height ?? 0) * scale,
+      field === null ? null : span(field.y, field.height),
+      typing === null ? null : span(typing.y, typing.height),
     );
   }, [
     applied,
     browserKeyboardInset,
+    caretRect,
     focusRect,
     frameRef,
     keyboardInputRef,
@@ -462,17 +368,106 @@ function useKeyboardPan({
     scrollRef,
     viewport.nativeShape,
   ]);
-  useLayoutEffect(panToInput, [panToInput, width, height]);
+  // A pan follows the field, never its rect alone: the reader republishes
+  // the rect every frame the page scrolls, and following it would undo a
+  // person's drag. It runs when another field takes focus, when the caret
+  // moves within the field, and when the keyboard or the picture changes
+  // size; the field taking the keyboard runs it from `onFocus`.
+  const panOnChange = useEffectEvent(panToInput);
+  // The reader places both from the same moving top, so their difference
+  // wobbles in its last bits as the page scrolls; a whole pixel tells one
+  // line from the next.
+  const caretLine =
+    caretRect && focusRect ? Math.round(caretRect.y - focusRect.y) : null;
+  useLayoutEffect(() => {
+    panOnChange();
+  }, [
+    focusTarget,
+    caretLine,
+    focusRect?.height,
+    nativeKeyboardHeight,
+    browserKeyboardInset,
+    viewport.nativeShape,
+    width,
+    height,
+  ]);
+  // iOS announces the keyboard before the pane glides up. Its final height
+  // can be unchanged at didShow, while the picture itself never resizes.
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!viewport.nativeShape || !nativeKeyboardHeight || scroll === null)
+      return;
+    const observer = new ResizeObserver(() => panOnChange());
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [nativeKeyboardHeight, scrollRef, viewport.nativeShape]);
+  // The page keeps its size under the keyboard, so the box overflows by the
+  // band the keyboard covers. Focus pans the field into view; a drag pans
+  // the rest of that band, as a phone's browser pans over its page.
+  const keyboardUp =
+    viewport.nativeShape &&
+    (nativeKeyboardHeight > 0 || browserKeyboardInset > 0);
+  useLayoutEffect(() => {
+    if (keyboardPanRef === null || !keyboardUp) return;
+    // An engine keeps `scrollTop` in whole or device pixels, and a phone's
+    // moves are fractions of one: the band keeps its own exact position, and
+    // takes the box's again once something else has moved it.
+    let position: number | null = null;
+    keyboardPanRef.current = (deltaY) => {
+      const scroll = scrollRef.current;
+      if (scroll === null) return deltaY;
+      if (position === null || Math.abs(scroll.scrollTop - position) >= 1)
+        position = scroll.scrollTop;
+      const before = position;
+      const end = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+      const target = before + deltaY;
+      position = Math.min(end, Math.max(0, target));
+      scroll.scrollTop = position;
+      if (position === target) return 0;
+      if (position === before) return deltaY;
+      return target - position;
+    };
+    return () => {
+      keyboardPanRef.current = null;
+    };
+  }, [keyboardPanRef, keyboardUp, scrollRef]);
   return {
     keyboardPanInset: viewport.nativeShape ? browserKeyboardInset : 0,
     panToInput,
   };
 }
 
+/**
+ * Where the person types, in page coordinates: the caret's line, else the tap
+ * that placed the caret when it landed in the field. Neither known: `null`,
+ * and a field too tall to show whole stays where the page put it.
+ */
+function typingLine(
+  field: PageRect | null,
+  caret: PageRect | null,
+  tap: { readonly x: number; readonly y: number } | null,
+): { readonly y: number; readonly height: number } | null {
+  if (caret !== null) return caret;
+  if (
+    tap !== null &&
+    (field === null ||
+      (tap.x >= field.x &&
+        tap.x <= field.x + field.width &&
+        tap.y >= field.y &&
+        tap.y <= field.y + field.height))
+  )
+    return { y: tap.y, height: 0 };
+  return null;
+}
+
+/**
+ * Shows the whole field when it fits above the keyboard, and otherwise the
+ * line being typed on. Whatever is already in view stays where it is.
+ */
 function panFieldIntoView(
   scroll: HTMLDivElement,
-  fieldTop: number,
-  fieldHeight: number,
+  field: Span | null,
+  caret: Span | null,
 ): void {
   const box = scroll.getBoundingClientRect();
   const visual = window.visualViewport ?? null;
@@ -482,45 +477,15 @@ function panFieldIntoView(
       ? box.bottom
       : Math.min(box.bottom, visual.offsetTop + visual.height);
   if (bottom <= top) return;
-  const fieldBottom = fieldTop + fieldHeight;
-  const margin = Math.min(16, Math.max(0, bottom - top - fieldHeight));
-  // A field spanning both edges cannot fit. Leave it where the reader put it.
-  if (fieldTop < top && fieldBottom < bottom)
-    scroll.scrollTop += fieldTop - top - margin;
-  else if (fieldBottom > bottom && fieldTop > top)
-    scroll.scrollTop += fieldBottom - bottom + margin;
-}
-
-function ViewportGateLayer(props: {
-  readonly registrationId: string | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  return props.registrationId === null ? (
-    props.children
-  ) : (
-    <OverGuestPage registrationId={props.registrationId}>
-      {props.children}
-    </OverGuestPage>
-  );
-}
-
-export function BrowserReleaseButton(props: {
-  readonly shown: boolean;
-  readonly disabled?: boolean;
-  readonly onRelease: () => void;
-}): ReactNode {
-  if (!props.shown) return null;
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="xs"
-      disabled={props.disabled}
-      onClick={props.onRelease}
-    >
-      Release
-    </Button>
-  );
+  const target = field !== null && field.height <= bottom - top ? field : caret;
+  if (target === null) return;
+  const targetBottom = target.top + target.height;
+  if (target.top >= top && targetBottom <= bottom) return;
+  const margin = Math.min(16, Math.max(0, bottom - top - target.height));
+  scroll.scrollTop +=
+    target.top < top
+      ? target.top - top - margin
+      : targetBottom - bottom + margin;
 }
 
 function frameStyle(

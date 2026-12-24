@@ -1,97 +1,60 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type * as Y from "yjs";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useHostRecordsHubQuery } from "@/hooks/host/use-host-records-hub";
-import {
-  useEpicArtifactBodyLease,
-  useEpicArtifactFragment,
-} from "@/lib/epic-selectors";
-import {
-  CanvasLayoutStore,
-  type CanvasLayoutState,
-  type CanvasLayoutStorePort,
+import type {
+  CanvasLayoutState,
+  CanvasLayoutStorePort,
 } from "./canvas-layout-store";
-import {
+import { openCanvasRecordsSession } from "./canvas-records-sessions";
+import type {
+  CanvasStreamClose,
   RecordsCanvasLayoutStore,
-  type CanvasStreamClient,
 } from "./records-canvas-layout-store";
 
-export function useCanvasLayout(artifactId: string): CanvasLayoutStore | null {
-  // The fragment accessor leases the body and returns its projection, including
-  // all four layout roots. It never reads the root epic document.
-  const fragment = useEpicArtifactFragment(artifactId, undefined);
-  return useCanvasLayoutDocument(fragment?.doc ?? null, artifactId);
+interface RecordsCanvas {
+  readonly store: RecordsCanvasLayoutStore;
+  /** Set when the canvas could not be opened. */
+  readonly failure: CanvasStreamClose | null;
 }
-/**
- * Holds `artifactId`'s body lease where the tab's host keeps canvas layouts
- * outside its records hub, as the layout itself does there, for a tile that
- * may not draw its layout yet: on the host that lease is the demand that runs
- * the task's file work, so the canvas's folder is captured while its boards
- * cannot be shown yet.
- */
-export function useCanvasLayoutDemand(artifactId: string | null): void {
-  const status = useHostRecordsHubQuery(useTabHostId());
-  useEpicArtifactBodyLease(
-    status.data?.recordsHub === false ? artifactId : null,
-  );
-}
-export function useCanvasLayoutDocument(
-  doc: Y.Doc | null,
-  artifactId: string,
-): CanvasLayoutStore | null {
-  return useMemo(
-    () => (doc === null ? null : new CanvasLayoutStore(doc, artifactId)),
-    [doc, artifactId],
-  );
-}
+
+/** The canvas over the task's current peer, null while it opens. */
 export function useRecordsCanvasLayout(
-  wsStreamClient: CanvasStreamClient | null,
   epicId: string,
   artifactId: string,
-): RecordsCanvasLayoutStore | null {
-  const [readyEntry, setReadyEntry] = useState<{
-    readonly client: CanvasStreamClient;
-    readonly epicId: string;
-    readonly artifactId: string;
-    readonly store: RecordsCanvasLayoutStore;
-  } | null>(null);
+): RecordsCanvas | null {
+  const [entry, setEntry] = useState<
+    | (RecordsCanvas & {
+        readonly epicId: string;
+        readonly artifactId: string;
+      })
+    | null
+  >(null);
 
   useEffect(() => {
-    if (wsStreamClient === null) return;
-    const next = new RecordsCanvasLayoutStore(
-      wsStreamClient,
-      epicId,
-      artifactId,
-    );
-    const unsubscribe = next.subscribe(() => {
-      if (next.isReady()) {
-        setReadyEntry({
-          client: wsStreamClient,
-          epicId,
-          artifactId,
-          store: next,
-        });
-      }
-    });
+    const { store, release } = openCanvasRecordsSession(epicId, artifactId);
+    const publish = () => {
+      const failure = store.openFailure();
+      setEntry((current) => {
+        if (!store.isReady() && failure === null) return null;
+        return current?.store === store && current.failure === failure
+          ? current
+          : { epicId, artifactId, store, failure };
+      });
+    };
+    const unsubscribe = store.subscribe(publish);
+    publish();
     return () => {
       unsubscribe();
-      next.dispose();
-      setReadyEntry((current) => (current?.store === next ? null : current));
+      release();
+      setEntry((current) => (current?.store === store ? null : current));
     };
-  }, [wsStreamClient, epicId, artifactId]);
+  }, [epicId, artifactId]);
 
-  if (
-    readyEntry === null ||
-    wsStreamClient === null ||
-    !readyEntry.store.isActive() ||
-    readyEntry.client !== wsStreamClient ||
-    readyEntry.epicId !== epicId ||
-    readyEntry.artifactId !== artifactId
-  ) {
-    return null;
-  }
-  return readyEntry.store;
+  return entry !== null &&
+    entry.store.isActive() &&
+    entry.epicId === epicId &&
+    entry.artifactId === artifactId
+    ? entry
+    : null;
 }
 export function useCanvasLayoutState(
   store: CanvasLayoutStorePort,

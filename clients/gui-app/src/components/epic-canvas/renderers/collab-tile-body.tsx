@@ -1,4 +1,5 @@
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { useStore } from "zustand";
@@ -197,8 +198,8 @@ function artifactPasteHandlers(
   editor: Editor | null,
 ): Partial<ArtifactPasteHandlers> {
   if (!enabled) return {};
-  // A pasted image file waits in the image hook until the server that holds
-  // the task can take it, so it is not stripped while the task moves.
+  // A pasted or dropped image file waits in the image hook until the server
+  // that holds the task can take it, so it is not stripped while the task moves.
   const waitsForMove = (data: DataTransfer): boolean =>
     paste !== null && containsImageFile(data);
   return {
@@ -225,7 +226,11 @@ function artifactPasteHandlers(
       }
     },
     onDropCapture: (event) => {
-      if (!canInsert() && containsImageTransfer(event.dataTransfer)) {
+      if (
+        !canInsert() &&
+        !waitsForMove(event.dataTransfer) &&
+        containsImageTransfer(event.dataTransfer)
+      ) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -235,7 +240,7 @@ function artifactPasteHandlers(
         paste?.onPaste(event);
     },
     onDrop: (event) => {
-      if (canInsert()) paste?.onDrop(event);
+      if (canInsert() || waitsForMove(event.dataTransfer)) paste?.onDrop(event);
     },
     onDragOver: (event) => {
       if (canInsert()) paste?.onDragOver(event);
@@ -692,7 +697,34 @@ function useArtifactRecordLoss(
   };
 }
 
+/**
+ * The body's permissions; a moving task's body is read-only and takes no
+ * new comment, while the server's refusal stays the real guard.
+ */
 function useArtifactBodyPermissions(
+  artifactId: string,
+  artifactKind: EpicNodeRef["type"],
+  commentsSupported: boolean,
+  bodyHandle: OpenEpicStoreHandle,
+) {
+  const permissions = useHeldArtifactBodyPermissions(
+    artifactId,
+    artifactKind,
+    commentsSupported,
+    bodyHandle,
+  );
+  const taskMoving = useTaskMoveFreeze(useOpenEpicHandle().epicId) !== null;
+  return taskMoving
+    ? {
+        ...permissions,
+        editable: false,
+        serverEditable: false,
+        canDraftComment: false,
+      }
+    : permissions;
+}
+
+function useHeldArtifactBodyPermissions(
   artifactId: string,
   artifactKind: EpicNodeRef["type"],
   commentsSupported: boolean,

@@ -16,7 +16,10 @@ import {
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import type { SandboxControlFailure } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxControlFailure,
+  SandboxDestroyGuard,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -24,7 +27,13 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
-import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
+import {
+  authQueryKeys,
+  sandboxMutationKeys,
+  sandboxQueryKeys,
+} from "@/lib/query-keys";
+import { recordAnsweredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
+import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -50,10 +59,19 @@ interface SandboxDestroyOptions {
   readonly feedback: "toast" | "batch";
 }
 
-/** A batch retry retains its idle-only constraint and confirming account. */
+/**
+ * `"offline"` restricts batch removal strictly to offline non-automation
+ * sandboxes (`stopped` | `failed`, never `suspended`); `"idle"` admits
+ * `suspended` | `stopped` | `failed`.
+ */
+export type SandboxDestroyBatchGuard = "idle" | "offline";
+
+/** A batch retry retains its idle/offline constraint and confirming account. */
 export type SandboxDestroyRequest = void | {
   readonly idleOnly: true;
   readonly startedBy: string | null;
+  readonly guard?: SandboxDestroyBatchGuard | undefined;
+  readonly snapshot?: ReadonlyMap<string, SandboxSummary> | undefined;
 };
 
 export class SandboxDestroySkippedError extends Error {
@@ -115,6 +133,11 @@ export function useSandboxDestroy(
   return useAccountFencedMutation(mutation);
 }
 
+function destroyGuardFor(request: SandboxDestroyRequest): SandboxDestroyGuard {
+  if (request === undefined) return false;
+  return request.guard === "offline" ? "offline" : true;
+}
+
 const DESTROY_METHOD = "sandboxes.destroy";
 
 /** Shared per-row state; the batch owns its feedback and refreshes together. */
@@ -152,14 +175,18 @@ export function sandboxDestroyMutationOptions(
           if (binding === null) {
             throw new Error("Sign in to destroy this sandbox.");
           }
+          const startedFor =
+            request === undefined ? signedInUserId() : request.startedBy;
           const target =
             request === undefined
               ? sandbox
-              : await readIdleDestroyTarget(
-                  binding.auth,
+              : await readIdleDestroyTarget({
+                  auth: binding.auth,
                   sandboxId,
-                  request.startedBy,
-                );
+                  startedBy: request.startedBy,
+                  guard: request.guard ?? "idle",
+                  snapshot: request.snapshot,
+                });
           const result = await sendOnPress(
             write,
             DESTROY_METHOD,
@@ -175,13 +202,36 @@ export function sandboxDestroyMutationOptions(
               }
               return binding.auth.destroySandbox(
                 sandboxId,
-                request !== undefined,
+                destroyGuardFor(request),
+                true,
               );
             },
           );
           // Ordinary Destroy is idempotent on a 404. A guarded batch cannot tell
           // an already destroyed row from lost authority, so it records a skip.
-          if (result.kind === "ok") return result.settled;
+          if (result.kind === "ok") {
+            // The server's own row, from the answer to this press, never a
+            // guess. It belongs to the account that pressed.
+            if (result.sandbox !== undefined) {
+              const stillThisAccount = (): boolean =>
+                signedInUserId() === startedFor;
+              // The list write awaits a cancel, so the records the Hosts page
+              // falls back to are written first, in this turn.
+              recordAnsweredDestroyState(
+                queryClient,
+                binding.directory,
+                result.sandbox,
+                stillThisAccount,
+              );
+              await recordSandboxRowAnswer(
+                queryClient,
+                sandboxQueryKeys.list(binding.auth, startedFor),
+                result.sandbox,
+                stillThisAccount,
+              );
+            }
+            return result.settled;
+          }
           if (
             result.kind === "refused" &&
             result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND &&
@@ -225,31 +275,51 @@ export function sandboxDestroyMutationOptions(
 }
 
 /** Recheck each batch target through the current account's authorized list. */
-async function readIdleDestroyTarget(
-  auth: Pick<AuthService, "listSandboxes">,
-  sandboxId: string,
-  startedBy: string | null,
-): Promise<SandboxSummary> {
+async function readIdleDestroyTarget(input: {
+  readonly auth: Pick<AuthService, "listSandboxes">;
+  readonly sandboxId: string;
+  readonly startedBy: string | null;
+  readonly guard: SandboxDestroyBatchGuard;
+  readonly snapshot: ReadonlyMap<string, SandboxSummary> | undefined;
+}): Promise<SandboxSummary> {
+  const { auth, sandboxId, startedBy, guard, snapshot } = input;
   if (signedInUserId() !== startedBy)
     throw new SandboxDestroySkippedError("authority");
-  const listed = await auth.listSandboxes();
-  // A sign-in can change while the authenticated read is in flight.
-  if (signedInUserId() !== startedBy)
-    throw new SandboxDestroySkippedError("authority");
-  if (listed.kind !== "ok") {
-    if (isAuthorityFailure(listed))
+  let row: SandboxSummary | undefined;
+  if (snapshot !== undefined) {
+    row = snapshot.get(sandboxId);
+  } else {
+    const listed = await auth.listSandboxes();
+    // A sign-in can change while the authenticated read is in flight.
+    if (signedInUserId() !== startedBy)
       throw new SandboxDestroySkippedError("authority");
-    throw new SandboxOperationError(listed);
+    if (listed.kind !== "ok") {
+      if (isAuthorityFailure(listed))
+        throw new SandboxDestroySkippedError("authority");
+      throw new SandboxOperationError(listed);
+    }
+    row = listed.response.sandboxes.find(
+      (candidate) => candidate.id === sandboxId,
+    );
   }
-  const row = listed.response.sandboxes.find(
-    (candidate) => candidate.id === sandboxId,
-  );
   if (row === undefined || row.kind === "automation")
     throw new SandboxDestroySkippedError("authority");
-  if (row.frozen || (row.state !== "suspended" && row.state !== "stopped")) {
+  const stateAllowed =
+    guard === "offline"
+      ? row.state === "stopped" || row.state === "failed"
+      : row.state === "suspended" ||
+        row.state === "stopped" ||
+        row.state === "failed";
+  if (row.frozen || !stateAllowed) {
     throw new SandboxDestroySkippedError("idle");
   }
   return row;
+}
+
+export function isSandboxAuthorityFailure(
+  failure: SandboxControlFailure,
+): boolean {
+  return isAuthorityFailure(failure);
 }
 
 function isAuthorityFailure(failure: SandboxControlFailure): boolean {

@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { KnownHostSessionsList } from "@/components/host/host-restart-sessions";
 import {
   HostReportedSessionsList,
   SandboxSessionPillBadge,
 } from "@/components/hosts/sandbox-reported-sessions";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -40,8 +50,10 @@ import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutatio
 import { useSandboxKeep } from "@/hooks/sandboxes/use-sandbox-keep-mutation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   SANDBOX_SESSIONS_CAPTION,
   sandboxDestroySessionsSentence,
@@ -63,6 +75,7 @@ import {
   sandboxRetentionIsWithdrawn,
   sandboxSessionPills,
   sandboxSessionsLine,
+  sandboxVisibleName,
   type SandboxPageConfiguration,
   type SandboxPeriodDraft,
   type SandboxPeriodUnit,
@@ -74,7 +87,6 @@ import {
   alreadyDestroyedLine,
   configurationLabel,
   keepPreviewLine,
-  KEEP_PREVIEW_WITHDRAWN,
   keptByLine,
   paidByLine,
   startedByLine,
@@ -96,6 +108,11 @@ interface SandboxDialogProps {
   readonly sandbox: SandboxSummary;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+}
+
+interface SandboxNamedDialogProps extends SandboxDialogProps {
+  /** The name the surface shows the sandbox by; the confirmation names it. */
+  readonly name: string;
 }
 
 /**
@@ -189,17 +206,22 @@ export function SandboxSessionsBlock(props: {
 
 // ── Suspend and Stop ────────────────────────────────────────────────────────
 
+const VERB_SESSIONS_CAPTION =
+  "Known running agents and Task terminals. Other sessions may also keep this sandbox awake.";
+
 function VerbConfirmDialog(
-  props: SandboxDialogProps & {
-    readonly verb: "suspend" | "stop";
+  props: SandboxNamedDialogProps & {
+    readonly verb: "suspend" | "stop" | "force-suspend";
     readonly title: string;
     readonly outcome: string;
+    readonly caption: string;
     readonly actionLabel: string;
   },
 ): ReactNode {
-  const verb = useSandboxVerb(props.sandbox.id);
+  const verb = useSandboxVerb(props.sandbox);
+  const slot = useWriteSlot<"submit">();
   const operation = useSandboxOperation(props.sandbox.id);
-  const pending = operation?.kind === "pending";
+  const pending = operation?.kind === "pending" || slot.holder !== null;
   const report = useDialogSessions(props.sandbox, props.open);
   return (
     <Dialog
@@ -221,7 +243,7 @@ function VerbConfirmDialog(
         </DialogHeader>
         <SandboxSessionsBlock
           report={report}
-          caption="Known running agents and Task terminals. Other sessions may also keep this sandbox awake."
+          caption={props.caption}
           countLine
           hostId={props.sandbox.hostId}
           onNavigate={() => props.onOpenChange(false)}
@@ -242,16 +264,27 @@ function VerbConfirmDialog(
             disabled={pending}
             data-testid={`sandbox-confirm-${props.verb}-action`}
             onClick={() => {
+              const action = props.verb;
+              if (action !== "force-suspend") {
+                props.onOpenChange(false);
+                verb.mutate(action, {
+                  onSuccess: (outcome) =>
+                    toastSandboxVerbOutcome(action, outcome, props.name),
+                });
+                return;
+              }
+              const release = slot.take("submit");
+              if (release === null) return;
+              const user = signedInUserId();
               props.onOpenChange(false);
-              verb.mutate(props.verb, {
-                onSuccess: (outcome) => {
-                  toastSandboxVerbOutcome(
-                    props.verb,
-                    outcome,
-                    props.sandbox.displayName,
-                  );
-                },
-              });
+              void verb
+                .mutateAsync(action)
+                .then((outcome) => {
+                  if (user === signedInUserId())
+                    toastSandboxVerbOutcome("suspend", outcome, props.name);
+                })
+                .catch(() => undefined)
+                .finally(release);
             }}
           >
             {pending ? (
@@ -269,6 +302,74 @@ function VerbConfirmDialog(
   );
 }
 
+/** Only mounted for the latest supported busy refusal of an ordinary Suspend. */
+export function SuspendAnywayAction(props: {
+  readonly sandbox: SandboxSummary;
+}): ReactNode {
+  const { sandbox } = props;
+  const list = useSandboxList(false);
+  const listed = list.data?.sandboxes.find((row) => row.id === sandbox.id);
+  if (
+    list.isError ||
+    listed?.state !== "awake" ||
+    listed.hostId !== sandbox.hostId ||
+    listed.environmentId !== sandbox.environmentId ||
+    listed.lastTransitionAt !== sandbox.lastTransitionAt ||
+    listed.frozen ||
+    listed.updating ||
+    listed.os !== "linux" ||
+    listed.kind === "automation"
+  )
+    return null;
+  return (
+    <ConfirmBusySuspend
+      key={JSON.stringify([
+        listed.id,
+        listed.hostId,
+        listed.environmentId,
+        listed.lastTransitionAt,
+      ])}
+      sandbox={listed}
+    />
+  );
+}
+
+function ConfirmBusySuspend({
+  sandbox,
+}: {
+  readonly sandbox: SandboxSummary;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const storage = storageCredits(useDialogConfiguration(sandbox));
+  return (
+    <>
+      <Button
+        type="button"
+        variant="link"
+        size="inline-xs"
+        onClick={() => setOpen(true)}
+      >
+        Suspend anyway
+      </Button>
+      <VerbConfirmDialog
+        sandbox={sandbox}
+        name={sandbox.displayName}
+        open={open}
+        onOpenChange={setOpen}
+        verb="force-suspend"
+        title={`Suspend ${sandbox.displayName} anyway?`}
+        outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
+        caption={
+          storage === null
+            ? "Storage charges continue while suspended."
+            : `Storage uses ${storage} while suspended.`
+        }
+        actionLabel="Suspend anyway"
+      />
+    </>
+  );
+}
+
 export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
   const configuration = useDialogConfiguration(props.sandbox);
   const wake = useSandboxWakeString(props.sandbox);
@@ -283,15 +384,33 @@ export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
   return (
     <VerbConfirmDialog
       {...props}
+      name={props.sandbox.displayName}
       verb="suspend"
       title={`Suspend ${props.sandbox.displayName}?`}
       outcome={outcome}
+      caption={VERB_SESSIONS_CAPTION}
       actionLabel="Suspend"
     />
   );
 }
 
-export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
+export function SandboxStopDialog(props: SandboxNamedDialogProps): ReactNode {
+  if (props.sandbox.kind === "automation") {
+    return (
+      <VerbConfirmDialog
+        {...props}
+        verb="stop"
+        title={`Stop ${props.name}?`}
+        outcome="Running shells stop. Files are kept. The next shell starts it again."
+        caption="Other shells may also be running."
+        actionLabel="Stop"
+      />
+    );
+  }
+  return <SandboxVmStopDialog {...props} />;
+}
+
+function SandboxVmStopDialog(props: SandboxNamedDialogProps): ReactNode {
   const configuration = useDialogConfiguration(props.sandbox);
   const now = useSampledNow();
   const storage = storageCredits(configuration);
@@ -306,7 +425,7 @@ export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
     <VerbConfirmDialog
       {...props}
       verb="stop"
-      title={`Stop ${props.sandbox.displayName}?`}
+      title={`Stop ${props.name}?`}
       outcome={[
         "Finish or stop running agent turns and shells before stopping. Start boots the sandbox again.",
         storage === null
@@ -316,6 +435,7 @@ export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
       ]
         .filter((part): part is string => part !== null)
         .join(" ")}
+      caption={VERB_SESSIONS_CAPTION}
       actionLabel="Stop"
     />
   );
@@ -323,8 +443,66 @@ export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
 
 // ── Destroy ─────────────────────────────────────────────────────────────────
 
+/**
+ * The sessions sentence, and on a pod that may be running the shells it
+ * ends: the host's session list counts terminals, not a pod's shells.
+ */
+function destroyWarning(
+  sandbox: SandboxSummary,
+  report: SandboxSessionReport,
+  runsNothing: boolean,
+): string {
+  const sessions = sandboxDestroySessionsSentence(report, runsNothing);
+  if (sandbox.kind !== "automation" || runsNothing) return sessions;
+  const shells = "Destroying this pod ends any running shells.";
+  return report.kind === "live" && report.count > 0
+    ? `${sessions} ${shells}`
+    : shells;
+}
+
+/** A state with no process left to end. */
+function restsWithNothing(state: HostSandboxState): boolean {
+  return state === "stopped" || state === "released" || state === "failed";
+}
+
+/**
+ * What the Destroy dialog may say runs on the sandbox. A pod runs when its
+ * row or the host registry says awake, and runs nothing only when both say
+ * it rests: a registry that is starting or resuming it, or has no answer,
+ * makes no claim that nothing runs. A sandbox mid-destroy keeps the sentence
+ * it opened with.
+ */
+function destroyRunState(
+  sandbox: SandboxSummary,
+  hostState: HostSandboxState | null | undefined,
+): { readonly awake: boolean; readonly runsNothing: boolean } {
+  if (sandbox.kind !== "automation") {
+    return {
+      awake: sandbox.state === "awake",
+      runsNothing: restsWithNothing(sandbox.state),
+    };
+  }
+  const awake = sandbox.state === "awake" || hostState === "awake";
+  return {
+    awake,
+    runsNothing:
+      !awake &&
+      restsWithNothing(sandbox.state) &&
+      hostState !== null &&
+      hostState !== undefined &&
+      restsWithNothing(hostState),
+  };
+}
+
 export function SandboxDestroyDialog(
-  props: SandboxDialogProps & {
+  props: SandboxNamedDialogProps & {
+    /**
+     * The host registry's state, which can see a pod wake before its summary
+     * does; `null` while the registry has no answer. Every surface that
+     * offers a pod's Destroy passes it; `undefined` only where no pod's
+     * Destroy is offered.
+     */
+    readonly hostState: HostSandboxState | null | undefined;
     /** Called once the sandbox is gone, for a surface the row leaves. */
     readonly onDestroyed: (() => void) | null;
   },
@@ -339,20 +517,29 @@ export function SandboxDestroyDialog(
   }
   const destroy = useSandboxDestroy(props.sandbox);
   const operation = useSandboxOperation(props.sandbox.id);
-  const report = useDialogSessions(props.sandbox, props.open);
-  const name = props.sandbox.displayName;
-  const reason = sandboxTypedNameReason(typed, name);
-  // A stopped or failed sandbox has no process left to end; one mid-destroy
-  // keeps the sentence it opened with.
-  const runsNothing =
-    props.sandbox.state === "stopped" || props.sandbox.state === "failed";
+  const pod = props.sandbox.kind === "automation";
+  const { awake, runsNothing } = destroyRunState(
+    props.sandbox,
+    props.hostState,
+  );
+  const report = useSandboxSessionReport(
+    props.sandbox.hostId,
+    props.open && awake,
+  ).report;
+  // A pod's typed confirmation reads as the label renders, and a blank label
+  // never confirms.
+  const name = pod ? sandboxVisibleName(props.name) : props.name;
+  const reason =
+    pod && name.length === 0
+      ? ""
+      : sandboxTypedNameReason(pod ? sandboxVisibleName(typed) : typed, name);
   return (
     <ConfirmDestructiveDialog
       blockedReason={reason}
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={`Destroy ${name}?`}
-      description={`${sandboxDestroySessionsSentence(report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
+      description={`${destroyWarning(props.sandbox, report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
       cascadeSummary={null}
       actionLabel="Destroy"
       isPending={operation?.kind === "pending" && operation.verb === "destroy"}
@@ -392,7 +579,8 @@ const MS_PER_MINUTE = 60_000;
 /**
  * Keep this sandbox: adopts an agent sandbox. Previews the result first (the
  * expiry it acquires and the payer it keeps), then keeps it; a keep that
- * loses the race with its own idle destroy says it was already destroyed.
+ * loses the race with a destroy says it was already destroyed. A withdrawn
+ * row's preview states no expiry: its withdrawal, not Keep, decides that.
  */
 export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
   const keep = useSandboxKeep(props.sandbox.id);
@@ -408,6 +596,8 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
   if (configuration !== null) {
     payer = configuration.kind === "personal" ? "you" : configuration.teamName;
   }
+  const withdrawn = sandboxRetentionIsWithdrawn(props.sandbox);
+  const previewId = useId();
   const who = [startedByLine("an agent"), keptByLine("you")].join(" · ");
   const idle = [`Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`, wake]
     .filter((part): part is string => part !== null)
@@ -427,17 +617,18 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
         style={{ maxWidth: "min(92vw, 30rem)" }}
         showCloseButton={false}
         data-testid="sandbox-confirm-keep"
+        aria-describedby={withdrawn ? undefined : previewId}
       >
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">{`Keep ${name}?`}</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            {sandboxRetentionIsWithdrawn(props.sandbox)
-              ? KEEP_PREVIEW_WITHDRAWN
-              : keepPreviewLine(
-                  restingDays,
-                  formatSandboxDate(restsUntil, true),
-                )}
-          </DialogDescription>
+          {withdrawn ? null : (
+            <DialogDescription id={previewId} className="wrap-anywhere">
+              {keepPreviewLine(
+                restingDays,
+                formatSandboxDate(restsUntil, true),
+              )}
+            </DialogDescription>
+          )}
         </DialogHeader>
         <div className="flex flex-col gap-1 px-5 py-3 text-ui-sm">
           <p className="text-ui-xs font-medium text-muted-foreground">
@@ -819,8 +1010,9 @@ function IdleSettingsForm(props: {
         onChange={setIdle}
       />
       <p className="text-ui-xs text-muted-foreground">
-        Idle means no agent turn in progress, no running shell and no browser
-        tab on screen.
+        Idle means no agent turn in progress, no command at work, no forwarded
+        port in use and no browser tab on screen. A command that prints nothing
+        and hardly computes for 15 minutes no longer counts.
       </p>
       <SandboxPeriodField
         label="Destroy after suspended or stopped for (empty: never)"
@@ -891,25 +1083,79 @@ export function SandboxDestroyAllIdleDialog(props: {
 }): ReactNode {
   return props.open ? (
     <SandboxDestroyAllIdleConfirmation
+      mode="idle"
       targets={props.targets}
+      shortIds={null}
       onOpenChange={props.onOpenChange}
     />
   ) : null;
 }
 
+/** An offline sandbox offered for removal, with the short id its Hosts row shows. */
+export interface RemovableOfflineSandbox {
+  readonly sandbox: SandboxSummary;
+  readonly shortId: string;
+}
+
+/**
+ * Hosts ▸ Sandboxes ▸ `Remove N offline sandboxes…`: reuses every safety rail
+ * of {@link SandboxDestroyAllIdleDialog} (cached session check with zero
+ * sandbox wakes, typed-name confirmation whenever any target has sessions,
+ * account-change fence, and per-target outcomes + Retry), scoped strictly to
+ * offline non-automation sandboxes (`guard: "offline"`).
+ */
+export function SandboxRemoveOfflineDialog(props: {
+  readonly targets: readonly RemovableOfflineSandbox[];
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  return props.open ? (
+    <SandboxDestroyAllIdleConfirmation
+      mode="offline"
+      targets={props.targets.map((target) => target.sandbox)}
+      shortIds={
+        new Map(
+          props.targets.map((target) => [target.sandbox.id, target.shortId]),
+        )
+      }
+      onOpenChange={props.onOpenChange}
+    />
+  ) : null;
+}
+
+function batchPrimaryLabel(
+  mode: "idle" | "offline",
+  count: number,
+  hasResults: boolean,
+): string {
+  if (hasResults) return "Retry";
+  return mode === "offline" ? `Remove ${count}` : `Destroy ${count}`;
+}
+
 /** The enumerated set and its per-target outcomes stay fixed across retries. */
 function SandboxDestroyAllIdleConfirmation(props: {
+  readonly mode: "idle" | "offline";
   readonly targets: readonly SandboxSummary[];
+  /** Each target's short id by sandbox id, so two of one name can be told apart; `null` lists names only. */
+  readonly shortIds: ReadonlyMap<string, string> | null;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const [targets] = useState(() =>
     props.targets.filter((target) => target.kind !== "automation"),
   );
+  const [shortIds] = useState(() => props.shortIds);
   const [results, setResults] = useState<readonly SandboxBatchResult[] | null>(
     null,
   );
   const [ready, setReady] = useState<ReadonlySet<string>>(() => new Set());
   const batch = useSandboxDestroyBatch();
+  const write = useWriteSlot<"destroy-batch">();
+  const destroyLife = useRef(0);
+  useLayoutEffect(() => {
+    return () => {
+      destroyLife.current += 1;
+    };
+  }, []);
   const [startedBy] = useState(signedInUserId);
   const viewerUserId = useViewerUserId();
   const count = targets.length;
@@ -936,53 +1182,88 @@ function SandboxDestroyAllIdleConfirmation(props: {
       return next;
     });
   }, []);
+  const canEdit = useCanEditConfiguration();
+  const { onOpenChange } = props;
+  useLayoutEffect(() => {
+    if (!canEdit && write.holder === null && results === null) {
+      onOpenChange(false);
+    }
+  }, [canEdit, onOpenChange, results, write.holder]);
   const blocked =
+    !canEdit ||
     viewerUserId !== startedBy ||
     pendingTargets.length === 0 ||
     pendingTargets.some((target) => !ready.has(target.sandboxId));
+  const noun = count === 1 ? "sandbox" : "sandboxes";
+  const title =
+    props.mode === "offline"
+      ? `Remove ${count} offline ${noun}`
+      : `Destroy ${count} idle ${noun}?`;
+  const primaryLabel = batchPrimaryLabel(props.mode, count, results !== null);
   return (
     <ConfirmDestructiveDialog
       blockedReason={blocked ? "" : null}
       open
       onOpenChange={props.onOpenChange}
-      title={`Destroy ${count} idle ${count === 1 ? "sandbox" : "sandboxes"}?`}
+      title={title}
       description={
         <>
           <span
             data-testid="sandbox-destroy-all-idle-targets"
-            className="flex flex-col"
+            className="flex max-h-60 flex-col overflow-y-auto"
           >
-            {targets.map((target) => (
-              <span key={target.id}>{target.displayName}</span>
-            ))}
+            {targets.map((target) => {
+              const shortId = shortIds?.get(target.id) ?? null;
+              return (
+                <span
+                  key={target.id}
+                  className="flex min-w-0 items-center gap-2"
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    {target.displayName}
+                  </span>
+                  {shortId === null ? null : (
+                    <span className="shrink-0 font-mono text-muted-foreground">
+                      {shortId}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
           </span>
           Files on these sandboxes cannot be recovered; published conversations
           stay readable.
         </>
       }
       cascadeSummary={null}
-      actionLabel={results === null ? `Destroy ${count}` : "Retry"}
-      isPending={batch.isPending}
+      actionLabel={primaryLabel}
+      isPending={write.holder !== null}
       onConfirm={() => {
         if (blocked) return;
-        batch.mutate(
-          { targets: pendingTargets, startedBy },
-          {
-            onSuccess: (next) => {
-              setResults((previous) => {
-                const outcomes = new Map(
-                  (previous ?? []).map((result) => [result.sandboxId, result]),
-                );
-                for (const result of next)
-                  outcomes.set(result.sandboxId, result);
-                return targets.flatMap((target) => {
-                  const result = outcomes.get(target.id);
-                  return result === undefined ? [] : [result];
-                });
+        const release = write.take("destroy-batch");
+        if (release === null) return;
+        const life = destroyLife.current;
+        void batch
+          .mutateAsync({
+            targets: pendingTargets,
+            startedBy,
+            ...(props.mode === "offline" ? { guard: "offline" as const } : {}),
+          })
+          .then((next) => {
+            if (destroyLife.current !== life) return;
+            setResults((previous) => {
+              const outcomes = new Map(
+                (previous ?? []).map((result) => [result.sandboxId, result]),
+              );
+              for (const result of next) outcomes.set(result.sandboxId, result);
+              return targets.flatMap((target) => {
+                const result = outcomes.get(target.id);
+                return result === undefined ? [] : [result];
               });
-            },
-          },
-        );
+            });
+          })
+          .catch(() => undefined)
+          .finally(release);
       }}
     >
       {targets.map((target) => (

@@ -7,7 +7,6 @@ import {
   answerListWith,
   chatProjection,
   listedRefRow,
-  noopStreamClientFactory,
   referencedAgent,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { listedAgentMatch } from "@/components/chat/located-agent-open";
@@ -21,6 +20,7 @@ import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const CHAT = "9f3a1c20-aaaa-4bbb-8ccc-ddddeeeeffff";
 
@@ -31,10 +31,7 @@ function store(input: {
   const handle = openStoreForTest({
     epicId: OPEN_TASK_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   onTestFinished(() => {
@@ -87,6 +84,7 @@ function drawn(
     publicId,
     projectionOwnerUserId: undefined,
     pendingMove: false,
+    listedHarnessId: null,
   };
 }
 

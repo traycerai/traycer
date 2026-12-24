@@ -1,3 +1,4 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { describe, expect, it } from "vitest";
 import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -78,7 +79,10 @@ function agentsOf(
 ): ReadonlyArray<TaskBotAgents> {
   const bots = summarizeTaskBots({
     chats,
-    uncheckedChatIds: [],
+    census: censusOf({
+      chatIds: chats.map((chat) => chat.id),
+      uncheckedChatIds: [],
+    }),
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -99,7 +103,10 @@ function outsideOf(
 ): ReadonlyArray<TaskAgentRow> {
   const bots = summarizeTaskBots({
     chats,
-    uncheckedChatIds: [],
+    census: censusOf({
+      chatIds: chats.map((chat) => chat.id),
+      uncheckedChatIds: [],
+    }),
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -152,27 +159,31 @@ function working(...ids: string[]): EpicAgentActivity {
 }
 
 describe("taskBotAgents: whose agent a chat is", () => {
-  it("keeps bare-id thread grouping when identity is incomplete and rejects known host or owner mismatches", () => {
+  it("keeps bare-id thread grouping when identity is incomplete or the hosts differ, and rejects a known owner mismatch", () => {
+    const chats = [
+      bot("known-parent", {}),
+      thread("matching-thread", "known-parent", {}),
+      thread("different-host-thread", "known-parent", { hostId: "host-b" }),
+      thread("different-owner-thread", "known-parent", { userId: "user-2" }),
+      thread("missing-thread-host", "known-parent", { hostId: null }),
+      thread("missing-thread-owner", "known-parent", { userId: null }),
+      bot("parent-without-host", { hostId: null }),
+      thread("parent-host-fallback", "parent-without-host", {
+        hostId: "host-b",
+        userId: "user-2",
+      }),
+      bot("parent-without-owner", { userId: null }),
+      thread("parent-owner-fallback", "parent-without-owner", {
+        hostId: "host-b",
+        userId: "user-2",
+      }),
+    ];
     const summaries = summarizeTaskBots({
-      chats: [
-        bot("known-parent", {}),
-        thread("matching-thread", "known-parent", {}),
-        thread("different-host-thread", "known-parent", { hostId: "host-b" }),
-        thread("different-owner-thread", "known-parent", { userId: "user-2" }),
-        thread("missing-thread-host", "known-parent", { hostId: null }),
-        thread("missing-thread-owner", "known-parent", { userId: null }),
-        bot("parent-without-host", { hostId: null }),
-        thread("parent-host-fallback", "parent-without-host", {
-          hostId: "host-b",
-          userId: "user-2",
-        }),
-        bot("parent-without-owner", { userId: null }),
-        thread("parent-owner-fallback", "parent-without-owner", {
-          hostId: "host-b",
-          userId: "user-2",
-        }),
-      ],
-      uncheckedChatIds: [],
+      chats,
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        uncheckedChatIds: [],
+      }),
       activity: NO_READS.activity,
       needsYou: NO_READS.needsYou,
       failures: NO_READS.failures,
@@ -186,6 +197,7 @@ describe("taskBotAgents: whose agent a chat is", () => {
     );
     expect(threadsByBot.get("known-parent")).toEqual([
       "matching-thread",
+      "different-host-thread",
       "missing-thread-host",
       "missing-thread-owner",
     ]);

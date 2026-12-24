@@ -2,6 +2,7 @@ import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import * as notificationContracts from "@traycer/protocol/host/notifications/contracts";
 import type {
   HostNotificationEntry,
@@ -255,9 +256,9 @@ describe("shared merged notification projection", () => {
     expect(blocking.result.current.projection).toBe(1);
     expect(unreadBySource.result.current.projection).toEqual({
       cloud: 1,
+      cloudServerEnded: 0,
       host: 0,
       appLocal: 0,
-      global: 0,
     });
     expect(recent.result.current.projection).toEqual([
       cloudNotificationFeedId("entry-b"),
@@ -528,6 +529,38 @@ describe("shared merged notification projection", () => {
     ]);
     expect(rowRenders.current).toBe(2);
     expect(taskRenders.current).toBe(taskRenderCountAfterARead);
+  });
+
+  it("keeps a row whose chat id the cloud shortens, without parsing it again", () => {
+    const parsePayload = vi.spyOn(
+      notificationContracts,
+      "parseKnownHostNotificationPayloadForKind",
+    );
+    const chatId = `${"a".repeat(36)}-phase-conversation`;
+    const base = cloudRow("entry-a", 10, "epic-1", null);
+    const row = {
+      ...base,
+      entry: {
+        ...base.entry,
+        chatId,
+        payload: { ...base.entry.payload, chatId },
+      },
+    };
+    const summary = { totalCount: 1, unreadCount: 1, attentionCount: 1 };
+    const receive = (version: number) => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [structuredClone(row)],
+        summary,
+        version,
+      });
+      return Object.values(useCloudNotificationsStore.getState().rows);
+    };
+
+    const [first] = receive(1);
+    expect(first?.entry.chatId).toBe(cloudChatIdOf(chatId));
+    const [second] = receive(2);
+    expect(second).toBe(first);
+    expect(parsePayload).toHaveBeenCalledTimes(1);
   });
 
   it("parses a future host operation once at ingress, not on marker-only updates", () => {

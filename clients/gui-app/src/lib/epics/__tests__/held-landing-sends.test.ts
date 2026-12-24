@@ -1090,12 +1090,6 @@ describe("desktop landing receipts and imported handoffs", () => {
       const hasSavedDrafts = drafts === "saved" || separateCopy;
       const taskIntro = {
         kind: "task",
-        environment: {
-          id: "personal",
-          bucket: "personal",
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: null,
         openedAt: Date.now(),
         accountId: ALICE,
@@ -1239,6 +1233,7 @@ describe("desktop landing receipts and imported handoffs", () => {
             failedSendRestoration: null,
             restorationHeld: false,
             deliveryMessageId: null,
+            openingSettled: false,
           }),
         ).toEqual({ kind: "noop" });
         expect(host.asked).toEqual([epicId]);

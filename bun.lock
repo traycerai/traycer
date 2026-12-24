@@ -196,6 +196,7 @@
         "vaul": "catalog:",
         "wavesurfer.js": "^7.12.12",
         "y-protocols": "catalog:",
+        "yaml": "catalog:",
         "yjs": "catalog:",
         "zod": "catalog:",
         "zustand": "catalog:",
@@ -381,6 +382,7 @@
     "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch",
     "@xyflow/react@12.12.0": "patches/@xyflow%2Freact@12.12.0.patch",
     "@xterm/addon-unicode-graphemes@0.5.0-beta.292": "patches/@xterm%2Faddon-unicode-graphemes@0.5.0-beta.292.patch",
+    "motion-dom@12.43.0": "patches/motion-dom@12.43.0.patch",
     "@pierre/diffs@1.3.1": "patches/@pierre%2Fdiffs@1.3.1.patch",
   },
   "overrides": {
@@ -508,7 +510,7 @@
     "docx-preview": "^0.4.1",
     "dompurify": "^3.5.1",
     "echarts": "^6.1.0",
-    "electron": "^42.11.18",
+    "electron": "^45.8.2",
     "electron-builder": "^26.15.3",
     "electron-log": "^5.4.4",
     "encrypt-storage": "2.14.7",
@@ -2448,7 +2450,7 @@
 
     "ejs": ["ejs@5.0.1", "", { "bin": { "ejs": "bin/cli.js" } }, "sha512-COqBPFMxuPTPspXl2DkVYaDS3HtrD1GpzOGkNTJ1IYkifq/r9h8SVEFrjA3D9/VJGOEoMQcrlhpntcSUrM8k6A=="],
 
-    "electron": ["electron@42.11.18", "", { "dependencies": { "@electron-internal/extract-zip": "^1.0.1", "@electron/get": "^5.0.0", "@types/node": "^24.9.0" }, "bin": { "electron": "cli.js", "install-electron": "install.js" } }, "sha512-hbzodG06x/l7uq+oeyob5ugv6qZBmJRWC7Uto5QEE99xSHUARz6d+++Rz+79T/ssTYTQkONW4ciTTcJuAbXKIQ=="],
+    "electron": ["electron@45.8.2", "", { "dependencies": { "@electron-internal/extract-zip": "^1.0.1", "@electron/get": "^5.0.0", "@types/node": "^24.9.0" }, "bin": { "electron": "cli.js", "install-electron": "install.js" } }, "sha512-m8Nk0X0bvjDBzMiFaOAW55ZuL/Bd8E76RpWfKCLDnQSNck+pVjAVybLfSAd5ju6boPpZsetOKpTs/7/RND9mTQ=="],
 
     "electron-builder": ["electron-builder@26.15.3", "", { "dependencies": { "app-builder-lib": "26.15.3", "builder-util": "26.15.3", "builder-util-runtime": "9.7.0", "chalk": "^4.1.2", "ci-info": "^4.2.0", "dmg-builder": "26.15.3", "fs-extra": "^10.1.0", "lazy-val": "^1.0.5", "simple-update-notifier": "2.0.0", "yargs": "^17.6.2" }, "bin": { "electron-builder": "./cli.js", "install-app-deps": "./install-app-deps.js" } }, "sha512-a1KM5heqS3gQCZzizXEI8RjJy3QVogULPdeSknt76uLDpBIW/HDGsMg/XgP0riP6PI9COsRvFITKKGDqA8fJxA=="],
 

@@ -37,14 +37,11 @@ import {
 } from "../bridge-protocol";
 
 describe("the closed method union", () => {
-  it("names exactly the four methods the epic's wrappers subscribe", () => {
-    // BY NAME, not counted: `toHaveLength(4)` would survive a member being
-    // swapped for a different method, and which four is the whole ruling.
+  it("names exactly the three methods the epic's wrappers subscribe", () => {
     expect([...EPIC_WORKER_STREAM_METHOD_LIST].sort()).toEqual([
       "artifact.subscribe",
       "epic.state.subscribe",
       "epic.status.subscribe",
-      "epic.subscribe",
     ]);
   });
 
@@ -54,8 +51,7 @@ describe("the closed method union", () => {
     // another open schema, the worker emits params that main still parses with
     // the old one: a strict schema rejects the open, a loose one strips the new
     // field, and neither is a compile error because `ParamsOf`'s union still
-    // contains the old output. It does not promise to catch every new minor:
-    // `epic.subscribe` @1.4-@1.7 share one open schema object.
+    // contains the old output.
     //
     // Identity (`toBe`), not shape: two schemas can have identical shapes,
     // which is exactly when the drift is most invisible.
@@ -124,11 +120,16 @@ describe("the bridge vocabulary and its version", () => {
     // 26 allows the renderer to repeat an unanswered held-body prepare.
     // 27 returns only captured bodies and their completeness in a carry
     // manifest. 28 sends the chat migration's Try again.
-    // 29 carries separate state open candidates for the two wire majors.
-    // 30 carries main's pin answers for lane writes to the worker's queue (`observe-lane-pins`).
-    // 31 names, in the activation of a carried prefix, the lane writes whose proof was complete.
-    // 32 carries the required state line for a task-authorized declaration.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(32);
+    // 29 removes the root-state transfer and direct root mutations.
+    // 30 separates remote archive confirmation from confirmed removal.
+    // 31 removes the attachment calls.
+    // 32 asks what the server holds of the documents held edits were made in.
+    // 33 reports a refused placing and carries what a placing states.
+    // 34 carries separate state open candidates for the two wire majors.
+    // 35 carries main's pin answers for lane writes to the worker's queue (`observe-lane-pins`).
+    // 36 names, in the activation of a carried prefix, the lane writes whose proof was complete.
+    // 37 carries the required state line for a task-authorized declaration.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(37);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -157,6 +158,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/doc-in",
       "body/cuts-covered",
       "body/offered",
+      "body/placed-refused",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added
@@ -164,7 +166,6 @@ describe("the bridge vocabulary and its version", () => {
     // were not, so the one direction that can silently do nothing was the one
     // direction nothing watched.
     expect(RUNTIME_WORKER_CALL_KINDS).toEqual([
-      "attachment/read",
       "body/materialize",
       // `body/release` reached the vocabulary in `38b903ca` ("body/release
       // forward-only lifecycle both sides") and this pin was not moved with it.
@@ -178,6 +179,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/demote",
       "body/accept-carry",
       "body/takeover-seed",
+      "body/session-records",
       "body/read-carry",
       "body/pause-sending",
       "body/update",
@@ -185,10 +187,6 @@ describe("the bridge vocabulary and its version", () => {
       "command/enqueue",
       "command/adopt-replacement",
       "chat-creations/read",
-      "root/encode",
-      "root/apply",
-      "attachment/await",
-      "attachment/cancel",
     ]);
   });
 });
@@ -712,12 +710,15 @@ describe("stream proxy — versions", () => {
 
     worker.deliverManifest({
       methodVersions: [
-        { method: "epic.subscribe", version: { major: 1, minor: 1 } },
+        { method: "epic.status.subscribe", version: { major: 1, minor: 1 } },
       ],
-      methodSupport: [{ method: "epic.subscribe", support: "supported" }],
-      docArm: null,
+      methodSupport: [
+        { method: "epic.status.subscribe", support: "supported" },
+      ],
     });
-    expect(worker.client.getMethodSchemaVersion("epic.subscribe")).toEqual({
+    expect(
+      worker.client.getMethodSchemaVersion("epic.status.subscribe"),
+    ).toEqual({
       major: 1,
       minor: 1,
     });
@@ -727,12 +728,15 @@ describe("stream proxy — versions", () => {
     // version would gate an additive minor-line feature on the wrong answer.
     worker.deliverManifest({
       methodVersions: [
-        { method: "epic.subscribe", version: { major: 1, minor: 3 } },
+        { method: "epic.status.subscribe", version: { major: 1, minor: 3 } },
       ],
-      methodSupport: [{ method: "epic.subscribe", support: "supported" }],
-      docArm: null,
+      methodSupport: [
+        { method: "epic.status.subscribe", support: "supported" },
+      ],
     });
-    expect(worker.client.getMethodSchemaVersion("epic.subscribe")).toEqual({
+    expect(
+      worker.client.getMethodSchemaVersion("epic.status.subscribe"),
+    ).toEqual({
       major: 1,
       minor: 3,
     });

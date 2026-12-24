@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  ListTaskLight,
   ListTaskLightPre13,
   ListTaskLightPre15,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -110,7 +111,7 @@ describe("home-page history helpers", () => {
     expect(groups.map((g) => g.bucket)).toEqual(["today", "earlier"]);
   });
 
-  it("keeps pinned items first while preserving the active sort within each block", () => {
+  it("keeps pinned items first in arrival order while preserving the active sort among unpinned items", () => {
     const items = [
       makeItem({ id: "a", title: "Alpha", isPinned: false }),
       makeItem({ id: "z", title: "Zulu", isPinned: true }),
@@ -119,9 +120,66 @@ describe("home-page history helpers", () => {
     ];
 
     expect(sortHistoryItems(items, "title-asc").map((item) => item.id)).toEqual(
-      ["b", "z", "a", "c"],
+      ["z", "b", "a", "c"],
     );
   });
+
+  it.each([
+    "recent",
+    "last-viewed",
+    "created-desc",
+    "oldest",
+    "title-asc",
+    "title-desc",
+  ] as const)(
+    "keeps pinned arrival order with local pins after cloud pins under %s",
+    (sort) => {
+      const items = [
+        makeItem({
+          id: "unpinned",
+          title: "Alpha",
+          createdAtMs: 500,
+          updatedAtMs: 500,
+          recentAtMs: 500,
+          isPinned: false,
+        }),
+        makeItem({
+          id: "local-pin",
+          title: "Aardvark",
+          createdAtMs: 999,
+          updatedAtMs: 999,
+          recentAtMs: 999,
+          isPinned: true,
+          isLocalHome: true,
+        }),
+        makeItem({
+          id: "cloud-first",
+          title: "Zulu",
+          createdAtMs: 10,
+          updatedAtMs: 10,
+          recentAtMs: 10,
+          isPinned: true,
+          isLocalHome: false,
+        }),
+        makeItem({
+          id: "cloud-second",
+          title: "Bravo",
+          createdAtMs: 200,
+          updatedAtMs: 200,
+          recentAtMs: 200,
+          isPinned: true,
+          isLocalHome: false,
+        }),
+      ];
+
+      expect(sortHistoryItems(items, sort).map((item) => item.id)).toEqual([
+        "cloud-first",
+        "cloud-second",
+        "local-pin",
+        "unpinned",
+      ]);
+    },
+  );
 
   it("orders created-desc by creation, pinned first, id descending on a tie, ignoring activity", () => {
     const items = [
@@ -190,17 +248,34 @@ describe("home-page history helpers", () => {
     ]);
   });
 
-  it("stably promotes pinned items in relevance-ranked results", () => {
+  it("stably promotes pinned items in relevance-ranked results with local pins after cloud pins", () => {
     const items = [
       makeItem({ id: "best", title: "Best match", isPinned: false }),
-      makeItem({ id: "pinned-1", title: "Pinned one", isPinned: true }),
+      makeItem({
+        id: "local-pin",
+        title: "Local pin",
+        isPinned: true,
+        isLocalHome: true,
+      }),
+      makeItem({
+        id: "pinned-1",
+        title: "Pinned one",
+        isPinned: true,
+        isLocalHome: false,
+      }),
       makeItem({ id: "next", title: "Next match", isPinned: false }),
-      makeItem({ id: "pinned-2", title: "Pinned two", isPinned: true }),
+      makeItem({
+        id: "pinned-2",
+        title: "Pinned two",
+        isPinned: true,
+        isLocalHome: false,
+      }),
     ];
 
     expect(prioritizePinnedHistoryItems(items).map((item) => item.id)).toEqual([
       "pinned-1",
       "pinned-2",
+      "local-pin",
       "best",
       "next",
     ]);
@@ -594,6 +669,132 @@ describe("home-page history helpers", () => {
     expect(items.map((item) => item.updatedLabel)).toEqual([
       "just now",
       "5 minutes ago",
+    ]);
+  });
+
+  it("threads factory kind and parsed badgeColor onto epics while clearing both on phases", () => {
+    const epicRow = (
+      id: string,
+      extra: Pick<ListTaskLight, "kind" | "appearance">,
+    ): ListTaskLight => ({
+      epic: {
+        light: {
+          id,
+          title: id,
+          initialUserPrompt: "",
+          ticketCount: 0,
+          specCount: 0,
+          storyCount: 0,
+          reviewCount: 0,
+          status: "active",
+          createdAt: 1,
+          updatedAt: 1,
+          createdBy: "user-1",
+          version: "1",
+        },
+        permission: null,
+        repos: [],
+        workspaces: [],
+        roomInfo: null,
+      },
+      phase: null,
+      pinned: false,
+      ...extra,
+    });
+    const phaseRowWithFactoryMeta: ListTaskLight = {
+      epic: null,
+      phase: {
+        light: {
+          id: "phase-factory",
+          title: "Legacy phase",
+          userQuery: "Do phase work",
+          phaseLength: 1,
+          status: "ready",
+          createdAt: 1,
+          updatedAt: 1,
+          createdBy: "user-1",
+          version: "1.0.0",
+        },
+        permission: null,
+        repos: [],
+        workspaces: [],
+        roomInfo: null,
+      },
+      pinned: false,
+      kind: "factory",
+      appearance: { color: "green", mascot: null },
+    };
+
+    const items = buildHistoryItemsFromTasks(
+      [
+        epicRow("factory-green", {
+          kind: "factory",
+          appearance: { color: "green", mascot: null },
+        }),
+        epicRow("factory-unknown-color", {
+          kind: "factory",
+          appearance: { color: "chartreuse", mascot: null },
+        }),
+        epicRow("factory-no-color", {
+          kind: "factory",
+          appearance: null,
+        }),
+        epicRow("plain-task", {
+          kind: "task",
+          appearance: null,
+        }),
+        epicRow("legacy-task", {}),
+        phaseRowWithFactoryMeta,
+      ].map((task) => withHistoryRowPeer(task, "host-1")),
+      Date.parse("2026-04-22T12:00:00.000Z"),
+      "user-1",
+      EMPTY_LOCAL_HOMED_TASK_IDS,
+    );
+
+    expect(
+      items.map((item) => ({
+        epicId: item.epicId,
+        taskType: item.taskType,
+        kind: item.kind,
+        badgeColor: item.badgeColor,
+      })),
+    ).toEqual([
+      {
+        epicId: "factory-green",
+        taskType: "epic",
+        kind: "factory",
+        badgeColor: "green",
+      },
+      {
+        epicId: "factory-unknown-color",
+        taskType: "epic",
+        kind: "factory",
+        badgeColor: null,
+      },
+      {
+        epicId: "factory-no-color",
+        taskType: "epic",
+        kind: "factory",
+        badgeColor: null,
+      },
+      {
+        epicId: "plain-task",
+        taskType: "epic",
+        kind: "task",
+        badgeColor: null,
+      },
+      {
+        epicId: "legacy-task",
+        taskType: "epic",
+        kind: null,
+        badgeColor: null,
+      },
+      {
+        epicId: "phase-factory",
+        taskType: "phase",
+        kind: null,
+        badgeColor: null,
+      },
     ]);
   });
 

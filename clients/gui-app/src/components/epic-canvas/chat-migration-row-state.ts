@@ -30,12 +30,13 @@ export type ChatMigrationRowState =
   | {
       readonly kind: "leftovers";
       readonly unchecked: number;
+      readonly canRetry: boolean;
       readonly setAside: number;
       readonly progress: ChatMigrationProgress | null;
     };
 
 const WAITING_COPY =
-  "Some older chats are read-only for now. They update the next time Traycer restarts on its computer.";
+  "Some older chats are read-only until the update finishes.";
 
 /**
  * The row's own words for a task that stays usable; its progress window says
@@ -73,6 +74,9 @@ export function chatMigrationRowState(
         : {
             kind: "leftovers",
             unchecked,
+            canRetry: lastFinished.uncheckedChatIds.some(
+              (entry) => entry.reason === "unreachable",
+            ),
             setAside,
             progress: lastFinished.progress ?? null,
           };
@@ -180,7 +184,7 @@ export function chatMigrationRowCopy(
       ].join(" ");
       return {
         text,
-        offersRetry: state.unchecked > 0,
+        offersRetry: state.canRetry,
         report: report(text, "chat-migration:done"),
       };
     }

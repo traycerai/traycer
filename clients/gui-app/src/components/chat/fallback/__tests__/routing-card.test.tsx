@@ -54,7 +54,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({ data: undefined }),
 }));
 
-// `useFallbackModelLabels` alone, as a slug passthrough - the degradation the
+// The model catalogues alone, as a slug passthrough - the degradation the
 // resolver falls back to with no catalogue, so every model string below is the
 // fixture's own. The resolver's rules have their own suite.
 vi.mock(
@@ -66,8 +66,11 @@ vi.mock(
       >();
     return {
       ...actual,
-      useFallbackModelLabels: () => (_harnessId: string, model: string) =>
-        model,
+      useFallbackModelCatalogues: () => ({
+        labelFor: (_harnessId: string, model: string) => model,
+        effortLabelFor: (_harnessId: string, _model: string, effort: string) =>
+          effort,
+      }),
     };
   },
 );

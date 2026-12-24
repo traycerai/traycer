@@ -26,6 +26,7 @@ import type {
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { WorkspaceFileRef } from "@/stores/epics/canvas/types";
 import type { EditorId } from "@traycer/protocol/host";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 interface PdfRoutingTestState {
   asset: FileAssetState;
@@ -224,11 +225,6 @@ vi.mock("@/markdown", () => ({
   TraycerMarkdown: () => null,
 }));
 
-vi.mock("@tanstack/react-query", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-}));
-
 vi.mock("@/lib/host-error-toast", () => ({
   showHostUpdateNeededForGesture: vi.fn(),
 }));
@@ -331,7 +327,9 @@ function hostEntry(kind: HostDirectoryEntry["kind"]): HostDirectoryEntry {
 }
 
 function renderTile(node: WorkspaceFileRef): RenderResult {
-  return render(<WorkspaceFileTile node={node} viewTabId="tab-1" isActive />);
+  return render(<WorkspaceFileTile node={node} viewTabId="tab-1" isActive />, {
+    wrapper: WithTestQueryClient,
+  });
 }
 
 describe("workspace file tile PDF routing", () => {

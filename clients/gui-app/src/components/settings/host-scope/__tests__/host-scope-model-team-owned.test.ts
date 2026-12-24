@@ -76,6 +76,7 @@ function build(input: {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: input.sandboxes,
+    sandboxListFailed: false,
     nowMs: 0,
   });
   return new Map(options.map((option) => [option.hostId, option]));
@@ -172,6 +173,7 @@ describe("buildHostScopeOptions teamOwned", () => {
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     expect(option.sandbox?.ownerKind).toBe("team");

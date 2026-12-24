@@ -29,7 +29,7 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   publishAgentActivity,
@@ -40,15 +40,6 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 const EPIC_ID = "epic-activity";
 const AGENT_ID = "chat-1";
 const OTHER_AGENT_ID = "chat-2";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 function registerEmptySession(): void {
   registerSessionHoldingAgents([]);
@@ -64,15 +55,7 @@ function registerSessionHoldingAgents(agentIds: readonly string[]): void {
     openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       // Explicit: `null` means this suite never writes, so a write in
       // one that said so fails rather than resolving quietly.
       writeCommand: null,

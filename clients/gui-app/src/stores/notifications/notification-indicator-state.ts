@@ -1,8 +1,8 @@
 import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
-  type HostNotificationCloudEntryV212,
-  type HostNotificationsCloudFeedRowV112,
+  type HostNotificationCloudEntryV213,
+  type HostNotificationsCloudFeedRowV113,
   type HostNotificationsEntityRef,
   type HostNotificationsIndicatorState,
   type HostNotificationsIndicatorStateResponse,
@@ -18,7 +18,7 @@ import type { AppLocalNotificationsState } from "@/stores/notifications/app-loca
 /** The fields the cloud indicator projection reads from a row: a cloud feed
  * row, or a host row filed under the host that served it. */
 export type CloudIndicatorRow = Pick<
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV113,
   "entryId" | "originHostId" | "entry"
 >;
 
@@ -29,7 +29,6 @@ export interface NotificationIndicatorState {
   /** GUI-local subtype used to distinguish terminal failures on aggregate
    * task surfaces. When true, `unreadFailure` is also true. */
   readonly unreadTerminalFailure?: boolean;
-  readonly pendingFork: boolean;
   readonly pendingApproval: boolean;
   readonly pendingInterview: boolean;
   readonly unreadDone: boolean;
@@ -57,7 +56,6 @@ export const EMPTY_NOTIFICATION_INDICATOR_STATE: NotificationIndicatorState = {
   unreadFailure: false,
   unreadNonTerminalFailure: false,
   unreadTerminalFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,
@@ -145,7 +143,6 @@ export function notificationIndicatorStateOf(
     unreadTerminalFailure:
       unreadLocalTerminalFailure ||
       (hostState.unreadFailure && !hostFailureIsAggregateAttention),
-    pendingFork: hostState.pendingFork,
     pendingApproval: hostState.pendingApproval,
     pendingInterview: hostState.pendingInterview,
     unreadDone: hostState.unreadDone,
@@ -336,9 +333,6 @@ function selectHostIndicatorState(
  * per-host winners are then rolled into epic state. This lets a later success
  * replace an earlier failure's GLYPH without comparing clocks across hosts or
  * altering the historical failure row retained in the feed.
- * `pendingFork` is always false here: fork truth is host-local and is merged
- * from the host response after this feed-row derivation, never inferred from a
- * retained cloud row.
  *
  * Sparse on purpose: an entity with nothing lit is omitted, which
  * `selectNotificationIndicatorState`'s `?? EMPTY` lookup reads identically to
@@ -466,7 +460,7 @@ interface CloudIndicatorAccumulator {
 /** Exact entity -> origin host -> latest terminal entry in causal write order. */
 type CloudTerminalCandidate = {
   readonly entryId: string;
-  readonly entry: HostNotificationCloudEntryV212;
+  readonly entry: HostNotificationCloudEntryV213;
 };
 
 type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
@@ -545,7 +539,7 @@ function mergeOptionalIndicatorFlags(
  * drafts to the bell; neither decorates the requesting task or chat.
  */
 function indicatorContribution(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV213,
 ): HostNotificationsIndicatorState | null {
   if (
     entry.kind === "feedback.drafted" ||
@@ -570,7 +564,7 @@ function indicatorContribution(
 }
 
 /** A request row whose kind this build cannot read counts as a question. */
-function isQuestionRequest(entry: HostNotificationCloudEntryV212): boolean {
+function isQuestionRequest(entry: HostNotificationCloudEntryV213): boolean {
   const known = knownFeedPayload(entry);
   return known?.kind !== "agent_request" || known.requestKind === "input";
 }
@@ -591,7 +585,7 @@ function retainLatestTerminal(input: {
   readonly entityId: string;
   readonly originHostId: string;
   readonly entryId: string;
-  readonly candidate: HostNotificationCloudEntryV212;
+  readonly candidate: HostNotificationCloudEntryV213;
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
@@ -627,7 +621,7 @@ function terminalCandidateSupersedes(
 }
 
 function isAutomaticRecoveryEntry(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV213,
 ): boolean {
   return (
     entry.kind === "agent.stopped" &&
@@ -638,19 +632,19 @@ function isAutomaticRecoveryEntry(
 
 function terminalEntriesForEpic(
   winners: CloudTerminalWinners,
-): ReadonlyArray<HostNotificationCloudEntryV212> {
+): ReadonlyArray<HostNotificationCloudEntryV213> {
   return [...winners.values()].flatMap(terminalEntriesForOrigins);
 }
 
 function terminalEntriesForOrigins(
   winners: Map<string, CloudTerminalCandidate>,
-): ReadonlyArray<HostNotificationCloudEntryV212> {
+): ReadonlyArray<HostNotificationCloudEntryV213> {
   return [...winners.values()].map((candidate) => candidate.entry);
 }
 
 function mergeTerminalContributions(
   current: HostNotificationsIndicatorState | undefined,
-  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV213>,
 ): HostNotificationsIndicatorState | undefined {
   return entries.reduce<HostNotificationsIndicatorState | undefined>(
     (merged, entry) => {
@@ -674,7 +668,7 @@ function terminalWinnersForEntity(
   return created;
 }
 
-function isTerminalEntry(entry: HostNotificationCloudEntryV212): boolean {
+function isTerminalEntry(entry: HostNotificationCloudEntryV213): boolean {
   return entry.severity === "failure" || entry.severity === "done";
 }
 
@@ -693,7 +687,7 @@ function terminalEntryIsNewer(
 }
 
 function terminalIndicatorContribution(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV213,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
   return {
@@ -759,28 +753,6 @@ export function mergeLocalPartitionIntoCloudIndicators(
   accumulator.mergeLocalPartition(originHostId, hostLocal, requested);
   const result = accumulator.snapshot();
   return { ...result, byOriginHostId: result.byOriginHostId };
-}
-
-/**
- * Whether this client's cloud feed is live through a host other than the one
- * that answered. That host's lane then says nothing about this client's rows,
- * which are current, while its answer is a cached read no stream refreshes
- * and it learns a cloud read only at its next downward merge. Folding the
- * answer's read state would keep a notification unread after the feed marked
- * it read, so such an answer gives `pendingFork` alone
- * (`mergeHostPendingForkIntoCloudIndicators`).
- */
-export function cloudFeedLiveElsewhere(
-  cloudFresh: boolean,
-  servingHostId: string | null,
-  answeringHostId: string | null,
-): boolean {
-  return (
-    cloudFresh &&
-    servingHostId !== null &&
-    answeringHostId !== null &&
-    answeringHostId !== servingHostId
-  );
 }
 
 /** The ids an indicator answer was asked about. */
@@ -911,63 +883,6 @@ function entityUnreadCount(
 }
 
 /**
- * Cloud mode has two deliberately separate authorities: feed rows own the
- * read/unread and approval/interview flags across hosts, while the connected
- * host's fork notice board owns `pendingFork`. Merge only that one host-local
- * bit so local SQLite read markers can never override the cloud feed view.
- *
- * The fold for a host answer taken while `cloudFeedLiveElsewhere` holds.
- */
-export function mergeHostPendingForkIntoCloudIndicators(
-  cloud: SurfaceNotificationIndicators,
-  host: NotificationIndicatorRecords,
-  originHostId: string | null,
-): SurfaceNotificationIndicators {
-  const pendingChats = Object.entries(host.chats).filter(
-    ([, state]) => state.pendingFork,
-  );
-  if (pendingChats.length === 0) return cloud;
-  const aggregate = mergePendingForkChats(cloud, pendingChats);
-  if (originHostId === null || cloud.byOriginHostId === undefined) {
-    return { ...aggregate, byOriginHostId: cloud.byOriginHostId };
-  }
-  const scoped =
-    cloud.byOriginHostId[originHostId] ?? EMPTY_INDICATOR_STATE_RESPONSE;
-  return {
-    ...aggregate,
-    byOriginHostId: {
-      ...cloud.byOriginHostId,
-      [originHostId]: mergePendingForkChats(scoped, pendingChats),
-    },
-  };
-}
-
-function mergePendingForkChats(
-  response: NotificationIndicatorRecords,
-  pendingChats: ReadonlyArray<
-    readonly [string, HostNotificationsIndicatorState]
-  >,
-): NotificationIndicatorRecords {
-  const chats = { ...response.chats };
-  addPendingForkChats(chats, pendingChats);
-  return { epics: response.epics, chats };
-}
-
-function addPendingForkChats(
-  chats: NotificationIndicatorRecords["chats"],
-  pendingChats: ReadonlyArray<
-    readonly [string, HostNotificationsIndicatorState]
-  >,
-): void {
-  for (const [chatId] of pendingChats) {
-    chats[chatId] = {
-      ...(chats[chatId] ?? EMPTY_HOST_INDICATOR_STATE),
-      pendingFork: true,
-    };
-  }
-}
-
-/**
  * Two indicator responses folded into one, flag by flag.
  *
  * Used to combine per-HOST reads of one surface: chat ids on a canvas tab strip
@@ -1054,24 +969,6 @@ export class NotificationIndicatorAccumulator {
         answer,
         hostCounts ? HOST_COUNTS : CLOUD_COUNTS,
         requested,
-      );
-    }
-  }
-
-  mergePendingForks(
-    hostId: string,
-    answer: NotificationIndicatorRecords,
-  ): void {
-    const pendingChats = Object.entries(answer.chats).filter(
-      ([, state]) => state.pendingFork,
-    );
-    if (pendingChats.length === 0) return;
-    addPendingForkChats(this.aggregate.chats, pendingChats);
-    const origins = this.byOriginHostId;
-    if (origins !== undefined) {
-      origins[hostId] = mergePendingForkChats(
-        origins[hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE,
-        pendingChats,
       );
     }
   }

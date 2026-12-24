@@ -22,6 +22,7 @@ export type LandingPreferenceWindows = LegacyLandingWindows &
     | "retiredLandingPickKeysForOwner"
     | "requiresLandingAdmission"
     | "clearLandingDrafts"
+    | "clearPressedWindow"
     | "bindLandingAccount"
   >;
 

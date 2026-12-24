@@ -473,6 +473,11 @@ function createWireClientWithDeps(
     deps.createRequestContext({
       origin: "renderer",
       bearerToken: "draft-tombstone-token",
+      identity: {
+        userId: USER_ID,
+        username: USER_ID,
+        providerHandle: null,
+      },
     }),
   );
 

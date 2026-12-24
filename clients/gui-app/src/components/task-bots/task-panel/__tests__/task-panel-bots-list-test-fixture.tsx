@@ -1,7 +1,9 @@
+import { TaskAttentionScope } from "../task-attention-scope";
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
 import {
   Suspense,
   use,
+  useMemo,
   useState,
   type ReactElement,
   type ReactNode,
@@ -53,10 +55,14 @@ import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import type { TeammateTaskBot } from "../teammate-task-chats";
-import { useOpenTaskBots } from "../use-task-bots";
+import { useFrontBotChatId, useOpenTaskBots } from "../use-task-bots";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelScrollerContext } from "../task-rail-context";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 
 export const EPIC_ID = "task-bots-list";
 export const HOST = mockLocalHostEntry.hostId;
@@ -99,32 +105,47 @@ export interface BotsListState {
   tabId: string;
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
+  unreadReplies: ReadonlySet<string>;
   closeDrawer: () => void;
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
   starters: Readonly<Record<string, string>>;
+  /** Origins supplied at the tab boundary, where the record has no field yet. */
+  origins: Readonly<Record<string, string>>;
+  /** What the rows reach the bots' connector settings through; null: nothing. */
+  connectors: BotConnectorSettingsClient | null;
+  permissionRole: "editor" | null;
 }
 
 export const botsListState: BotsListState = {
   tabId: "",
   inDrawer: false,
   unreadFailures: new Set(),
+  unreadReplies: new Set(),
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
   starters: {},
+  origins: {},
+  connectors: null,
+  permissionRole: "editor",
 };
 
 function indicators() {
   const chats = Object.fromEntries(
-    [...botsListState.unreadFailures].map((id) => [
+    [
+      ...new Set([
+        ...botsListState.unreadFailures,
+        ...botsListState.unreadReplies,
+      ]),
+    ].map((id) => [
       id,
       {
         pendingApproval: false,
         pendingInterview: false,
         pendingFork: false,
-        unreadFailure: true,
-        unreadDone: false,
-        unreadCount: 1,
+        unreadFailure: botsListState.unreadFailures.has(id),
+        unreadDone: botsListState.unreadReplies.has(id),
+        unreadCount: botsListState.unreadFailures.has(id) ? 1 : 0,
       },
     ]),
   );
@@ -134,18 +155,37 @@ function indicators() {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
+  const displayBots = useMemo(
+    () =>
+      Object.keys(botsListState.origins).length === 0
+        ? bots
+        : bots.map((bot) => ({
+            ...bot,
+            threads: bot.threads.map((thread) => ({
+              ...thread,
+              chat: {
+                ...thread.chat,
+                originThreadId: botsListState.origins[thread.chat.id] ?? null,
+              },
+            })),
+          })),
+    [bots],
+  );
+  const frontBotId = useFrontBotChatId(botsListState.tabId);
   return (
     <TeammateTaskBotsContext value={botsListState.teammates}>
       <TaskPanelDrawerContext
         value={botsListState.inDrawer ? botsListState.closeDrawer : null}
       >
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={botsListState.tabId}
-          sessionHostId={HOST}
-          bots={bots}
-          frontBotId={null}
-        />
+        <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
+          <TaskPanelBotsTab
+            epicId={EPIC_ID}
+            tabId={botsListState.tabId}
+            sessionHostId={HOST}
+            bots={displayBots}
+            frontBotId={frontBotId}
+          />
+        </TaskAttentionScope>
       </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
   );
@@ -185,10 +225,10 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   handle.store.setState({
     snapshotLoaded: true,
     chatRecordListAuthoritative: true,
-    permissionRole: "editor",
+    permissionRole: botsListState.permissionRole,
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
-        chatRecordKey(OWNER, chatId),
+        chatRecordKey(OWNER, HOST, chatId),
         starter,
       ]),
     ),
@@ -212,9 +252,13 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
                     fallback={<div data-testid="bots-suspense-fallback" />}
                   >
                     {state === "unmounted" ? null : (
-                      <Scroller>
-                        <Panel />
-                      </Scroller>
+                      <BotConnectorSettingsClientContext
+                        value={botsListState.connectors}
+                      >
+                        <Scroller>
+                          <Panel />
+                        </Scroller>
+                      </BotConnectorSettingsClientContext>
                     )}
                     <SuspendPanel active={state === "suspended"} />
                   </Suspense>
@@ -295,6 +339,9 @@ export function resetBotsListBeforeEach(): void {
     profile: { userId: OWNER, userName: "Person", email: "person@example.com" },
   });
   botsListState.starters = { th1: OWNER };
+  botsListState.origins = {};
+  botsListState.connectors = null;
+  botsListState.permissionRole = "editor";
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,
@@ -303,6 +350,7 @@ export function resetBotsListBeforeEach(): void {
   setCloudChats([]);
   botsListState.inDrawer = false;
   botsListState.unreadFailures = new Set();
+  botsListState.unreadReplies = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
   botsListState.teammates = [];
 }

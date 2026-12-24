@@ -1,4 +1,9 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
+import { Bot } from "lucide-react";
+import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { courierPeerName } from "@/components/courier/courier-bot-exchanges";
 import { CourierOtherPersonContext } from "@/components/courier/courier-other-person";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { courierPersonName } from "@/components/courier/courier-reply-quote";
@@ -87,6 +92,7 @@ export function CourierRowAuthor(props: {
 }): ReactNode {
   const { rowKey, message, marks, children } = props;
   const bot = marks.group && message.role === "assistant";
+  const author = useRowAuthor(message.id);
   const other = marks.group && marks.otherPersonRows.has(rowKey);
   const opensRun = marks.authorStart.has(rowKey);
   const memberId = marks.otherPersonRows.get(rowKey) ?? null;
@@ -98,7 +104,7 @@ export function CourierRowAuthor(props: {
       data-courier-author={authorMark(bot, other)}
     >
       <div className={cn(FACE_COLUMN, !bot && !other && "hidden")}>
-        {bot && opensRun ? <CourierBotFace /> : null}
+        {bot && opensRun ? <CourierRowBotFace author={author} /> : null}
         {other && opensRun ? (
           <CourierPersonAvatar
             message={message}
@@ -111,6 +117,7 @@ export function CourierRowAuthor(props: {
         {named ? (
           <CourierPersonNameLine message={message} memberId={memberId} />
         ) : null}
+        {bot && opensRun ? <CourierChatNameLine chatId={author} /> : null}
         <CourierOtherPersonContext value={other}>
           {children}
         </CourierOtherPersonContext>
@@ -142,6 +149,69 @@ function CourierPersonAvatar(props: {
   );
 }
 
+/** In a conversation between two chats, the chat that wrote a row. */
+function useRowAuthor(messageId: string): string | null {
+  return use(CourierRowAuthorsContext)?.get(messageId) ?? null;
+}
+
+/**
+ * The face a bot's run opens with: the conversation's bot, or in a
+ * conversation between two chats, the mark of the chat that wrote it.
+ */
+function CourierRowBotFace(props: {
+  readonly author: string | null;
+}): ReactNode {
+  if (props.author === null) return <CourierBotFace />;
+  return (
+    <TaskChatMark
+      chat={{ chatId: props.author, ownerUserId: null, hostId: null }}
+      className="size-6"
+      fallback={<Bot className="size-6 text-muted-foreground" aria-hidden />}
+      mascotSize="sm"
+    />
+  );
+}
+
+/**
+ * A chat's name over the run it opens, in a conversation between two chats;
+ * nothing in a bot's own chat, whose runs its face names.
+ */
+function CourierChatNameLine(props: {
+  readonly chatId: string | null;
+}): ReactNode {
+  if (props.chatId === null) return null;
+  return <CourierChatName chatId={props.chatId} />;
+}
+
+function CourierChatName(props: { readonly chatId: string }): ReactNode {
+  const chat = useEpicStore((state) => chatRow(state.chats.byId, props.chatId));
+  const parent = useEpicStore((state) =>
+    chat?.threadOf === undefined || chat.threadOf.length === 0
+      ? null
+      : chatRow(state.chats.byId, chat.threadOf),
+  );
+  const kind = useChatTitleKind(props.chatId);
+  const name = courierPeerName(
+    props.chatId,
+    chat?.title ?? "",
+    kind === "thread" ? "thread" : "bot",
+  );
+  // A thread of another bot is named with its bot: "Changelog bot · Feed
+  // history".
+  const label =
+    parent === null
+      ? name
+      : `${courierPeerName(parent.id, parent.title, "bot")} · ${name}`;
+  return (
+    <span
+      data-courier-author-name=""
+      className="truncate px-1 pb-1 text-ui-xs text-muted-foreground"
+    >
+      {label}
+    </span>
+  );
+}
+
 /** Another person's name above the row their run opens with. */
 function CourierPersonNameLine(props: {
   readonly message: ChatMessage;
@@ -149,7 +219,10 @@ function CourierPersonNameLine(props: {
 }): ReactNode {
   const face = usePersonFace(props.message, props.memberId);
   return (
-    <span className="truncate px-1 pb-1 text-ui-xs text-muted-foreground">
+    <span
+      data-courier-author-name=""
+      className="truncate px-1 pb-1 text-ui-xs text-muted-foreground"
+    >
       {face.name}
     </span>
   );

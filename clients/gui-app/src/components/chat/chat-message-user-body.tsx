@@ -5,7 +5,6 @@ import {
   ChevronUp,
   Copy,
   ImagePlus,
-  Info,
   MoreHorizontal,
   Pencil,
   SendHorizontal,
@@ -30,8 +29,20 @@ import {
 } from "@/components/courier/courier-reply-quote";
 import {
   useChatQuoteJump,
+  useReplyQuoteAnsweredBy,
   useReplyQuotePersonAuthor,
 } from "@/components/chat/chat-quote-jump";
+import {
+  NO_QUOTED_ANSWERER,
+  quotedAnswererOf,
+  useQuotedAnswerPeople,
+  userMessageDisplayContent,
+  type QuotedAnswerer,
+} from "@/components/chat/drawn-reply-quote";
+import {
+  useInDetailedView,
+  useReplyQuoteBot,
+} from "@/components/courier/detailed-bot-context";
 import {
   use,
   useCallback,
@@ -41,7 +52,6 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import type { KeyboardEvent } from "react";
@@ -72,7 +82,6 @@ import {
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import {
   composerClipboardPlainText,
   copyComposerContentToClipboard,
@@ -82,10 +91,9 @@ import {
   containsImageAtoms,
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
-  omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
@@ -98,11 +106,10 @@ import {
 } from "@/components/courier/courier-bubble-actions";
 import {
   courierBubbleTabIndex,
-  useCourierBesideActions,
+  useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
-import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
   CourierStampedBubble,
   type CourierBubbleWaiting,
@@ -124,6 +131,7 @@ import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow
 import {
   chatFindA2AReceivedBodyUnitId,
   chatFindMessageContentUnitId,
+  chatFindReplyQuoteUnitId,
 } from "@/components/chat/chat-find";
 import type {
   ChatMessage as ChatMessageModel,
@@ -150,7 +158,12 @@ import {
   type UserRowStatus,
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
-import { useWaitingSend, type WaitingSendOffer } from "./waiting-send-context";
+import {
+  type HeldSend,
+  useHeldSend,
+  useWaitingSend,
+  type WaitingSendOffer,
+} from "./waiting-send-context";
 import {
   createSentImageBytes,
   SentImageBytesContext,
@@ -169,15 +182,14 @@ import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { A2APeerPicture } from "./segments/a2a-peer-picture";
-import { AgentHeaderLink } from "./segments/agent-header-link";
+import { A2APeerLink } from "./segments/a2a-peer-link";
 import { AgentMessageBody } from "./segments/agent-message-body";
 import {
   ReplyExpectedIcon,
   ReplyExpectedNote,
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
-import { InterviewMarkdown } from "./segments/interview-visuals";
-import { OutcomeLine } from "./segments/request-shell";
+import { TraycerNotices } from "./segments/traycer-notices";
 import { outcomeLook } from "./segments/request-look";
 import {
   requestIdOfAnswerMessage,
@@ -202,7 +214,7 @@ import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { useWorkspaceMentionRoots } from "@/hooks/composer/use-workspace-mention-roots";
-import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   hasLandingImageBytes,
   landingImageWithheld,
@@ -221,18 +233,6 @@ function visibleUserSteerBadge(
   if (message.steerBadge === null) return null;
   if (message.steerBadge.status === "steered") return null;
   return message.steerBadge;
-}
-
-function userMessageDisplayContent(
-  message: ChatMessageModel,
-): JsonContent | null {
-  if (message.structuredContent === null) return null;
-  const hashes = new Set(
-    (message.browserAnnotations ?? []).flatMap((annotation) =>
-      annotation.imageHash === null ? [] : [annotation.imageHash],
-    ),
-  );
-  return omitImageAtomsByHash(message.structuredContent, hashes);
 }
 
 // Keep long prompts compact: ~3-4 lines (leading-7 ≈ 28px/line) stay visible
@@ -319,10 +319,7 @@ export function UserMessageBody({
   if (message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
     const answeredRequestId = requestIdOfAnswerMessage(message.id);
     return answeredRequestId === null ? (
-      <TraycerNoticeLine
-        messageText={message.content}
-        sentAt={message.sentAt ?? message.createdAt}
-      />
+      <TraycerNotices message={message} />
     ) : (
       <RequestAnswerBubble
         messageId={message.id}
@@ -496,8 +493,8 @@ function ActionableRequestAnswer(props: {
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Read once for the frame and its focus: off a touch screen the frame keeps
-  // the room beside it for its actions, as `useCourierBesideActions` has a
-  // person's own bubble do in a bot's conversation.
+  // a pointer's width, as `useCourierPointerBubbles` has a person's own
+  // bubble do in a bot's conversation.
   const touch = useCourierTouchLine();
   const otherPerson = useCourierOtherPerson();
   const line: AnswerCourierInput = {
@@ -525,7 +522,6 @@ function ActionableRequestAnswer(props: {
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={courierBubbleTabIndex(touch)}
-        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
         className={userBubbleFrameClass(true, !touch)}
       >
         {props.children}
@@ -679,43 +675,6 @@ function RequestAnswerWords(props: {
 }
 
 /**
- * Any other message Traycer sent the agent (a call held for the person, a
- * delivery it could not make). Its words are written for the agent, so the
- * line only says the agent was told, and opens to what it was told.
- */
-function TraycerNoticeLine(props: {
-  readonly messageText: string;
-  readonly sentAt: number;
-}): ReactNode {
-  return (
-    <div className="w-full min-w-0">
-      <OutcomeLine
-        initiallyOpen={false}
-        findUnitId={null}
-        icon={Info}
-        tone="muted"
-        verdict="Told the agent"
-        subject={null}
-        mono={false}
-        at={props.sentAt}
-        details={<ToldText messageText={props.messageText} />}
-        notice={null}
-      />
-    </div>
-  );
-}
-
-/** What Traycer told the agent, under an opened line. */
-function ToldText(props: { readonly messageText: string }): ReactNode {
-  return (
-    <InterviewMarkdown
-      markdown={props.messageText}
-      className="text-ui-xs text-muted-foreground"
-    />
-  );
-}
-
-/**
  * Display variant for a `role: "user"` message whose sender was another
  * agent. It is rendered as operational agent traffic, not as a human-authored
  * user bubble; the visible body is the structured message body only.
@@ -754,7 +713,6 @@ function AgentMessageDisplayView({
     [collapsibleKey, messageId, setFindForcedOpen, setOpen],
   );
 
-  const openPeer = useOpenA2AMessagePeer();
   const sender = useA2AMessagePeer(agentSenderInfo.agentId, {
     direction: "received",
     messageId,
@@ -771,22 +729,13 @@ function AgentMessageDisplayView({
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
-  const openSenderTab = useCallback(() => {
-    if (sender === null) return;
-    openPeer(sender, senderName);
-    // Mirror of the sent card's receiver link: park a jump for the sender's
-    // tile, which picks it up whether it is already mounted or is being
-    // opened by the call above. This row's own id IS the receipt the sender's
-    // harness stamped on its send block, so the landing is the exact "Sent
-    // message" card. A sender reported as a terminal has no transcript, and a send
-    // persisted before receipts existed just leaves the tile open at rest.
-    if (sender.surface !== "gui") return;
-    requestJump(sender.hostId, sender.agentId, {
-      kind: "receipt",
-      messageId,
-    });
-  }, [messageId, sender, openPeer, requestJump, senderName]);
+  // Mirror of the sent card's receiver link. This row's own id IS the receipt
+  // the sender's harness stamped on its send block, so the landing is the
+  // exact "Sent message" card. A sender reported as a terminal has no
+  // transcript, and a send persisted before receipts existed just leaves the
+  // tile open at rest.
+  const senderJump: ChatNameJump | null =
+    sender?.surface === "gui" ? { kind: "receipt", messageId } : null;
 
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
@@ -803,11 +752,7 @@ function AgentMessageDisplayView({
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         <span className="shrink-0 text-muted-foreground">from</span>
         <A2APeerPicture peer={sender} glyphClassName="text-primary" />
-        <AgentHeaderLink
-          name={senderName}
-          // A bot's session belongs to no task, so it has nothing to open.
-          onOpen={sender !== null && sender.bot === null ? openSenderTab : null}
-        />
+        <A2APeerLink peer={sender} name={senderName} jump={senderJump} />
         {expectReply ? <ReplyExpectedIcon /> : null}
       </span>
       <ReceivedHeaderStamp
@@ -956,6 +901,7 @@ function UserMessageReplyQuote(props: {
   const answerer = useQuotedAnswerer(quotedId);
   if (quote === null) return null;
   const strip: ReplyQuoteStripInput = {
+    findUnitId: chatFindReplyQuoteUnitId(message.id),
     quote,
     target,
     repliedByViewer: message.senderUserId === undefined,
@@ -972,6 +918,7 @@ function UserMessageReplyQuote(props: {
 }
 
 interface ReplyQuoteStripInput {
+  readonly findUnitId: string;
   readonly quote: CourierReplyQuote;
   readonly target: ReplyQuoteTarget | null;
   /** Whether the viewer sent the reply. */
@@ -997,6 +944,7 @@ function ReplyQuoteStrip(props: {
       )}
       text={courierReplyQuoteFirstBlock(quote)}
       target={target}
+      findUnitId={props.strip.findUnitId}
     />
   );
 }
@@ -1015,20 +963,15 @@ function MemberReplyQuoteStrip(props: {
 
 /**
  * Who answered the request a reply's quote leads to, as the answer's row
- * shows it to this reader (the conversation's marks): the reader
- * (`author: null`), a member by id, or someone the row names no one for
- * (`author: ""`). `none` for a quote of any other message, or of an answer
- * the rows do not hold, whose quote keeps the author it was sent with.
+ * shows it to this reader: the conversation's marks, or, in the Detailed view,
+ * which has none, the same reading of the rows.
  */
-type QuotedAnswerer =
-  | { readonly kind: "none" }
-  | { readonly kind: "author"; readonly author: string | null }
-  | { readonly kind: "member"; readonly memberId: string };
-
-const NO_QUOTED_ANSWERER: QuotedAnswerer = { kind: "none" };
-
 function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
   const marks = useCourierThreadMarks();
+  const detailed = useInDetailedView();
+  const people = useQuotedAnswerPeople();
+  const answeredBy = useReplyQuoteAnsweredBy(useChatQuoteJump(), messageId);
+  if (detailed) return quotedAnswererOf(answeredBy, people);
   if (
     messageId === null ||
     marks === null ||
@@ -1047,21 +990,20 @@ function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
 }
 
 /**
- * In a bot's conversation, the quote a reply leads with, drawn as its own
- * strip, a way to the message it answers, while the body below it is what the
- * person wrote. Copying the message still copies both, as it was sent.
- * Anywhere else, the Detailed view included, a quote is the message's own
- * content, drawn whole.
+ * In either view of a bot's chat or thread, the quote a reply leads with,
+ * drawn as its own strip, a way to the message it answers, while the body
+ * below it is what the person wrote. Copying the message still copies both, as
+ * it was sent. In any other chat a quote is the message's own content, drawn
+ * whole.
  */
 function useCourierReplyQuote(
   displayContent: JsonContent | null,
 ): CourierReplyQuote | null {
-  const inConversation = useChatQuoteJump() !== null;
-  const botName = useCourierChatScope()?.botName ?? null;
+  const inBotChat = useChatQuoteJump() !== null;
+  const botName = useReplyQuoteBot()?.botName ?? null;
   return useMemo(
-    () =>
-      inConversation ? courierReplyQuoteOf(displayContent, botName) : null,
-    [botName, displayContent, inConversation],
+    () => (inBotChat ? courierReplyQuoteOf(displayContent, botName) : null),
+    [botName, displayContent, inBotChat],
   );
 }
 
@@ -1108,10 +1050,13 @@ function UserMessageDisplayView({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const [isOverflowing, setIsOverflowing] = useState(false);
+  // Null until measured, and capped until then: the transcript measures a row
+  // in the commit that mounts it, and one first drawn at its full height moves
+  // the reader by that height.
+  const [isOverflowing, setIsOverflowing] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
-  const besideActions = useCourierBesideActions();
+  const pointerBubbles = useCourierPointerBubbles();
   const touch = useCourierTouchLine();
   const courierScope = useCourierChatScope();
   const otherPerson = useCourierOtherPerson();
@@ -1123,7 +1068,8 @@ function UserMessageDisplayView({
   // On its way to the model until the bot takes it: drawn with the thin bar
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
   // place of its time from then until the bot takes it.
-  const status = userRowStatus(message, actions);
+  const held = useHeldSend(message.id);
+  const status = bubbleStatus(message, actions, held);
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1158,7 +1104,8 @@ function UserMessageDisplayView({
   // Only clamp while collapsed; expanding drops both the height cap and the
   // bottom fade so the full prompt is readable in place. The overflow probe
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
-  const clamped = isOverflowing && !expanded;
+  const clamped = isOverflowing === true && !expanded;
+  const capped = isOverflowing !== false && !expanded;
   const findUnitId = chatFindMessageContentUnitId(message.id);
   // From the content as displayed, so each image is named by the label its
   // chip shows.
@@ -1215,8 +1162,7 @@ function UserMessageDisplayView({
           copyText,
           touch,
         })}
-        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
-        className={userBubbleFrameClass(courierSkin, besideActions)}
+        className={userBubbleFrameClass(courierSkin, pointerBubbles)}
       >
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
@@ -1240,7 +1186,7 @@ function UserMessageDisplayView({
               // Plain text is the person's own lines, which end the bubble's
               // last line of text where a time in its corner can share it.
               data-courier-stamp-text={displayContent === null ? "" : undefined}
-              style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              style={capped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
               // A key reaching a control under the fade shows all of it, so
               // the focus is never hidden, nor the text scrolled inside it.
               onFocus={
@@ -1264,7 +1210,7 @@ function UserMessageDisplayView({
                 {body}
               </SentImageBytesContext.Provider>
             </div>
-            {isOverflowing ? (
+            {isOverflowing === true ? (
               <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
             ) : null}
           </UserMessageStamp>
@@ -1284,9 +1230,42 @@ function UserMessageDisplayView({
         />
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
+      <HeldSendActions held={held} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
+    </div>
+  );
+}
+
+function bubbleStatus(
+  message: ChatMessageModel,
+  actions: ChatMessageUserActions | null,
+  held: HeldSend | undefined,
+): UserRowStatus | null {
+  return held ? null : userRowStatus(message, actions);
+}
+
+function HeldSendActions({
+  held,
+}: {
+  readonly held: HeldSend | undefined;
+}): ReactNode {
+  if (!held) return null;
+  return (
+    <div className="flex items-center gap-1 text-xs text-muted-foreground">
+      <span aria-hidden>Held</span>
+      {held.cancel ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          aria-label="Cancel held message"
+          onClick={held.cancel}
+        >
+          Cancel
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -1345,18 +1324,18 @@ const USER_BUBBLE_QUOTE =
   "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 
 /**
- * The frame around the person's bubble. In a bot's conversation it narrows the
- * bubble, leaving room for its actions where they stand beside it
- * (`besideActions`), and draws a reply's quote.
+ * The frame around the person's bubble. In a bot's conversation it caps the
+ * bubble's width, a pointer's (`pointerBubbles`) or a touch screen's, and
+ * draws a reply's quote.
  */
 function userBubbleFrameClass(
   courierSkin: boolean,
-  besideActions: boolean,
+  pointerBubbles: boolean,
 ): string {
   if (!courierSkin) return "relative min-w-0 max-w-full";
   return cn(
     "relative min-w-0 outline-none",
-    besideActions ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
+    pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
     USER_BUBBLE_QUOTE,
   );
 }
@@ -1403,8 +1382,8 @@ const WAITING_STEP_LABEL: Readonly<Record<WaitingSendOffer["action"], string>> =
  * the message's way to the model; the content alone anywhere else. Until the
  * host has the message its content is drawn fainter there (`faded`). While
  * the host holds it and the bot has not taken it, whatever the reason, it
- * reads "Waiting" there in place of its time. One that must wait for the
- * running turn makes the word a button, named by what its question offers,
+ * shows the waiting bar there in place of its time. One that must wait for
+ * the running turn makes the bar a button, named by what its question offers,
  * where this chat can answer it now.
  */
 function UserMessageStamp(props: {
@@ -1509,7 +1488,6 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
           <CourierThreadChip
             scope={scope}
             anchorId={props.messageId}
-            anchorText={props.copyText}
             align={otherPerson ? "start" : "end"}
           />
         </div>
@@ -1570,6 +1548,7 @@ function userMessageCourierLineActions(
         at: props.at,
         text: props.copyText,
       }}
+      rowId={null}
       quoted={{ kind: "message", messageId: props.messageId }}
       react={null}
       edit={
@@ -1695,11 +1674,10 @@ function tombstoneFooterIdentity(
 }
 
 /**
- * `removed` is the ONLY thing separating a genuine local deletion from a turn
- * that simply ran on another machine: profile ids are host-local, so an anchor
- * carried here by a fork/clone can never match this host's list and claiming
- * "(removed)" for it would be a false accusation about a profile that is alive
- * and well elsewhere. The provenance itself is kept either way.
+ * `removed` separates a genuine local deletion (recorded in `removedProfiles`)
+ * from a same-host profile id that is absent from `providers.list` without a
+ * removal record. Foreign-host anchors return `null` from the resolver and do
+ * not render this footer.
  */
 function UserMessageTombstonedProfileFooter({
   profileId,
@@ -1755,7 +1733,13 @@ function ShowMoreToggle({
   return (
     // The time in a bot's conversation takes its own line after it, and the
     // room the text keeps for the time stays whether it is drawn or not.
-    <div data-courier-stamp-skip="" className="mt-1 flex justify-center">
+    // The capsule of a bubble's actions never stands over it
+    // (`data-courier-capsule-stop`).
+    <div
+      data-courier-stamp-skip=""
+      data-courier-capsule-stop=""
+      className="mt-1 flex justify-center"
+    >
       <Button
         type="button"
         variant="muted"
@@ -1893,23 +1877,15 @@ function InlineUserMessageEditor(props: {
     editing.fallbackToGlobalMentionRoots,
     tabHostId,
   );
-  const epicImagePresence = useEpicAttachmentBytesPresence();
-  // Local partition OR epic replica. The epic map answers for a SENT image
-  // only, so on its own it strips a pasted hash-only node whose bytes are
-  // sitting in this very window's image store - reading "the epic does not
-  // hold it" as "these bytes do not exist". It is partial availability, never
-  // provenance.
-  //
-  // Before the snapshot loads nothing is filtered, except a hash a draft
+  const taskLoaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
+  // A pasted hash-only node stays when its bytes are in this window's image
+  // store. Before the task loads nothing is filtered, except a hash a draft
   // image collection may be deleting.
-  const hasPastedImageBytes = useMemo(
-    () =>
-      epicImagePresence === null
-        ? (hash: string) =>
-            hasLandingImageBytes(hash) || !landingImageWithheld(hash)
-        : (hash: string) =>
-            hasLandingImageBytes(hash) || epicImagePresence(hash),
-    [epicImagePresence],
+  const hasPastedImageBytes = useCallback(
+    (hash: string) =>
+      hasLandingImageBytes(hash) ||
+      (!taskLoaded && !landingImageWithheld(hash)),
+    [taskLoaded],
   );
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);

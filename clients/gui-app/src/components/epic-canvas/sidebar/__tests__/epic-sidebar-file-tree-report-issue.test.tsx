@@ -283,7 +283,8 @@ vi.mock("@/lib/layout/rail-view", () => ({
   useLayoutRail: () => [{ kind: "panel", id: "railFileTree" }],
   usePanelVisibilityOverrides: () => ({}),
 }));
-vi.mock("@/stores/epics/left-panel-store", () => ({
+vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/epics/left-panel-store")>()),
   DEFAULT_LEFT_PANEL_ID: "bots",
   isChatFilterActive: () => false,
   useAcknowledgedRootCreatePending: () => null,

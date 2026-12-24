@@ -2,6 +2,7 @@ import type {
   EpicArtifactRef,
   PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
+import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { markOwnerlessReferenceTile } from "@/lib/chats/chat-open-expectations";
 import {
@@ -43,14 +44,17 @@ import {
 } from "@/lib/chats/address-open-notices";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import type { PointerDragSource } from "@/components/epic-canvas/dnd/use-pointer-drag-source";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { useEpicChatHarnessId, useOpenEpicId } from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useOptionalHostClient } from "@/lib/host/runtime";
-import { cn } from "@/lib/utils";
+import { REFERENCE_CHIP_BUTTON } from "@/components/ui/reference-chip-styles";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
+import { cn } from "@/lib/utils";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -253,6 +257,7 @@ function ListedChatReferenceButton(props: {
     (event: MouseEvent<HTMLButtonElement>) => {
       const readListedWinner = (
         ownerUserId: string,
+        ownerHostId: string,
         allowPublicId: boolean,
       ): boolean => {
         const state = handle.store.getState();
@@ -263,7 +268,11 @@ function ListedChatReferenceButton(props: {
         };
         return (
           (allowPublicId || legacyWinnerAt(input)) &&
-          listedChipStillNamedAt({ ...input, ownerUserId })
+          listedChipStillNamedAt({
+            ...input,
+            ownerUserId,
+            hostId: ownerHostId.length > 0 ? ownerHostId : null,
+          })
         );
       };
       const readRow = () =>
@@ -285,6 +294,7 @@ function ListedChatReferenceButton(props: {
               openByAddress(event, current.shown, (allowPublicId) =>
                 readListedWinner(
                   current.shown.identity.ownerUserId,
+                  current.shown.ownerHostId,
                   allowPublicId,
                 ),
               );
@@ -297,6 +307,7 @@ function ListedChatReferenceButton(props: {
                 text: askedText,
                 chatId: record.id,
                 ownerUserId: null,
+                hostId: null,
               })
             )
               return true;
@@ -306,17 +317,32 @@ function ListedChatReferenceButton(props: {
           return;
         case "owned":
           openByAddress(event, row.shown, (allowPublicId) =>
-            readListedWinner(row.shown.identity.ownerUserId, allowPublicId),
+            readListedWinner(
+              row.shown.identity.ownerUserId,
+              row.shown.ownerHostId,
+              allowPublicId,
+            ),
           );
           return;
       }
     },
     [handle, epicId, drawn, askedText, record.id, openDirectly, openByAddress],
   );
+  // A teammate's chat opens only once this computer has checked it.
+  const own =
+    drawn.projectionOwnerUserId !== undefined &&
+    drawn.projectionOwnerUserId === drawn.ownerUserId;
+  const drag = useTaskChatNameDrag({
+    chatId: own ? record.id : null,
+    hostId: record.hostId,
+    jump: null,
+  });
   return (
     <AgentReferenceButton
       agent={record}
+      drag={drag}
       ownerUserId={drawn.ownerUserId}
+      harnessId={drawn.listedHarnessId}
       label={props.label}
       // The label only: neither the storage id nor the public id is shown.
       tooltip={props.label}
@@ -332,11 +358,15 @@ function ListedChatReferenceButton(props: {
 function AgentReferenceButton(props: {
   readonly agent: AgentTreeRecord;
   readonly ownerUserId: string | null;
+  /** The drawn row's own harness, never one looked up by the bare chat id. */
+  readonly harnessId: GuiHarnessId | null;
   readonly label: string;
   readonly tooltip: string;
+  readonly drag: PointerDragSource;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const harnessId = useEpicChatHarnessId(props.agent.id);
+  const { harnessId } = props;
+  const { setNodeRef, onPointerDown, isDragging, cursorClass } = props.drag;
   const fallbackIcon =
     harnessId === null ? (
       <Bot className="size-3 shrink-0" aria-hidden />
@@ -351,12 +381,15 @@ function AgentReferenceButton(props: {
       align={undefined}
     >
       <button
+        ref={setNodeRef}
+        onPointerDown={onPointerDown}
         type="button"
         onClick={props.onOpen}
         onAuxClick={onMiddleClick(props.onOpen)}
         className={cn(
-          "mx-0.25 inline-flex max-w-[min(26rem,80vw)] items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 align-baseline",
-          "text-ui-sm font-medium text-primary transition-colors hover:bg-primary/15 hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+          REFERENCE_CHIP_BUTTON,
+          cursorClass,
+          isDragging && "opacity-60",
         )}
         data-agent-reference={props.agent.id}
         // Excluded from quote selection: it's an interactive chip inside quotable

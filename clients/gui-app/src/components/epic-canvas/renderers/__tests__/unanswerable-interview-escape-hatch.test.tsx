@@ -108,6 +108,8 @@ function props(
       canAct,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -172,6 +174,7 @@ function props(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: RESTORE_CONTEXT,
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,

@@ -2,8 +2,11 @@ import type { QueryClient } from "@tanstack/react-query";
 import type {
   CloudChatSummary,
   CloudChatVisibility,
-  ListCloudChatsResponse,
 } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  CloudChatSummaryV16,
+  ListCloudChatsResponseV16,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 
@@ -18,58 +21,39 @@ function sameCloudChatIdentity(
   );
 }
 
+/**
+ * A returned row lands over the listed one rather than replacing it: an older
+ * host answers a flip with the base summary, and the list's own facts (what
+ * the chat is, whose thread) must survive that.
+ */
 function upsertCloudChat(
-  chats: readonly CloudChatSummary[],
-  chat: CloudChatSummary,
-): CloudChatSummary[] {
+  chats: readonly CloudChatSummaryV16[],
+  chat: CloudChatSummaryV16,
+): CloudChatSummaryV16[] {
   const index = chats.findIndex((row) => sameCloudChatIdentity(row, chat));
   if (index === -1) return [...chats, chat];
-  return chats.map((row, rowIndex) => (rowIndex === index ? chat : row));
+  return chats.map((row, rowIndex) =>
+    rowIndex === index ? { ...row, ...chat } : row,
+  );
 }
 
 /**
- * Fold the returned visibility row into the viewer's `epic.listCloudChats`
- * cache so the sidebar menu label and glyph update without waiting for a
- * refetch. Identity is the triple — `chatId` alone is not unique under a task.
+ * Fold the rows a visibility flip returned into the viewer's
+ * `epic.listCloudChats` cache in one write, so a bot and every thread and
+ * worker its flip moved update in the same render. Identity is the triple —
+ * `chatId` alone is not unique under a task.
  */
 export function reconcileCloudChatSummary(
   queryClient: QueryClient,
   args: {
     readonly hostId: string | null;
     readonly viewerUserId: string;
-    readonly chat: CloudChatSummary;
-  },
-): void {
-  if (args.hostId === null || args.viewerUserId.length === 0) return;
-  queryClient.setQueryData<ListCloudChatsResponse>(
-    cloudChatListQueryKey({
-      hostId: args.hostId,
-      viewerUserId: args.viewerUserId,
-      taskId: args.chat.identity.taskId,
-    }),
-    (previous) => {
-      if (previous === undefined) return previous;
-      return { chats: upsertCloudChat(previous.chats, args.chat) };
-    },
-  );
-}
-
-/**
- * Apply a master-toggle write to every row the viewer owns on the task.
- * `applyToExisting: true` means "all" in both directions, so every own row
- * takes the written visibility.
- */
-export function applyOwnCloudChatVisibility(
-  queryClient: QueryClient,
-  args: {
-    readonly hostId: string | null;
-    readonly viewerUserId: string;
     readonly taskId: string;
-    readonly visibility: CloudChatVisibility;
+    readonly chats: readonly CloudChatSummaryV16[];
   },
 ): void {
   if (args.hostId === null || args.viewerUserId.length === 0) return;
-  queryClient.setQueryData<ListCloudChatsResponse>(
+  queryClient.setQueryData<ListCloudChatsResponseV16>(
     cloudChatListQueryKey({
       hostId: args.hostId,
       viewerUserId: args.viewerUserId,
@@ -78,9 +62,51 @@ export function applyOwnCloudChatVisibility(
     (previous) => {
       if (previous === undefined) return previous;
       return {
+        ...previous,
+        chats: args.chats.reduce<CloudChatSummaryV16[]>(upsertCloudChat, [
+          ...previous.chats,
+        ]),
+      };
+    },
+  );
+}
+
+/**
+ * Apply a sharing-default write to the viewer's list: the task's default,
+ * where the list states one, and with `applyToExisting` every row the viewer
+ * owns, which takes the written visibility in both directions.
+ */
+export function applyCloudChatSharingDefault(
+  queryClient: QueryClient,
+  args: {
+    readonly hostId: string | null;
+    readonly viewerUserId: string;
+    readonly taskId: string;
+    readonly visibility: CloudChatVisibility;
+    readonly applyToExisting: boolean;
+  },
+): void {
+  if (args.hostId === null || args.viewerUserId.length === 0) return;
+  queryClient.setQueryData<ListCloudChatsResponseV16>(
+    cloudChatListQueryKey({
+      hostId: args.hostId,
+      viewerUserId: args.viewerUserId,
+      taskId: args.taskId,
+    }),
+    (previous) => {
+      if (previous === undefined) return previous;
+      return {
+        ...previous,
+        ...(previous.sharingDefault === undefined
+          ? {}
+          : { sharingDefault: args.visibility }),
         chats: previous.chats.map((chat) =>
-          chat.isOwnedByViewer
-            ? { ...chat, visibility: args.visibility }
+          args.applyToExisting && chat.isOwnedByViewer
+            ? {
+                ...chat,
+                visibility: args.visibility,
+                ...ownVisibilityAfterDefault(chat, args.visibility),
+              }
             : chat,
         ),
       };
@@ -89,10 +115,24 @@ export function applyOwnCloudChatVisibility(
 }
 
 /**
+ * Where the server keeps each row's own choice, Share all clears every one,
+ * and Make all private sets the bots' and leaves their threads' and workers',
+ * so sharing one bot again brings back only what was shared under it.
+ */
+function ownVisibilityAfterDefault(
+  chat: CloudChatSummaryV16,
+  visibility: CloudChatVisibility,
+): { readonly ownVisibility?: CloudChatVisibility } {
+  if (chat.ownVisibility === undefined) return {};
+  if (visibility === "task") return { ownVisibility: "task" };
+  return chat.chatKind === "bot" ? { ownVisibility: "private" } : {};
+}
+
+/**
  * Drop every cloud-chat READ keyed for this viewer on this host (assembled
  * chat, payload bytes). The list itself is a `useHostQuery` key and is
  * updated by {@link reconcileCloudChatSummary} /
- * {@link applyOwnCloudChatVisibility} rather than this prefix.
+ * {@link applyCloudChatSharingDefault} rather than this prefix.
  */
 export function invalidateCloudChatViewerScope(
   queryClient: QueryClient,

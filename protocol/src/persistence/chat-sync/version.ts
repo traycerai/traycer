@@ -238,7 +238,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // agent made to a skill, on a card the host writes itself. No reader floor:
 // an older reader keeps the raw block and its preserved variant re-emits it
 // verbatim.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 25 } as const;
+// 1.26 carries the host's optional trigger proposal on a tool block.
+// 1.27 adds the optional deferred trigger sibling. Preserve raw blocks on republish.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 27 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

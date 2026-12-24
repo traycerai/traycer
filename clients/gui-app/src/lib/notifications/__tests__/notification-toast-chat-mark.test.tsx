@@ -40,7 +40,6 @@ function buildRow(
     payload: { kind: "chat", epicId: EPIC_ID, chatId },
     hostKind: "agent.stopped",
     appLocalKind: null,
-    globalEntry: null,
     severity: "done",
     outcome: "completed",
     resolvedAt: null,
@@ -164,7 +163,7 @@ describe("toast chat mark", () => {
         icon.querySelector('[data-testid="bot-mascot-bot"]'),
       ).not.toBeNull();
       expect(
-        icon.querySelector('[data-testid="notification-mark-badge"]'),
+        icon.querySelector('[data-testid="notification-mark-dot"]'),
       ).toBeNull();
     });
 

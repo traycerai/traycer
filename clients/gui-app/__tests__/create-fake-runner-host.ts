@@ -344,6 +344,7 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "unauthorized" as const }),
     botConnectorSettings: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -388,6 +389,9 @@ export function createFakeRunnerHost(
     openFullDiskAccessSettings: () => Promise.resolve(),
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
+    connectorReturnScheme: null,
+    connectorReturnStore: null,
+    onConnectorReturn: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -490,6 +494,7 @@ export function createFakeRunnerHost(
     systemBack: null,
     // The iOS status-bar tap, passed the same way by a test that needs it.
     statusBarTap: null,
+    haptics: null,
   };
   return { ...base, ...overrides };
 }

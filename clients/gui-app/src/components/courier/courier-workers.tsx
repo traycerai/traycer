@@ -11,13 +11,17 @@ import {
   courierWorkerLists,
   CourierWorkersContext,
   NO_WORKER_LISTS,
+  NO_WORKER_MODELS,
   NO_WORKER_ROWS,
+  PreloadedWorkerModelsContext,
   sameWorkerLists,
   sameWorkerRows,
   type CourierWorkerLists,
+  type WorkerModels,
   type WorkerRows,
 } from "@/components/courier/courier-worker-lists";
 import { useCourierLine } from "@/components/courier/courier-skin-context";
+import { WorkerModelsPreload } from "@/components/courier/worker-models";
 import { useChatFailuresIn } from "@/components/notifications/notification-indicator-context";
 import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
 import {
@@ -61,6 +65,7 @@ export function CourierWorkersProvider(props: {
   const enabled = useCourierLine();
   const rows = useChatWorkerRows(chatId, enabled);
   const [read, setRead] = useState<CourierWorkerLists | null>(null);
+  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
   const hasWorkers = rows.chats.length > 0;
   const lists = hasWorkers ? (read ?? NO_WORKER_LISTS) : NO_WORKER_LISTS;
   // Known once the reader has answered, or at once for a chat with none.
@@ -69,11 +74,20 @@ export function CourierWorkersProvider(props: {
   return (
     <>
       {hasWorkers ? (
-        <WorkerListsReader epicId={epicId} rows={rows} onLists={setRead} />
+        <>
+          <WorkerListsReader epicId={epicId} rows={rows} onLists={setRead} />
+          <WorkerModelsPreload
+            epicId={epicId}
+            lists={lists}
+            onModels={setModels}
+          />
+        </>
       ) : null}
-      <CourierWorkersContext value={lists}>
-        {props.children}
-      </CourierWorkersContext>
+      <PreloadedWorkerModelsContext value={models}>
+        <CourierWorkersContext value={lists}>
+          {props.children}
+        </CourierWorkersContext>
+      </PreloadedWorkerModelsContext>
     </>
   );
 }
@@ -177,7 +191,10 @@ function workerRowsSelector(
     });
     const harnessIds = new Map<string, string>();
     for (const chat of chats) {
-      const harnessId = byId[chat.id].settings?.harnessId;
+      // The record row's summary is the synced, current answer; a document
+      // entry's settings are a frozen copy, read only where no row states one.
+      const row = byId[chat.id];
+      const harnessId = row.runSettingsSummary ?? row.settings?.harnessId;
       if (harnessId !== undefined) harnessIds.set(chat.id, harnessId);
     }
     const next: WorkerRows =

@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
 import {
   armViaGesture,
   fireTap,
   mountController,
   presentedAt,
+  type MountedController,
+  textFocusFrame,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 
 afterEach(() => {
@@ -30,14 +33,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const { controller, overlay, imeInput, sent } = mounted;
     armViaGesture(mounted, 4);
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 4,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 4,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: true,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(7));
 
@@ -49,38 +52,38 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       throw new Error("touch release did not carry its focus tap id");
     expect(document.activeElement).toBe(imeInput);
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 4,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId + 1,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 4,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId + 1,
+        editable: false,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 4,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 4,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     controller.noteViewportEpoch(2);
     expect(document.activeElement).toBe(imeInput);
 
     fireEvent.compositionStart(imeInput);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 4,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 4,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     expect(document.activeElement).toBe(document.body);
     await act(async () => {
       fireEvent.compositionEnd(imeInput, { data: "done" });
@@ -95,14 +98,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const { controller, overlay, imeInput, sent } = mounted;
     armViaGesture(mounted, 5);
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 5,
-      documentRevision: 3,
-      settledTapId: null,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 5,
+        documentRevision: 3,
+        settledTapId: null,
+        editable: true,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(8));
     fireTap(overlay, { clientX: 200, clientY: 300 });
@@ -112,22 +115,22 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 4,
-      documentRevision: 3,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 5,
-      documentRevision: 2,
-      settledTapId: tap.focusTapId,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 4,
+        documentRevision: 3,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 5,
+        documentRevision: 2,
+        settledTapId: tap.focusTapId,
+        editable: false,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
   });
 
@@ -137,14 +140,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(9));
 
@@ -161,14 +164,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       throw new Error("touch release did not carry its focus tap id");
     expect(document.activeElement).toBe(document.body);
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: arm.armEpoch,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: arm.armEpoch,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: false,
+      }),
+    );
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -178,14 +181,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(10));
 
@@ -202,15 +205,84 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       throw new Error("touch release did not carry its focus tap id");
     expect(document.activeElement).toBe(document.body);
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: arm.armEpoch,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: arm.armEpoch,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
+  });
+
+  it("drops a queued tap's focus and recovers the keyboard after geometry unblocks", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(10));
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const arm = sent.findLast((frame) => frame.kind === "arm");
+    if (arm?.kind !== "arm") throw new Error("touch did not request control");
+    expect(sent.filter((frame) => frame.kind === "pointer")).toEqual([]);
+
+    controller.setVideoGeometryBlocked(true);
+    controller.setVideoGeometryBlocked(false);
+    controller.noteArmed(arm.armEpoch);
+    expect(sent.filter((frame) => frame.kind === "pointer")).toEqual([]);
+    expect(document.activeElement).toBe(document.body);
+
+    // The queued first tap was assigned id 1. Its late answer must not revive it.
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: arm.armEpoch,
+        documentRevision: 1,
+        settledTapId: 1,
+        editable: true,
+      }),
+    );
+    expect(document.activeElement).toBe(document.body);
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const recoveredTap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (
+      recoveredTap?.kind !== "pointer" ||
+      recoveredTap.focusTapId === undefined
+    )
+      throw new Error("recovered tap did not carry its focus tap id");
+    expect(recoveredTap.focusTapId).toBe(2);
+
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: arm.armEpoch,
+        documentRevision: 1,
+        settledTapId: recoveredTap.focusTapId,
+        editable: true,
+      }),
+    );
+    expect(document.activeElement).toBe(imeInput);
+
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(
+      sent
+        .filter((frame) => frame.kind === "keyboard")
+        .map((frame) => frame.type),
+    ).toEqual(["rawKeyDown", "keyUp"]);
   });
 
   it("does not raise the keyboard for a wrong-arm editable reply", () => {
@@ -219,14 +291,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(12));
     fireTap(overlay, { clientX: 200, clientY: 300 });
@@ -240,14 +312,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       throw new Error("touch release did not carry its focus tap id");
     expect(document.activeElement).toBe(document.body);
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: arm.armEpoch + 1,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: arm.armEpoch + 1,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(document.body);
     expect(imeInput).not.toBe(document.activeElement);
   });
@@ -259,14 +331,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     controller.noteTextFocusReady(true);
     controller.setVisible(true);
     controller.noteArmed(8);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 8,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 8,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: true,
+      }),
+    );
 
     expect(document.activeElement).toBe(document.body);
   });
@@ -277,14 +349,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(20));
     controller.noteArmed(15);
@@ -294,14 +366,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 15,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 15,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     controller.clearLocalArm(false);
@@ -325,14 +397,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (fieldTap?.kind !== "pointer" || fieldTap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 17,
-      documentRevision: 1,
-      settledTapId: fieldTap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 17,
+        documentRevision: 1,
+        settledTapId: fieldTap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     fireTap(overlay, { clientX: 200, clientY: 300 });
@@ -341,14 +413,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 17,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 17,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: false,
+      }),
+    );
 
     expect(document.activeElement).toBe(document.body);
   });
@@ -369,14 +441,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (firstTap?.kind !== "pointer" || firstTap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 18,
-      documentRevision: 1,
-      settledTapId: firstTap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 18,
+        documentRevision: 1,
+        settledTapId: firstTap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     fireEvent.pointerDown(overlay, {
@@ -387,14 +459,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       button: 0,
       buttons: 1,
     });
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 18,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 18,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     fireEvent.pointerUp(overlay, {
@@ -410,14 +482,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (secondTap?.kind !== "pointer" || secondTap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 18,
-      documentRevision: 1,
-      settledTapId: secondTap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 18,
+        documentRevision: 1,
+        settledTapId: secondTap.focusTapId,
+        editable: true,
+      }),
+    );
 
     expect(document.activeElement).toBe(imeInput);
   });
@@ -428,14 +500,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(26));
     controller.noteArmed(21);
@@ -445,14 +517,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (firstTap?.kind !== "pointer" || firstTap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 21,
-      documentRevision: 1,
-      settledTapId: firstTap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 21,
+        documentRevision: 1,
+        settledTapId: firstTap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     fireEvent.pointerDown(overlay, {
@@ -463,14 +535,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       button: 0,
       buttons: 1,
     });
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 21,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 21,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     // The page scrolls under the finger, so the press is no longer aimed.
     controller.noteFrameArrived(27, {
       offsetTop: 0,
@@ -502,14 +574,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(24));
     controller.noteArmed(19);
@@ -550,14 +622,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       button: 0,
       buttons: 1,
     });
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 19,
-      documentRevision: 1,
-      settledTapId: firstTap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 19,
+        documentRevision: 1,
+        settledTapId: firstTap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     fireEvent.pointerUp(overlay, {
@@ -573,14 +645,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (secondTap?.kind !== "pointer" || secondTap.focusTapId === undefined)
       throw new Error("second touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 19,
-      documentRevision: 1,
-      settledTapId: secondTap.focusTapId,
-      editable: null,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 19,
+        documentRevision: 1,
+        settledTapId: secondTap.focusTapId,
+        editable: null,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
   });
 
@@ -588,14 +660,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(24));
     controller.noteArmed(19);
@@ -635,14 +707,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     expect(sent.some((frame) => frame.kind === "composition")).toBe(false);
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 19,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: null,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 19,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: null,
+      }),
+    );
     expect(document.activeElement).toBe(address);
 
     const compositionCount = sent.filter(
@@ -675,24 +747,24 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       );
       if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
         throw new Error("touch release did not carry its focus tap id");
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: 20,
-        documentRevision: 1,
-        settledTapId: tap.focusTapId,
-        editable: true,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: 20,
+          documentRevision: 1,
+          settledTapId: tap.focusTapId,
+          editable: true,
+        }),
+      );
       expect(document.activeElement).toBe(imeInput);
 
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: 20,
-        documentRevision: 1,
-        settledTapId: null,
-        editable: false,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: 20,
+          documentRevision: 1,
+          settledTapId: null,
+          editable: false,
+        }),
+      );
       expect(document.activeElement).toBe(document.body);
 
       imeInput.focus();
@@ -722,14 +794,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 22,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 22,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     const address = document.createElement("input");
@@ -755,14 +827,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       const mounted = mountController(undefined);
       const { controller, overlay, imeInput, sent } = mounted;
       controller.noteTextFocusReady(true);
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: null,
-        documentRevision: 1,
-        settledTapId: null,
-        editable: false,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: null,
+          documentRevision: 1,
+          settledTapId: null,
+          editable: false,
+        }),
+      );
       controller.setVisible(true);
       controller.notePresentedFrame(presentedAt(14));
       controller.noteArmed(9);
@@ -787,14 +859,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       );
       if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
         throw new Error("touch release did not carry its focus tap id");
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: 9,
-        documentRevision: 1,
-        settledTapId: tap.focusTapId,
-        editable: true,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: 9,
+          documentRevision: 1,
+          settledTapId: tap.focusTapId,
+          editable: true,
+        }),
+      );
 
       expect(document.activeElement).toBe(imeInput);
     },
@@ -806,14 +878,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(15));
     controller.noteArmed(10);
@@ -829,14 +901,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 10,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 10,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: false,
+      }),
+    );
 
     expect(document.activeElement).toBe(document.body);
     expect(document.activeElement).not.toBe(imeInput);
@@ -848,14 +920,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(17));
     controller.noteArmed(12);
@@ -875,14 +947,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 12,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 12,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
 
     expect(document.activeElement).toBe(imeInput);
     expect(addressBlurTarget).toBe(imeInput);
@@ -894,14 +966,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(18));
     controller.noteArmed(13);
@@ -917,14 +989,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 13,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: null,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 13,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: null,
+      }),
+    );
 
     expect(document.activeElement).toBe(address);
   });
@@ -934,14 +1006,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(19));
     controller.noteArmed(14);
@@ -958,14 +1030,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
     expect(document.activeElement).toBe(imeInput);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 14,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: null,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 14,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: null,
+      }),
+    );
 
     expect(document.activeElement).toBe(address);
   });
@@ -976,14 +1048,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 16,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 16,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(21));
     controller.noteArmed(16);
@@ -993,14 +1065,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
     if (firstTap?.kind !== "pointer" || firstTap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 16,
-      documentRevision: 1,
-      settledTapId: firstTap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 16,
+        documentRevision: 1,
+        settledTapId: firstTap.focusTapId,
+        editable: true,
+      }),
+    );
     expect(document.activeElement).toBe(imeInput);
 
     fireTap(overlay, { clientX: 200, clientY: 300 });
@@ -1010,14 +1082,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
       throw new Error("touch release did not carry its focus tap id");
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 16,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: null,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 16,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: null,
+      }),
+    );
 
     expect(document.activeElement).toBe(imeInput);
   });
@@ -1028,14 +1100,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, sent } = mounted;
     controller.noteTextFocusReady(true);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId: null,
-      editable: false,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(16));
     controller.noteArmed(11);
@@ -1052,14 +1124,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     address.focus();
     controller.noteLocalFocusChange();
 
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 11,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 11,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
 
     expect(document.activeElement).toBe(address);
   });
@@ -1095,14 +1167,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       tap: { readonly focusTapId?: number },
       editable: boolean,
     ) => {
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: 23,
-        documentRevision: 1,
-        settledTapId: tap.focusTapId ?? null,
-        editable,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: 23,
+          documentRevision: 1,
+          settledTapId: tap.focusTapId ?? null,
+          editable,
+        }),
+      );
     };
 
     const field = mouseClick(200, 300);
@@ -1171,14 +1243,14 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       return tap.focusTapId;
     };
     const answer = (settledTapId: number) => {
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: 29,
-        documentRevision: 1,
-        settledTapId,
-        editable: true,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: 29,
+          documentRevision: 1,
+          settledTapId,
+          editable: true,
+        }),
+      );
     };
 
     answer(tapField());
@@ -1291,5 +1363,136 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       { type: "down", button: "right", asksPage: false },
       { type: "up", button: "right", asksPage: false },
     ]);
+  });
+});
+
+describe("a tap that moves between fields mid-word keeps the keyboard", () => {
+  const ARM_EPOCH = 16;
+
+  function emailField(): Extract<
+    BrowserScreencastServerFrame,
+    { kind: "textField" }
+  > {
+    return {
+      kind: "textField",
+      hasBinaryPayload: false,
+      documentToken: "document-1",
+      targetToken: "field-1",
+      mode: "keys",
+      inputType: "email",
+      inputMode: null,
+      enterKeyHint: null,
+      autocapitalize: null,
+      autocorrect: null,
+      spellcheck: null,
+      multiline: false,
+      text: "",
+      windowStart: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      composingStart: null,
+      composingEnd: null,
+      rect: { x: 100, y: 280, width: 300, height: 40 },
+      caret: null,
+      appliedSeq: 0,
+      refusedSeq: null,
+      sampleSeq: 0,
+    };
+  }
+
+  function lastTapId(mounted: MountedController): number {
+    const release = mounted.sent.findLast(
+      (frame) =>
+        frame.kind === "pointer" &&
+        (frame.type === "up" || frame.type === "touchEnd"),
+    );
+    if (release?.kind !== "pointer" || release.focusTapId === undefined)
+      throw new Error("release did not carry its focus tap id");
+    return release.focusTapId;
+  }
+
+  /** A primary finger's tap: a native contact that is not primary is ignored. */
+  function tapAt(overlay: HTMLElement, clientX: number, clientY: number): void {
+    const finger = {
+      pointerId: 2,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX,
+      clientY,
+      button: 0,
+    };
+    fireEvent.pointerDown(overlay, { ...finger, buttons: 1 });
+    fireEvent.pointerUp(overlay, { ...finger, buttons: 0 });
+  }
+
+  function answerEditable(mounted: MountedController, tapId: number): void {
+    mounted.controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: ARM_EPOCH,
+        documentRevision: 1,
+        settledTapId: tapId,
+        editable: true,
+      }),
+    );
+  }
+
+  /** The keyboard up on an email field, with a word "ab" composing on the key input. */
+  function wordOnEmailField(mounted: MountedController): void {
+    const { controller, overlay, imeInput } = mounted;
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    controller.noteTextFocusReady(true);
+    controller.noteTextFieldReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(31));
+    controller.noteArmed(ARM_EPOCH);
+    tapAt(overlay, 200, 300);
+    answerEditable(mounted, lastTapId(mounted));
+    controller.noteTextField(emailField());
+    expect(document.activeElement).toBe(imeInput);
+
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "ab";
+    fireEvent(
+      imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertCompositionText",
+        data: "ab",
+        isComposing: true,
+      }),
+    );
+  }
+
+  function expectKeyboardKeptAndWordSentOnce(mounted: MountedController): void {
+    const { overlay, imeInput, sent } = mounted;
+    tapAt(overlay, 200, 100);
+    expect(document.activeElement).toBe(imeInput);
+
+    answerEditable(mounted, lastTapId(mounted));
+
+    expect(document.activeElement).toBe(imeInput);
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "insertText" ? [frame.text] : [],
+      ),
+    ).toEqual(["ab"]);
+  }
+
+  it("on a click, keeps the key input active at the press and after the second field's answer, sending the word once", () => {
+    const mounted = mountController(undefined);
+    wordOnEmailField(mounted);
+
+    expectKeyboardKeptAndWordSentOnce(mounted);
+  });
+
+  it("on a native touch, keeps the key input active at the press and after the second field's answer, sending the word once", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    wordOnEmailField(mounted);
+
+    expectKeyboardKeptAndWordSentOnce(mounted);
   });
 });

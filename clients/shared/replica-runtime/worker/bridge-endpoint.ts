@@ -581,13 +581,6 @@ async function serve(
       throw new TypeError(`Invalid request for ${call.kind}`);
     }
     switch (call.kind) {
-      case "attachment/read": {
-        const reply = await handlers["attachment/read"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
       case "body/materialize": {
         const reply = await handlers["body/materialize"](call.request);
         return {
@@ -623,6 +616,13 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "body/session-records": {
+        const reply = await handlers["body/session-records"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "body/pause-sending": {
         const reply = await handlers["body/pause-sending"](call.request);
         return {
@@ -644,36 +644,8 @@ async function serve(
           transfer: reply.transfer,
         };
       }
-      case "attachment/await": {
-        const reply = await handlers["attachment/await"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
-      case "attachment/cancel": {
-        const reply = await handlers["attachment/cancel"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
       case "chat-creations/read": {
         const reply = await handlers["chat-creations/read"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
-      case "root/encode": {
-        const reply = await handlers["root/encode"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
-      case "root/apply": {
-        const reply = await handlers["root/apply"](call.request);
         return {
           result: { outcome: "ok", value: reply.value },
           transfer: reply.transfer,

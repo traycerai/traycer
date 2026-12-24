@@ -216,9 +216,8 @@ async function assertStripHits(page: Page, desktop: boolean): Promise<void> {
     const strayArrows = ${String(desktop)} ? 0 : strip.querySelectorAll('[data-testid^="history-nav-"]').length;
     const named = [
       ...arrows,
-      ["environments", q('[data-testid="task-list-environment-switcher"]')],
       ["history", q('[data-testid="history-button"]')],
-      ["section +", q('[data-testid="header-tab-strip-scroll"] [data-task-list-section] button[aria-label^="New "]')],
+      ["tasks +", q('[data-testid="task-list-new-task"]')],
       ["collapse", q('[data-testid="side-tab-strip-collapse"]')],
       // An ordinary task row's tab element, and apart from it a split pair's
       // member, which the list still draws as the strip's own row.
@@ -703,7 +702,7 @@ const ACTIVE_FILL_FLOOR = 1.1;
  * What the tile paints is what the cascade resolved for it, not a class read
  * off the source: an active tile that is joined to its sheet paints the
  * sheet's fill (`[data-sheet-joined]`, `--join-fill`), which replaces the
- * `bg-foreground/8` of `SIDE_TAB_TILE_ACTIVE_CLASS`. So the painted pixel is
+ * `bg-foreground/16` of `SIDE_TAB_TILE_ACTIVE_CLASS`. So the painted pixel is
  * asserted equal to the tile's own computed `background-color` - the fill
  * reaches the screen unclipped and uncovered, which only a screenshot shows -
  * and that fill is asserted a visible step away from the resting ground.

@@ -28,12 +28,12 @@ describe("budget-limits leaf bindings", () => {
   it("the window re-export, the tier policy, and the registry alias all track the mocked leaf", async () => {
     const { TRANSCRIPT_WINDOW_MAX_BYTES } =
       await import("@/stores/chats/transcript-window");
-    const { ARTIFACT_ROOM_LEASE_POLICY } =
-      await import("@/stores/epics/open-epic/runtime/artifact-room-tier");
+    const { ARTIFACT_BODY_LEASE_POLICY } =
+      await import("@/stores/epics/open-epic/runtime/artifact-body-tier");
     const { DEFAULT_MAX_LIVE_EPICS } =
       await import("@/stores/epics/open-epic/session-registry");
     expect(TRANSCRIPT_WINDOW_MAX_BYTES).toBe(SENTINEL_WINDOW_BYTES);
-    expect(ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized).toBe(SENTINEL_HOT_DOCS);
+    expect(ARTIFACT_BODY_LEASE_POLICY.maxMaterialized).toBe(SENTINEL_HOT_DOCS);
     expect(DEFAULT_MAX_LIVE_EPICS).toBe(SENTINEL_LIVE_EPICS);
   });
 });

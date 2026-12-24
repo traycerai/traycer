@@ -829,6 +829,29 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     ]);
   });
 
+  it.each([
+    { mode: "environment", build: environmentView },
+    { mode: "fixed", build: fixedView },
+  ] as const)(
+    "offers no Replace value, Domain limits or Remove on a managed GitHub key in $mode mode",
+    ({ build }) => {
+      mountRow(
+        build({
+          secret: secretRowFixture({
+            secretId: SECRET_ID,
+            name: "GH_TOKEN",
+            kind: "github",
+            destinations: [],
+            currentVersionId: VERSION_1_ID,
+            updatedAt: ADDED_AT,
+          }),
+        }),
+      );
+
+      expect(within(theRow()).queryByTestId("secret-row-menu")).toBeNull();
+    },
+  );
+
   it("opens a fixed key into one line naming where it is sent and what uses it", async () => {
     const user = userEvent.setup();
     mountSeededRow(fixedView({}), (state) => {

@@ -28,6 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { FocusKeepingButton } from "./focus-keeping-button";
 import type { BrowserViewportController } from "./use-browser-viewport";
 
 const PRESETS = [
@@ -147,10 +148,11 @@ function ExpandedViewportToolbar({
       controller.setRatio(width / height);
   };
   const message = controller.error;
+  const closeLabel = "Close size controls";
   return (
     <div
-      className="@container/viewport shrink-0 border-b border-border bg-canvas"
-      data-viewport-controls
+      className="@container/viewport shrink-0 border-b border-border bg-canvas pointer-coarse:touch-chrome"
+      data-viewport-controls={controller.controlsId}
     >
       <div className="flex min-w-0 items-center gap-1.5 px-2 py-1.5 text-ui-xs">
         <span className="hidden shrink-0 text-muted-foreground @[48rem]/viewport:inline">
@@ -159,7 +161,11 @@ function ExpandedViewportToolbar({
         <ViewportPresetMenu
           controller={controller}
           onSelect={(width, height) => action(() => selectSize(width, height))}
-          onReset={() => action(controller.reset)}
+          onReset={() => {
+            // Choosing Fit explicitly can take another viewer's Fit.
+            if (!controller.resetsToFit) controller.claim();
+            action(controller.reset);
+          }}
           onRotate={() => {
             if (size !== null)
               action(() => selectSize(size.height, size.width));
@@ -225,8 +231,8 @@ function ExpandedViewportToolbar({
                 : "Lock aspect ratio"
             }
           >
-            <Button
-              type="button"
+            <FocusKeepingButton
+              ref={undefined}
               variant="ghost"
               size="icon-sm"
               data-viewport-action
@@ -236,11 +242,10 @@ function ExpandedViewportToolbar({
                   : "Lock aspect ratio"
               }
               aria-pressed={controller.ratioLocked}
-              onPointerDown={(event) => event.preventDefault()}
               onClick={() => controller.setRatioLocked(!controller.ratioLocked)}
             >
               {controller.ratioLocked ? <Link2 /> : <Unlink2 />}
-            </Button>
+            </FocusKeepingButton>
           </TooltipWrapper>
           <TooltipWrapper
             side="bottom"
@@ -248,21 +253,20 @@ function ExpandedViewportToolbar({
             align={undefined}
             label="Rotate viewport"
           >
-            <Button
-              type="button"
+            <FocusKeepingButton
+              ref={undefined}
               variant="ghost"
               size="icon-sm"
               data-viewport-action
               aria-label="Rotate viewport"
               disabled={controller.disabled || size === null}
-              onPointerDown={(event) => event.preventDefault()}
               onClick={() => {
                 if (size !== null)
                   action(() => selectSize(size.height, size.width));
               }}
             >
               <RotateCw />
-            </Button>
+            </FocusKeepingButton>
           </TooltipWrapper>
         </span>
         <div className="hidden shrink-0 @[36rem]/viewport:block">
@@ -279,7 +283,10 @@ function ExpandedViewportToolbar({
                 <ChevronDown className="size-3" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent data-viewport-controls className="w-max">
+            <DropdownMenuContent
+              data-viewport-controls={controller.controlsId}
+              className="w-max"
+            >
               <ViewportScaleOptions controller={controller} />
             </DropdownMenuContent>
           </DropdownMenu>
@@ -298,20 +305,18 @@ function ExpandedViewportToolbar({
           side="bottom"
           sideOffset={undefined}
           align={undefined}
-          label="Reset to Fit"
+          label={closeLabel}
         >
-          <Button
-            type="button"
+          <FocusKeepingButton
+            ref={undefined}
             variant="ghost"
             size="icon-sm"
             data-viewport-action
-            aria-label="Reset to Fit"
-            disabled={controller.disabled}
-            onPointerDown={(event) => event.preventDefault()}
-            onClick={() => action(controller.reset)}
+            aria-label={closeLabel}
+            onClick={controller.close}
           >
             <X />
-          </Button>
+          </FocusKeepingButton>
         </TooltipWrapper>
       </div>
       {message === null ? null : (
@@ -370,7 +375,7 @@ function ViewportPresetMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        data-viewport-controls
+        data-viewport-controls={controller.controlsId}
         align="start"
         className="w-max"
       >
@@ -382,7 +387,10 @@ function ViewportPresetMenu({
         <div>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>Preview scale</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent data-viewport-controls className="w-max">
+            <DropdownMenuSubContent
+              data-viewport-controls={controller.controlsId}
+              className="w-max"
+            >
               <ViewportScaleOptions controller={controller} />
             </DropdownMenuSubContent>
           </DropdownMenuSub>

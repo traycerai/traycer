@@ -30,6 +30,7 @@ export const DEVICE_PREFERENCE_LISTS: Readonly<
   "worktree-tiers": { ...membership, field: "tierFilters" },
   "folded-sections": { ...membership, field: "foldedSectionKeys" },
   "notification-categories": { ...membership, field: "categories" },
+  "notification-severities": { ...membership, field: "severities" },
   "palette-recents": {
     field: "recentIds",
     cap: 8,
@@ -106,21 +107,4 @@ export function removeFromDeviceList<T extends DevicePreferenceListItem>(
 ): readonly T[] {
   const next = list.filter((entry) => !sameItem(entry, item));
   return next.length === list.length ? list : next;
-}
-
-// A second window can have unticked another environment since the menu opened.
-export function changeEnvironmentTick(
-  excluded: readonly string[],
-  id: string,
-  ticked: boolean,
-  visibleIds: readonly string[],
-): readonly string[] {
-  if (ticked) return excluded.filter((entry) => entry !== id);
-  const hidden = new Set(excluded);
-  if (
-    hidden.has(id) ||
-    !visibleIds.some((entry) => entry !== id && !hidden.has(entry))
-  )
-    return excluded;
-  return [...excluded, id];
 }

@@ -58,5 +58,24 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostRuntimeClient: () => hoistedSpine.value,
 }));
 
+/**
+ * Registers fresh `createChatDraft` and `readChatDraft` spies inside the
+ * current reset module graph so `useChatDrafts` and its IDB handle
+ * re-initialize cleanly per `boot()`. Both call the real function unless a case
+ * replaces one, for instance to hold a lookup open.
+ */
+export function mockChatDraftStoreCreate(): void {
+  vi.doMock("@/stores/task-bots/chat-draft-store", async () => {
+    const actual = await vi.importActual<
+      typeof import("@/stores/task-bots/chat-draft-store")
+    >("@/stores/task-bots/chat-draft-store");
+    return {
+      ...actual,
+      createChatDraft: vi.fn(actual.createChatDraft),
+      readChatDraft: vi.fn(actual.readChatDraft),
+    };
+  });
+}
+
 /** The host client the stubbed runtime hands every hook; the rig sets it. */
 export const spineRef = hoistedSpine;

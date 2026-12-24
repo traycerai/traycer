@@ -1,3 +1,4 @@
+import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import type { Input } from "electron";
 
 /**
@@ -27,3 +28,25 @@ export function debuggerKey(key: string, code: string): Input {
   Reflect.set(input, "_modifiers", FROM_DEBUGGER);
   return input;
 }
+
+export const FIELD_SAMPLE: BrowserFieldReaderSample = {
+  documentToken: "document-1",
+  sampleSeq: 0,
+  targetToken: "target-1",
+  mode: "mirrored",
+  inputType: "text",
+  inputMode: null,
+  enterKeyHint: null,
+  autocapitalize: null,
+  autocorrect: null,
+  spellcheck: null,
+  multiline: false,
+  text: "current field contents",
+  windowStart: 0,
+  selectionStart: 4,
+  selectionEnd: 4,
+  composingStart: null,
+  composingEnd: null,
+  rect: null,
+  caret: null,
+};

@@ -31,8 +31,10 @@ const RESULT = {
   outcome: "could-not-finish",
   reason: "label-write-failed",
   kindlessAreUpdating: false,
-  exemptChatIds: [],
-  uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "chat-1" }],
+  chatCreateReadiness: "ready",
+  uncheckedChatIds: [
+    { ownerUserId: "user-1", chatId: "chat-1", reason: "no-evidence" },
+  ],
   setAsideChatIds: [{ ownerUserId: "user-1", chatId: "chat-2" }],
   counts: { labelled: 3, unchecked: 1, setAside: 1, waiting: 0 },
   hasBinaryPayload: false,
@@ -69,14 +71,25 @@ describe("epic.status.subscribe@1.3", () => {
         runId: 3,
         outcome: "updating",
         kindlessAreUpdating: true,
-        exemptChatIds: [
-          { ownerUserId: "user-1", chatId: "chat-3", kind: "agent" },
-        ],
+        chatCreateReadiness: "file-converting",
       },
     ],
   ])("parses %s", (_label, frame) => {
     expect(epicStatusSubscribeServerFrameSchemaV13.parse(frame)).toEqual(frame);
   });
+
+  it.each(["team", "no-evidence", "unreachable"] as const)(
+    "keeps the unchecked reason %s",
+    (reason) => {
+      const entry = { ownerUserId: "user-1", chatId: "chat-1", reason };
+      expect(
+        epicStatusSubscribeServerFrameSchemaV13.parse({
+          ...RESULT,
+          uncheckedChatIds: [entry],
+        }),
+      ).toHaveProperty("uncheckedChatIds", [entry]);
+    },
+  );
 
   it.each([
     ["an outcome off the list", { ...RESULT, outcome: "held" }],
@@ -87,7 +100,23 @@ describe("epic.status.subscribe@1.3", () => {
     ],
     [
       "a chat with no owner",
-      { ...RESULT, uncheckedChatIds: [{ chatId: "chat-1" }] },
+      {
+        ...RESULT,
+        uncheckedChatIds: [{ chatId: "chat-1", reason: "no-evidence" }],
+      },
+    ],
+    [
+      "an unchecked chat with no reason",
+      { ...RESULT, uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "c" }] },
+    ],
+    [
+      "an unchecked reason off the list",
+      {
+        ...RESULT,
+        uncheckedChatIds: [
+          { ownerUserId: "user-1", chatId: "c", reason: "unknown" },
+        ],
+      },
     ],
     ["no generation", { ...RESULT, generation: "" }],
   ])("refuses %s", (_label, frame) => {
@@ -96,61 +125,48 @@ describe("epic.status.subscribe@1.3", () => {
     ).toBe(false);
   });
 
-  describe("an exempt chat's kind", () => {
-    const parsedExempt = (entry: object) =>
-      epicStatusSubscribeServerFrameSchemaV13.parse({
-        ...RESULT,
-        exemptChatIds: [entry],
-      });
-
-    it.each(["agent", "bot"] as const)("keeps the stated kind %s", (kind) => {
+  it.each(["ready", "file-converting", "unknown"] as const)(
+    "keeps the stated chatCreateReadiness %s",
+    (chatCreateReadiness) => {
       expect(
-        parsedExempt({ ownerUserId: "user-1", chatId: "chat-3", kind }),
-      ).toHaveProperty("exemptChatIds", [
-        { ownerUserId: "user-1", chatId: "chat-3", kind },
-      ]);
-    });
-
-    it("reads an entry with no kind, or a null one, as not stated", () => {
-      const entry = { ownerUserId: "user-1", chatId: "chat-3" };
-      for (const sent of [entry, { ...entry, kind: null }]) {
-        const parsed = parsedExempt(sent);
-        expect(parsed.kind).toBe("chatMigrationResult");
-        if (parsed.kind !== "chatMigrationResult") continue;
-        expect(parsed.exemptChatIds).toHaveLength(1);
-        expect(parsed.exemptChatIds[0]).toMatchObject(entry);
-        expect(parsed.exemptChatIds[0].kind ?? null).toBeNull();
-      }
-    });
-
-    it("refuses a kind off the list", () => {
-      expect(
-        epicStatusSubscribeServerFrameSchemaV13.safeParse({
+        epicStatusSubscribeServerFrameSchemaV13.parse({
           ...RESULT,
-          exemptChatIds: [
-            { ownerUserId: "user-1", chatId: "chat-3", kind: "person" },
-          ],
-        }).success,
-      ).toBe(false);
-    });
+          chatCreateReadiness,
+        }),
+      ).toHaveProperty("chatCreateReadiness", chatCreateReadiness);
+    },
+  );
 
-    it("states no kind on the other two lists, whose entries stay plain", () => {
-      const parsed = epicStatusSubscribeServerFrameSchemaV13.parse({
-        ...RESULT,
-        uncheckedChatIds: [
-          { ownerUserId: "user-1", chatId: "chat-1", kind: "agent" },
-        ],
-        setAsideChatIds: [
-          { ownerUserId: "user-1", chatId: "chat-2", kind: "bot" },
-        ],
-      });
-      expect(parsed).toHaveProperty("uncheckedChatIds", [
-        { ownerUserId: "user-1", chatId: "chat-1" },
-      ]);
-      expect(parsed).toHaveProperty("setAsideChatIds", [
-        { ownerUserId: "user-1", chatId: "chat-2" },
-      ]);
+  it("states no kind on the two lists, whose entries stay plain except the unchecked reason", () => {
+    const parsed = epicStatusSubscribeServerFrameSchemaV13.parse({
+      ...RESULT,
+      uncheckedChatIds: [
+        {
+          ownerUserId: "user-1",
+          chatId: "chat-1",
+          kind: "agent",
+          reason: "team",
+        },
+      ],
+      setAsideChatIds: [
+        { ownerUserId: "user-1", chatId: "chat-2", kind: "bot" },
+      ],
     });
+    expect(parsed).toHaveProperty("uncheckedChatIds", [
+      { ownerUserId: "user-1", chatId: "chat-1", reason: "team" },
+    ]);
+    expect(parsed).toHaveProperty("setAsideChatIds", [
+      { ownerUserId: "user-1", chatId: "chat-2" },
+    ]);
+  });
+
+  it("refuses a result that states no chatCreateReadiness, or one off the list", () => {
+    const { chatCreateReadiness: _readiness, ...without } = RESULT;
+    for (const frame of [without, { ...RESULT, chatCreateReadiness: "held" }]) {
+      expect(
+        epicStatusSubscribeServerFrameSchemaV13.safeParse(frame).success,
+      ).toBe(false);
+    }
   });
 
   it("reads a snapshot with no generation as a host with no migration state", () => {
@@ -202,6 +218,47 @@ describe("epic.status.subscribe@1.3", () => {
       expect(snapshot).toMatchObject({ kind: "snapshot", dirty: null });
     },
   );
+
+  describe("the sync status fields of @1.3", () => {
+    const FLAGS = {
+      liveUpdatesDelayed: true,
+      outboundSyncBlocked: true,
+      refusedChanges: [
+        { id: "change-1", name: "Plan", commentText: "Please check this" },
+        { id: "change-2", name: null, commentText: null },
+      ],
+    };
+    const CLOUD_SYNC_STATUS = {
+      kind: "cloudSyncStatus",
+      authorityEpoch: "epoch-1",
+      status: "connected",
+      hasBinaryPayload: false,
+      ...FLAGS,
+    } as const;
+
+    it.each([
+      ["snapshot", { ...SNAPSHOT, ...FLAGS }],
+      ["cloudSyncStatus", CLOUD_SYNC_STATUS],
+    ])("parses on a @1.3 %s frame", (_label, frame) => {
+      expect(
+        epicStatusSubscribeServerFrameSchemaV13.parse(frame),
+      ).toMatchObject(FLAGS);
+    });
+
+    it.each([
+      ["snapshot", { ...SNAPSHOT_V14, ...FLAGS }],
+      ["cloudSyncStatus", CLOUD_SYNC_STATUS],
+    ])("strips them from a %s for a @1.2 peer", (_label, frame) => {
+      const projected = epicStatusFrameForNegotiatedMinor(
+        epicStatusSubscribeServerFrameSchemaV14.parse(frame),
+        EPIC_STATUS_ARTIFACT_SYNC_MINOR,
+      );
+      expect(projected).toMatchObject({ kind: frame.kind });
+      expect(projected).not.toHaveProperty("liveUpdatesDelayed");
+      expect(projected).not.toHaveProperty("outboundSyncBlocked");
+      expect(projected).not.toHaveProperty("refusedChanges");
+    });
+  });
 
   it("keeps what a @1.2 peer is entitled to on the snapshot", () => {
     const { chatMigrationGeneration: _generation, ...expected } = SNAPSHOT;

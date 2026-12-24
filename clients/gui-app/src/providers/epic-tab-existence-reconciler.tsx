@@ -24,8 +24,6 @@ import {
   type ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { useShallow } from "zustand/react/shallow";
 import {
   useHostClient,
@@ -379,7 +377,7 @@ interface LocalHomeProbe {
  * the WHOLE local answer.
  *
  * An ALLOWLIST, deliberately, and not `!== "truncated"`. Every value that is
- * not one of these three is the host declining to make a complete claim, and
+ * not one of these two is the host declining to make a complete claim, and
  * the consumer here force-closes tabs for epics it does not find - so reading
  * an incomplete page as complete deletes a tab whose epic is locally homed.
  * `suppressed-unprovable-filter` is exactly that case and was previously
@@ -390,31 +388,14 @@ interface LocalHomeProbe {
  * which is the same warning the schema doc gives about branching on WHICH
  * producer fired.
  *
- * `undefined` is complete ONLY on a negotiated line that cannot produce local
- * rows at all. A pre-`1.4` host does not carry `home: "local"` rows, so its
- * page cannot have truncated any, and treating such a peer as permanently
- * incomplete would strand every tab it serves. A `1.4`/`1.5` host DOES
- * synthesize local rows but predates the `completeness` marker (`1.5` carries
- * it only when the resolver chose to; `1.4` never does), so its missing marker
- * proves nothing: a persisted tab whose epic fell beyond that page's cap
- * would otherwise be force-closed on a page that never claimed to be whole.
- * A `null` version (no manifest recorded yet) is read the same way as a
- * capable line - unknown is not evidence of completeness either.
+ * A missing marker (`undefined`) proves nothing: a persisted tab whose epic
+ * fell beyond that page's cap would otherwise be force-closed on a page that
+ * never claimed to be whole.
  */
 function localRowsAreComplete(
   localRows: ListTasksCompleteness["localRows"] | undefined,
-  negotiatedListTasks: SchemaVersion | null,
 ): boolean {
-  if (localRows === "none" || localRows === "present") return true;
-  if (localRows !== undefined) return false;
-  return !negotiatedLineCarriesLocalRows(negotiatedListTasks);
-}
-
-function negotiatedLineCarriesLocalRows(
-  version: SchemaVersion | null,
-): boolean {
-  if (version === null) return true;
-  return version.major > 1 || (version.major === 1 && version.minor >= 4);
+  return localRows === "none" || localRows === "present";
 }
 
 /**
@@ -422,9 +403,8 @@ function negotiatedLineCarriesLocalRows(
  * host returned a complete-enough first page. A missed host, a rejected
  * request (including unsupported `epic.listTasks`), or a truncated page
  * leaves an unprovable hole, so the destructive effect must wait rather than
- * equate that hole with no local epics. Only negotiated schemas before 1.4
- * can omit the marker; an absent marker on a capable or unknown line leaves
- * the exemption unproven.
+ * equate that hole with no local epics. An absent marker leaves the exemption
+ * unproven.
  */
 function combineLocallyProtectedEpicIds(
   probes: ReadonlyArray<LocalHomeProbe> | null,
@@ -432,14 +412,9 @@ function combineLocallyProtectedEpicIds(
 ): ReadonlySet<string> | null {
   if (probes === null || results.length !== probes.length) return null;
   const locallyProtected = new Set<string>();
-  for (const [index, result] of results.entries()) {
+  for (const result of results) {
     if (!result.isSuccess) return null;
-    const localRows = result.data.completeness?.localRows;
-    const negotiatedListTasks = getNegotiatedHostMethodVersion(
-      probes[index].hostId,
-      "epic.listTasks",
-    );
-    if (!localRowsAreComplete(localRows, negotiatedListTasks)) return null;
+    if (!localRowsAreComplete(result.data.completeness?.localRows)) return null;
     for (const epicId of locallyProtectedEpicIdsFromListTasks(result.data)) {
       locallyProtected.add(epicId);
     }
@@ -449,9 +424,9 @@ function combineLocallyProtectedEpicIds(
 
 /**
  * The subset of open epic ids the host positively confirmed absent, or `null`
- * when a batch has not completed successfully. `unknown` and legacy `null`
- * rows deliberately stay out of this set: only a current host's explicit
- * `confirmed-absent` arm may close a tab.
+ * when a batch has not completed successfully. `unknown` rows deliberately
+ * stay out of this set: only an explicit `confirmed-absent` arm may close a
+ * tab.
  *
  * `null` covers pending batches and ANY failure - a transport error, and
  * specifically `E_HOST_UNSUPPORTED` from a host that does not carry the

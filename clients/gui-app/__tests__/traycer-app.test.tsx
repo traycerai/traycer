@@ -23,6 +23,8 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "../index";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
@@ -31,19 +33,11 @@ import { queryClient } from "@/lib/query-client";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { epicCanvasKey } from "@/lib/persist";
-import {
-  __resetNotificationsStoreForTests,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   GuiHarnessId,
   GuiHarnessOption,
 } from "@traycer/protocol/host/index";
-import {
-  NOTIFICATION_EVENT_TYPES,
-  type NotificationEntry,
-} from "@traycer/protocol/notifications/notification-entry";
 
 // A leaf that always mounts inside the root error boundary. Armed, it crashes
 // the runtime subtree so the root error screen is what the window shows.
@@ -189,7 +183,6 @@ describe("<TraycerApp />", () => {
     installMockLocalStorage();
     window.localStorage.clear();
     resetEpicCanvasStore();
-    __resetNotificationsStoreForTests();
     queryClient.clear();
     document.documentElement.className = "";
     mockMatchMedia();
@@ -207,7 +200,6 @@ describe("<TraycerApp />", () => {
   afterEach(() => {
     cleanup();
     resetEpicCanvasStore();
-    __resetNotificationsStoreForTests();
     queryClient.clear();
     useAuthStore.getState().setSignedOut();
     injectedCrash.armed = false;
@@ -551,27 +543,25 @@ describe("<TraycerApp />", () => {
       epicCanvasKey("test@example.com"),
     );
 
-    const staleNotification: NotificationEntry = {
-      id: "stale-notification",
-      createdAt: 1,
-      readAt: null,
-      event: {
-        kind: NOTIFICATION_EVENT_TYPES.INVITED,
-        epicId: "stale-epic",
-        actorName: "Alice",
-      },
-    };
-
     act(() => {
       useEpicCanvasStore.getState().openEpicTab("stale-epic", "Stale Epic");
-      useNotificationsStore.setState({
-        entries: [staleNotification],
-        unreadCount: 1,
+      useCloudNotificationsStore.getState().applySnapshot({
+        version: 1,
+        rows: [
+          collabInviteRow({
+            entryId: "stale-notification",
+            epicId: "stale-epic",
+            readAt: null,
+          }),
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
       });
     });
 
     expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
-    expect(useNotificationsStore.getState().entries).toHaveLength(1);
+    expect(
+      Object.keys(useCloudNotificationsStore.getState().rows),
+    ).toHaveLength(1);
 
     const binding = getHostBindingSnapshot();
     if (binding === null) {
@@ -585,7 +575,9 @@ describe("<TraycerApp />", () => {
     await waitFor(() => {
       expect(useAuthStore.getState().status).toBe("signed-out");
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
-      expect(useNotificationsStore.getState().entries).toEqual([]);
+      expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual(
+        [],
+      );
     });
     expect(useEpicCanvasStore.persist.getOptions().name).toBe(
       epicCanvasKey(null),

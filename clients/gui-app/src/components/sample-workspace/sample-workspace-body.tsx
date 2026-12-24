@@ -32,6 +32,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   ChatDiffTargetContext,
   type ChatSnapshotDiffOpener,
+  type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { ChatSenderOverline } from "@/components/chat/chat-message-timestamp";
@@ -79,6 +80,7 @@ import {
   SAMPLE_SELF_AGENT,
   SAMPLE_TILE_ID,
   SAMPLE_TODO,
+  SAMPLE_GOAL,
   SAMPLE_TOOLBAR_VALUES,
   SAMPLE_TURN_ACTIVITY,
   SAMPLE_TURNS,
@@ -89,6 +91,12 @@ import {
 } from "./sample-workspace-scene";
 import { cn } from "@/lib/utils";
 
+const SAMPLE_DIFF_ROW: DiffRowTarget = {
+  onClick: sampleNoop,
+  onDoubleClick: sampleNoop,
+  dragData: null,
+};
+
 /**
  * The diff openers the changed-files panel asks for before it draws "Review
  * all". Real handler shapes with nothing behind them: the panel's own gate is
@@ -96,10 +104,10 @@ import { cn } from "@/lib/utils";
  * the sample would go on missing the header button L-98 is about.
  */
 const SAMPLE_DIFF_OPENER: ChatSnapshotDiffOpener = {
-  segment: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
-  cumulative: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
-  cumulativeBundle: () => sampleNoop,
-  hash: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
+  segment: () => SAMPLE_DIFF_ROW,
+  cumulative: () => SAMPLE_DIFF_ROW,
+  cumulativeBundle: () => SAMPLE_DIFF_ROW,
+  hash: () => SAMPLE_DIFF_ROW,
 };
 
 export function SampleWorkspaceBody() {
@@ -144,6 +152,12 @@ export function SampleWorkspaceBody() {
     regionId: "todo",
     instanceId: SAMPLE_TILE_ID,
   });
+  // Goal stands beside Todo with the same semantics.
+  const goalValues = useRegionValues("goal");
+  const goal = useLayoutRegion({
+    regionId: "goal",
+    instanceId: SAMPLE_TILE_ID,
+  });
   const panelId = useId();
   // Every dock member HAS content here (L-98): the sample scene feeds the real
   // panels, so a row draws its own header, its actions and its body exactly as
@@ -184,6 +198,13 @@ export function SampleWorkspaceBody() {
       hasContent: true,
       ghost: todo.ghost,
     },
+    goal: {
+      hotspotRef: goal.ref,
+      editing: goal.editing,
+      shown: goalValues.shown === "shown",
+      hasContent: true,
+      ghost: goal.ghost,
+    },
   };
   // The same derivation the real tile folds on, ghost included: a member that
   // is Hidden AND Chip has to materialise as the CHIP the editor is pointing
@@ -212,6 +233,11 @@ export function SampleWorkspaceBody() {
     todo: dockMemberFolded({
       values: todoValues,
       ghost: todo.ghost,
+      hasContent: true,
+    }),
+    goal: dockMemberFolded({
+      values: goalValues,
+      ghost: goal.ghost,
       hasContent: true,
     }),
   };
@@ -266,6 +292,7 @@ export function SampleWorkspaceBody() {
                   selfAgent={SAMPLE_SELF_AGENT}
                   activeAgents={SAMPLE_AGENT_DESCENDANTS}
                   todo={SAMPLE_TODO}
+                  codexGoal={SAMPLE_GOAL}
                   restore={SAMPLE_RESTORE}
                   queue={SAMPLE_QUEUE}
                   folded={folded}
@@ -429,7 +456,6 @@ function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
   const idleTag = sandboxIdleTag(sandbox, sandbox.idleMinutes);
   return (
     <SandboxStatusRow
-      density="row"
       name={sandbox.displayName}
       pills={sandboxStatusPills(sandbox)}
       timer={sandboxStatusTimer(sandbox, null)}

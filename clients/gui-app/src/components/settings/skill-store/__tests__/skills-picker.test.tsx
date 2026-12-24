@@ -2,6 +2,10 @@ import "../../../../../__tests__/test-browser-apis";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  OWN_LOOK,
+  mascotMarkup,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -10,6 +14,7 @@ import {
   ACME_PLACE,
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
+  PERSONAL_PLACE,
   SkillStoreShell,
   environmentRow,
   findListRow,
@@ -20,10 +25,15 @@ import {
   pickerRow,
   pickerRowNames,
   placesInTwoEnvironments,
+  said,
+  spriteIn,
+  taskBotRow,
   taskRow,
   unmountSkillsPage,
+  waitForTrigger,
   waitingChange,
   type MountedSkillsPage,
+  type PlaceRow,
 } from "./skill-store-test-support";
 
 /** Each search goes to the server once the person pauses typing. */
@@ -45,13 +55,16 @@ function typingUser(): UserEvent {
 /** The page opened on Acme, with the server knowing `placesInTwoEnvironments`. */
 function mountOnAcme(shell: SkillStoreShell): MountedSkillsPage {
   shell.places = placesInTwoEnvironments();
+  useSettingsEnvironmentPickStore.setState({
+    pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+  });
   useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
   return mountSkillsPageInApp(shell, "admin");
 }
 
 function searchField(panel: HTMLElement): HTMLElement {
   return within(panel).getByRole("searchbox", {
-    name: "Search environments, tasks and bots",
+    name: "Search tasks and bots",
   });
 }
 
@@ -75,17 +88,8 @@ function lastSearch(
   return shell.callsTo("places").at(-1)?.body;
 }
 
-async function waitForTrigger(name: string | RegExp): Promise<HTMLElement> {
-  await waitFor(() => {
-    expect(
-      screen.queryByRole("dialog", { name: "Show skills for" }),
-    ).toBeNull();
-  });
-  return screen.findByRole("button", { name });
-}
-
 describe("the picker's button", () => {
-  it("names the pick, and for a task or a bot its environment as well", async () => {
+  it("names the pick, and for a task or a bot its active environment as well", async () => {
     mountOnAcme(new SkillStoreShell());
     const user = typingUser();
 
@@ -96,15 +100,15 @@ describe("the picker's button", () => {
 
     expect(within(bot).getByText("Acme")).toBeTruthy();
 
-    await pickInPicker(user, /^Scribe/, "Journal");
-    const task = await waitForTrigger(/^Journal/);
+    await pickInPicker(user, /^Scribe/, "Roadmap");
+    const task = await waitForTrigger(/^Roadmap/);
 
-    expect(within(task).getByText("Personal")).toBeTruthy();
+    expect(within(task).getByText("Acme")).toBeTruthy();
   });
 });
 
 describe("opening the picker", () => {
-  it("shows its heading, the search field, the four filters and the list, with no short list or Browse all", async () => {
+  it("shows its heading, the search field, All, Tasks and Bots, and the list", async () => {
     mountOnAcme(new SkillStoreShell());
     const user = typingUser();
 
@@ -112,44 +116,40 @@ describe("opening the picker", () => {
 
     expect(within(panel).getByText("Show skills for")).toBeTruthy();
     expect(
-      within(panel).getByPlaceholderText("Search environments, tasks and bots"),
+      within(panel).getByPlaceholderText("Search tasks and bots"),
     ).toBeTruthy();
     const filters = within(
       within(panel).getByRole("group", { name: "Kind" }),
     ).getAllByRole("button");
     expect(filters.map((button) => button.textContent)).toEqual([
       "All",
-      "Environments",
       "Tasks",
       "Bots",
     ]);
+    expect(
+      within(panel).queryByRole("button", { name: "Environments" }),
+    ).toBeNull();
     expect(filter(panel, "All").getAttribute("aria-pressed")).toBe("true");
     expect(await within(panel).findByText("Roadmap")).toBeTruthy();
     expect(within(panel).queryByText(/browse all/i)).toBeNull();
   });
 
-  it("lists the environments first, then tasks and bots in the order the server answers, each naming its environment, with the current pick ticked", async () => {
+  it("lists only the active environment and its tasks and bots, excluding other environments", async () => {
     mountOnAcme(new SkillStoreShell());
     const user = typingUser();
 
     const panel = await openPicker(user, "Acme");
 
     await within(panel).findByText("Roadmap");
-    expect(pickerRowNames(panel)).toEqual([
-      "Personal",
-      "Acme",
-      "Roadmap",
-      "Scribe",
-      "Journal",
-    ]);
+    expect(pickerRowNames(panel)).toEqual(["Acme", "Roadmap", "Scribe"]);
+    expect(within(panel).queryByText("Personal")).toBeNull();
+    expect(within(panel).queryByText("Journal")).toBeNull();
     expect(within(pickerRow(panel, "Roadmap")).getByText("Acme")).toBeTruthy();
     expect(within(pickerRow(panel, "Scribe")).getByText("Acme")).toBeTruthy();
-    expect(
-      within(pickerRow(panel, "Journal")).getByText("Personal"),
-    ).toBeTruthy();
     expect(pickerRow(panel, "Acme").getAttribute("aria-current")).toBe("true");
-    for (const other of ["Personal", "Roadmap", "Scribe", "Journal"])
+    for (const other of ["Roadmap", "Scribe"]) {
       expect(pickerRow(panel, other).hasAttribute("aria-current")).toBe(false);
+    }
   });
 
   it("ticks the bot, and not its environment, when a bot is the pick", async () => {
@@ -184,7 +184,7 @@ describe("opening the picker", () => {
 });
 
 describe("searching in the picker", () => {
-  it("sends what is typed to the server in the case it was typed, once the person pauses, and lists the rows it answers with their environments", async () => {
+  it("scopes places requests to the active environmentId and preserves typed case", async () => {
     const shell = new SkillStoreShell();
     mountOnAcme(shell);
     const user = typingUser();
@@ -200,7 +200,7 @@ describe("searching in the picker", () => {
     expect(lastSearch(shell)).toEqual({
       query: "SCR",
       kind: "all",
-      environmentId: null,
+      environmentId: ENVIRONMENT_ID,
       taskId: null,
       cursor: null,
     });
@@ -216,20 +216,19 @@ describe("searching in the picker", () => {
     const panel = await openPicker(user, "Acme");
     await typeAndPause(user, panel, "r");
     await waitFor(() => {
-      expect(pickerRowNames(panel)).toEqual([
-        "Personal",
-        "Roadmap",
-        "Scribe",
-        "Journal",
-      ]);
+      expect(pickerRowNames(panel)).toEqual(["Roadmap", "Scribe"]);
     });
 
     await user.click(filter(panel, "Tasks"));
 
     await waitFor(() => {
-      expect(pickerRowNames(panel)).toEqual(["Roadmap", "Journal"]);
+      expect(pickerRowNames(panel)).toEqual(["Roadmap"]);
     });
-    expect(lastSearch(shell)).toMatchObject({ query: "r", kind: "tasks" });
+    expect(lastSearch(shell)).toMatchObject({
+      query: "r",
+      kind: "tasks",
+      environmentId: ENVIRONMENT_ID,
+    });
     expect(filter(panel, "Tasks").getAttribute("aria-pressed")).toBe("true");
 
     await typeAndPause(user, panel, "o");
@@ -237,7 +236,11 @@ describe("searching in the picker", () => {
     await waitFor(() => {
       expect(pickerRowNames(panel)).toEqual(["Roadmap"]);
     });
-    expect(lastSearch(shell)).toMatchObject({ query: "ro", kind: "tasks" });
+    expect(lastSearch(shell)).toMatchObject({
+      query: "ro",
+      kind: "tasks",
+      environmentId: ENVIRONMENT_ID,
+    });
     expect(filter(panel, "Tasks").getAttribute("aria-pressed")).toBe("true");
   });
 
@@ -256,11 +259,15 @@ describe("searching in the picker", () => {
     );
 
     await waitFor(() => {
-      expect(pickerRowNames(panel)).toHaveLength(5);
+      expect(pickerRowNames(panel)).toHaveLength(3);
     });
     expect(searchField(panel)).toHaveProperty("value", "");
     expect(filter(panel, "All").getAttribute("aria-pressed")).toBe("true");
-    expect(lastSearch(shell)).toMatchObject({ query: "", kind: "all" });
+    expect(lastSearch(shell)).toMatchObject({
+      query: "",
+      kind: "all",
+      environmentId: ENVIRONMENT_ID,
+    });
   });
 
   it("says the list is loading while results come", async () => {
@@ -379,6 +386,272 @@ describe("searching in the picker", () => {
   });
 });
 
+describe("a bot's row", () => {
+  const ROADMAP_BOT = "chat-scribe-roadmap";
+  const RELEASE_BOT = "chat-scribe-release";
+
+  /** A task, then two bots of one name in two tasks of Acme: one with a saved look, one with none. */
+  function twoScribes(): PlaceRow[] {
+    return [
+      environmentRow(PERSONAL_PLACE),
+      environmentRow(ACME_PLACE),
+      taskRow("task-roadmap", "Roadmap", ACME_PLACE),
+      taskBotRow({
+        taskId: "task-roadmap",
+        taskName: "Roadmap",
+        chatId: ROADMAP_BOT,
+        name: "Scribe",
+        appearance: OWN_LOOK,
+        environment: ACME_PLACE,
+      }),
+      taskBotRow({
+        taskId: "task-release",
+        taskName: "Release 2.1",
+        chatId: RELEASE_BOT,
+        name: "Scribe",
+        appearance: null,
+        environment: ACME_PLACE,
+      }),
+    ];
+  }
+
+  async function openPickerOn(places: PlaceRow[]): Promise<{
+    readonly panel: HTMLElement;
+    readonly user: UserEvent;
+  }> {
+    const shell = new SkillStoreShell();
+    mountOnAcme(shell);
+    shell.places = places;
+    const user = typingUser();
+    const panel = await openPicker(user, "Acme");
+    await within(panel).findAllByRole("button", { name: /^Scribe/ });
+    return { panel, user };
+  }
+
+  it("draws the bot's sprite in its saved look, as the app draws it elsewhere, and a bot with none as its id alone draws it", async () => {
+    const { panel } = await openPickerOn(twoScribes());
+
+    const [withLook, withoutLook] = within(panel).getAllByRole("button", {
+      name: /^Scribe/,
+    });
+
+    expect(spriteIn(withLook, ROADMAP_BOT)).toBe(
+      mascotMarkup(ROADMAP_BOT, OWN_LOOK, "xs"),
+    );
+    expect(spriteIn(withLook, ROADMAP_BOT)).not.toBe(
+      mascotMarkup(ROADMAP_BOT, null, "xs"),
+    );
+    expect(spriteIn(withoutLook, RELEASE_BOT)).toBe(
+      mascotMarkup(RELEASE_BOT, null, "xs"),
+    );
+  });
+
+  it("names its task and environment at the row's right, so two bots of one name in different tasks differ, and picks the one pressed", async () => {
+    const { panel, user } = await openPickerOn(twoScribes());
+
+    const [inRoadmap, inRelease] = within(panel).getAllByRole("button", {
+      name: /^Scribe/,
+    });
+
+    expect(said(inRoadmap)).toMatch(/^Scribe.*Roadmap · Acme$/);
+    expect(said(inRelease)).toMatch(/^Scribe.*Release 2\.1 · Acme$/);
+    await user.click(inRelease);
+    await waitFor(() => {
+      expect(useSkillsPickStore.getState().pick).toMatchObject({
+        kind: "bot",
+        taskId: "task-release",
+        chatId: RELEASE_BOT,
+        name: "Scribe",
+        appearance: null,
+      });
+    });
+  });
+
+  it("leaves the environment and task rows as they were, with no sprite and no task named, and the rows in the order the server answers", async () => {
+    const { panel } = await openPickerOn(twoScribes());
+
+    expect(pickerRowNames(panel)).toEqual([
+      "Acme",
+      "Roadmap",
+      "Scribe",
+      "Scribe",
+    ]);
+    expect(within(panel).queryByText("Personal")).toBeNull();
+    for (const name of ["Acme", "Roadmap"]) {
+      const row = pickerRow(panel, name);
+      expect(within(row).queryByTestId(/^bot-mascot-/)).toBeNull();
+      expect(said(row)).not.toContain("·");
+    }
+    expect(said(pickerRow(panel, "Roadmap"))).toBe("RoadmapAcme");
+  });
+
+  it("draws a bot from a server that sends neither its task nor its look as it was drawn, with the sprite its id alone gives", async () => {
+    const shell = new SkillStoreShell();
+    mountOnAcme(shell);
+    const user = typingUser();
+    const panel = await openPicker(user, "Acme");
+    await within(panel).findByText("Roadmap");
+
+    const scribe = pickerRow(panel, "Scribe");
+
+    expect(said(scribe)).toBe("ScribeAcme");
+    expect(spriteIn(scribe, "chat-scribe")).toBe(
+      mascotMarkup("chat-scribe", null, "xs"),
+    );
+  });
+
+  describe("once picked", () => {
+    it("draws the picked bot's sprite with its task and environment, and the other twin's when that one is picked, so the two buttons differ", async () => {
+      const { panel, user } = await openPickerOn(twoScribes());
+      await user.click(
+        within(panel).getAllByRole("button", { name: /^Scribe/ })[0],
+      );
+
+      const inRoadmap = await waitForTrigger(/Roadmap/);
+
+      expect(said(inRoadmap)).toMatch(/^Scribe.*Roadmap · Acme$/);
+      expect(spriteIn(inRoadmap, ROADMAP_BOT)).toBe(
+        mascotMarkup(ROADMAP_BOT, OWN_LOOK, "xs"),
+      );
+      const reopened = await openPicker(user, /Roadmap/);
+      await user.click(
+        (
+          await within(reopened).findAllByRole("button", { name: /^Scribe/ })
+        )[1],
+      );
+
+      const inRelease = await waitForTrigger(/Release 2\.1/);
+
+      expect(said(inRelease)).toMatch(/^Scribe.*Release 2\.1 · Acme$/);
+      expect(spriteIn(inRelease, RELEASE_BOT)).toBe(
+        mascotMarkup(RELEASE_BOT, null, "xs"),
+      );
+      expect(
+        within(inRelease).queryByTestId(`bot-mascot-${ROADMAP_BOT}`),
+      ).toBeNull();
+    });
+
+    it("draws the sprite, the name and the environment of a picked bot whose row named no task, and no task", async () => {
+      mountOnAcme(new SkillStoreShell());
+      const user = typingUser();
+
+      await pickInPicker(user, "Acme", "Scribe");
+
+      const button = await waitForTrigger(/^Scribe/);
+      expect(said(button)).toBe("ScribeAcme");
+      expect(spriteIn(button, "chat-scribe")).toBe(
+        mascotMarkup("chat-scribe", null, "xs"),
+      );
+    });
+  });
+
+  describe("with a task name too long for the row", () => {
+    const LONG_TASK = "Release 2.1";
+
+    /** jsdom lays nothing out: this stands for a name the row cuts short, or one that fits. */
+    function stubTaskNameWidth(cut: boolean): () => void {
+      const measuring = (element: HTMLElement): boolean =>
+        element.textContent === LONG_TASK && element.children.length === 0;
+      Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return measuring(this) && cut ? 320 : 40;
+        },
+      });
+      Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return measuring(this) ? 80 : 0;
+        },
+      });
+      return () => {
+        for (const key of ["scrollWidth", "clientWidth"] as const)
+          Object.defineProperty(HTMLElement.prototype, key, {
+            configurable: true,
+            get: () => 0,
+          });
+      };
+    }
+
+    it("shows the task's name in full in its tooltip once it is cut", async () => {
+      const restore = stubTaskNameWidth(true);
+      try {
+        const { panel } = await openPickerOn(twoScribes());
+
+        expect(tooltipTextNear(within(panel).getByText(LONG_TASK))).toBe(
+          LONG_TASK,
+        );
+      } finally {
+        restore();
+      }
+    });
+
+    it("shows no tooltip for a task's name that fits", async () => {
+      const restore = stubTaskNameWidth(false);
+      try {
+        const { panel } = await openPickerOn(twoScribes());
+
+        expect(tooltipTextNear(within(panel).getByText(LONG_TASK))).toBeNull();
+      } finally {
+        restore();
+      }
+    });
+  });
+});
+
+describe("a kind with nothing in it", () => {
+  /** The page opened on Acme, with the server knowing no place of `kind`. */
+  function mountOnAcmeWithout(
+    shell: SkillStoreShell,
+    kind: PlaceRow["kind"],
+  ): void {
+    mountOnAcme(shell);
+    shell.places = shell.places.filter((row) => row.kind !== kind);
+  }
+
+  it.each([
+    { chosen: "Tasks", kind: "task", says: "No tasks yet." },
+    { chosen: "Bots", kind: "bot", says: "No bots yet." },
+  ] as const)(
+    "says $says, with nothing to clear, when $chosen is chosen and nothing is typed",
+    async ({ chosen, kind, says }) => {
+      mountOnAcmeWithout(new SkillStoreShell(), kind);
+      const user = typingUser();
+      const panel = await openPicker(user, "Acme");
+
+      await user.click(filter(panel, chosen));
+
+      expect(await within(panel).findByText(says)).toBeTruthy();
+      expect(within(panel).queryByText("No matches")).toBeNull();
+      expect(
+        within(panel).queryByRole("button", {
+          name: "Clear search and filters",
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps saying No matches until the pause after the search is cleared, then says No bots yet.", async () => {
+    mountOnAcmeWithout(new SkillStoreShell(), "bot");
+    const user = typingUser();
+    const panel = await openPicker(user, "Acme");
+    await user.click(filter(panel, "Bots"));
+    await typeAndPause(user, panel, "zzz");
+    expect(await within(panel).findByText("No matches")).toBeTruthy();
+
+    await user.clear(searchField(panel));
+
+    // The list still holds the answer to "zzz", so a field that is already
+    // empty must not turn it into "No bots yet.".
+    expect(within(panel).getByText("No matches")).toBeTruthy();
+    expect(within(panel).queryByText("No bots yet.")).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(TYPING_PAUSE_MS);
+
+    expect(await within(panel).findByText("No bots yet.")).toBeTruthy();
+  });
+});
+
 describe("what the picker's rows say is waiting", () => {
   function waitingSkill(skillId: string, waiting: number, reviewer: boolean) {
     return listedSkill({
@@ -406,9 +679,12 @@ describe("what the picker's rows say is waiting", () => {
     });
   }
 
-  it("shows an environment where the viewer decides the number of changes waiting, with its tooltip, and none on the other rows", async () => {
+  it("shows unique waiting skills on the active environment row, with its tooltip, and none on task or bot rows", async () => {
     const shell = new SkillStoreShell();
-    shell.skillsIn.set(ENVIRONMENT_ID, [waitingSkill("team-notes", 2, true)]);
+    shell.skillsIn.set(ENVIRONMENT_ID, [
+      waitingSkill("team-notes", 2, true),
+      waitingSkill("deploy", 1, true),
+    ]);
     const mounted = mountOnAcme(shell);
     const user = typingUser();
     await waitForEveryListRead(mounted);
@@ -443,28 +719,25 @@ describe("what the picker's rows say is waiting", () => {
 });
 
 describe("picking in the picker", () => {
-  it("closes the picker on a task or a bot, shows the skills of its environment, and moves the sidebar's Environment picker to it", async () => {
+  it("switches between the active environment and its tasks and bots without mutating the sidebar environment pick", async () => {
     const shell = new SkillStoreShell();
     shell.skillsIn.set(ENVIRONMENT_ID, [
       listedSkill({ skillId: "acme-notes" }),
-    ]);
-    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
-      listedSkill({ skillId: "journal-notes" }),
     ]);
     mountOnAcme(shell);
     const user = typingUser();
     expect(await findListRow("acme-notes")).toBeTruthy();
 
-    await pickInPicker(user, "Acme", "Journal");
+    await pickInPicker(user, "Acme", "Roadmap");
 
-    await waitForTrigger(/^Journal/);
-    expect(await findListRow("journal-notes")).toBeTruthy();
-    expect(screen.queryByText("acme-notes")).toBeNull();
+    await waitForTrigger(/^Roadmap/);
+    expect(await findListRow("acme-notes")).toBeTruthy();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "personal",
+      kind: "team",
+      environmentId: ENVIRONMENT_ID,
     });
 
-    await pickInPicker(user, /^Journal/, "Scribe");
+    await pickInPicker(user, /^Roadmap/, "Scribe");
 
     await waitForTrigger(/^Scribe/);
     expect(await findListRow("acme-notes")).toBeTruthy();
@@ -472,20 +745,8 @@ describe("picking in the picker", () => {
       kind: "team",
       environmentId: ENVIRONMENT_ID,
     });
-  });
 
-  it("sets the sidebar's Environment picker to an environment picked on the page", async () => {
-    mountOnAcme(new SkillStoreShell());
-    const user = typingUser();
-
-    await pickInPicker(user, "Acme", "Personal");
-
-    await waitForTrigger("Personal");
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "personal",
-    });
-
-    await pickInPicker(user, "Personal", "Acme");
+    await pickInPicker(user, /^Scribe/, "Acme");
 
     await waitForTrigger("Acme");
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({

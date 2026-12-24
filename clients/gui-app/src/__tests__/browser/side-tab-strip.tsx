@@ -4,7 +4,7 @@ import {
   type MobileStripForm,
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -12,13 +12,21 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { LazyMotion, domAnimation } from "motion/react";
+import { LazyMotion, domAnimation, domMax } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
+import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
+import {
+  FIXTURE_LOCAL_HOST,
+  seedFactoryTasks,
+  seedListedTasks,
+  type SeededTask,
+} from "./listed-tasks-seed";
+import { ViewerContext } from "./viewer-context";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { publishTabDetachHandler } from "@/components/layout/tabs/tab-detach-channel";
@@ -35,13 +43,17 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
+import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   moveSideStripLongListTask,
   seedSideStripLongList,
@@ -50,12 +62,25 @@ import {
   seedSideStripSections,
   seedSideStripTabs,
   seedSideStripWaitingAgents,
+  setSideStripCompletionUnread,
   type SeededSection,
 } from "./side-tab-strip-seed";
 import { seedDraftsAndSystemTabs } from "./draft-tabs-seed";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { AppColumnFrame } from "@/components/layout/app-column-frame";
+import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
+import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
+import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
+import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
+import {
+  setMobileApp,
+  setMobileAppPlatform,
+  setPhoneLayoutOnly,
+} from "@/lib/mobile-app";
+import { setNativeKeyboardState } from "@/lib/native-keyboard";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE VERTICAL STRIP'S DRAG GESTURE, in real Chrome with real mouse
@@ -102,6 +127,10 @@ import "@/index.css";
  * `&titles=long` gives the sections scene's Staging a title and a request
  * longer than an expanded strip's row, so their clip and fade have work to do.
  *
+ * `&viewer=1` (with `?tasks=marks`) signs a person in and lists every row of
+ * the marks scene as a team's task, "Everything at once" as one shared with
+ * them, so each row draws the people icon beside its marks.
+ *
  * `&rail=1` collapses the strip to the rail, which in the sections scene runs
  * the same tasks as tiles in the same sections.
  *
@@ -129,6 +158,12 @@ interface SideTabStripProbe {
   readonly renameTask: (epicId: string, name: string) => void;
   /** Makes a task's tab the active one, as a shortcut or a palette jump would. */
   readonly activate: (epicId: string) => void;
+  /** Changes one marks-scene completion's read state. */
+  readonly setCompletionUnread: (epicId: string, unread: boolean) => void;
+  /** Opens or closes a second tile beside the active task's first. */
+  readonly setSecondTile: (open: boolean) => void;
+  /** Raises or lowers the phone's keyboard, as its shell reports it. */
+  readonly setKeyboardOpen: (open: boolean) => void;
 }
 
 declare global {
@@ -160,6 +195,9 @@ const MARKS =
 /** `?names=1` adds rows of a short name and of long ones to the marks list. */
 const MARK_NAMES =
   new URLSearchParams(window.location.search).get("names") === "1";
+/** `?unread=1`, with `names=1`: marks a long task name unread. */
+const UNREAD_NAME =
+  new URLSearchParams(window.location.search).get("unread") === "1";
 const DARK =
   new URLSearchParams(window.location.search).get("theme") === "dark";
 const LONG_TITLES =
@@ -176,43 +214,162 @@ const PHONE_FORM: MobileStripForm | null =
     ? "expanded"
     : null;
 
+/**
+ * `?duo=1`: the app column as the shell composes it, with the phone header, on a
+ * screen that reports the open iPhone Duo's landscape insets.
+ */
+const DUO = new URLSearchParams(window.location.search).get("duo") === "1";
+
+/** `?viewer=1`: a signed-in person, whose list marks a team's or shared tasks with the people icon. */
+const VIEWER =
+  new URLSearchParams(window.location.search).get("viewer") === "1";
+
+/**
+ * `?replies=1`, with `scene=sections`: an approval and a failure each beside
+ * an unread reply in another of the task's chats.
+ */
+const REPLIES =
+  new URLSearchParams(window.location.search).get("replies") === "1";
+
+/** `?factory=<id>`, with `viewer=1`: the listing answers that task as a factory. */
+const FACTORY_ID = new URLSearchParams(window.location.search).get("factory");
+
 /** `?drafts=1`: six stored drafts, plus Settings and History. */
 const DRAFT_TABS =
   new URLSearchParams(window.location.search).get("drafts") === "1";
+/** `?home=1` shows the system row for its `unread={null}` tone check. */
+const HOME_ROW =
+  new URLSearchParams(window.location.search).get("home") === "1";
+
+function DuoShell(): ReactNode {
+  const { chrome, strip, drawer } = useShellStrip();
+  const historySwipes = useMobileHistorySwipes();
+  return (
+    <AppColumnFrame
+      columnRef={() => undefined}
+      {...chrome}
+      header={<MobileAppHeader />}
+      strip={strip}
+      banners={null}
+      surface={
+        <div data-fixture-content className="min-w-0 flex-1 bg-background" />
+      }
+      mainTail={null}
+      tail={
+        <>
+          {drawer}
+          {historySwipes}
+        </>
+      }
+    />
+  );
+}
+
+function duoTile(id: string): EpicCanvasTileRef {
+  return { id, instanceId: id, type: "spec", name: id, hostId: "fixture-host" };
+}
+
+function setSecondTile(open: boolean): void {
+  const focused = selectHostFocusedRef(useTabsStore.getState());
+  if (focused?.kind !== "epic") throw new Error("no task is on screen");
+  const store = useEpicCanvasStore.getState();
+  useEpicCanvasStore.setState({
+    canvasByTabId: {
+      ...store.canvasByTabId,
+      [focused.id]: {
+        root: {
+          kind: "pane",
+          id: "duo-pane",
+          tabInstanceIds: ["duo-first", "duo-second"],
+          activeTabId: "duo-first",
+          previewTabId: null,
+          activationHistory: ["duo-first"],
+        },
+        activePaneId: "duo-pane",
+        tilesByInstanceId: {
+          "duo-first": duoTile("duo-first"),
+          "duo-second": duoTile("duo-second"),
+        },
+        sizesByGroupId: {},
+      },
+    },
+  });
+  store.setMobileSecondaryTile(
+    focused.id,
+    open ? { instanceId: "duo-second", transient: false } : null,
+  );
+}
+
+/** Before the first render, as the installed app's boot does. */
+function bootDuo(): void {
+  setMobileApp(true);
+  setMobileAppPlatform("ios");
+  setPhoneLayoutOnly(true);
+  document.documentElement.style.setProperty("--safe-area-inset-right", "84px");
+  window.dispatchEvent(new Event("resize"));
+}
 
 function seedScene(): void {
-  if (SECTIONS_SCENE) {
-    useLayoutStore.setState({
-      arrangement: {
-        ...DEFAULT_ARRANGEMENT,
-        tabStripPlacement: EDGE,
-        sideStripView: "activity",
-      },
-    });
-  } else {
-    // Tabs only: every other scene is written about the plain task rows,
-    // and the shipped strip lists the agents too.
-    useLayoutStore.setState({
-      arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
-    });
+  useLayoutStore.setState({
+    arrangement: { ...DEFAULT_ARRANGEMENT, tabStripPlacement: EDGE },
+  });
+  if (HOME_ROW) {
+    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
   }
   if (PAIRS) seedSideStripPairs();
-  else if (MARKS) seedSideStripMarks(MARK_NAMES);
+  else if (MARKS) seedSideStripMarks(MARK_NAMES, UNREAD_NAME);
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
-  else seedSideStripSections(LONG_TITLES);
+  else seedSideStripSections(LONG_TITLES, REPLIES);
   if (DRAFT_TABS) seedDraftsAndSystemTabs();
 }
+/**
+ * Signs the person in and lists the marks scene's tasks as a team's, one of
+ * them shared, so the list knows whose they are.
+ */
+function seedViewerListing(): void {
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: FIXTURE_ORGANIZATION_OWNER_ID,
+      userName: "Ada Lovelace",
+      email: "ada@example.com",
+      avatarUrl: null,
+    },
+    { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "ada" },
+    [],
+  );
+  const tabs = useEpicCanvasStore.getState().tabsById;
+  const tasks = useTabsStore
+    .getState()
+    .stripOrder.flatMap((ref): SeededTask[] =>
+      ref.kind === "epic"
+        ? [
+            {
+              id: ref.id,
+              title: tabs[ref.id]?.name ?? ref.id,
+              placement: ref.id === "fixture-everything" ? "shared" : "team",
+            },
+          ]
+        : [],
+    );
+  void seedListedTasks({
+    queryClient,
+    accountId: FIXTURE_ORGANIZATION_OWNER_ID,
+    hostIds: [FIXTURE_LOCAL_HOST.hostId],
+    tasks,
+    includeTeam: true,
+    teamLabel: null,
+  });
+}
+
 const detachRequests: string[] = [];
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
-  localHost: null,
+  localHost: VIEWER ? FIXTURE_LOCAL_HOST : null,
   hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
@@ -291,6 +448,10 @@ function buildProbe(): SideTabStripProbe {
         activeItemId: tabItemId({ kind: "epic", id: epicId }),
       });
     },
+    setCompletionUnread: setSideStripCompletionUnread,
+    setSecondTile,
+    setKeyboardOpen: (open) =>
+      setNativeKeyboardState({ open, transitioning: false }),
   };
 }
 
@@ -319,7 +480,18 @@ export function StripFixture(): ReactNode {
   const content = (
     <main data-fixture-content className="min-w-0 flex-1 bg-background" />
   );
-  const shell = (
+  const shell = DUO ? (
+    <MobileStripFormScope>
+      <TabNavigationRouteBridge />
+      <FixtureOrganizationContext>
+        <ThemeProvider>
+          <RootDndProvider>
+            <DuoShell />
+          </RootDndProvider>
+        </ThemeProvider>
+      </FixtureOrganizationContext>
+    </MobileStripFormScope>
+  ) : (
     <div className="flex h-dvh bg-canvas text-canvas-foreground md:bg-shell-ground">
       <TabNavigationRouteBridge />
       <FixtureOrganizationContext>
@@ -357,7 +529,7 @@ export function Providers(props: { readonly children: ReactNode }): ReactNode {
           remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
           fallback={<div data-fixture-runtime-fallback />}
         >
-          <LazyMotion features={domAnimation}>
+          <LazyMotion features={DUO ? domMax : domAnimation}>
             <TooltipProvider>{props.children}</TooltipProvider>
           </LazyMotion>
         </HostRuntimeProvider>
@@ -387,7 +559,13 @@ function buildRouter() {
   const rootRoute = createRootRoute({
     component: () => (
       <Providers>
-        <StripFixture />
+        {VIEWER ? (
+          <ViewerContext>
+            <StripFixture />
+          </ViewerContext>
+        ) : (
+          <StripFixture />
+        )}
       </Providers>
     ),
   });
@@ -416,10 +594,13 @@ function buildRouter() {
 }
 
 if (DARK) useSettingsStore.getState().setTheme("dark");
+if (DUO) bootDuo();
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 useSideTabStripStore.getState().resetWidth();
 useSideTabStripStore.getState().setCollapsed(RAIL);
 seedScene();
+if (FACTORY_ID !== null) seedFactoryTasks([FACTORY_ID]);
+if (VIEWER) seedViewerListing();
 if (WAITING_AGENTS) seedSideStripWaitingAgents(PAIRS);
 
 const container = document.getElementById("root");

@@ -12,14 +12,11 @@ import {
 } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Lock, Pencil, Plus } from "lucide-react";
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type {
   LabelDefinition,
   TaskLabel,
 } from "@traycer/protocol/host/organization/schemas";
-import {
-  FactoryLabelItem,
-  FactoryLabelSheetRow,
-} from "@/components/task-bots/factory-label";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
@@ -71,9 +68,9 @@ export interface TaskLabelsPanelHandle {
 }
 
 /**
- * Where the panel is drawn. In a menu, the rows that leave the panel
- * (Factory, copying another person's label) are menu items, so choosing one
- * closes the whole menu; on the phone's sheet they close the sheet.
+ * Where the panel is drawn. In a menu, the row that leaves the panel (copying
+ * another person's label) is a menu item, so choosing it closes the whole menu;
+ * on the phone's sheet it closes the sheet.
  */
 type TaskLabelsSurface =
   | { readonly kind: "menu"; readonly dropdown: boolean }
@@ -98,8 +95,7 @@ type FocusRequest =
   | { readonly kind: "label"; readonly labelId: string };
 
 /** Up and Down walk these, top to bottom, wrapping at either end. */
-const ROW_SELECTOR =
-  '[data-labels-panel-row], [data-labels-panel-factory] [role="menuitemcheckbox"]';
+const ROW_SELECTOR = "[data-labels-panel-row]";
 const UNAVAILABLE_ROW = ':disabled, [data-disabled], [aria-disabled="true"]';
 const TABBABLE =
   'input:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -293,12 +289,7 @@ export function TaskLabelsPanel(props: {
         surface={props.surface}
         canCopy={labels.canEditOrganization}
       />
-      <SystemLabels
-        target={props.target}
-        surface={props.surface}
-        showFactory={shown.factory}
-        imported={shown.imported}
-      />
+      <SystemLabels surface={props.surface} imported={shown.imported} />
     </div>
   );
 }
@@ -374,7 +365,6 @@ function editorStillOpen(target: EditorTarget, labels: TaskLabels): boolean {
 interface ShownLabels {
   readonly own: readonly LabelDefinition[];
   readonly shared: readonly TaskLabel[];
-  readonly factory: boolean;
   readonly imported: TaskLabel | null;
   readonly editedLabelId: string | null;
   /** The label Enter in the search field ticks; none while an editor is open. */
@@ -397,7 +387,6 @@ function searchLabels(
     (label) => label.labelId === editedLabelId || matches(label.name),
   );
   const shared = labels.shared.filter((label) => matches(label.name));
-  const factory = matches("Factory");
   const imported =
     labels.imported !== undefined && matches(labels.imported.name)
       ? labels.imported
@@ -405,7 +394,6 @@ function searchLabels(
   return {
     own,
     shared,
-    factory,
     imported,
     editedLabelId,
     firstMatch: query === "" || editor !== null ? null : (own[0] ?? null),
@@ -414,7 +402,6 @@ function searchLabels(
       editor === null &&
       own.length === 0 &&
       shared.length === 0 &&
-      !factory &&
       imported === null,
   };
 }
@@ -470,39 +457,15 @@ function handlePanelNavigation(
   }
 }
 
-/** Factory wherever a task menu has always offered it, and "Imported" on a task that has it. */
+/** System labels attached to the task (such as "Imported"). */
 function SystemLabels(props: {
-  readonly target: TaskLabelsTarget;
   readonly surface: TaskLabelsSurface;
-  readonly showFactory: boolean;
   readonly imported: TaskLabel | null;
 }) {
-  const { target, surface } = props;
-  if (!props.showFactory && props.imported === null) return null;
+  if (props.imported === null) return null;
   return (
     <PanelGroup heading="System labels">
-      {props.showFactory ? (
-        <div data-labels-panel-factory="">
-          {surface.kind === "menu" ? (
-            <FactoryLabelItem
-              taskId={target.taskId}
-              canEdit={target.canEdit}
-              rightsUnknown={target.rightsUnknown}
-              dropdown={surface.dropdown}
-            />
-          ) : (
-            <FactoryLabelSheetRow
-              taskId={target.taskId}
-              canEdit={target.canEdit}
-              rightsUnknown={target.rightsUnknown}
-              onPressed={surface.onClose}
-            />
-          )}
-        </div>
-      ) : null}
-      {props.imported === null ? null : (
-        <ImportedLabelRow label={props.imported} surface={surface} />
-      )}
+      <ImportedLabelRow label={props.imported} surface={props.surface} />
     </PanelGroup>
   );
 }
@@ -1026,11 +989,10 @@ function labelNameRefusal(
   if (name === "") return "Give the label a name.";
   if (refusesSystemLabelName(name, editing?.name ?? null))
     return SYSTEM_LABEL_NAME_REFUSAL;
-  const normalized = name.toLocaleLowerCase();
+  const key = labelNameKey(name);
   const taken = ownLabels.find(
     (label) =>
-      label.labelId !== editing?.labelId &&
-      label.name.trim().toLocaleLowerCase() === normalized,
+      label.labelId !== editing?.labelId && labelNameKey(label.name) === key,
   );
   return taken === undefined
     ? null

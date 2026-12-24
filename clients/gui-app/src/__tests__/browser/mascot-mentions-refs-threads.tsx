@@ -1,6 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -8,7 +6,7 @@ import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transp
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
@@ -39,6 +37,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE MARKS ON MENTIONS, REFERENCES, BACKLINKS AND THREAD HEADINGS, in real
@@ -92,13 +91,8 @@ const BODY: JsonContent = {
   ],
 };
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(epicId: string): SnapshotMetaEpic {
+function makeMeta(epicId: string): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: epicId,
       title: "Task",
@@ -119,7 +113,6 @@ function makeMeta(epicId: string): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -127,8 +120,7 @@ function openSession(epicId: string): OpenedStoreForTest {
   const session = openFixtureSession({
     epicId,
     userId: null,
-    meta: makeMeta(epicId),
-    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+    context: makeMeta(epicId),
   });
   handleHostIds.set(session, HOST_ID);
   return session;
@@ -200,9 +192,11 @@ SESSION.store.getState().applyChatRecordRefs(
     chatId,
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
+    ownerEpoch: 0,
     title,
     publicId,
     pendingMove: false,
+    runSettingsSummary: null,
   })),
   null,
   true,
@@ -225,9 +219,7 @@ recordNegotiatedHostMethods(HOST_ID, [
   "agent.resolveMessagePeer",
 ]);
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const localHost = {
   hostId: HOST_ID,
   websocketUrl: "ws://127.0.0.1:9/rpc",

@@ -7,6 +7,7 @@
  * blob URL is revoked on unmount. Comment submission runs through the real
  * composer and a fake host transport.
  */
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   afterEach,
   beforeEach,
@@ -72,7 +73,7 @@ vi.mock("@/lib/links/open-link", () => ({
 }));
 
 import PptxPreview from "../pptx-preview";
-import { PresentationCommentContext } from "../pptx-comment-context";
+import { FileCommentContext } from "../../document-preview/file-comment-context";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
 
@@ -382,17 +383,7 @@ describe("<PptxPreview />", () => {
     const session = openStoreForTest({
       epicId: scope.epicId,
       userId: "viewer",
-      factories: {
-        laneSelection: null,
-        streamClientFactory: () => ({
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        }),
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     mountTestSelectionAuthority({ hosts: [], pool: "ready" });
@@ -424,9 +415,9 @@ describe("<PptxPreview />", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext value={session}>
-          <PresentationCommentContext value={scope}>
+          <FileCommentContext value={scope}>
             <PptxPreview {...baseProps({})} />
-          </PresentationCommentContext>
+          </FileCommentContext>
         </EpicSessionContext>
       </QueryClientProvider>,
     );

@@ -56,6 +56,7 @@ import { pendingLandingRunExpectation } from "./pending-landing-run-match";
 import { pendingLandingImagesReadable } from "./pending-landing-image-proof";
 import { pendingLandingReturnProposal } from "./pending-landing-return-proposal";
 import {
+  claimDispatchKeys,
   pendingLandingDriverRecord,
   pendingLandingStagelessDriverRecord,
   type PendingLandingDriverRecord,
@@ -1063,7 +1064,7 @@ export class PendingLandingReturnMain {
         candidate?.state !== "claimed" ||
         !isFieldRecord(candidate.raw.dispatch) ||
         candidate.raw.dispatch.status !== "sending" ||
-        Object.keys(candidate.raw.dispatch).length !== 3 ||
+        claimDispatchKeys(candidate.raw.dispatch).length !== 3 ||
         typeof boundary !== "number" ||
         boundary > Date.now() ||
         (typeof priorBoundary === "number" && boundary < priorBoundary)
@@ -1304,7 +1305,7 @@ export class PendingLandingReturnMain {
         if (
           !isFieldRecord(original.raw.dispatch) ||
           original.raw.dispatch.status !== "sending" ||
-          Object.keys(original.raw.dispatch).length !== 3
+          claimDispatchKeys(original.raw.dispatch).length !== 3
         )
           return null;
         const stage: unknown = JSON.parse(evidence.stageRaw);
@@ -1337,7 +1338,7 @@ export class PendingLandingReturnMain {
       (original) =>
         isFieldRecord(original.raw.dispatch) &&
         original.raw.dispatch.status === "sending" &&
-        Object.keys(original.raw.dispatch).length === 3
+        claimDispatchKeys(original.raw.dispatch).length === 3
           ? {
               stageRaw: null,
               pendingRaw: JSON.stringify({
@@ -1371,7 +1372,7 @@ export class PendingLandingReturnMain {
         if (
           !isFieldRecord(dispatch) ||
           dispatch.status !== "sending" ||
-          Object.keys(dispatch).length !== 3
+          claimDispatchKeys(dispatch).length !== 3
         )
           return null;
         return {
@@ -1414,7 +1415,7 @@ export class PendingLandingReturnMain {
         const retryable =
           isFieldRecord(dispatch) &&
           ((dispatch.status === "uncertain" &&
-            Object.keys(dispatch).length === 3) ||
+            claimDispatchKeys(dispatch).length === 3) ||
             (dispatch.status === "sending" && dispatch.blocker === "wake"));
         if (
           !retryable ||
@@ -1455,6 +1456,9 @@ export class PendingLandingReturnMain {
               input: dispatch.input,
               status: "sending",
               delivery: dispatch.delivery,
+              ...(dispatch.confirmedStart === undefined
+                ? {}
+                : { confirmedStart: dispatch.confirmedStart }),
             },
             retryHandledId: request.requestId,
             observationRequestedAt: at,

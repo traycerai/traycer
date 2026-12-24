@@ -39,22 +39,24 @@ SettingsLayout
         ├── FallbackSettingsPanel
         ├── KeybindingsSettingsPanel
         ├── ShellSettingsPanel
-        ├── WorktreesSettingsPanel
-        ├── HostSettingsPanel
+        ├── HostsPage
         ├── AppDiagnosticsSettingsPanel
-        ├── DiagnosticsSettingsPanel
         └── UsageSettingsPanel
 ```
 
-On a window wider than a phone, Settings is presented ONLY as a **modal** via
+On a window wider than a phone, Settings opens as a **modal** via
 `settings-modal-content.tsx`, which maps each `SettingsSectionId` to its panel
-in a `switch`. It has no "Open as tab": a `/settings/<section>` route reached
-on a wide window (a deep link, a restored route, a window widened past the
-phone width) becomes the modal on that section over the page beneath
-(`showSettingsModal` in `lib/tab-navigation.ts`). The routes are the phone's
-Settings page. A new section must be added in BOTH places - the route file
-under `src/routes/` AND the modal `switch` - or the modal renders a blank pane
-for that section.
+in a `switch`. A `/settings/<section>` route reached on a wide window (a deep
+link, a restored route, a window widened past the phone width) becomes the
+modal on that section over the page beneath (`showSystemModal` in
+`lib/tab-navigation.ts`). The modal's "Open Settings as a tab" button moves
+it into the Settings tab, marked `openedAsTab` (`useSystemModalPromotion`):
+while that tab is open, every way into Settings selects it instead of the
+modal (`systemTabHeldAsTab`), and the strip shows it as a row above the
+task list's header, under Home, drawn like a task row (`SideSystemTabRow`).
+The routes are that tab's and the phone's Settings page. A new section must
+be added in BOTH places - the route file under `src/routes/` AND the modal
+`switch` - or the modal renders a blank pane for that section.
 
 Five other places enumerate section ids, and four of them fail loudly when one
 is missed. `settings-modal-content.tsx`, `stores/tabs/kinds/settings.tsx`
@@ -83,7 +85,7 @@ content, not by taste.
   rows down one scroll, everything on the page visible at once. General,
   Browser, Alerts, Opening behavior and most others.
 - **The rail** (`settings-master-detail.tsx`) is for a page that is a
-  collection of like things (Providers) or too long to scan in one scroll
+  collection of like things (Providers, Model routing) or too long to scan in one scroll
   (Layout, Appearance). It shows one area at a time, so it costs a click per
   area and a third column beside the settings sidebar. On a short page that is
   all cost: General on a rail would be a rail entry per row.
@@ -168,7 +170,7 @@ desktop in its own flag (`moveInvitationAnswered`), not the reminder's, so
 someone who dismissed the reminder long ago is still asked once; it settles
 the reminder too. Afterwards the checklist's move card is the only place the
 move waits. A computer that runs a team's settings, or has moved, is never
-asked (`useThisComputersMove` answers `team` or `moved`); a computer whose
+asked (`useThisComputersMove` answers `team`, `moving` or `moved`); a computer whose
 move waits for consent is asked again whatever its planes read. One ask at a time:
 while the invitation is owed, or the move sheet is open, the session-import
 and login-import announcements are held, unclaimed, and show once it is
@@ -607,7 +609,7 @@ to join.
   browser tile only views a host's browser and carries none of the user's
   sign-ins, so "In Traycer" vs "In default browser" would decide nothing. The
   modifier legend under the page goes with it. Tile placement stays.
-- **Layout rows the desktop layout alone draws** - the Tabs card's Placement, Tab overflow and Side tab view, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Chat's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
+- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Chat's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
   A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Layout, below).
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
@@ -699,6 +701,11 @@ Supporting pieces, all viewport-agnostic where possible:
   (switches) stay inline while wide controls wrap below the label on narrow
   containers; `SETTINGS_ROW_STACK` raises that floor below `md` so the split
   lands in the right place on a phone.
+- Host Variables and provider Env rows put their actions on a separate row
+  beneath the inputs. Save labels may shrink and truncate; they stay reachable
+  without pushing the inputs off the row. On an overridden host shell, the
+  preset menu omits the Inherit/None item; **Use default** previews the
+  environment shell and removes the override after confirmation.
 - `settings-panel-shell.tsx` (and the inline shells in the Keybindings and
   Shell panels) step padding down below `sm`; the shell header wraps.
 - A row whose control wrapped still has to decide what to DO with its new
@@ -723,17 +730,15 @@ Supporting pieces, all viewport-agnostic where possible:
   slot holds a labelled button, so focus and screen-reader order would then
   reach Reset before the field it acts on (WCAG 2.4.3 / 1.3.2). No `order-*`
   on interactive content: source order is the only order.
-- Below `md` the Providers rail is one full-width `SettingsMasterSelect`
-  labelled **Provider**, listing every ordered provider. Search does not
-  narrow it. The detail pane's tab rail still
-  collapses into a `Select` (`provider-section-select.tsx`). Both tab arms
-  read the same `tabs` list and the same `PROVIDER_TAB_LABELS`; only the
-  container differs, and `Tabs` stays controlled by the panel, so exactly one
-  section body is mounted either way.
-  The phone arm has no tab TRIGGERS, so it labels each pane with `aria-label`
-  and clears the `aria-labelledby` Radix would otherwise point at a trigger
-  that is not rendered. `EnvOverrideEditor` rows restack onto two lines below
-  `sm` and hide the column header.
+- Below `md`, Providers and host Providers show the provider list first.
+  Picking one opens its detail with a Back bar that names the provider; a phone
+  that opens a named provider directly skips the list. Local Skills and
+  Connectors keep a Provider select. The provider detail stays mounted across
+  widths, so narrowing a window keeps the detail and any unsaved edit. Its
+  Section picker stays inside the hidden detail until a provider is chosen.
+  When shown, the Section dropdown names the active section and its panel names
+  itself while the tab triggers are hidden. `EnvOverrideEditor` rows restack
+  onto two lines below `sm` and hide the column header.
 - `settings-touch-targets.css` (imported by `settings-layout.tsx`, scoped
   under `[data-settings-touch-scope]`) enlarges the _hit areas_ of
   switch/button/select-trigger primitives to >=44px on coarse-pointer devices
@@ -758,7 +763,10 @@ name, endpoint route and active byte counters inline with wrapping rows.
 - `settings-layout.tsx` Owns the two-column shell for the settings route.
 - `settings-sidebar.tsx` Renders navigation from `settings-sections.ts`.
 - `settings-panel-shell.tsx` Shared width, header, and panel spacing - density-
-  aware (see below).
+  aware (see below). Every page sits in a 1024px (`max-w-5xl`) column; `wide`
+  lets a two-pane page grow to 1536px in the relaxed density only, and only
+  the Hosts page (`hosts/hosts-page-layout.tsx`) passes it, so its detail's
+  tab row fits beside the list on a wide window.
 - `settings-touch-targets.css` Coarse-pointer hit-area rules for the route
   shell (see below).
 - `settings-row-description.ts` The `SettingsRow` description-id context and
@@ -794,6 +802,18 @@ name, endpoint route and active byte counters inline with wrapping rows.
   `SettingsGroupDefinition`; `showTitle={false}` drops the label where the page
   heading already names the card. `tone: "danger"` gives Danger Zone its
   restrained-red card without a separate component.
+- `environments/environments-page.tsx` & `environments/environments.definitions.ts`
+  The two-pane **Environments** page (`/settings/environments`), preview-only on
+  row selection and search, with `<768px` phone single-column list → detail
+  drill-down, unified environment and host search (showing 4-character short IDs
+  on duplicate names and clearing stale selections when search changes), and
+  Zustand-backed preview state (`stores/settings/environments-page-store.ts`)
+  preserved across modal-to-tab promotion and reset on normal unmount.
+- `environment/environment-sidebar-switcher.tsx` &
+  `environment/environment-pick-upkeep.tsx` The sidebar's `ENVIRONMENT` heading
+  with **Manage** opening the directory, the searchable switcher and the
+  mounted pick upkeep. The quick return to this Mac's environment has its
+  own line below the card when the active pick differs.
 - `panels/*.definitions.ts` One section's search collection each - see Search.
 - `panels/*.tsx` Route-mounted settings sections.
 - `src/components/layout-editor/layout-search.definitions.ts` The layout launch results,
@@ -903,8 +923,9 @@ Live facts, native MCP lists and file previews use `useTeamViewingHost()`: an
 explicit reachable host registered to that team, or no host. The window's own
 host (`useEffectiveHostId()`) counts as reachable whenever the team's list
 holds it, since the cloud's flag lapses for a desktop host that is not
-relay-attached. Viewing a sandbox leaves it asleep. The guide reads the team's room through its serving
-tier without requiring a viewing host. Writes capture the team id and check the
+relay-attached. Viewing a sandbox leaves it asleep. The guide is read, saved
+and reset through Traycer cloud, with no computer of the team needed; only a
+build without it uses the viewing host. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
 native skills back from that host.
@@ -912,35 +933,85 @@ First edits of an absent model-routing item start from the selected
 environment's default draft. Resetting a saved policy deletes the item.
 Host-source panels preserve their existing behavior.
 
-Providers, on cloud-backed Personal or a team, lists every provider in the
-rail from `lg` up. Below `lg` that rail is one full-width `SettingsMasterSelect`
-labelled **Provider**. The header does not link to Secrets, and the pane has
-no keys list. Tabs are **Plans & limits**, **Env**, **MCP**, and **Pack
-version** when the provider has pack ids. A rate-limit card with no
-linked plan shows no empty-state sentence. Profiles is one **Profile** picker
-under
-**Profiles**; the selected profile's account name stays under it, and Use is a
-switch when the person can edit, otherwise On or Off as text. The executable
-path and version stay inside the rate-limit card. A rail subtitle reads **key**
-when a live key is set. When the provider has no profiles or linked plan,
-the rail can report **local sign-in** or **not signed in** from the computers'
-answers.
+Providers uses one searchable rail, provider header and section bar for
+Local, Personal and teams. A filter only changes which rows the rail shows.
+The selected computer supplies enablement and supported sections, plus the
+header's global refresh (`All providers · Checked …` + Refresh). An unknown
+enablement state appears under All only. Environment profiles, keys, variables
+and MCP remain available without a connected computer. **CLI & Args** uses the
+same candidate table and **Managed** row version-manager popover across Local,
+Personal and teams (no separate text-input pack policy box); on Personal and
+teams, version pins and auto-download changes save to the environment's
+`pack_policy` item and hand over to the viewed computer, while viewers can
+still open the version menu read-only with write controls disabled. The header
+does not link to Secrets.
+In the Environment view, Providers and Variables and shells have a **Choose
+host** picker. It lists members for the selected OS; picking one opens that
+host on the same provider and its corresponding tab. A provider link clears a
+previous host choice so the link opens the Environment view. The host and
+provider selection survives the modal-to-tab handoff for the same viewer,
+environment and section, and clears when that Settings view unmounts.
+If a remembered host is awaiting or missing from the list, the page withholds
+its editor. It shows a loading indicator while the list is pending, the host
+load error if the list failed, and an unavailable message once the list is
+ready. Without a known host name, the picker says **Host** and the host-only
+scope hint stays hidden.
+Environment rows show **Used by all N**, **Used by both**, or **Used by K of N**
+once the host list is complete. OS rows count hosts with that OS; an `any` row
+skips hosts that have an OS-specific row. Host changes that match the
+environment or default value remove that override, except variables: a host
+variable saved equal to the environment's value stays the host's own. **Use default** previews
+the host's current value and the environment value before confirming.
+The rail reads **off** when the provider is off on the selected computer, and
+that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
+Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
+reads **key** when a live key is set, and with no profiles or linked plan
+**local sign-in** or **not signed in** from the computers' answers.
+Admins and editors change the selected computer's own sections (including
+Skills, Plugins, Permissions, Model Providers and CLI & Args); the computer
+refuses a person once it no longer serves that team. Antigravity's Plugins and
+Skills tabs carry the selected computer's account picker so they list and act
+on the chosen account.
+Viewers can navigate every section, inspect profiles (including disabled ones),
+open the Managed version menu and skill details, search and filter lists
+without changing anything. Write controls stay disabled or hidden, and
+off-provider hints omit "Turn it on" when the person cannot enable the
+provider. The Account tab shows key status without an editable field for team
+viewers. Sign-ins run on the person's session, so a computer that serves the
+window read-only does not withhold them.
+
 Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details
 uses the persisted kind and key. Personal rows offer it only when applied-item
 metadata proves the address.
 
-The profile picker lists environment profiles first, with the names of the
+The profile picker and the selected profile's config, actions and embedded rate
+limits (with its own Refresh usage limits control) share one **Profiles** card
+(matching the host panel), scoped only to the chosen profile. **Profiles & Limits** omits
+the next-run executable line (which lives on **CLI & Args**) and neither it nor the
+provider header renders a separate reporting-host selector or `as reported by` suffix. The picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
 when it has no enabled profile covering it. The action starts browser or
 terminal sign-in for that computer. On Personal, **Add a profile** and
-**Sign in again** let the person choose a computer for a managed profile.
+**Sign in again** run on the computer the page is reading.
 A previously read offline
 computer still shows its last report. The app keeps validated reports in
 window memory while Settings observes them and for up to 30 minutes after the
 last observer leaves, while the environment inventory remains in memory. After a restart or on a first visit without a report,
 an offline computer has no account row or signed-out verdict.
+
+**One profile dialog.** On Personal and teams, Manage opens **Edit profile**:
+name, color, the agents switch, **Open from terminal** and **Switch account**.
+**Sign in again** opens the same form, held, titled **Sign in to <profile>**,
+with the sign-in running inside it; it has no X and cannot be dismissed until
+the sign-in settles. **Switch account** closes the dialog and opens **Add a
+profile**: another account is another profile, never a rebind of this one.
+**Open from terminal** names a directory on one computer, so its host picker
+changes only which computer's command shows. It starts on this computer, or on
+another connected one when this profile is not here. Computers Traycer is not
+connected to are listed but cannot be picked, sandboxes are left out, and a
+single computer is named without a picker.
 
 ## Scope: the organising idea
 
@@ -964,24 +1035,44 @@ Account; the rest is the app itself.
   or reads **Session details unavailable** when none of those are present. The
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list.
-- **Environment** (group id `personal`) - Providers, MCP servers, Skills,
-  Permissions, Agents (id `agents`:
-  the selection guide), Model routing, Variables & shells
+  the row; **Sign out everywhere** is on the list. Above the list, **GitHub for
+  bots and sandboxes** shows the person's own linked GitHub login with
+  **Unlink**, the same on every environment and only while they are linked.
+- **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
+  `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
+  Environment switcher. On desktop, the card switches directly between
+  Personal, teams and Local computers. It keeps the current section when
+  available and uses the same fallback as **Open settings** otherwise.
+  **Manage** opens the full **Environments** directory for previews, invitations
+  and moves. On a phone the card opens that directory directly. Hosts comes
+  first under the card, followed by Providers, Connectors (id `mcp-servers`),
+  Skills, Permissions, Agents
+  (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
-  row shows only Providers, Permissions, Agents,
-  Model routing, Variables & shells and Secrets. Browser agent access is the
-  Browser tab of Permissions (a region below the policy on a team, whose page
-  has no tabs). `agent-definitions`,
-  `browser-agent-access` and `machine-setup` are retired
-  (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to Agents, Permissions and
-  Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their routes). Machine
-  setup's per-OS script runs only on a sandbox without the newer sandbox
-  setup, which Sandboxes edits. These pages
-  read through the window's own host (`usePersonalHostScope()`), never
-  through the picker.
-- **Host** — the sidebar picker scopes Overview, Worktrees and Diagnostics.
-  Its open menu names the configuration when known and offers **Add host**.
+  pick hides Sandboxes, Storage and Members while keeping Providers, Connectors
+  (local `MCP` rail), Skills (local provider-folder skills badged `Local`),
+  Permissions, Agents, Model routing, Variables & shells and Secrets. On
+  Personal or a team, `Skills` is scoped to the active environment (its cloud
+  Skill Store plus tasks and bots in that environment) and `SkillsSidebarCount`
+  counts waiting approvals for the active environment only. Browser agent access
+  is the Browser tab of Permissions (a region below the policy on a team, whose
+  page has no tabs). `agent-definitions`, `browser-agent-access` and
+  `machine-setup` are retired (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to
+  Agents, Permissions and Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their
+  routes). Machine setup's per-OS script runs only on a sandbox without the
+  newer sandbox setup, which Sandboxes edits. These pages read through the
+  window's own host (`usePersonalHostScope()`), never through the picker.
+- **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
+  sits in the Environment group, after Environments. The sidebar label is
+  **Hosts**, or **Host** on a Local row. The page is the collection and the
+  detail: a Local row, or a configuration with one host and no still-local
+  computers, opens that host full width; otherwise a virtualized list sits
+  beside the selected host (on a phone, list then detail). Selecting a row
+  does not wake a suspended sandbox and does not dial a host. `worktrees` and
+  `diagnostics` stay in `SETTINGS_SECTIONS` so a remembered path resolves, and
+  both are in `RETIRED_SETTINGS_SECTION_IDS`. `/settings/worktrees` and
+  `/settings/diagnostics` arm `{ section: "host", tab }` and redirect to
+  `/settings/host` (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
@@ -1003,7 +1094,10 @@ today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A resting clock appends
+**created by {agent} for {task}** on an agent sandbox. A personal Automations
+row ends with its rate and **uses your credits** when it has a price, **no
+charge** when the server gives it none, and no cost before its first shell
+starts it. A resting clock appends
 **storage uses your credits** on Personal, or **storage uses {team}'s
 credits** on a team: the team's credits pay for a team sandbox whoever wakes
 it. A frozen team row says **{team}'s credits ran out.**, and its primary is
@@ -1016,7 +1110,22 @@ show **Retry applying** (or **Repair setup** on an older host), applicable
 starter and keeper, agent/task purpose, session counts and names, and setup
 evidence with support references. **Details** retains lifecycle status, settings
 diagnostics, history and export. Keep states who pays while it is awake (you,
-or the team) once. A size option carries its hourly rate
+or the team) once. A team
+pod's row reads **{name} (Pod {n})**, numbered from the environment's pod list;
+when that label is another row's too, or the pod list does not name the pod,
+the end of its sandbox ID tells colliding labels apart across the whole list.
+Search matches the label shown, and the row, **More**, Stop and Destroy use it,
+the typed confirmation included. A member the team read confirms gets **Stop**
+on an awake pod, **Start** on a released one and **Destroy** where the host
+card offers it, after **Rename** in **More**; the server still checks each. A
+pod's Stop asks first, in Settings and on its host card: running shells stop,
+files are kept, and the next shell starts it again. Its Destroy says running
+shells end while its row or its host reports it awake, starting or resuming,
+or while its host has no answer; it says nothing is running only when both
+report it at rest. A pod's failed Stop or
+Destroy shows only where that action is offered now, and its **Retry** asks
+for the confirmation again. The host card's confirmations close once it no
+longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
 the suspended and stopped rates beside the selection. The defaults shape
 control is the operating system, the resources, that rate, and how waking
@@ -1080,15 +1189,24 @@ capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
 The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
-from `environment.configuration.mcpServers.list`. The list is headed **Connected
-servers**, with **Add a server** at the end of that heading, including on the
-empty page. A row still shows its transport and an Enabled switch
-(`mcpServers.setEnabled`). Remove is a trash button that confirms. There is no
-Edit button and no Tools button. Opening a card stages one switch per tool
-until **Save changes**. Providers are named in the **Server details** line.
-There is no shared Mixed switch. Tool names on this page truncate, with the
-full name on hover; a provider tab's tool names still wrap. Reading never
-changes a toggle. Each provider keeps its existing cache and discovery polling.
+from `environment.configuration.mcpServers.list`, under **Connected** or
+**Available**, with **Add custom** above the list. A connected catalogue
+service shows its mark, name, account, bots and **Disconnect**. One switched
+off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
+viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
+Microsoft Teams, beside Connect until the row is connected. After that press
+the page rereads the services on each return to the app until Teams is
+connected.
+Disconnect ends the sign-in; for a pasted credential, or a server that needs
+none, it asks first and then removes the server, or disconnects the whole
+service where its events are connected. A connector added by hand shows
+its transport and an Enabled switch, and Remove is a trash button that
+confirms. There is no Edit button and no Tools button. Opening a card stages
+one switch per tool until **Save changes**. Providers are named in the
+**Server details** line. There is no shared Mixed switch. Tool names on this
+page truncate, with the full name on hover; a provider tab's tool names still
+wrap. Reading never changes a toggle. Each provider keeps its existing cache
+and discovery polling.
 Add (`mcp-server-dialog.tsx`) writes `mcpServers.put@1.1`; a remote server's
 Secret is picked from the configuration's secrets or typed, and a command
 server is refused one. Remove asks first, naming where the server goes from,
@@ -1105,12 +1223,10 @@ under "On <host> only · not shared", what the provider holds on the viewing
 host by itself, at global scope and in each project and worktree this client
 opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
 <name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. On a team, and on Personal read from
-the cloud, a provider has no Skills tab: the configuration's skills are on its
-Skills page. On Personal read through the window's computer that runs it, a
-provider's Skills tab is that computer's own list, as on a Local row, where the
-provider's tabs are the computer's own, whole. The page's words live in
-`mcp-skills-copy.ts`.
+on a Local row; only a failed send toasts. A provider's Skills tab shows the
+selected computer's own skills (editable by owners, admins and editors;
+read-only for viewers), while shared environment skills live on the
+configuration's Skills page. The page's words live in `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
 switches. The MCP server switch is held off with "Change this in Settings ▸ Personal."
@@ -1121,7 +1237,9 @@ every host?" (`personalRemoveText`); a local entry's keeps its own config or dis
 text.
 
 Service-backed Variables and shells, on Personal and on a team
-(`EnvOverrideEditor`), keep a saved row as the name, the value, and Remove. The value is labelled
+(`EnvOverrideEditor`), show the name, Set or Unset, the value, and Remove.
+Unset hides an inherited variable from new processes. Set with a blank value
+passes an empty string. Remove restores inheritance. The value is labelled
 "Value for {name}" and commits on blur. Typing a new name and saving renames
 the variable in one step, keeping its value: one save that names the old row
 (`from`), refused with nothing written when the old row moved or the new name
@@ -1282,16 +1400,12 @@ the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
 item kind. Such a host would save the change to the environment it serves,
 which on a team's computer is the team's.
 
-**Two sections are both called "Diagnostics"**, one per group, and the group
-heading above each is what distinguishes them - the same way the rail already
-distinguishes everything else. Their ids do not collide: the host one keeps
-`diagnostics` (it is the one in existing bookmarks and remembered tab paths)
-and the app one is `app-diagnostics`. The one surface with no group headings is
-the command palette's settings sub-page, which is a flat list, so
-`navigation.source.ts` gives every section row its group label as a
-`statusBadge` rather than badging only the pair that collides - an absence of
-badge would otherwise start meaning something, and the next duplicate label
-would ship looking unambiguous.
+**Application Diagnostics** (`app-diagnostics`) stays its own section. A host's
+logs are the Diagnostics tab of Hosts, not a second sidebar section. The id
+`diagnostics` stays in `SETTINGS_SECTIONS` for bookmarks and remembered paths,
+and that route opens Hosts on the Diagnostics tab. The command palette's
+settings sub-page is a flat list, so `navigation.source.ts` gives every
+section row its group label as a `statusBadge`.
 
 Usage sits in **Account**, not Host (ticket 13). What it reports is the
 ACCOUNT's token and cost spend, with the host as one filter INSIDE the page
@@ -1316,13 +1430,44 @@ made the host a tier (tabs across the content, an accordion of host cards in
 the rail) all pushed the deepest page four levels down. The picker is
 navigation only.
 
-**One place per host verb.** There is no Hosts page. A separate collection page
-looks harmless but is a second lifecycle surface the moment it can change an
-update policy, which is exactly what the old "My Hosts" list did - so adding,
-comparing and updating hosts all resolve to: the picker lists them, the `+`
-footer adds one, and everything else about a host lives on that host's Overview
-(`host-scope/host-registry-updates.tsx` holds the registry half of Updates,
-beside the local controller's own region in the SAME card).
+**One place per host verb.** Hosts (`hosts/hosts-page.tsx`) is that place.
+The list (`HostsListPane`, model in `hosts-page-model.ts`) is computers and
+sandboxes of the picked configuration, plus still-local computers.
+Personal can open as soon as the directory answers. Settings reads host counts,
+team sizes and the viewer’s roles in one request. A team’s hosts load when
+selected, previewed or searched. Hosts requests summaries without
+per-item reports or setup attempts. The move retrospective reads full reports
+separately to identify computers that applied configuration. Search
+hosts is shown only when the list has more than eight rows
+(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). **Differs** and **Still local** narrow
+it. A Differs heading counts only hosts that still differ; while the summary
+has not loaded (`summaryByHostId === null`) the heading does not treat an
+empty map as "no differences". A host whose last difference just cleared stays
+visible for the open visit and is not counted, so the heading can read
+**No differences**. **Update N hosts** writes through `useHostPolicyWriteRoute`
+(`hosts-batch-update.ts`): a `denied` route is left out, the target is
+`latestAvailableVersion`, and one press is one batch. **Remove N offline
+sandboxes** offers only stopped or failed sandboxes. It excludes automation
+and frozen sandboxes. The server rechecks the freeze under the transition
+lock for both offline and idle batches. A target with sessions requires
+typed confirmation. Cancel sends nothing. **Save and next** walks the filtered Differs list
+(Alt+ArrowDown), one write in flight, and stays on a 409 or 403. **Add a host**
+opens the existing add-host dialog. The old "My Hosts" policy list is not a
+second page: per-host lifecycle stays on that host's Overview, and the fleet
+writes live on this list. Each of those writes takes `useWriteSlot` once per
+press.
+
+The host Overview has no Differs section. Its setting rows end with **Manage
+for <host>**, which opens that host's editor. The CLI row is **CLI paths and
+overrides**.
+
+**Removing a folder skill from Hosts.** In Providers → Skills the selected
+host lists its local folders alongside environment skills. A confirmation
+belongs to one settled read of that host, provider and account. A refresh
+requires a new confirmation. The host supplies an opaque folder identity
+on `providers.list@10.22` and checks it on `providers.nativeMutate@1.7`.
+An older host can list skills but needs an update for removal from this
+page. The client never retries a refused removal without the identity.
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up
@@ -1441,6 +1586,9 @@ Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
+Personal counts this computer once its own status has answered. With no
+route to its host there is nothing to ask, so Personal's host list decides,
+as it does for every other computer that is away.
 An explicit selection that leaves membership stays vanished, with its picked
 name and a Forget control; loading or failed membership selects nothing. On a
 team it is never vanished and never replaced by another member while
@@ -2375,11 +2523,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     without a hand-written entry is still findable.
   - **Surface rows.**
     Some rows belong to a SURFACE rather than to a region, because what they place is not a region; `regions/area-rows.ts` lists them in order with what each depends on, and `inspector/rows/surface-placement-rows.tsx` draws them.
-    The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`) then **`Side tab view`** (`arrangement.sideStripView`: Tabs only or Tabs and agents), in that order whatever Placement is (T1).
-    `Side tab view` picks between two pictures of the strip drawn from the real rows and the sample agents, one with the open task's live agents under its tab and one without.
-    It is disabled while the tabs are at the top - "Set Placement to Left or Right to use this.", which the canvas chip says too - and `Tab overflow` is disabled while they sit at a side - "Set Placement to Top to use this."; each stored value is kept.
-    The desktop's expanded task list draws neither view: only the collapsed rail and the phone layout's strip draw the Activity view's sections.
-    In the editor its canvas part is the live agents list under the sample tab: hovering or pressing the row lights or rings that list (ghosted while the value is Tabs only), a press on the list selects the row, and with no room for the list the canvas chip on the strip says why.
+    The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`).
+    `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this."; its stored value is kept.
+    A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Composer opens with **`Toolbar style`** (`model.toolbarStyle`, Flat or Bordered, drawn as the real buttons): it styles every toolbar button, so it is an area row rather than a detail of the Model region it is stored on (C3).
@@ -3179,7 +3325,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
   `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
   `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
-  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
+  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.31`
   paths stored under `antigravityCli` without affecting `agy_acp_server`), and
   retry targets only `antigravity-cli`; on older hosts or team computers that
   button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
@@ -3902,7 +4048,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       the only reason a skill directory under `~/.agents/skills` can be read at
       all. Hardening it to accept known roots only would break this surface;
       `SKILL.md` would then need its own read verb.
-    - `stripSkillFrontmatter` removes the leading `---` block before rendering
+    - `parseSkillMarkdown` renders only the body after the leading `---` block
       (the header already shows those two fields, and a renderer with no
       frontmatter plugin prints them as a `<hr>`-delimited paragraph). It is
       deliberately narrow - only a block at byte 0 with a closing fence - so a
@@ -4450,6 +4596,11 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       credential does not change which CLIs are installed, and re-probing every
       harness is the fan-out `useRefreshHarnessCatalog` keeps behind an explicit
       user action.
+- `Message review` (section id `message-review`, route
+  `/settings/message-review`) appears in the sidebar only for admins of
+  the selected team. Verified team admins can review messages inline, edit **Judge instructions** and choose
+  the review mode in all builds. Turning on Auto requires a positive
+  availability check. Notifications can still open the queue in a dialog.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
   `panels/permissions-settings-panel.tsx`) How much an agent may do on its own,
   and who reviews the rest; on Personal its subtitle reads "What your agents
@@ -5023,8 +5174,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       nothing outside Settings reads it. It is keyed by the signed-in viewer
       only: the partition applies on every read, so no frame shows one account
       another's edit, and on every write.
-      - Settings is one instance per window: the modal on a wide window, the
-        Settings page on a phone, never both. No component lives as long as
+      - Settings is one instance per window: the modal on a wide window (or
+        the tab the person opened from it), the Settings page on a phone,
+        never both. No component lives as long as
         it does, which is why the edit is a store. Everything below replaces
         the page and keeps the edit and the drafts already taken:
         - leaving Permissions for another section, as Judge's own "Open
@@ -5033,6 +5185,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
           modal to non-modal, and Radix remounts the modal's content
         - widening a window past the phone width, which turns the phone's
           Settings page into the modal
+        - "Open as tab", which replaces the modal's body with the tab's. The
+          Settings overlay's `promotion.prepare` sets the handoff flag first;
+          a refused promotion clears it (`cancelRulesEditHandoff`) and the
+          modal keeps the edit
         - the strip evicting a hidden Settings page and rebuilding it
           (`durableState: reconstruct`)
       - Only an actual close resets it. `SystemTabModalHost`, always mounted,
@@ -5227,854 +5383,45 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   hooks. This settings panel edits only the global guide. A workspace can add
   `.traycer/agent-selection-guide.md` manually; agents layer that file over the
   global guide when they work in that workspace.
-- `Fallback` (section id `fallback`, route `/settings/fallback`,
-  `panels/fallback-settings-panel.tsx` plus `panels/fallback/`) The whole
-  configuration surface for **automatic provider fallback**: what the host does
-  when a turn dies on a provider error it cannot retry (rate limit, outage,
-  billing, signed out). Backed by `providers.fallbackPolicy.get` / `.set`.
-  - **Host-scoped like Agent selection**, and for the same reason: the policy
-    lives in `provider-accounts.json`, which is machine-local. On a personal
-    computer that makes it one policy per Traycer user **per host**; on a
-    team-owned computer it is one policy **per computer**, the team's, which
-    every member reads and only the team's own page sets (the `source` bullet
-    below; `providers.fallbackPolicy` refuses a write there).
-    The panel mounts `HostScopeGate`,
-    re-provides `HostRuntimeContext` only at `status === "ready"`, and keys its
-    editor on `scope.hostId` so one machine's draft can never be saved to
-    another's row.
-  - **It is the one panel that names its host in the description** -
-    "Applies to your chat agents on `<host name>`" - which is a deliberate
-    exception to the no-readout rule above. The sentence is not a second copy
-    of the sidebar's label; it rules out the reading that this configures every
-    agent on the machine. The policy covers **chat** agents and never terminal
-    agents, which cannot be reconfigured in place and get no fallback at all -
-    the signed-in user's own chat agents on a personal computer, and every
-    member's on a team-owned one, where the read-only state says whose policy
-    it is in its own sentence. The chat surfaces link in here from another host's chat
-    (through `carryViewedHostIntoSettingsScope`), which is precisely when a
-    panel that said nothing would be editing the wrong machine.
-  - **Groups**: Fallback (the `Automatic fallback` master switch, on for a user
-    with no saved row and off over a row the host cannot read or after a reset,
-    and the `Try these in order` step editor), Behavior, Equivalent
-    models, Advanced per-failure overrides, and a Danger Zone. Every policy
-    field is compared by `fallbackPolicyValuesEqual`; a field missing from that
-    function is equal to itself by omission, so an edit to it alone would
-    compare equal to `persisted` and the notice would call an unsaved change
-    stored.
-  - **The step editor is the only drag surface in Settings**, so it carries ▲▼
-    buttons as well: a pointer drag is unreachable from a keyboard and awkward
-    on touch, and this list is the feature's whole configuration. Only
-    `PointerSensor` is registered - the buttons are the keyboard and touch
-    path, and two competing keyboard gestures over one list would be worse than
-    one. `Notify me` has neither handle nor arrows.
-    **The handle is therefore hidden from assistive technology, not merely
-    silent (follow-up AX7).** dnd-kit's `attributes` put `role="button"`,
-    `tabIndex={0}`, `aria-roledescription="sortable"` and an `aria-describedby`
-    pointing at its own instructions - "press the space bar, use the arrow
-    keys" - on the handle span, and with no `KeyboardSensor` nothing implements
-    that gesture. So the handle was promising a gesture that does nothing, to
-    exactly the users who cannot use the gesture it does have. Only `listeners`
-    are spread now, which keeps the pointer drag and drops every promise, and
-    the span is `aria-hidden` with no label: it is a grip affordance for a
-    mouse. What replaces the promise is real - the `<ul>` is `aria-labelledby`
-    the "Try these in order" heading and `aria-describedby` the instruction
-    paragraph below it, whose first sentence names the Move up and Move down
-    buttons as the way to reorder. One paragraph, the visible one, rather than a
-    screen-reader copy that could drift from it. The alternative -
-    registering a working `KeyboardSensor` - was available and rejected for the
-    reason above: it would put two keyboard gestures on one list.
-  - **`Notify me` has no switch either.** It used to carry the same `Switch` as
-    every other row, beside copy saying "Always runs when nothing else worked" -
-    two statements that cannot both be true, and the one a first-time user
-    believes is the switch. They read it as a notification preference; it is
-    nothing of the kind. Turning it off suppresses no notification (exhaustion
-    ends in the same terminal consequences and the error card is always
-    published). What it changes is narrower than the line that used to sit here
-    ("whether a notify-only grace hold arms"), which is now false: a
-    non-transient failure whose plan narrows to `notify` alone **does not arm at
-    all**, so there is no countdown for the step to add or remove - the chat
-    takes the terminal path and the user gets the error card's manual steps. The
-    step still buys something for the two TRANSIENT reasons
-    (`provider_unavailable`, `provider_connection_failed`): their plan narrows
-    to `notify` alone, they arm for a short same-tuple retry series, and they
-    settle at `notify` with no countdown at any point. Remove the step from
-    their plan and nothing arms, so the retries are lost with it. Neither is a
-    choice this page can explain on a switch. So the
-    ordinary state renders a static `Always`, matching the reserved gutters the
-    row already draws in place of a handle and arrows: absence says "this cannot
-    be changed" once, where a disabled switch invites the reader to look for the
-    state that enables it. A stored ladder that OMITS the step still renders
-    honestly, with a one-way `Add this step back` link - there is deliberately
-    no path from here to turning it off, so nothing implies the
-    always-published error card is something the user switched on.
-  - The ladder states the session/history, blocked-message retry and queued-message
-    consequences once above the steps. Each step has its own inline explanation,
-    with reorder, disable and reopen instructions below the list. Behavior's
-    timing explanations are inline beside their controls; the return-session
-    consequence is beside the setting and the queued-message consequence is
-    beside automatic return. Controls keep accessible descriptions linked to the
-    visible text. Per-problem settings sit under **When a problem happens**.
-    The strip is labelled **Your main plan** and shows the ladder. Inherited
-    rows read **1 problem follows the main plan** or **{N} problems follow the
-    main plan**, and **· {M} custom** when any row is custom. Each problem
-    row's badge is **Main plan** or **Custom**. **Reset all to main plan**
-    clears every override. The profile step reads "Switches to a different
-    account you're signed in to. Starts a fresh session from this transcript."
-    The tier step reads "Tries a backup model from the Equivalent models tab.
-    Starts a fresh session from this transcript." Their chips are **other
-    account** and **equivalent model**. Every problem row remains visible with
-    its own chain. Clicking a row expands its controls. There is no separate
-    Customize toggle.
-  - **Enablement is PRESENCE in the stored `ladder`**, which cannot represent
-    where a turned-off step sat. The panel therefore holds the four-row display
-    order in its draft and persists only the enabled subset; a step turned off
-    and then reloaded loses its exact position, and the editor's own copy says
-    so. The alternative was widening the wire shape to `{ kind, enabled }[]`,
-    which would have reached the host's validation and the engine's ladder walk
-    for a presentational fact.
-    **A turned-off step goes as late as it can, which is NOT the end**: it is
-    placed immediately before the `notify` slot. `notify` is the terminal step -
-    the engine's ladder walk stops at the first one it reaches - so a row after
-    it can never run, and a disabled row is exactly the one a user is about to
-    turn back on. Appending past `notify` handed them a step that read as
-    enabled and was unreachable, with nothing on screen saying so; the wire
-    permits such a ladder (uniqueness and length are all it checks) and the host
-    stores it verbatim, so nothing downstream repaired it either.
-    **The display order also survives a save echo.** The echo carries back the
-    ladder that was just SENT, which encodes enablement as presence and so
-    cannot say where the turned-off steps sat - re-deriving from it moved them,
-    which made "turn a step off, let the save land, turn it back on" write a
-    ladder the user never arranged. `fallbackDisplayOrderFor` keeps the local
-    order whenever the incoming ladder is what that order already produces for
-    its enabled set, and derives afresh only when the incoming policy genuinely
-    reorders (a restore, or a policy written elsewhere). An externally authored
-    early `notify` still renders where it is stored.
-    **Rendering an early `notify` honestly is not the same as letting rows cross
-    it.** Holding the `notify` slot fixed stops `notify` moving and says nothing
-    about the other rows: with `[profile, notify, tier]` hydrated, the movable
-    list is `[profile, wait, tier]` around a fixed slot, so dragging `profile` to
-    the end of that list writes `[wait, tier, notify, profile]` - an enabled step
-    that ran a moment ago, now below the terminal one, from a gesture that
-    mentioned neither. The same splice can do it to a row the user never touched:
-    dragging `tier` to the top shifts an enabled `wait` down across the slot, so
-    clamping only the moved row would not close it. `moveFallbackRung` therefore
-    REFUSES a move whose two ends lie on opposite sides of the slot, and the ▲▼
-    buttons are disabled at that boundary so a refused move is never offered as
-    an active control. Neither can fire on a ladder this panel wrote, where
-    `notify` is last and every movable row is above it.
-  - **Overrides is a responsive list of problems with one inline editor open
-    at a time.** Every row starts collapsed and shows its configured behavior
-    and whether it follows the main plan or has a saved custom rule. Expansion
-    is local UI state, never a policy write. Eligible actions are checkboxes;
-    unavailable actions are explained in a disclosure, never disabled controls.
-    Rows and eligibility are derived from the protocol taxonomy. Connection
-    failures and excluded reasons have read-only summaries, with a per-reason
-    reset when a stored override exists.
-    The preview respects the stored order and stops at the first `notify`;
-    selected actions after it are marked as unreachable. A transient retry is
-    shown only when the narrowed sequence is nonempty. Explicit `"off"`, empty
-    sequences and sequences with only ineligible actions do not promise retries.
-    With automatic routing off, summaries describe what the settings would do
-    when it is enabled. Billing's notification and confirmed-sign-out gating
-    remain disclosed, and switch choices explain the fresh session.
-    Writes still use the existing four-row display order, carry terminal
-    `notify` through, and remove an override only when its FULL sequence equals
-    the base plan. Disabled checkboxes keep their place when that order agrees
-    with the saved sequence; viewing an older custom sequence never rewrites it.
-    **Use main plan** removes one override; **Reset all to main plan** removes
-    all overrides without touching other policy fields. Undo is an inverse of
-    that reset, held by the parent editor so it survives a tab change. It waits
-    for a confirmed current view, is unavailable for unknown/refused saves,
-    preserves unrelated fields, and expires on the next policy edit, full reset,
-    group restore, or device/editor remount.
-    Save feedback sits above the collapsible list. Unknown request IDs retain
-    their originating row so a collapsed row can say **Check save** without
-    treating the most recently edited row as the failed request. Existing
-    tab-level attention and the parent reducer's save/reconciliation rules
-    remain authoritative. Quiet save confirmation requires the submitted policy
-    to match the current confirmed view; a read-back that restores older values
-    cannot claim the change was saved. Undo and read-only reset restore focus to
-    stable labels. No new policy storage or recovery engine behavior.
-  - **Equivalent models** is the user's statement about which models are
-    interchangeable, and the only thing that makes the "equivalent model" step
-    possible - the host will not move a chat between a standard and a frontier
-    model on its own guess. The vocabulary is **tier**: the seed is three tiers,
-    **Frontier**, **Flagship** and **Standard**, and each tier is a list of rows
-    tried top to bottom. Each row is **provider + model or pattern + optional
-    effort**, with a `#` rank in front of it.
-    **The Model cell is a combobox over the provider's catalog**
-    (`fallback-model-pattern-combobox.tsx`, composed from `command.tsx` and
-    `popover.tsx`) on a host whose `providers.fallbackPolicy.get` line is 1.1 or
-    later - read off the NEGOTIATED line (`useFallbackPolicyPatternLines`),
-    never inferred from a preview response carrying `matches`, which the
-    1.0 → 1.1 upgrade synthesises. What it saves depends on what was typed:
-    an exact model id or label puts that model first and picking it stores its
-    SLUG; three or more other characters make the first option **Any model
-    containing "…"**, which saves `*text*`; and a typed `*` builds the pattern
-    as written (`*` is the only wildcard, matched case-insensitively against
-    slug and label by the protocol's `modelMatchesPattern`). A bare `*` is
-    named **Any <provider> model** ("Any Codex model") in the option, the
-    cell and its accessible name, beside the mono `*`, so the row says it
-    claims the whole provider. The models the pattern reaches are numbered in
-    the order they would be tried, and while a pattern is being typed the
-    input row counts how many it reaches. A pattern row wears the `*` badge
-    (text alternative "pattern") where the old "family" tag was, and the
-    trigger's pill - "2 models", or "1 conflict" - is part of the trigger's
-    accessible name. The trigger declares `aria-haspopup="dialog"`: what opens
-    is the popover, which holds the list's own combobox input and listbox.
-    A catalog that answers while the list is open re-seeds the highlight as a
-    fresh open would, so Enter on an exact pick still picks the model.
-    **A model can be in only one tier.** A model another tier already owns is
-    listed as **in <tier>** and cannot be picked; a pattern that would reach
-    one is offered disabled, with the reason ("GPT-6-Astra is in frontier and
-    GPT-6-Sol is in flagship") as its description, and Enter on it announces
-    that reason through the editor's `role="status"` region rather than
-    saving; its hint suggests a narrower pattern that is free (for example
-    `*gpt-6-luna*`). The keyboard reaches refused options - the list drives its
-    own arrows, since cmdk's skip `aria-disabled` items - so a refusal can be
-    heard. A stored policy that breaks the rule anyway (written by an older
-    client, or by an edit elsewhere) is RENDERED, never refused: both rows get a
-    red **conflict block** naming the other tier, saying the first tier
-    handles the model because it is listed first, with **Edit pattern** (or
-    **Change model** on an exact-pick row) and **Go to the <tier> row**. The
-    block is `role="alert"` only on the conflict's FIRST appearance in the
-    panel (`fallback-conflict-announcements.tsx`, keyed by harness, model slug
-    and the set of tier ids, and held for the policy editor's lifetime): the
-    Equivalent models tab unmounts when left, and a permanent alert re-read
-    every conflict on every visit. **Go to the <tier> row** moves focus to that
-    row's Model cell, addressed by the row's draft key like the removal
-    handoff below. Conflicts are computed draft state
-    (`fallbackTierConflicts` over `findTierConflicts` and the catalogs the
-    editor already holds), never a validation error: **there is no save gate
-    anywhere** - the master switch, the timings and every other tier still
-    commit while a conflict stands, and an Undo that brings one back is not
-    refused.
-    **Each row's status line** comes from the preview's `matches[]`, falling
-    back to `resolvedModel`: "Tries A → B → …" in try order, a match the walk
-    would skip struck through with an amber `warning` pill, "No <provider>
-    model matches <pattern>" in red for a pattern that matches nothing, and
-    "Can't check right now: …" in neutral when the check itself was skipped
-    for an environmental reason. An exact pick that resolves to itself says
-    nothing - the line appears only when it adds something.
-    Effort offers the picked model's own `supportedReasoningEfforts` for an
-    exact pick, the UNION over the pattern's matches for a pattern, and the
-    union across the harness's models when the pattern matches nothing yet
-    (the effort applies to whichever model the hop takes); the catalogs come
-    from `agent.gui.listModels`, read once per DISTINCT harness in the draft
-    through the same cache-only slots the model pickers use and gated on
-    availability (`fallback-catalog-options.ts`). Changing a row's provider
-    clears its model and effort, since both are one catalog's vocabulary.
-    **On a 1.0 host the Model cell is the old select**, unchanged: it lists
-    the catalog by label and stores the slug, a stored value that is not a
-    catalog slug is pinned as the first option and tagged "family", and no
-    conflict is drawn - "one model, one tier" is a pattern-era rule a 1.0
-    host's word matcher does not apply. The try line renders on both.
-    **The preview** is asked only for the tiers on screen. On a
-    `previewTierGroups` 1.1 line a blank draft row travels in the request and
-    comes back as a skipped row, so adding a row no longer blanks every other
-    row's line; on 1.0 a blank row still closes the gate, since the 1.0
-    request cannot encode one.
-    **The default tier** ("For a model not in any tier", one select above the
-    list, a `Default` pill on the card) is the tier the step uses for a model
-    in NO tier. The seed sets it to **flagship**, so an unlisted light model
-    (a Haiku, a mini) is now tried against Flagship models rather than skipped;
-    "None - skip this step" keeps the old behaviour. The editor carries the
-    marker through a rename, clears it on a delete and restores it on that
-    delete's Undo; the schema refuses a default naming no tier. The Ladder
-    tab's step hint asks the same question the error card's verdict does
-    (`tierGroupsNameDestinationFor`), over the DRAFT and the editor's cached
-    catalog for the last-run harness. On a 1.0 host it asks the released
-    rule instead (`fallback-legacy-family-routing.ts`), because that host
-    reads a row as a family word: a whole word in the model's ID (never its
-    name), the longest family deciding the tier, then the default tier. The
-    pattern answer there would tell a user whose `gpt` row routes
-    `gpt-6-sol` to a Claude model that nothing is set up. The per-row preview cannot supply
-    effort normalisation: with no failed tuple the engine's walk stops at the
-    resolved slug and never reaches it, so it returns no effort information.
-    A stored effort outside the offered set keeps an option of its own and
-    stays selected, marked as not offered - the same range-render rule the
-    provider select and the timings use. Effort is ALWAYS a select - there is
-    no free-text effort input. When nothing is offered (an older host, a
-    harness the user no longer has, a cold slot) it still renders: disabled
-    on "Any effort" when that is the stored value, since there is nothing to
-    pick, and enabled when a value IS stored, so the one edit still possible -
-    clearing it back to "Any effort" - stays possible. The provider select offers the GUI-capable
-    harnesses only - the rung skips anything else with `harness-not-gui` - and
-    a stored id outside that set still gets an option of its own.
-    **Test a model** (`fallback-test-model-panel.tsx`, pure half in
-    `fallback-test-model.ts`) is a button in the section header that opens an
-    INLINE panel under it - not a dialog, so the tiers it tests stay on screen.
-    It reads "If <provider> <model> is blocked by <a rate limit | another
-    error> …", with the account (that provider's last-used, checked against its
-    live accounts, else the first account listed - never a disabled Terminal
-    account; no control for a provider with none) and the permission mode (the
-    user's default, clamped to what the provider honours) beneath. This picker
-    uses the shared presentation order, with Auto last and its **Experimental**
-    badge on both the option and selected value. Agent mode
-    and fast mode are carried from the defaults, as the new-conversation modal
-    seeds them. A model catalog that fails to load says so in the Model picker
-    and offers "Try again". It answers for the DRAFT, blank rows and an unsaved
-    default tier included. The tier comes from the protocol's
-    `routeTierGroupForFailedTuple` with the editor's cached catalog - the
-    readable-catalog answer - as "Traycer uses the <tier> tier · <model> is in
-    it through <pattern> (row n)"; the "(row n)" lookup uses the router's own
-    identity (`failedModelRoutingIdentity`). Every row of that tier follows
-    with each match in try order, from `previewTierGroups`@1.1 called with
-    `blocked` set to the tuple, so the host runs the live walk (same-as-failed,
-    permission-mode fit, the sibling rule after a rate limit): **switches
-    here** (`success`), **then**, and **skipped · …** - neutral for the blocked
-    model itself and a blank row ("blank, skipped"), amber `warning` for the
-    world, red for a pattern that matches nothing. The wireframe's own words
-    where it names one ("the blocked model"), the host's label otherwise. At
-    phone width a pill drops under its model and wraps inside itself (`Badge
-wrap`). Each row names the account its first usable match runs on, the
-    Terminal account included. The walk is asked about the tiers as last
-    COMMITTED (the draft reducer's `committedTiers`), so a tier rename typed
-    into the name field sends nothing until it commits on blur, while the
-    header follows the live draft at once. When the walk comes back without
-    the routed tier's rows - the host read the model's name from its own
-    catalog and routed it elsewhere - one line says which tier the host would
-    use, never a named tier over empty rows. Below the rows, "If none of these
-    work: …" is the draft's steps after the equivalent-model step for that
-    failure. "Another error" stands for every failure other than a rate limit
-    that can reach the equivalent-model step (auth, billing, model
-    unavailable, provider unavailable), each on its own effective ladder (its
-    override, else the main order, narrowed to the steps that failure can
-    take): when they agree the line says so, and when they differ it says
-    "depends on the error; see Overrides". Three footers cover what the header
-    alone would hide: a model in no tier goes to the default tier; with the
-    default set to None there is no equivalent-model step and it goes straight
-    to the next step; a model in two tiers is handled by the first-listed, with
-    a red **fix** that moves focus to that tier's row (the conflict block's
-    go-to-row). A failure whose steps leave out the equivalent-model step (or
-    turn them all off) says so in one line, naming the step it goes straight
-    to, instead of a tier that never runs. With **Route automatically** off the
-    host arms nothing, so the verdict leads with "Route automatically is off,
-    so nothing switches on its own. With it on:" and still shows the dry run.
-    Escape and ✕ close the panel and return focus to the button. The verdict
-    is announced as ONE sentence through a visually hidden polite status
-    mounted with the panel (the tier, and where the chat switches to); the
-    visible rows and pills are not a live region. It is offered only on a
-    `get`@1.1 host, since its router reads rows as patterns, and the dry run is
-    asked only on a host whose negotiated `previewTierGroups` line is 1.1 or
-    later - gated in the hook itself, and read off the line, never off whether
-    `matches` is present. Below it the walk cannot be asked for, so the panel
-    shows the tier verdict and each row's first match from the editor's own
-    preview, with "This host can't simulate the walk; showing what your tiers
-    say."
-    Row ORDER inside a tier is load-bearing (the rung walks it and takes the
-    first usable target) so rows carry ▲▼. TIER order is not a routing
-    control: a model belongs to one tier, and when a draft breaks that rule the
-    fix is the pattern, not the order - so there is deliberately no tier
-    reordering, and the conflict block's "listed first" is a description of
-    what happens until the fix, not an invitation to reorder. There is
-    deliberately **no drag surface here**: the step editor stays the only one,
-    because a row list is unbounded and nested inside a scrolling pane, which is
-    where drag is worst, and ▲▼ is the keyboard and touch path either way.
-    **Narrow panes stack each row** (the editor is an `@container`; below
-    `@2xl` a row is rank · provider · effort on one line, then the Model cell,
-    the status line and the row actions), with fluid sizing only.
-    Empty is a state a user can REACH, and it is not the same as never having
-    had tiers: the host seeds on first read and marks the user, so the empty
-    state offers **Restore the default tiers**, which calls the RESTORE op
-    rather than saving a client-built list - only the host can build the seed a
-    first read would have produced - and on a `get`@1.1 host the restore also
-    writes the default tier (`flagship`). On a `get`@1.1 host the same control
-    also sits in the footer beside **Add tier** while tiers exist, behind the
-    shared destructive confirm ("Replace your N tiers with the default
-    Frontier, Flagship and Standard tiers? This also sets the default tier to
-    flagship."), since there it replaces work and has no Undo; focus returns
-    to the button once the restore settles. A 1.0 host gets no footer
-    restore, as in the released editor: its restore writes its own older
-    seed and keeps the current default, so that confirm would be untrue, and
-    it refuses the restore outright when the default names a tier of the
-    user's own. The empty state's button restores directly on every host -
-    there is nothing to lose, and no tier is left for a default to name. Deleting a
-    tier or a row offers **Undo**,
-    and undo dispatches the INVERSE of that one removal into the current draft -
-    not the policy as it stood when the toast was raised. A toast outlives its
-    render, so a captured snapshot also reverted every unrelated setting changed
-    since it appeared (the maximum wait adjusted while the toast was still up),
-    and an older toast's Undo resurrected a row deleted after it. The inverse
-    carries the removed tier or row WITH its identity and its index, so undo
-    brings back the same row rather than a lookalike, at the position it held -
-    position being the one thing a user cannot retype - and answers "already
-    back" or "its tier is gone" by doing nothing.
-    **Removal hands the keyboard on.** Filtering out the focused button's own
-    subtree left focus on `document.body`: a keyboard user was returned to the
-    top of the page and a screen-reader user was told nothing, after a gesture
-    they made deliberately. `useRemovalFocus` takes an ordered list of selectors
-    and focuses the first that exists once the removal has rendered - the row
-    that takes the removed one's place, its neighbour if it was last, then the
-    `Add` control. Rows are addressed by their draft key, never by a tier's
-    editable name. A new row's model or pattern starts
-    EMPTY (invalid until chosen, so an invented default is never saved as a
-    choice) while its provider is SEEDED - a closed union with a control right
-    there is a starting point, not a fabricated answer.
-    **Candidate rows carry a client-side identity** (`fallback-tier-group-keys.ts`),
-    minted once when a row enters the draft - at hydration from the stored
-    policy, or when the user adds one - held in the draft reducer beside
-    `displayOrder`, and stripped before anything is sent. The wire shape cannot
-    supply the key: `TierCandidate` is `{harnessId, modelFamily, reasoningEffort}`
-    with no id, so a content-derived key collides the moment two rows hold the
-    same values (two fresh rows are both empty, and nothing dedupes two identical
-    fully-specified ones), and an index key makes React reuse the node at a
-    POSITION rather than follow the row - which these rows reorder. A policy that
-    arrives from somewhere other than the editor (a host echo, a revert) keeps the
-    existing identities when it is structurally the list already on screen and
-    re-seeds otherwise; mapping an unfamiliar list positionally would be index
-    keying by another name.
-    **Groups carry one too** (`draftKey`), and the argument that they did not is
-    the one this reversed. `fallbackPolicySchema` refines group ids unique, but
-    the id is the group's editable NAME: keying the card on it changed the key
-    on every keystroke of a rename, so React destroyed the focused input after
-    the first character and blur/Enter never committed the whole name - and the
-    intermediate values a rename passes through are allowed to be duplicate or
-    empty, which a key has to survive and a unique-id argument does not cover.
-    **A REVERT keeps identities where a re-seed would not.** A refused save
-    returns the draft to `persisted`, and a rejected value edit differs from
-    what is on screen BY DEFINITION - so the structural comparison above always
-    failed, every candidate row remounted, and the field the user was still
-    typing in was destroyed by the code path whose job was to put their value
-    back. `revertKeyedGroups` asks the weaker question - same number of groups,
-    each with the same number of rows - and keeps every key when the SHAPE is
-    unchanged, because both its callers (the revert, and the read-back below)
-    restore a list this editor already held identities for. A shape change (a
-    rejected removal) has no correspondence left and re-seeds. The echo path
-    still uses the strict comparison: a restore replaces the rows wholesale and
-    is not a list this editor produced.
-    **A re-seed INVALIDATES a removal's Undo, and that needs a generation
-    rather than an address (follow-up #10).** A removal toast carries the
-    inverse of its own operation, addressed by `draftKey` - and a re-seed
-    replaces every one of those keys, so afterwards the inverse holds an address
-    that names nothing, which is indistinguishable from "the row really is still
-    missing". Delete `g1` from `[g1, g2]`, let the save be REFUSED (the revert's
-    shape mismatch re-seeds every group), rename the restored group to `g3`,
-    then press the still-open toast's Undo: neither the stale `draftKey` nor the
-    id matches, `g1` is inserted, and one gesture undoes the deletion twice. The
-    id check alone got the un-renamed case only, and only because two groups
-    with one name is not a valid policy - it answers "would this produce a
-    policy the schema rejects", not "is this inverse still applicable".
-    `toKeyedGroups` - the single re-seed site, reached by hydration,
-    `reconcileKeyedGroups`' foreign list and `revertKeyedGroups`' shape change -
-    bumps a module generation, each inverse is stamped with the generation it
-    was minted AT (read before the commit that removes the row, never inside the
-    Undo callback, where it would sample the generation at Undo time and always
-    compare equal), and `applyGroupsInverse` refuses a stamp that has moved. One
-    guard for both arms: the candidate arm already failed SAFE for the same
-    underlying reason, so the guard makes its reason explicit instead of
-    incidental.
-  - **When an edit is SAVED depends on the control kind.** Switches, selects,
-    ▲▼, buttons and the Model combobox (a value is saved only when an option is
-    picked - typing into its search saves nothing) produce a complete value per
-    interaction and commit immediately. **The one text field, the tier name,
-    commits on BLUR or Enter**, because its intermediate states are not
-    values anyone means:
-    "fast" passes through "f", "fa", "fas", and a save per character persists
-    three tier names nobody chose and spends a catalog read per candidate
-    previewing each. Local validation still runs per keystroke, so the inline
-    message under a blank tier name appears as it goes blank rather than when
-    the field is left. Enter does not also blur - the field is not a form.
-  - **A save's echo cannot overwrite a newer draft, and TWO saves cannot be
-    confused.** Every edit bumps a `revision`; every dispatched save gets a
-    request id minted at the call site (the reducer has not run yet, so the
-    revision the request carries is not observable from there) and the reducer
-    records the pair in `pendingSaves`. A reply names its request, so it is
-    matched to the revision IT carried: the response is applied to the draft
-    only when that revision is still current, and otherwise only records that
-    the host stored what was sent.
-    `pendingSaves` is a LIST because one slot was the defect: every control here
-    can commit while another save is in flight, so start A at revision 1 and B
-    at revision 2, and B's start overwrote A's marker - when A's reply arrived
-    the reducer compared revision 2 with revision 2, decided the echo answered
-    the draft on screen, and wrote A's older policy over B's. A third edit then
-    started from that stale value and could permanently undo B. `persistedRevision`
-    guards the other direction: replies are FIFO in practice, but nothing here
-    depends on it, and an out-of-order pair would otherwise leave the OLDER
-    value in `persisted` as what the next refusal reverts to.
-    Correlating rather than serialising is deliberate: serialising would delay
-    the second request until the first settled, which changes when a commit is
-    dispatched, and the commit-on-blur/Enter rule is pinned on that being
-    synchronous with the gesture.
-  - **A failed save says only what it knows about the host's row.** Three
-    outcomes, because "your last saved settings are back on screen and still in
-    force" is a claim about the host that most failures cannot support:
-    - **refused, reverted** - the host answered and rejected the value and
-      nothing newer is on screen. Both halves of that sentence are true.
-    - **refused, kept** - the host answered and rejected an OLDER draft while
-      the user has since changed the same page. The refusal is reported; the
-      revert is not applied, because it would throw away typing the host never
-      judged, and that edit carries itself to the host through its own commit.
-    - **unknown** - the request went out and no answer came back. The host may
-      have committed and lost the reply, so nothing may be claimed. The draft
-      stands and a **read-back** settles it.
-      The line is drawn by `mayHaveReachedHost`, not by the error's class and not
-      by `isTransientHostRpcFailure` - which merges the first and third (and folds
-      in a host-ANSWERED fatal marked `retryable`, so it used to print "couldn't
-      reach this host" about a host that had just answered). False means the
-      request never ran, so "nothing was saved" is true and the revert is right;
-      true is the ambiguous post-send case. At its worst the old copy told a user automatic fallback was off while
-      the host had it on.
-      The read-back is the **only** action that installs a policy this editor did
-      not send, and it is gated twice: it must name the request that went
-      unanswered, and it replaces what is on screen only while the user has not
-      edited since - so the standing rule that a later read never yanks a control
-      out from under someone mid-edit still holds. A read-back that fails leaves
-      the notice standing with its own **Check again**. The ticket is superseded
-      only by a newer save that SUCCEEDS - a newer save's start, and its refusal,
-      both preserve it, because starting is not an answer and "B was not written"
-      says nothing about A - or by a confirmed reset **that went out after the
-      unanswered save**, which voids the question rather than answering it. Both
-      discharges are the same request-ORDER test, and the reset needs it for the
-      same reason the success does: a reset is no evidence about a write
-      dispatched later than itself, and voiding that write's ticket left the
-      uncertainty notice on screen with nothing behind its retry. A late answer
-      to a ticket that really was superseded is dropped.
-  - **The per-row "resolves to" preview is an RPC, not a computation.**
-    Resolving a family to a slug needs the live catalog, the provider's enabled
-    and runnable state, and which account would run it - none of which the
-    renderer has. `providers.fallbackPolicy.previewTierGroups` runs the engine's
-    own `enumerateTierCandidates` walk, so the editor cannot offer a target the
-    engine would skip. It renders the host's `skipLabel` rather than decoding
-    `skipReason`, so a reason a released client has never heard of still prints
-    a sentence instead of blanking the row, and `null` preview data renders no
-    verdict line at all - the honest absence on a host too old to answer.
-    The read is gated on two separate questions: the host must ADVERTISE the
-    method (it is optional rather than floor, and `useHostSupportsMethod` fails
-    closed), and the draft must be VALID - the request schema requires a
-    non-empty `modelFamily`, so the empty row "Add a model" creates on every
-    click cannot be encoded, and an ungated preview would turn ordinary editing
-    into a malformed-request error. Both gates render the same `null`. There is
-    no `placeholderData` carrying the previous answer across a key change:
-    verdicts pair to rows by `candidateIndex`, which is sound only while the
-    list they were computed for is the list on screen.
-    The "on &lt;account&gt;" clause names the **account, never its id**. The
-    wire `profileId` is a managed-profile uuid, so rendering it produced
-    "resolves to gpt-5.6-sol on 3f2a9c1e-…" - the defect D118 fixed host-side,
-    on the one surface whose job is to say what a row will do (D190). The label
-    comes from the `providers.list` read this panel already makes, and the RULE
-    is shared with the chat cards (`buildFallbackProfileLabels` /
-    `resolveFallbackProfileLabel`) rather than restated: two implementations
-    would be two ways to name one account, and two truncations of one id read
-    as two accounts. Duplicate labels get a bracketed id prefix; an id that
-    cannot be resolved degrades to its 8-character prefix rather than vanishing,
-    because a row describing an account still has to name it. `profileId: null`
-    omits the clause entirely - distinct from the chat cards, where `null` is
-    the ambient account and is NAMED "Terminal account".
-    **A FAILED preview is not an absent one, and the editor now says which
-    (follow-up FC9).** `preview` is data-or-null and a null renders no line, so a
-    failed check looked exactly like a host that had never been asked: no
-    answer, no explanation, no way to ask again. D159 accepts the null OMISSION
-    as a fidelity rule - never guess a verdict in the client - and this is the
-    usability half on top of it, not a reversal. ONE editor-level line beside
-    "Add a group", never one per row, because the failure is one request
-    covering every row: "Couldn't check what these models resolve to." with a
-    **Try again**. It is `role="status"`, not `role="alert"` - the rows stay
-    editable and savable, and a verdict is an advisory the page works without.
-    Keyed on the query's `isError` and nothing else, which is exactly "we asked
-    and it failed": both reasons this query deliberately answers nothing leave
-    it false, since a closed gate leaves the query disabled and `pending`, and a
-    host that does not ADVERTISE the method never runs it. That last case
-    therefore still renders nothing and offers no retry, which is the stated
-    limit: that host will never answer, and a Try again for it would be a
-    control with nothing behind it. Pending wins over unavailable by the
-    `!previewPending` term in the footer's `failed` - a retry in flight is an
-    answer on its way - so this remains the single pending indicator D159 asks
-    for. The `role="status"` region is **mounted on every path, empty
-    included**, and only its TEXT swaps: a live region inserted into the tree
-    together with its content is announced unreliably, and for this row the
-    announcement IS the difference between a failed check and an absent one, so
-    a screen-reader user who is never told would be back to the two being
-    indistinguishable. That is why the exclusion is a condition rather than the
-    early return it used to be - an early return cannot keep the region
-    mounted. Stale
-    verdicts against an edited row need nothing new: the request's own groups
-    are the query key, so a changed list is a different cache entry and there is
-    no `placeholderData`.
-  - **Danger Zone** holds one action, `Reset all fallback settings`, and its
-    confirm body names its scope because every part of that scope is guessable
-    wrong: what it touches (steps, both timings, model groups, overrides - not
-    just the master switch), whose and where (one Traycer user on one host, not
-    the machine), and what it does not touch. On that last point the copy stops
-    at the true half: an armed traversal froze its ladder, grace window, max
-    wait and return-to-preferred into a snapshot, so a policy write cannot move
-    them - but the tier rung re-reads the model groups LIVE, so a reset does
-    change where an armed traversal can hop to. It says "keep the steps and
-    timings they started with" and claims nothing more.
-  - **Reset re-reads and remounts; restore writes in place.** The asymmetry is
-    the seed marker. `reset` clears it, so the policy it returns is
-    stale the moment the next read re-seeds the groups - writing that response into the
-    cache would show an empty model-group list while the engine resolves against
-    a full seeded set. So the panel performs its own `refetchPolicy()` after the
-    reset and remounts the editor (a `resetGeneration` in its key) onto what
-    came back, which matters because the reducer is seeded ONCE and deliberately
-    ignores later reads. `restoreTierGroups` does not clear the marker, so its
-    response IS what a later read would produce and `save-succeeded` takes it
-    directly.
-    **Confirmed reset and successful refresh are reported separately**, and the
-    panel remounts only on the second. The hook's `invalidateQueries` is
-    `refetchType: "none"` and starts no fetch, because an invalidation could not
-    have reported one anyway: `refetchQueries` swallows a failed fetch
-    (`if (!fetchOptions.throwOnError) promise = promise.catch(noop)`) and its
-    `Promise.all(...).then(noop)` resolves either way, so awaiting it from
-    `onSuccess` - which this used to do, and describe as waiting for fresh data
-    - remounted the editor onto the pre-reset cache and presented it as the
-      result of the reset. When the read fails now, the reset is NOT called
-      refused: the editor stays as it is under a panel-wide banner saying the
-      reset went through and these values are out of date, with a **Try again**
-      that re-reads and remounts on success.
-      That banner is panel state of its own, not a fourth save-notice outcome:
-      a save notice describes ONE request and is correctly cleared by the next
-      edit and the next save start, whereas this describes the HOST'S ROW, which
-      no keystroke here can change. It carries the revision as of the reset's
-      **dispatch**, because its strongest sentence is about where the values on
-      screen came from and that sentence expires the moment they change - after
-      an edit the display is the user's own draft, which a save since may well
-      have stored, so the banner keeps a weaker second sentence ("what the reset
-      left has not been read yet") rather than a false first one. Dispatch and
-      not the moment the read failed: the read is a round trip during which every
-      control except Reset and Restore stays live, so a save submitted inside
-      that window had already moved the revision, and the banner called a
-      post-reset policy the settings from before the reset. It is cleared by a read that
-      succeeds, by a save that succeeds ON THE DRAFT BEING SHOWN, and by an
-      old-revision success that is ADOPTED into the view to correct a refusal
-      rollback - but not by an old-revision success the user has typed past,
-      where the host's row still is not what is displayed. It is also not RAISED
-      by a reset's failed read that a later write has already answered for: the
-      same request-order test the ticket uses, or the page would claim staleness
-      about a policy confirmed into it a moment earlier.
-  - **The confirmation returns the keyboard, in two halves.** `ConfirmDestructiveDialog`
-    is opened by setting `open` from a button rendered outside the dialog's own
-    root - no caller renders a `DialogTrigger` - so Radix's modal content was
-    focusing a null trigger on close, and because its handler prevents the
-    default first, the FocusScope's generic "restore what was focused before"
-    was skipped too: Escape and Cancel dropped focus on `document.body`. The
-    shared dialog now captures the opener in `onOpenAutoFocus` (the one moment
-    it is still the active element - the FocusScope dispatches that after
-    reading `document.activeElement` and before moving focus in) and restores it
-    in `onCloseAutoFocus`. That is a fix for every caller of the shared dialog,
-    not just this one.
-    It cannot cover a CONFIRMED reset, because the remount above detaches the
-    Reset button before the dialog closes - so the opener is checked for
-    `isConnected` and the surface owns that case: the panel remembers that the
-    replacement was a reset and the new Danger Zone takes focus onto its Reset
-    button as it mounts, then clears the intent so a later remount for another
-    reason (a host switch) does not steal focus onto a button nobody pressed.
-    A REFUSED reset has a third path and it restores focus **only from an
-    unclaimed one** (OSS review P2 / R-OSS-2). Confirming closes the dialog and
-    starts the request in one gesture, so by the time Radix runs its deferred
-    `onCloseAutoFocus` the opener is mounted but `disabled={isPending}` - the
-    dialog takes the live-opener branch, prevents Radix's own restoration, calls
-    `.focus()` on a disabled button, and focus lands on `document.body` and
-    stays there. The Danger Zone repairs that when `isPending` falls. It used to
-    do so unconditionally, and the rest of the editor stays interactive while a
-    reset is pending, so a user who had moved to a Model family field was pulled
-    off it - and the forced blur ran `CandidateRow`'s commit-on-leave, SAVING a
-    half-typed family and replacing the reset's own refusal notice with an
-    unintended save. So the restoration is gated on `document.activeElement`
-    being `document.body` (or null), which is exactly the state it exists to
-    repair; anything else holding focus is a deliberate move and outranks a
-    deferred restoration. Checked at settle time rather than by subscribing to
-    focus changes: there is no window between the two where the answer differs.
-  - **Form RELATIONSHIPS, not just names (follow-up AX8).** Every control on
-    this page already had an accessible name; what was missing was what each
-    name belongs to, and the names are the problem - "Provider", "Model
-    family", "Effort", "Move up" repeat across every candidate row of every
-    group, so with two groups on screen the names alone cannot say which group
-    is being changed, and with two rows in one group they cannot say which row.
-    Four fixes, and the first one is why the others are small:
-    - **Named CONTAINERS rather than qualified labels.** Each group card is a
-      `role="group"` labelled `Model group <name>` (or `Unnamed model group`,
-      a state the user can reach and hold), and each candidate row is a nested
-      `role="group"` labelled `Model <n>`. Group context is announced on entry
-      and then stays out of the way, where "Model family, row 2, group fast"
-      would be read on every field - and it leaves every existing
-      accessible-name query in the tree working. `aria-label` and not
-      `aria-labelledby` pointing at the name field, because the group's name is
-      an editable INPUT and an input is not a label; computed from the current
-      value, so it follows a rename.
-    - **The master switch consumes its row's description.** `SettingsRow`
-      publishes its description id through `SettingsRowDescriptionContext`, and
-      only something rendered inside the `control` slot is below that provider -
-      which an inline `<Switch>` built one component up was not. So the
-      paragraph explaining what turning fallback off does, including the live
-      "N in progress right now" count that is the fact the decision turns on,
-      had no programmatic relationship to the control it explains. It is a
-      component now (`MasterFallbackToggle`), which is what the two Behavior
-      timings already were.
-    - **The return-to-preferred radios get a group name and per-option
-      descriptions.** That row is hand-built rather than a `SettingsRow`, which
-      is exactly why it had neither: the `radiogroup` is `aria-labelledby` the
-      "When the original provider's limit resets" heading and
-      `aria-describedby` its caveat, and the `auto` option is
-      `aria-describedby` its own consequence paragraph - the fresh session and
-      the queued messages moving back, which is the whole reason this row is
-      radios instead of a select. Options with no consequence get no
-      description rather than a dangling id.
-    - **Verdicts describe their field, and the validation error names its
-      row.** A row's preview line is the Model family field's
-      `aria-describedby` (dropped when there is no verdict, since the absence is
-      itself meaningful under D159), a blank family carries `aria-invalid`
-      because the wire schema rejects it and it blocks every commit on the page,
-      and `draftIssueMessage` now says `Model 2 in “fast” needs a family name.`
-      rather than `A model needs a family name.` Validation is whole-policy, so
-      one blank field holds the master switch too - and the one error line a
-      user gets has to say which of a dozen rows is holding it. The row is
-      identifiable visually by where the message sits; it was not identifiable
-      at all by anything read aloud. The container label and the message use the
-      same words for a row (`Model <n>`, and the group by name) so the two agree
-      about what to call it.
-  - **The failure outcomes are decided once** in
-    `fallback/fallback-policy-draft.ts` rather than per control. A **local
-    validation failure** keeps the draft in the control, shows the error and
-    **sends nothing**. A **host rejection** prints the host's reason, and
-    reverts the control to the last persisted value only when that revert is
-    supportable: not when the user has edited since (the refusal judged an
-    older draft, so reverting would throw away typing the host never saw), and
-    not while an earlier save's outcome is still unknown (the persisted value
-    may already be stale, so "still in force" would be a claim about the host
-    that nothing has established). A **lost reply** claims nothing at all: the
-    draft stands, the notice says the value may or may not have been saved, and
-    an authoritative read-back - automatic, with a "Check again" retry - is
-    what settles it. Only a successful save (dispatched after the unanswered
-    one) or that read-back discharges the uncertainty - a newer request's START
-    is not an answer at all, and its REFUSAL answers for itself alone: "B was
-    not written" says nothing about whether A was. A confirmed reset discharges
-    it too, by voiding the question rather than answering it - but only when the
-    reset went out AFTER the unanswered save, for the reason above.
-    A save FAILURE has two outcomes on the wire and the NOTICE has four, which
-    is not an accounting error: a refusal arriving while an earlier reply is
-    still missing is both a rejection and an open question, so it is its own
-    notice (`refused-unverified`) rather than borrowing the plain unknown one.
-    The difference is invisible until a later success discharges the ticket -
-    the uncertainty expires there and the refusal does not, so that notice
-    DOWNGRADES to the ordinary "the host turned this down" rather than
-    disappearing with the ticket. Discharging a ticket also takes its
-    **Check again** with it, which is gated on the ticket and not on the notice
-    beside it: a button that re-reads for a request nobody is waiting on looks
-    like recovery and does nothing.
-    Every message states which value is on screen and what is known about what
-    is in force, because "couldn't save" alone leaves the control ambiguous.
-    **Two** of those sentences claim a setting is in force, and each needs its
-    own evidence. A refusal that reverts claims the restored policy is in
-    force - true unless that policy predates an unread reset, and it stops
-    predating one as soon as any write lands after the reset, so the test is
-    whether the confirmed write outranks the reset's own request, not whether
-    the banner is up. A refusal that KEEPS the draft claims the displayed
-    values are stored, and that takes **two** independent facts. Comparing the
-    values against `persisted` establishes only SAMENESS - never
-    `revision === persistedRevision`, an ordering watermark that parts company
-    with the values on both adoption paths (a moved-on read-back stamps it
-    while keeping a draft the host never saw; a correcting rollback adopts a
-    confirmed policy without moving the revision at all). **Authority** of
-    `persisted` is the second fact and a separate condition (**D330**): after a
-    reset whose read failed, `persisted` is the PRE-reset policy and the host's
-    row is unknown, so sameness with it proves only that the display equals an
-    invalidated baseline. Two refusals with no success since land exactly
-    there. Both facts, or no in-force claim.
-    The same rule bounds what may be said about the HOST's values at all. A
-    reset that succeeded proves the host wrote something; it does not prove the
-    result differs from what is on screen - resetting a policy that already
-    matches what a reset writes yields identical values back, and the follow-up read that would have shown
-    that is the request that failed. So the copy hedges ("may not be what this
-    host is using now") instead of asserting an inequality no client can know.
-    And a claim about DISPATCH comes from the request's own state - pending,
-    confirmed, rolled back, or uncommitted - never from "this revision differs
-    from the unanswered one", which covers all four.
-    Dispatch is a property of the displayed VALUES, and it travels with them
-    (**D339**). The revision names an EDIT, and adoption changes the values
-    without changing the revision - `adoptPolicyIntoView` replaces the draft and
-    leaves `revision` alone - so after a read-back adopts, or a correcting
-    rollback adopts, the revision still names an edit that is no longer what
-    anyone is looking at. That is why confirmation is recorded against the
-    revision the confirmed values are DISPLAYED at rather than the one the
-    request carried, and why "hasn't been sent" now needs positive evidence: a
-    display above every revision this editor has ever dispatched
-    (`lastDispatchedRevision`, stamped only where a draft is actually sent - a
-    reset dispatches DEFAULTS, not the screen). Reached by elimination instead,
-    that sentence was told to three sequences whose values the host had already
-    received, and where nothing at all is known the copy says so - "sent, but we
-    don't know what the host did with it" - rather than picking one of the two
-    verdicts it cannot support.
-    Two corollaries the eighth pass added (**D347**), both the same rule as
-    D339 applied to the SENTENCE rather than to the classification. A
-    confirmation records that the display equals the host's row; it does not
-    record who authored those values or when, so the sentence describes that
-    relation ("what's on screen is what this host has saved") and never a
-    history - a read-back can adopt the ORIGINAL policy while two saves are
-    outstanding, and "a change you made since has been saved" is then false
-    twice, since no change of theirs was stored and the controls show what was
-    always there. And an unanswered request is described as the request it
-    was: `reset` and `restore` move no revision, so their own lost replies
-    create uncertainty stamped at the display's revision, and the notice must
-    name the operation rather than borrow the draft's sentence - which is why
-    the dispatch discriminator distinguishes the two operations instead of
-    lumping them as "not a draft".
-    None of these sentences says which request was newer, deliberately: a
-    refusal can name a request older than the one that succeeded OR newer than
-    one a correcting rollback displaced, so any ordering word is wrong half the
-    time. For the same reason the uncertainty sentence names the DRAFT it is
-    about - "what's on screen" is the unanswered request's draft only while the
-    user has not typed past it.
-    A failure also leaves alone the validation error belonging to a draft it
-    never judged, so a group emptied while an older save was in flight keeps
-    its error rather than reading as accepted. That is the one case where the
-    panel's status place carries two messages at once - the validation error
-    and the host notice are statements about different things, and an early
-    return for the first used to take the second's Check again off the page
-    while its ticket was still open.
-    Validity is decided by `fallbackPolicySchema.safeParse` - the wire schema
-    itself, so the local check cannot drift from the host's - and this module
-    only turns the failing path into a sentence.
-  - **`storedPolicyUnreadable`** is surfaced, never swallowed. The host answers
-    a corrupt row with routing off, plus that flag, instead of throwing,
-    so that this page still renders and a save can replace the bad row; the
-    notice says what is on screen is not what is stored.
-  - **`source`** says whose policy the response is, and `team` replaces the
-    editor with a read-out (`FallbackTeamRoutingInEffect`). Routing on a
-    team-owned computer is the team's - one setting for everyone who works on
-    that machine, set on the team's own page - so there is nothing for a member
-    to change there: no editor, no master toggle, no Danger Zone, and no
-    action. The editor would otherwise present every control as if it described
-    what happens now, and a save would be refused by the host anyway
-    (`TeamHostRoutingIsTheTeamsError`, which `set`, `reset` and
-    `restoreTierGroups` all raise there). The read-out states the policy in
-    effect through the same `FallbackPolicySummary` the team's own page uses
-    for a viewer, with one sentence saying whose it is and where it is set, and
-    the host answers `source` from the same module a turn resolves its account
-    with, so the page cannot claim one policy while the engine routes by
-    another. `storedPolicyUnreadable` adds a line to that read-out rather than
-    bringing the editor back: a member has no own routing to set instead, and
-    unsaid it would leave routing off looking like the team's decision. A
-    client below `get`@2.1 is answered the same policy in effect and simply is
-    not told whose it is, so it mounts its editor and meets the refusal on
-    save; nothing here implies a host support floor.
-  - **`inFlightCount`** is rendered as a plain number in the master toggle's
-    helper with **no link**: every holding or waiting chat already shows its own
-    card with its own stop action. "Right now" is a claim about the present,
-    so the number is POLLED while the page is open:
-    `useFallbackInFlightCountQuery` reads `providers.fallbackPolicy.get` on
-    the table's fixed 5 s cadence, under its own cache entry. It used to come
-    off the policy read, which is read once, and a live run showed "1 in
-    progress right now" for minutes after the only hold had switched. That
-    entry holds the whole response, not just the number, because `set` and
-    `restoreTierGroups` update every entry under the method's scope with a
-    response-shaped updater - a bare number there would come back from the
-    first save as an object, printed on the page.
-    The policy read itself does not poll: those same two writers put their
-    responses into its entry in place, and a poll landing after one of those
-    writes would put the pre-save policy back for the next mount to seed from.
-    Nothing AMBIENT re-reads it either (`refetchOnWindowFocus` and
-    `refetchOnReconnect` are off app-wide), but that is not "nothing refetches
-    it": the host-scope sweep (`lib/host/query-invalidator.ts`) refetches every
-    active host query on availability recovery and key rotation, and `reset`
-    invalidates with `refetchType: "none"` because its own caller does the
-    read. So the policy's re-reads are the panel's own two - the read-back
-    after a save whose reply was lost, and the read after a reset - plus a
-    sweep.
-  - **No per-chat and no per-task control exists anywhere in the app**, by
-    decision. The harness/model picker and the composer gain nothing from this
-    feature; per-chat intervention is the actions on the cards themselves.
+- `Model routing` (section id `fallback`, route `/settings/fallback`,
+  `panels/fallback-settings-panel.tsx` plus `model-routing/`) The whole
+  configuration surface for **automatic provider fallback**. There is no
+  per-chat and no per-task control anywhere in the app, by decision.
+  - **One page, two stores.** `model-routing/routing-page.tsx` draws the page
+    over the `RoutingStore` interface (`routing-store.ts`): an environment's
+    `fallback_policy` configuration item, or a computer's own policy
+    (`providers.fallbackPolicy.get` / `.set`). Mount it once per environment or
+    computer, never per revision.
+  - **Its layout is Providers'.** `routing-shell.tsx` fills the pane
+    (`fillHeight`) from `md` up, so only the tier list and the picked tier
+    scroll and every other control stays on screen. Tiers are a
+    `SettingsMasterDetail` rail, the two tabs a `line` strip, loading is
+    `SettingsPageLoading`, and Undo is a toast. A phone shows the list, then
+    one tier with a way back.
+  - **Every control saves by itself.** Text saves on blur or Enter, and when the
+    page closes. `routing-save-queue.ts` has one write out at a time with only
+    the latest policy waiting, sent against the revision the write before it
+    returned. A conflict shows who changed it and their values, a failure puts
+    the saved values back, and a write whose answer was lost is read back
+    before anything is claimed; a write waiting behind it still goes. While a
+    write is out or unsettled the queue outlives the page, by store key.
+  - **Nothing saved yet** (`revision: null`) shows the default tiers, and the
+    first save writes them with the change. No path writes an empty tier list
+    the person did not make. A tier joins what is saved once it has a name and
+    a model. The page writes no per-problem orders and a fixed 15 s window.
+    Reset saves the default policy with routing off, in both stores.
+  - **Which computer answers** for models, accounts and Test a model:
+    `use-routing-computer.ts`. An environment uses `useTeamViewingHost` (this
+    computer when it runs it, else an online one). With none, tiers and steps
+    still show and reorder, nothing says "matches" or "signed out", and Test a
+    model is disabled. Test a model is hidden on a computer whose
+    `previewTierGroups` line is below 1.1.
+  - **Test a model** (`routing-test-model.ts`, pure) computes the account and
+    wait steps here, from the answering computer's `providers.list`; the tier
+    step is that computer's walk, with full access.
+  - **Read-only:** a team Viewer, and a team-owned computer
+    (`source === "team"`). An unreadable saved policy
+    (`storedPolicyUnreadable`) keeps its repair notice.
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
@@ -6332,7 +5679,10 @@ aria-live="polite"` carrying the equivalent text for
     (`envOverrideSet` new → `envOverrideDelete` old) with an inline unique-key +
     `/^[A-Za-z_][A-Za-z0-9_]*$/` guard.
 
-- `Worktrees` Two stacked cards, no section headings: a compact **branch-
+- `Worktrees` is the Worktrees tab of Hosts, not its own sidebar section.
+  `/settings/worktrees` arms the worktrees-tab intent and redirects to
+  `/settings/host`. The tab body is still two stacked cards, no section
+  headings: a compact **branch-
   prefix strip** (client-wide creation default) directly under the page
   header, then the **worktree inventory** (the pre-existing host-scoped
   management list, unchanged) taking all remaining height. Earlier this was
@@ -6712,11 +6062,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
     merged progress to claim. A row nothing in Traycer references says **Not
     used by any Task**. A Task whose title is unknown is muted **Owner
     unresolved** text, not a chip. A named Task is a chip that opens it.
-- `Host` **Overview**: ONE page about one host - the scoped one - and the same
-  page whether that host is on this desk or in a datacenter. The cross-device
-  **My Hosts** list and the separate **This machine** section are both gone; the
-  sidebar switcher is the collection, and every lifecycle verb lives on the
-  Overview of the host it describes.
+- `Hosts` (`hosts/hosts-page.tsx`, section id `host`) is the collection and
+  the detail, the same page whether the selected host is on this desk or in a
+  datacenter. A Local row, or a configuration with one host and no still-local
+  computers, opens that host full width. Otherwise the page is a virtualized
+  list beside the selected host's detail (on a phone, list then detail). The
+  old **My Hosts** policy list and the separate **This machine** section stay
+  gone: lifecycle verbs live on the selected host's Overview, and fleet writes
+  live on the list.
 
   **One pinned host header and tab body** (`host-overview-tabs.tsx`). The page
   title is Overview. On a phone, under that title and before the description,
@@ -6737,57 +6090,68 @@ set-state-in-effect` forbids the effect form, and an effect would also
   trailing "working" dropped, otherwise Idle or Busy); a health detail when
   the host is not live, or when it needs an update; this computer's lifecycle
   line; and the cost. A team sandbox's header cost is the rate only. A
-  personal sandbox adds "{amount} today", or **Free today** for a personal
-  Automations host, when a ledger row exists. The rate itself reads Free for
-  personal Automations hosts, Not billing, or the hourly rate, and is left out
-  when no price is known. Team Automations hosts show the same rates as team
-  sandboxes. During a transition, the header omits the current rate until the
-  ledger supplies it; personal Automations remain Free and frozen sandboxes
-  show Not billing.
+  personal sandbox adds "{amount} today" when a ledger row exists. The rate
+  itself reads Not billing or the hourly rate, and is left out when no price
+  is known. A personal Automations host reads Free and **Free today** only
+  when the server gives it no price; a priced one reads like any personal
+  sandbox. Team Automations hosts show the same rates as team sandboxes.
+  During a transition, the header omits the current rate until the ledger
+  supplies it; frozen sandboxes show Not billing.
   Installation omits the other rate during transitions.
 
   The header offers Update now when due. A sandbox also offers Suspend while
   awake, Resume while suspended, Start while stopped, or Repair setup when
   settings did not apply. Other lifecycle and maintenance actions are in More.
-  CLI-floor remedies stay on Updates.
+  CLI-floor remedies stay on Overview.
 
   Exceptions sit below the state: offline, update required, settings failure,
   out of credits with whose credits ran out and the removal date, withdrawal and update progress.
-  The Environment row is omitted when the host is not usable, there is no
-  client, the status read is unsupported or failed, or the binding read is
-  unsupported or failed. When it shows, the label is **Environment** and
-  Details stays beside the description. A team binding is a disabled select
-  whose value is the team name and whose description is "Runs the team's
-  settings." A personal or local host is a select. Its description is "Runs
-  Personal" or "Runs its own settings, not in Personal yet." The options are
-  **Personal** (detail "Runs Personal") and the host's own name with a
-  **Local** badge, tooltip "Settings on this computer only", detail "its own
-  settings, not in Personal yet." Choosing Personal opens the move; choosing
-  the local option opens stop sharing. A move in progress keeps a disabled
-  **Personal**; a stopped move keeps a disabled select of the host's name.
+  The Environment row is a sentence plus a Move button, not a select. On a
+  computer it is `HostEnvironmentSection`: **Move to Personal…** while the
+  host is local, **Move to…** while it is on Personal. Both call
+  `openMoveDialog`. The Move button is hidden on a local host while
+  `useLocalUpgradeCardShown` is true. An offline computer that is not a
+  sandbox shows **Move when online** (disabled), except a team computer,
+  which still offers **Move to…**. A sandbox draws the row with no Move
+  button. There is no Remote access row and no Name row; the host header
+  keeps the name.
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  **Installation · Updates · Data · Ports** come first. **Secrets** appears
-  for sandboxes and for connected computers with a confirmed environment.
-  **Costs** appears only for sandboxes. **Mobile simulators** comes last.
-  A sandbox host's Installation opens with a titled **Sandbox** group (size, region
+  The seven host tools are Overview, Updates, Worktrees, Ports, Simulators,
+  Data and Diagnostics. Overview opens first. Updates lives in its own tab
+  outside Overview (holding the answer card, update row, auto-update toggle,
+  and Install a different version picker). A sandbox's secrets and costs and a
+  connected computer's inventory appear inside Overview.
+
+  For hosts bound to an environment, **Settings for {host}** links to
+  Providers and Variables & shells with that host selected. Opening either
+  page from the sidebar starts with **Environment**. **Choose host** opens
+  one computer's editor, and **Environment** returns to the shared values.
+  The selected provider follows the switch. An unavailable host shows no
+  editor. A change of environment or viewer clears the choice. Local pages
+  keep their own editors. Direct field links and filtered comparisons can
+  still open a host editor in place for Save and next.
+
+  A sandbox host's Overview opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
   otherwise — idle policy including what a suspend keeps, last active,
   and, on a team sandbox, created by, plus the team pod's
   room line). On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
-  Only a registry-confirmed computer starts the additional inventory reads.
+  Overview mounts a computer's inventory on open, so the names read starts
+  with the page rather than on a Secrets tab. Only a registry-confirmed
+  computer starts those reads.
   A sandbox keeps its own panel even while its summary is pending. An unknown
   kind starts no inventory reads. On first visit to Secrets, the signed-in
-  viewer's environment host list must also identify the selected host as a
+  viewer's read of applied variable names must identify the selected host as a
   computer in the environment reported by its status and binding.
   Changing the selected configuration, viewer, owner or generation hides
   the old inventory. The selected team must match the bound environment.
   This computer's independent ownership read must also agree, including
   its environment and sharing generation when present. A fresh binding and
   membership answer must agree before a new names read. The tab joins the
-  host list and names requests started for this visit. Its names query is
+  variable and secret name requests started for this visit. Its names query is
   scoped to this computer and checks membership at dispatch, even when a
   revision invalidates both lists together. Losing membership confirmation
   unmounts the reader and stops its queued retry. A cancelled binding read
@@ -6812,9 +6176,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     changes or the page closes; unvisited bodies do not mount.
   - **Every tab, every state.** The tabs that exist for that host render in
     every state - connecting, restarting to finish an update, unreachable,
-    stopped, not installed, update required. Sandboxes keep Secrets and
-    Costs in every state. A computer needs a current environment binding
-    to show Secrets. The header, the strip and
+    stopped, not installed, update required. Secrets and Costs are regions of
+    Overview, not their own tabs. The header, the strip and
     the bar sit outside anything that withholds a body, and each body decides
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
@@ -6825,23 +6188,26 @@ set-state-in-effect` forbids the effect form, and an effect would also
     The two page states with NO header and no tabs are unchanged too - a host
     removed from the account while you look at it, and an account with no
     host but Traycer installed (`LocalRecoveryDangerZone`).
-  - **Tab state.** Every host opens on Installation
+  - **Tab layout.** Desktop host tools occupy one row. Phones and narrow
+    detail panes show a section selector with the same active tool.
+  - **Tab state.** Every host opens on Overview
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
-    changes. While the selected tab is unavailable, the page shows Installation.
-    `OpenSettingsModalOpts.tab` opens the named tab (read through
-    `useSettingsOpenIntent("host")`, acknowledged with
+    changes. While the stored tab has no trigger on this host (Providers or
+    Variables on a host with no environment id), the bar shows Overview and
+    does not write that fallback back. `OpenSettingsModalOpts.tab` opens the
+    named tab (read through `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the
     Settings scope before paint, as Permissions does); a tab this page does
-    not have is ignored, except a RETIRED name, which selects its replacement
-    (`hostOverviewTabForIntent`: `"status"` opens Updates, and `"sandbox"`
-    opens Installation). The four links
+    not have is ignored and the intent is still spent, except a retired name
+    (`hostOverviewTabForIntent`: `status` selects `updates`; `installation`,
+    `secrets`, `costs`, `sandbox` and `access` select `overview`). The four links
     into `section: "host"` (the resource monitor's and the rate-limit
     popover's Manage hosts, the composer's host section, the chat tile's host
-    update) name `tab: "updates"`, so an Overview already open on another tab
-    comes back to the version and the update answer, on the same host or a
-    new one - a link with no tab arms no intent and would leave the tab where
-    it was. A settings-search landing on a tab's anchor switches to it during
-    render (`hostOverviewTabForAnchor`); a page result moves nothing. Nothing
+    update) name `tab: "updates"`, opening the Updates tab directly. A link with
+    no tab arms no intent and leaves the tab where it was. A settings-search
+    landing on a tab's anchor switches to it during render
+    (`hostOverviewTabForAnchor`); the old Installation anchor opens Overview
+    while Updates opens Updates, and a page result moves nothing. Nothing
     switches tabs by itself, and nothing inside the page selects a tab: the
     strip is on every tab, and the version list is directly under the version
     card. The selected tab is held by `HostSettingsPanel`
@@ -6850,10 +6216,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     ABOVE its per-host remount (`key={scopeKey}`), so a switch of host in
     the sidebar picker keeps the tab while the remount still closes an open
     confirmation, the rename field and the Doctor panel of the previous
-    host. A VISITED tab stays mounted, hidden while inactive (the Rules-tab
-    rule), so a half-typed retention limit survives a look at Updates; an
-    unvisited one is never mounted, and visited tabs reset when the page
-    closes or the host changes.
+    host. Each tab mounts on its first visit and keeps its state while
+    hidden. Closing the page or changing hosts resets visited tabs.
   - **The notices strip, top to bottom, drawing only what applies**
     (`host-overview-notices.tsx`, between the header and the tab bar; its
     decisions are in `host-overview-status-model.ts`, and the panel resolves
@@ -6921,10 +6285,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
        that shows the computer: "Giving this computer to <team>", from
        `status.move`'s target and the environment list's name for it. One that
        stopped leaves the row as it was, with "Giving this computer to <team>
-       was not finished." under it until the status shows another attempt. A
-       give dialog open in a window that did not start the give is replaced by
-       `GiveUnderWayDialog`, which closes by itself once an owner read names
-       the team. Details retains dates and the sharing history. A team
+       was not finished." under it until the status shows another attempt.
+       Details retains dates and the sharing history. A team
        source stays visible in the disabled select and the row says "Runs <label>", the same label the select shows, as "Runs Personal" does. Transfer choices appear only
        when a host supports them. A sandbox retains its known source in the same
        disabled control while its host is unreachable, with "Runs <label>" when the source is a team.
@@ -7010,22 +6372,31 @@ set-state-in-effect` forbids the effect form, and an effect would also
       points at its Show installation help), and the page's 30 s floor
       recheck runs for as long as a floor applies, which is only honest while
       the fix it is for is on screen.
-    - **A refused or failed attempt** (`failureDescription`, clearing on the
-      next try) is a red footer under whichever answer shows, or - under a
-      quiet answer or in flight - a destructive card of its own
-      (`data-answer="failed-attempt"`). It is not the
-      answer too: `describeCheckState` lost its failure-first arm, so the
+    - **A refused or failed update attempt** (`attemptFailureDescription`,
+      covering an install refusal the host gave a reason for (a store-format
+      floor, `cli-too-old`, `setup-not-finished`), `forceRefusal`, or
+      `installFailure` and clearing on the next try) is a red footer under
+      whichever answer shows
+      (via `failureDescription`), or - under a quiet answer or in flight - a
+      destructive card of its own (`data-answer="failed-attempt"`). It is not
+      the answer too: `describeCheckState` lost its failure-first arm, so the
       answer beside it is what the catalog still says. It is not held to the
       in-flight rule: a refused Force update… is answered during the very
       park that counts as in flight, and its dialog closes on the refusal
-      expecting this card to say why.
+      expecting this card to say why. A catalog check failure (`check.transient`)
+      is not an update attempt and is withheld with the rest of the catalog
+      answer while an update is in flight (never promoted into a standalone
+      `failed-attempt` card).
     - **A check that settled with no catalog** (the host's CLI failed, or
       answered in a format this app can't read) is "Update check failed" over
-      "Couldn't check for updates on build-box.", with the reason in the
-      footer like any other failure. The footer is never promoted to the
-      card's line: `failureDescription` is the last ATTEMPT's failure
-      (`installFailure ?? check.transient`, or a store-format refusal), so an
-      earlier install's error would read as what the check reported. It never
+      "Couldn't check for updates on build-box." while nothing is in flight,
+      with the reason in the footer like any other failure; while an update is
+      in flight it is withheld with the rest of the catalog answer. The footer
+      is never promoted to the card's line: `failureDescription` is
+      `attemptFailureDescription ?? checkFailureDescription` (a reasoned
+      install refusal, `forceRefusal`, `installFailure`, or
+      `check.transient`), so an earlier install's error would read as what the
+      check reported. It never
       falls through to "Checking for updates…", which is the first load's
       alone and draws no card.
     - **The stranded answer** ends "…Pick it from the versions below to
@@ -7038,16 +6409,18 @@ set-state-in-effect` forbids the effect form, and an effect would also
       and states the policy itself.
 
   - **Updates ▸ Update row** (`HostOverviewUpdateRow`), under the answer card
-    and above Auto-update. On the desktop app’s own machine, Traycer Desktop
-    shows the app updater. On other machines and in the web app, the same row
-    uses the selected machine’s display name and a live automatic or
-    support-floor attempt. An attempt waiting for activation already has its
-    target installed and shows “vY ready”. An attempt waiting for work shows
-    “vY ready” when the staged or installed version matches its target and
-    “vY available” otherwise. Restart activates the installed target or
-    continues the work wait. It asks before ending work and proceeds without
-    force when idle. Only the Updates tab shows these automatic parks.
-    Manual attempts keep their notices across tabs.
+    and above Auto-update. **Traycer Desktop** app version and app-updater
+    actions (`HostOverviewDesktopAppRow` via `DesktopAppUpdatesBridge`, gated by
+    `isDesktopAppUpdatesRowAvailable`) live on **General** (`GeneralSettingsPanel`),
+    while `traycer-host` version and host updates remain on Host Overview. On
+    machines without the local desktop bridge, the update row uses the selected
+    machine’s display name and a live automatic or support-floor attempt. An
+    attempt waiting for activation already has its target installed and shows
+    “vY ready”. An attempt waiting for work shows “vY ready” when the staged or
+    installed version matches its target and “vY available” otherwise. Restart
+    activates the installed target or continues the work wait. It asks before
+    ending work and proceeds without force when idle. Only the Updates tab shows
+    these automatic parks. Manual attempts keep their notices across tabs.
     - **Desktop source.** `host.isLocalMachine` and a desktop updater bridge
       (`useDesktopAppUpdates().bridge !== null`), decided in the panel. A
       remote host's page says nothing about the app in this window, and a
@@ -7117,8 +6490,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     | Tab               | File                                 | What lives there                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
     | ----------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
     | Installation      | `host-overview-installation-tab.tsx` | Sandbox facts when this host is one (titled Sandbox, above About), then About this host (Host ID with copy, Added to account, Last seen, Last reported version, Platform) when the account has a record; while connecting, the loading shape; when unreachable, one needs-a-connection line replaces the install record and OS service while About remains; when both reads are unsupported, one update sentence replaces both; otherwise the Install record group and OS service (`host-overview-os-service-section.tsx`, identifier and manifest path); then Command-line tools (this computer only, `host-settings-package-manager-upgrade-hint.tsx`, which also draws the trigger's dot), the Danger zone last                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-    | Updates           | `host-overview-updates-tab.tsx`      | The answer card, only when the answer has news or an action (`host-overview-updates.tsx`: icon, title, the update answer, Update now or the command-line-tools fix, the failed-attempt footer), the update row (`host-overview-update-row.tsx`: the local desktop app’s update or the selected machine’s held automatic update), a single-row auto-update group without a drawn label, then Install a different version (`host-overview-version-picker.tsx`) with Check now on its heading, its release-candidate choice, version list and inline refusal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-    | Data              | `host-overview-data-tab.tsx`         | Import & migration (`HostImportMigrationSection`), Version history (`ArtifactVersionSettingsSection`), then an unlabeled File edit snapshots group (`HostFileEditSnapshotsSection`); one disk connection line replaces all groups when unreachable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+    | Updates           | `host-overview-main-tab.tsx`         | Dedicated Updates tab (`HostOverviewUpdatesTab`): the answer card, only when the answer has news or an action (`host-overview-updates.tsx`: icon, title, the update answer, Update now or the command-line-tools fix, the failed-attempt footer), the update row (`host-overview-update-row.tsx`: the local desktop app’s update or the selected machine’s held automatic update), a single-row auto-update group without a drawn label, then Install a different version (`host-overview-version-picker.tsx`) with Check now on its heading, its release-candidate choice, version list and inline refusal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+    | Data              | `host-overview-data-tab.tsx`         | Import & migration (`HostImportMigrationSection`) and an unlabeled File edit snapshots group (`HostFileEditSnapshotsSection`). A connection message replaces both when the host is unreachable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
     | Ports             | `host-overview-ports-tab.tsx`        | `HostPortForwardsCard`, on every host: one sentence when there is no list (connecting, unreachable, older host, failed read, nothing forwarded), else Forwards on this host and Ports other machines hold here, then Refresh; the trigger's count                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
     | Mobile simulators | `host-overview-simulators-tab.tsx`   | One card: the **Use mobile simulators** switch (`config.simulator.get`/`.set`; one sentence in its place while the host has not advertised them or cannot), with the platform status folded into its description while off ("Checking what <host> can run." while the status read is in flight, "Couldn't check what <host> can run." when it fails, and the pack's own reason in place of the platform list when the pack is `unsupported` although a platform is available - the processor or registry case). While off, turning on waits for a status read that says the machine can run something: the switch is disabled while that read is in flight, failed or `unsupported` (never for turning off, and unchanged on a host that does not advertise `simulator.status`), and an `unsupported` read adds a hint saying why - "Set up a platform on <host> to turn this on." with an offer, "<host> can't run mobile simulators." without one; **Platforms** only while on; **Check again** (`useSimulatorRecheck`: asks this host's `simulator.status`, `simulator.list` and `simulator.instances` (which holds the palette's inventory) again, and the host probes for Xcode and the Android SDK on each read) whenever a platform is unavailable or the status read failed, beside the switch while off and on Platforms while on, so a toolchain installed after the first read shows without a restart; **Set up with an agent** beside it whenever a platform is unavailable with `setupSupported: true` (`simulatorSetupPlatforms`; a host that omits the field never offers it, nor does an `unsupported` pack while a platform is available): `useStartSimulatorSetupAgent` mints a fresh start-page draft - never an existing one, on the mobile app too - in chat mode whatever mode was last used (only a chat agent gets the simulator tools before they are on), with THIS page's host's run settings and folders, and NAMES that host on the draft row (`LandingDraftTab.namedHostId`: kept across a fork, Drafts delete-and-undo, reload and the desktop window projection; never adopted by the draft mirror, so a setup draft stays on this device until it is sent and never appears in another device's Drafts); the window's own composer pin is left alone. The draft's composer passes the named host to `useComposerPlacement` as a caller-named override and stages under its own surface (`landingDraftSurfaceKey`), so its picker is fixed to that host, no sandbox staged for the window's other drafts takes its Send, and Send refuses while the host is offline instead of creating on the pin or the effective host. The prompt names the host by name and id (`simulatorSetupPromptContent`: what the host reported, reuse compatible installs first, official installs only for what is missing, ask before any system package or administrator action, verify boot, video and control, stop if not on that host); nothing is sent. A host whose lease is already gone gets the button disabled with "<host> is offline. Reconnect it to set up with an agent."; **Simulator tools** while on (Installing with a bar, Installed with the version, Failed with Try again, Not needed), and while off only when the tools are still downloaded ("Downloaded, N MB. Mobile simulators are off." with Remove, behind a confirm). No agent row: the one switch grants agents the device too. On a `@1.1` host, while on: **Running now** (`host-overview-simulator-instances.tsx`, `simulator.instances` polled every 10 s while shown): every instance booted on the machine, with its OS version, "Copy of …" for a clone, a link to each task holding it that the viewer can see (its title from the app's task lists, else the short id) and "+N other" for the rest, the Agent badge while an agent drives it and the idle countdown; **Power off** (`simulator.powerOff`, first with `confirm: false`; a `confirm-required` answer, a mid-turn agent on it, asks before sending `confirm: true`) and, for an instance Traycer booted, **Keep running** (`simulator.setKeepRunning`); and **Power off when idle**, the idle window in minutes, written as `{ enabled: null, idleMinutes }` so it never flips the switch. The tab trigger carries the running count (`HostOverviewSimulatorsCount`) |
 
@@ -7344,8 +6717,20 @@ set-state-in-effect` forbids the effect form, and an effect would also
       `host-overview-update-attempt-failed` notice clears on the next try. A
       transient refused Install appears under the list and on the answer
       card, both on Updates, from that one failure state; the version rows
-      unfreeze and the page stays on Updates. A structural refusal (for
-      example, a CLI that disappeared after the list was read) withdraws the
+      unfreeze and the page stays on Updates. An install refused with
+      `cli-failed {setup-not-finished}` (a sandbox whose setup is still
+      running or has failed; the host started nothing) reads "<host name> is
+      still being set up, so the update can't start yet. Try again when it's
+      ready." in those same places. It is kept as a refusal with no
+      store-format evidence, so it withholds no version: Update now, the rows
+      and Force update… stay offered, and it clears on Check now, on the next
+      install dispatch, when the running version changes, or when an update
+      goes in flight after it (the host's own updater starts once setup
+      settles, and "can't start yet" must not sit beside that update). A
+      refusal answered while an update is already in flight (Force update…
+      over a park) stays, since that flight is the one it refused. A
+      structural refusal (for example, a CLI that disappeared after the list
+      was read) withdraws the
       list and the inline refusal with it; the answer card above states the
       not-manageable reason once.
       Connecting or restarting shows a loading shape in the list's place.
@@ -7557,11 +6942,20 @@ set-state-in-effect` forbids the effect form, and an effect would also
       second dispatch is never offered beside one already in flight.
       Outcomes (D18): `dispatch-indeterminate` maps `nothing-to-do` →
       "already up to date", `recovered-complete` / `recovered-failed` → what
-      the last run did, every `refused-attempt-gone` /
-      `refused-unverifiable` / `refused-install-changed` → "the host changed
-      while the update was being prepared", anything else → today's
+      the last run did, `refused-attempt-moved` → "The update moved on while
+      you were deciding, so <host name> did not act on it. Re-read the
+      confirmation and confirm again.", every `refused-attempt-gone` /
+      `refused-install-changed` → "The host changed while the update was
+      being prepared. Try again.", `refused-unverifiable` → "<host name> could
+      not verify this request against the update record, so nothing was
+      started.", anything else → today's
       "couldn't confirm" WITH the reason; `cli-failed {cli-too-old}` → "this
-      computer's Traycer CLI is too old to resume the update". All of them
+      computer's Traycer CLI is too old to resume the update";
+      `cli-failed {setup-not-finished}`, which the host sends only on a
+      continue that needs a fresh download while a sandbox's setup is still
+      running or has failed, → "<host name> is still being set up, so the
+      update can't start yet. Try again when it's ready.", the install
+      refusal's sentence from the same function. All of them
       release the accepted latch; only the indeterminate arm re-reads.
     - **The card's controls come from the ATTEMPT when there is one.**
       `waiting-to-activate` renders **Restart**, which opens the activation
@@ -7823,7 +7217,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
       under the same gate, so the dot and the group appear together and clear
       together, on the read that finds the tools current.
   - **Import & migration** (`panels/host-import-migration-section.tsx`), on the
-    Data tab above Version history: **Import your work** (opens the session
+    Data tab, includes **Import your work** (opens the session
     import wizard for the sessions on THIS host's disk) and **Data migration**
     (retry moving this host's local SQLite tasks and epics to cloud). Both came
     off General for the reason that section now states - they move one
@@ -7847,12 +7241,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
       it to host B. An empty titled card reads as a page that failed to load,
       which is why the whole group goes rather than its contents.
   - **File edit snapshots** (`panels/host-file-edit-snapshots-section.tsx`) is
-    the single-row group after Version history, without a repeated group
-    label. Its host RPC reads the stored size and clears snapshots behind the
-    existing confirmation. While the host connects or restarts, Data shows
-    `HostScopeConnecting`; if it cannot be reached, the tab replaces all three
-    groups with "These live on <host name>'s disk, so they need a connection to
-    it."
+    a single row without a repeated group label. It shows the stored size and
+    asks for confirmation before clearing snapshots. While the host connects
+    or restarts, Data shows `HostScopeConnecting`. If the host cannot be
+    reached, the tab replaces both groups with "These live on <host name>'s
+    disk, so they need a connection to it."
   - **Doctor** (`host-doctor-rpc-card.tsx`) has the host shell its own CLI. Two
     things make the report trustworthy over a connection, and both come from the
     host: the structured failure arms (`cli-unavailable` / `cli-failed` /
@@ -7912,7 +7305,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
     the Traycer CLI (web, mobile) never got a reduced page and still do not:
     with the console gone, every shell renders the same RPC Overview.
 
-- **Diagnostics is TWO panels**, split 2026-08-14. Both render a **Log detail**
+- **Diagnostics** split in 2026-08-14, and the host half is now the
+  Diagnostics tab of Hosts. `/settings/diagnostics` arms that tab and redirects
+  to `/settings/host`. Application Diagnostics (`app-diagnostics`) stays its
+  own section. Both still render a **Log detail**
   `SettingsGroup` and a **Recent logs** viewer that may use the remaining height
   - a design pass (`settings-related-panels-core-flows` artifact) separated
     capture controls from the evidence viewer and added a reset reminder.
@@ -7951,7 +7347,7 @@ level`, `Host log level` and the host's log tails described the selected host.
   diagnostics are available on the desktop app.", and no placeholder cards. A
   bridge that is present still draws only its own group.
 
-- `Diagnostics` (Host, `diagnostics-settings-panel.tsx`) `CLI log level`,
+- `Diagnostics` (Hosts ▸ Diagnostics, `diagnostics-settings-panel.tsx`) `CLI log level`,
   `Host log level` and that host's own log files, over its
   `config.logLevels.*` / `diagnostics.logs.*` RPCs. Each row arrives as a
   `LogLevelControl` carrying its row definition and with its transport already
@@ -8164,229 +7560,6 @@ level`, `Host log level` and the host's log tails described the selected host.
 The default editor (`defaultEditor` in the settings store) has no dedicated
 panel - the Open split button on the Epic header doubles as its picker: clicking
 an editor in its dropdown sets it as the default and persists across reloads.
-
-## The fallback save-notice matrix (D353)
-
-Eight audit passes fixed this surface one cell at a time, and each fix exposed the next
-composition. That is the signature of copy derived per-case instead of from a model, so
-this section IS the model: every sentence the notice can render is derived here, and the
-code implements the derivation rather than the cases.
-
-**The composition space is 8 × 3 × 4 = 96 cells** — DISPLAY state × OPERATION reported ×
-OUTCOME. (Eight, not the six this section first claimed: the tenth pass added
-`refused-on-screen` and wrote down `unanswered`, which the classifier had all along.) But
-the notice is TWO sentences answering two independent questions, and that is why the space
-factorises:
-
-- the **REQUEST account** — what is known about the operation whose outcome is being
-  reported — depends on OPERATION × OUTCOME only: **12 derivations**;
-- the **DISPLAY account** — what is known about the values on screen — depends on DISPLAY
-  state × whether display authority is intact: **9 derivations**. Not 16: only SEVEN of the
-  eight states produce a display account at all (`unanswered` is answered by the combined
-  sentence instead), and only two carry a second account — `confirmed` under
-  `unverifiedHostRow`, `rollback` under `persistedUnverified`. Those are two DIFFERENT
-  inputs, which is why the second column below is headed by the condition rather than by a
-  single "authority" flag. Follow-up #17 was the discovery that a THIRD consumer — the
-  off-axis refusal consequences — read only one of the two; it is fixed, and both are now
-  read through `persistedUnverified || unverifiedHostRow !== null` wherever a sentence
-  claims what the host holds.
-
-**21 derivations cover all 96 cells** — of the notice's two sentences. Composing them
-per-case is what produced eight passes of whack-a-mole; a cell is now wrong only if one of
-the 21 is wrong.
-
-**Count re-stated after the follow-up wave (#16, #17). The 21 is unchanged, and what
-changed underneath it is worth writing down, because "unchanged" is the answer that hides
-things:**
-
-- **#16 did not move the count and did make three of the 12 real.** The REQUEST axis was
-  always 3 × 4, but its `refused` row held ONE string served to all three operations, so
-  three of the twelve derivations were nominal — the same sentence counted three times. They
-  are now distinct. A count over a factorisation says how many INDEPENDENT answers the
-  space needs, not how many have been written, and the gap between those two is exactly
-  where an audit finds copy that names the wrong thing.
-- **#17 did not touch the axes at all**, and that is the whole finding. The refusal
-  consequences are an OFF-AXIS sentence (the P3 table above), so widening their inputs
-  changes nothing here — which is precisely how they came to be the third consumer of
-  display authority while only the other two knew the rule. Their own derivation count went
-  from **6 to 8**: `refused-reverted` 2 → 3, `refused-kept`'s `draftConfirmed` branch 2 → 3
-  (its non-confirmed branch stays 1), `refused-unverified` 1. The two new arms are the
-  `unverifiedHostRow` case, which `persistedUnverified` does not cover because a reset whose
-  own reply was LOST never confirms anything, so `unrefreshedReset` stays null while the
-  host's row is every bit as unknown.
-
-The lesson the count carries: **being off-axis is not the same as being out of scope.** The
-P3 table lists four sentences the 21 do not govern, and each of them still reads state this
-matrix has an opinion about. #17 was the second of the four to be audited; the other two
-(the staleness banner, the validation alert) make no host claim, which is why they are
-safe — not because they are listed.
-
-**What the 21 govern, stated exactly (P3).** They govern the notice's TWO sentences — the
-request account and the display account — and nothing else. The status place renders four
-further strings, each deriving from a field this matrix has no axis for. They are LISTED
-rather than swallowed into it, because widening the axes to fit them would turn the
-factorisation into a claim about a bigger space than anything has tested:
-
-| Other sentence                                                                        | Derives from                                                                         | Why it is not on an axis                                                                                                              |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| the `unknown` arm's COMBINED sentence                                                 | `unknownCarries` and `displayDispatch` together                                      | the one place the two accounts are composed rather than concatenated, so it is a single 3 × 8 cell and not a pair of independent ones |
-| the refusal consequences (`refused-reverted` / `refused-kept` / `refused-unverified`) | `hostError.outcome` × `persistedUnverified` × `unverifiedHostRow` × `draftConfirmed` | the notice outcome is FINER than the operation axis: one wire refusal becomes three outcomes, decided by what else was outstanding    |
-| the staleness banner                                                                  | `unrefreshedReset` + `unrefreshedResetSubject`                                       | a different surface with a different owner (D327): the banner owns the reset's unread state, the notice owns display provenance       |
-| the validation alert                                                                  | `localError`                                                                         | about the draft's SHAPE, and rendered whether or not any request exists                                                               |
-
-### Axis 1 — the DISPLAY account (8 states × authority)
-
-Display authority is the right to say what the HOST holds. It is intact unless an
-operation that does not carry the display has an unanswered outcome — a `reset` or
-`restore` whose own reply was lost. Those two are the only operations that can invalidate
-it while the display still looks confirmed, because they are the only ones that do not
-move the revision: a draft save dispatched after a confirmation implies an edit, and that
-edit moves `revision` away from `confirmedViewRevision`, so its own uncertainty is
-reported by a different display state entirely.
-
-(This is deliberately more conservative than "dispatched since the confirmation", and the
-looser variant was CONSIDERED AND REJECTED — do not reintroduce it. It would need a
-`confirmedViewRequestId` to order the unanswered operation against the confirmation, and it
-is unsafe on its own terms: a reset dispatched BEFORE a later save was confirmed would keep
-its in-force claim, but a lost reply says nothing about WHEN the reset landed, and it may
-have replaced the row after that save. The ordering test answers a question the evidence
-cannot settle. The rule as written needs no ORDERING field — it does need a field, and it has one: `unverifiedHostRow` on the reducer, added in the tenth pass when the ninth's carrier (the unanswered ticket) turned out to be a slot the next failure overwrites. What was rejected is the ORDER test, not the state.)
-
-| DISPLAY state                                                                                                                                               | Authority intact                                                                                    | Alternative account, under the row's OWN condition: `confirmed` when `unverifiedHostRow` is set (an unanswered reset/restore); `refused-rollback` when `persistedUnverified` (a confirmed reset whose read failed) — two different inputs |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loaded-unchanged` — values equal `persisted`, nothing dispatched                                                                                           | "What's on screen is what was loaded; nothing has been changed since."                              | same — the sentence makes NO host claim, so nothing to invalidate                                                                                                                                                                         |
-| `edited-unsent` — `revision > lastDispatchedRevision`                                                                                                       | "What's on screen is a newer edit that hasn't been sent."                                           | same — no host claim                                                                                                                                                                                                                      |
-| `dispatched-pending`                                                                                                                                        | "Another change is being saved."                                                                    | same — no host claim                                                                                                                                                                                                                      |
-| `confirmed` — `confirmedViewRevision === revision`                                                                                                          | "What's on screen is what this host has saved."                                                     | "What's on screen was confirmed as saved on this host. A <reset\|restore> is also outstanding whose result is unknown, so what the host has now hasn't been re-read." (the operation is named; NO order is claimed in either direction)   |
-| `refused-rollback`                                                                                                                                          | "What's back on screen is your last saved settings, put back."                                      | the pre-reset account (`persistedUnverified`, D330)                                                                                                                                                                                       |
-| `sent-unknown`                                                                                                                                              | "What's on screen was sent, but we don't know what the host did with it."                           | same — the sentence already claims neither verdict                                                                                                                                                                                        |
-| `refused-on-screen` - a refusal that did NOT revert, because another outcome was unknown (NOT the `refused-kept` NOTICE outcome, which is a different axis) | "What's on screen is a change the host turned down; it's kept here so you can fix it."              | same - neither "saved" nor "put back" is claimed, so there is no host claim to invalidate                                                                                                                                                 |
-| `unanswered` - the display IS the draft whose own reply was lost                                                                                            | the COMBINED sentence, rendered by the `unknown` arm rather than by this table (see the scope note) | n/a - the operation with no answer is the display's own draft                                                                                                                                                                             |
-
-**Only `confirmed` and `refused-rollback` make host claims, so only those two have a second
-column.** That is the matrix's own answer to "which sentences need the authority rule",
-and it is why the rule is stated once rather than per cell.
-
-Read that as scoped to THIS AXIS, which is what #17 cost a pass to learn. It answers which
-DISPLAY-ACCOUNT sentences need the rule; it is not a census of which sentences in the panel
-make host claims. Two of the off-axis refusal consequences do — "still in force" and "it is
-in force" — and they were outside this table's field of view while being governed by its
-rule. When a new sentence is written anywhere in the status place, the question to ask is
-"does it say what the host holds", not "is it on an axis".
-
-**What makes `confirmed` TRUE, and the second marker it needed (OSS review P2 /
-R-OSS-1).** `confirmedViewRevision === revision` is a claim about VALUES, so it has to stop
-holding the moment `persisted` moves away from what is displayed. It did not. The
-correcting-rollback branch adopts a confirmed policy into the controls and clears
-`refusedDraft` — which was the ONLY marker saying the display was not the user's own work —
-so a SECOND, newer success saw an unmarked display, read it as an intervening edit, and
-took the moved-on arm: `persisted` advanced to that reply's policy, the controls kept the
-first one, and `confirmedViewRevision` went on certifying them. The page then rendered
-`confirmed` ("What's on screen is what this host has saved") over values the host did not
-have, with no reset, no failed read and no lost reply anywhere in the sequence — C refused,
-A succeeds, B succeeds, no user edit between them. Every one of those three overlapping
-saves is a gesture the controls permit.
-
-The fix is a second marker, `adoptedView`, beside `refusedDraft`, and one predicate over
-both — `draftIsNotUserAuthored`. The two markers mean different things (a value this
-reducer PUT BACK, a value this reducer TOOK FROM THE HOST) and the same thing for every arm
-that installs an authoritative policy: nobody typed this, so replace it. Both consumers ask
-through the one predicate, which is not tidiness — the second consumer, `reconciled`'s
-adopt gate, is reachable with an adopted display and no refusal (W succeeds after X's reply
-is lost and Y is refused at a later revision), and it had the same defect independently.
-`edited` clears both, which is what keeps a real intervening edit protected.
-
-**Reachability of `edited-unsent` (the classifier's `uncommitted`), and which operations can
-host it.** `commit` dispatches `edited` and then `save-started` in the same tick, and
-`applySaveStarted` stamps `lastDispatchedRevision` at the post-edit revision — so every
-switch, select, arrow and button leaves `revision === lastDispatchedRevision`, and its
-display is `sent-unknown` — **when the edit is VALID**. That qualifier is the tenth pass's
-correction, and both sentences the ninth pass built on it were false:
-
-- **"only a text edit reaches it" is FALSE.** `commit` dispatches `edited` and then returns
-  early when `validateFallbackPolicyDraft(next).kind === "invalid"`, BEFORE `save-started`.
-  So any control whose value is invalid reaches `edited-unsent` — and one is a plain button:
-  "Add a model" calls `onCommit` with a candidate whose `modelFamily` is `""` (deliberately,
-  so the panel never invents a family the user did not choose), which the wire schema
-  rejects. A button, not a keystroke.
-- **"restore cannot host it" is FALSE.** Only the Restore button itself takes
-  `restorePending`; "Add a group" lives outside `EmptyGroups` and stays enabled while the
-  restore's RPC is in flight. So the display can be edited while a restore is unanswered.
-  One refinement the corrected argument needs and the first version of it missed: an empty
-  group is schema-VALID (`candidates: z.array(...)` with no `.min(1)`), so "Add a group"
-  alone dispatches a save and lands on `sent-unknown`. The sequence that actually reaches
-  `edited-unsent` is Restore → Add a group → **Add a model**, whose empty family is what
-  makes the draft unsendable.
-
-So `edited-unsent` is reachable from any control that can produce an invalid draft, under
-any of the three operations, and the write path — not the control kind — is what decides
-it: **a draft is unsent exactly when `commit` returned before `save-started`, plus the
-text-field path that never calls `commit` at all.**
-
-The `loaded-unchanged` / `edited-unsent` split is controlled from BOTH sides, by different
-pins and different mutations: **M3** (`matchesPersisted ? "loaded-unchanged" : "uncommitted"`
-collapsed to `"uncommitted"`) reddens the restore pin, which holds the `loaded-unchanged`
-half; the **inverse** collapse to `"loaded-unchanged"` reddens the eighth-pass reset pin's
-closing `toContain("hasn't been sent")`, which holds the other. Both of those reach
-`uncommitted` through an INVALID draft, where a validation alert above the notice already
-says the edit was not sent; the ninth-pass pin covers the VALID-draft variant neither of
-them has, where the notice carries the claim alone.
-
-### Axis 2 — the REQUEST account (3 operations × 4 outcomes)
-
-| OUTCOME                       | `set` (draft)                                                   | `reset`                                                                  | `restore`                                                                                   |
-| ----------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| success                       | no notice — the controls carry it                               | no notice; the editor remounts on the re-read                            | no notice                                                                                   |
-| refused                       | "Couldn't save: <host reason>" + the rollback/kept split (D330) | "Couldn't reset these settings: <host reason>"                           | "Couldn't restore the default groups: <host reason>"                                        |
-| unknown (own reply lost)      | "That change may or may not have been saved."                   | "We don't know whether the reset went through - it hasn't been re-read." | "We don't know whether restoring the default groups went through - it hasn't been re-read." |
-| unknown-after-failed-read (S) | n/a — a draft save has no post-write read of its own            | the staleness banner owns it (D327/D330); the notice is not the surface  | n/a                                                                                         |
-
-**The `refused` row is the follow-up #16 fix, and it is the row that turned this
-table from a description into a promise.** It PREVIOUSLY read "Couldn't reset:
-<host reason>" / "Couldn't restore: <host reason>" while no such string existed
-anywhere in the tree — the table was describing copy nobody had written, which
-is the orphaned-prose class one level up from the code. The eighth pass
-corrected the table DOWN to what `classifyFallbackSaveFailure` actually did
-("the operation is NOT named; one classifier serves all three"), because a guess
-at a destructive action's wording is a product decision, not a state-model rule.
-Ruling (a), tenth-pass close-out: name the operation, parallel with the
-`unknown` row directly below, which had always named it correctly — so the
-inconsistency was visible inside one panel. The classifier now takes the
-operation, and the `unknown` arm's own message dropped its "so we can't tell
-whether this was saved" clause with it: that clause said the same thing as this
-table's next row, one sentence earlier and in the wrong noun for two of the
-three columns.
-
-A transport failure that proves the request never ran (`mayHaveReachedHost` is
-false) and a non-`HostRpcError` throw carry the operation too — "Couldn't reach this host, so
-nothing was reset", "Couldn't restore the default groups." Those are not on this
-axis because they are not host ANSWERS: the axis is what the host said, and
-those two are what the transport said.
-
-### Reachability and coverage
-
-Every cell is either pinned or carries its reason. The unreachable ones are unreachable by
-construction, not by assumption:
-
-| Cell                                                    | Status                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `confirmed` × reset × unknown                           | **PINNED** (ninth pass, cell 1) — the composition eight passes never reached                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `loaded-unchanged` × restore × unknown                  | **PINNED** (ninth pass, cell 3)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `edited-unsent` × reset × unknown, validation preserved | **PINNED** (ninth pass, cell 2) — both alerts asserted together                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `edited-unsent` × reset × unknown, VALID draft          | **PINNED** (ninth pass, cell 4) — the reset is the operation because it is the cheapest one that reaches this display state — NOT because a restore cannot, which the row below proves it can (the ninth pass's claim here was wrong and is corrected in the reachability note above), and the draft is valid because both older `uncommitted` assertions carry a validation alert that says "not sent" beside the notice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `edited-unsent` × restore × unknown                     | **PINNED** (tenth pass) — the cell the ninth pass argued was impossible. Restore → Add a group → Add a model while the restore is pending, then lose its reply. "Add a group" is outside `EmptyGroups` and never disabled. The middle step is NOT optional: `candidates: z.array(tierCandidateSchema)` carries no `.min(1)` (`protocol/src/host/fallback-policy.ts:44`), so an empty group is schema-VALID and adding one alone dispatches a save — it is "Add a model", whose family is deliberately blank, that makes the draft unsendable                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `refused-on-screen` × set × refused-while-unknown       | **PINNED** (tenth pass, N1) — the display state the matrix did not have. X/A/B: A lost, B refused while A is unknown, X lost                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `confirmed` × reset × unknown, ticket REPLACED since    | **PINNED** (tenth pass, N2) — R lost, then A lost. The obligation has to outlive the notice that raised it. The obligation's RECOVERY is pinned per operation and they are not the same path: a restore's success reaches `save-succeeded` and clears it there, while a reset's success never dispatches `save-succeeded` at all — `resetAll` re-reads and the panel REMOUNTS, so the reset's recovery is the fresh initial state, asserted separately                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `confirmed` × reset × unknown, reset dispatched FIRST   | **PINNED** (tenth pass, N3) — the reverse dispatch order, which is why the sentence may not claim one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `confirmed` × set × unknown                             | **PINNED** (seventh pass, sequences 1 and 2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `sent-unknown` × set × unknown                          | **PINNED** (seventh pass, sequence 3)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `edited-unsent` × set × unknown                         | **PINNED** (fifth pass, the invalid-C two-alert pin)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `refused-rollback` × set × refused                      | **PINNED** (D330, R10-A and the revert pins)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `dispatched-pending` × set × unknown                    | **PINNED** (sixth pass, the PENDING control)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `*` × set × success                                     | **UNPINNED, and no sentence to pin** — a success renders no notice; the controls are the report                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `confirmed`/`sent-unknown` × restore × unknown          | **UNPINNED** — the restore's request account is pinned at `loaded-unchanged`, and the display axis is pinned independently at `set`. Since the two accounts are independent by construction, the composition adds no derivation; pinning it would assert the factorisation, not test it. **The pin that WOULD refute the factorisation** is a restore composition whose DISPLAY account differs from the reset's at the same display state — `confirmed × restore × unknown` asserting a display sentence other than "…a restore is also outstanding whose result is unknown…". If that ever needs writing, the factorisation is false and this whole section is the thing to fix, not the cell                                                                                                                                                                                                                                                        |
-| `*` × reset × unknown-after-failed-read                 | **UNREACHABLE as a notice.** A confirmed reset whose read fails raises the BANNER, not the notice (D327: the banner owns the reset's unread state). The notice path requires an unanswered SAVE, and a reset that was confirmed has no unanswered outcome to report                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `loaded-unchanged` × set × refused                      | **REACHABLE; the composition is UNPINNED and the reason is that pinning it cannot fail differently.** Recorded UNREACHABLE by the ninth pass on an argument that assumed a refusal implies the refused draft is still displayed; a refusal of an OLDER draft takes the `refused-kept` arm and reverts nothing, so Enter-commit a family, type it back without committing, and let the refusal arrive. But `refused-kept` never calls `displayAccount` (see the P3 scope table), and its `draftConfirmed` branch is taken whether the display got there by a confirmed save or by typing the value back — the draft equals `persisted` either way — so the rendered text is identical to the CONFIRMED-display case, which IS pinned. The tenth pass's first pin for this row asserted a display string the path cannot produce, reddened under no recipe, and now stands under its real claim: the `refused-kept` consequence over a confirmed display |
 
 ## Current Status
 

@@ -67,6 +67,8 @@ const bundleOptions = {
   // whitespace is minified to drop them. `assertAsciiBundle` refuses the rest.
   charset: "ascii",
   minifyWhitespace: true,
+  // No `keepNames`, and no bytecode step after this: main sends the source of
+  // `isOnFrameContent` into web pages, which have none of esbuild's helpers.
   // Sentry's proxy module emits this warning for entry points with no
   // default export. The proxy is never imported for its default.
   logOverride: { "import-is-undefined": "silent" },

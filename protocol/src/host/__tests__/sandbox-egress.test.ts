@@ -9,8 +9,10 @@ import {
   SANDBOX_EGRESS_SNAPSHOT_MAX_EVENTS,
   sandboxEgressEventSchema,
   sandboxEgressSubscribeClientFrameSchemaV10,
+  sandboxEgressSubscribeServerFrameSchemaV11,
   sandboxEgressSubscribeServerFrameSchemaV10,
   sandboxEgressSubscribeV10,
+  sandboxEgressSubscribeV11,
   sandboxRepairGuestConfigurationUpgradeV10ToV11,
   sandboxRepairGuestConfigurationV10,
   sandboxRepairGuestConfigurationV11,
@@ -99,6 +101,15 @@ describe("sandbox egress events", () => {
     ).toBe(true);
   });
 
+  it("parses a refusal with a header placeholder code", () => {
+    expect(
+      sandboxEgressEventSchema.safeParse({
+        ...REFUSED,
+        code: "placeholder_not_replaced_in_header",
+      }).success,
+    ).toBe(true);
+  });
+
   it("accepts null for every nullable refusal field", () => {
     const parsed = sandboxEgressEventSchema.safeParse({
       ...REFUSED,
@@ -156,6 +167,8 @@ describe("sandbox egress constants", () => {
     "port_not_supported",
     "endpoint_unavailable",
     "h3_only_destination",
+    "placeholder_not_replaced",
+    "placeholder_not_replaced_in_header",
     "SANDBOX_GUEST_NOT_CONFIGURED",
   ])("lists the %s refusal code", (code) => {
     expect(SANDBOX_EGRESS_REFUSAL_CODES).toContain(code);
@@ -163,6 +176,73 @@ describe("sandbox egress constants", () => {
 });
 
 describe("sandbox egress stream frames", () => {
+  it("parses an applied policy frame with the complete current target", () => {
+    expect(
+      sandboxEgressSubscribeServerFrameSchemaV11.parse({
+        kind: "policy",
+        applied: {
+          policyRevision: 12,
+          bindingGeneration: 4,
+          sharingGeneration: 8,
+          registrationGen: 3,
+        },
+        hasBinaryPayload: false,
+      }),
+    ).toEqual({
+      kind: "policy",
+      applied: {
+        policyRevision: 12,
+        bindingGeneration: 4,
+        sharingGeneration: 8,
+        registrationGen: 3,
+      },
+      hasBinaryPayload: false,
+    });
+  });
+
+  it("parses a policy frame with no confirmed installation", () => {
+    expect(
+      sandboxEgressSubscribeServerFrameSchemaV11.safeParse({
+        kind: "policy",
+        applied: null,
+        hasBinaryPayload: false,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("keeps policy frames out of the shipped 1.0 server schema", () => {
+    expect(
+      sandboxEgressSubscribeServerFrameSchemaV10.safeParse({
+        kind: "policy",
+        applied: null,
+        hasBinaryPayload: false,
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    ["policyRevision", { policyRevision: -1 }],
+    ["bindingGeneration", { bindingGeneration: -1 }],
+    ["sharingGeneration", { sharingGeneration: -1 }],
+    ["registrationGen", { registrationGen: -1 }],
+    // The maximum signed DB integer is reserved to mean revision exhaustion.
+    ["policyRevision exhaustion", { policyRevision: 2_147_483_647 }],
+  ])("rejects an invalid %s in the applied target", (_field, override) => {
+    expect(
+      sandboxEgressSubscribeServerFrameSchemaV11.safeParse({
+        kind: "policy",
+        applied: {
+          policyRevision: 12,
+          bindingGeneration: 4,
+          sharingGeneration: 8,
+          registrationGen: 3,
+          ...override,
+        },
+        hasBinaryPayload: false,
+      }).success,
+    ).toBe(false);
+  });
+
   it("parses a snapshot frame with events", () => {
     const parsed = sandboxEgressSubscribeServerFrameSchemaV10.safeParse({
       kind: "snapshot",
@@ -351,9 +431,10 @@ describe("sandbox egress registry facts", () => {
     );
   });
 
-  it("registers the egress stream at a 1.0 line", () => {
+  it("registers the egress stream at 1.1 and retains the 1.0 contract", () => {
     const line = hostStreamRpcRegistry["host.sandbox.egress.subscribe"][1];
-    expect(line.latestMinor).toBe(0);
+    expect(line.latestMinor).toBe(1);
     expect(line.versions[0].contract).toBe(sandboxEgressSubscribeV10);
+    expect(line.versions[1].contract).toBe(sandboxEgressSubscribeV11);
   });
 });

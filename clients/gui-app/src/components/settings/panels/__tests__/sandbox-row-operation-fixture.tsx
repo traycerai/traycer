@@ -28,6 +28,7 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSampledNow } from "@/lib/relative-time";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -264,14 +265,17 @@ export const LISTED_UNDER: SandboxPageConfiguration = { kind: "personal" };
 
 function Rows(): ReactNode {
   const list = useSandboxList();
+  const now = useSampledNow();
   return list.data?.sandboxes.map((summary) => (
     <section key={summary.id} aria-label={summary.displayName}>
       <SandboxRowActions
+        pod={null}
         summary={summary}
         configuration={LISTED_UNDER}
         credits={mocks.configuration}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={now}
         settingsFailed={false}
       />
     </section>
@@ -375,8 +379,7 @@ export function setup(
           (...args) => fakeBinding.auth.runSandboxVerb(...args),
         );
         vi.spyOn(runtimeBinding.auth, "destroySandbox").mockImplementation(
-          (sandboxId, onlyIfIdle) =>
-            fakeBinding.auth.destroySandbox(sandboxId, onlyIfIdle),
+          (...args) => fakeBinding.auth.destroySandbox(...args),
         );
         vi.spyOn(
           runtimeBinding.auth,

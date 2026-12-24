@@ -3,7 +3,8 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import {
   useHostScope,
   usePersonalHostScope,
@@ -62,7 +63,17 @@ function Window(): ReactNode {
   return createElement(
     "div",
     null,
-    createElement(EnvironmentPicker, { scope: usePersonalHostScope() }),
+    createElement(EnvironmentSidebarGroupTop, {
+      label: "Environment",
+      globalScope: usePersonalHostScope(),
+      mode: {
+        kind: "modal",
+        activeSection: "host",
+        onSelect: () => undefined,
+      },
+      variant: "rail",
+    }),
+    createElement(EnvironmentsPage),
     createElement(HostsRail),
     createElement(SettingsPanelForSection, { section: "host" }),
   );
@@ -95,18 +106,9 @@ describe("Settings served by Traycer cloud, with no computer running Personal", 
     ).toBeTruthy();
     expect(screen.queryByText("No hosts to show")).toBeNull();
 
-    await userEvent.click(screen.getByTestId("environment-picker-trigger"));
-    const menu = screen.getByTestId("environment-picker-menu");
-    expect(
-      within(menu)
-        .getAllByRole("menuitemradio")
-        .map((item) => item.getAttribute("data-testid")),
-    ).toEqual([
-      "environment-picker-personal",
-      "environment-picker-local-away-x",
-      "environment-picker-local-away-y",
-    ]);
-    expect(within(menu).getByText("Runs its own settings")).toBeTruthy();
+    expect(screen.getByTestId("environments-row-personal")).toBeTruthy();
+    expect(screen.getByTestId("environments-row-local-away-x")).toBeTruthy();
+    expect(screen.getByTestId("environments-row-local-away-y")).toBeTruthy();
   });
 
   it("shows the failed line, and the rows once Try again re-reads the list", async () => {
@@ -124,24 +126,18 @@ describe("Settings served by Traycer cloud, with no computer running Personal", 
         .getAttribute("aria-label"),
     ).toBe("Choose settings");
 
-    await userEvent.click(screen.getByTestId("environment-picker-trigger"));
     expect(
-      screen.getByTestId("environment-picker-computers-failed").textContent,
-    ).toBe("Couldn't load your hosts");
-    expect(screen.queryByTestId("environment-picker-local-away-x")).toBeNull();
+      screen.getByTestId("environments-computers-failed").textContent,
+    ).toContain("Couldn't load your hosts");
+    expect(screen.queryByTestId("environments-row-local-away-x")).toBeNull();
 
     failing = false;
-    await userEvent.click(
-      screen.getByTestId("environment-picker-computers-retry"),
-    );
+    await userEvent.click(screen.getByTestId("environments-computers-retry"));
     await settle();
 
-    expect(screen.getByTestId("environment-picker-menu")).toBeTruthy();
-    expect(
-      screen.queryByTestId("environment-picker-computers-failed"),
-    ).toBeNull();
-    expect(screen.getByTestId("environment-picker-local-away-x")).toBeTruthy();
-    expect(screen.getByTestId("environment-picker-local-away-y")).toBeTruthy();
+    expect(screen.queryByTestId("environments-computers-failed")).toBeNull();
+    expect(screen.getByTestId("environments-row-local-away-x")).toBeTruthy();
+    expect(screen.getByTestId("environments-row-local-away-y")).toBeTruthy();
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
     ).toContain("Away X");
@@ -160,9 +156,6 @@ describe("Settings served by Traycer cloud, with no computer running Personal", 
       "Away X",
     );
     expect(screen.queryByText("Couldn't load your hosts")).toBeNull();
-    await userEvent.click(screen.getByTestId("environment-picker-trigger"));
-    expect(
-      screen.queryByTestId("environment-picker-computers-failed"),
-    ).toBeNull();
+    expect(screen.queryByTestId("environments-computers-failed")).toBeNull();
   });
 });

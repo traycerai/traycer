@@ -1,7 +1,11 @@
 import {
+  BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR,
   browserSessionsServerFrameSchema,
+  browserSessionsServerFrameV210Schema,
   browserSessionsServerFrameV28Schema,
   BROWSER_SESSIONS_NATIVE_INPUT_MINOR,
+  BROWSER_SESSIONS_PHONE_DENSITY_MINOR,
+  BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
   browserSessionsServerFrameV24Schema,
@@ -12,6 +16,7 @@ import {
   projectBrowserSessionsClientFrameToV26,
   projectBrowserSessionsClientFrameToV27,
   projectBrowserSessionsClientFrameToV28,
+  projectBrowserSessionsClientFrameToV29,
   type BrowserForgetRemotePartitionCookies,
   type BrowserRemotePartitionCookiesDelta,
   type BrowserRemotePartitionCookiesSnapshot,
@@ -21,6 +26,7 @@ import {
   type BrowserSessionsOpenRequest,
   type BrowserSessionsServerFrame,
   type BrowserSessionsServerFrameV24,
+  type BrowserSessionsServerFrameV210,
   type BrowserSessionsServerFrameV28,
   type BrowserTabInfo,
   type BrowserTabInfoV24,
@@ -231,6 +237,18 @@ export class BrowserSessionsStreamClient {
     return this.supportsV2Minor(BROWSER_SESSIONS_NATIVE_INPUT_MINOR);
   }
 
+  supportsSharedAgentInput(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR);
+  }
+
+  supportsPhoneDensity(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_PHONE_DENSITY_MINOR);
+  }
+
+  supportsDesktopTouch(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR);
+  }
+
   supportsHybridIdentity(): boolean {
     return this.supportsV2Minor(8);
   }
@@ -318,21 +336,23 @@ export class BrowserSessionsStreamClient {
         });
       return;
     }
-    const wire = this.servesV2Minor(9)
+    const wire = this.servesV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR)
       ? frame
-      : this.servesV2Minor(8)
-        ? projectBrowserSessionsClientFrameToV28(frame)
-        : this.servesV2Minor(7)
-          ? projectBrowserSessionsClientFrameToV27(frame)
-          : this.servesV2Minor(6)
-            ? projectBrowserSessionsClientFrameToV26(frame)
-            : this.servesV2Minor(5)
-              ? projectBrowserSessionsClientFrameToV25(frame)
-              : this.servesV2Minor(4)
-                ? projectBrowserSessionsClientFrameToV24(frame)
-                : this.servesV2Minor(3)
-                  ? projectBrowserSessionsClientFrameToV23(frame)
-                  : projectBrowserSessionsClientFrameToV22(frame);
+      : this.servesV2Minor(9)
+        ? projectBrowserSessionsClientFrameToV29(frame)
+        : this.servesV2Minor(8)
+          ? projectBrowserSessionsClientFrameToV28(frame)
+          : this.servesV2Minor(7)
+            ? projectBrowserSessionsClientFrameToV27(frame)
+            : this.servesV2Minor(6)
+              ? projectBrowserSessionsClientFrameToV26(frame)
+              : this.servesV2Minor(5)
+                ? projectBrowserSessionsClientFrameToV25(frame)
+                : this.servesV2Minor(4)
+                  ? projectBrowserSessionsClientFrameToV24(frame)
+                  : this.servesV2Minor(3)
+                    ? projectBrowserSessionsClientFrameToV23(frame)
+                    : projectBrowserSessionsClientFrameToV22(frame);
     if (wire !== null) this.session.sendClientFrame(wire, null);
   }
 
@@ -363,9 +383,11 @@ export class BrowserSessionsStreamClient {
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
     if (this.servesV2Minor(5)) {
       const parsed = (
-        this.servesV2Minor(9)
+        this.servesV2Minor(BROWSER_SESSIONS_PHONE_DENSITY_MINOR)
           ? browserSessionsServerFrameSchema
-          : browserSessionsServerFrameV28Schema
+          : this.servesV2Minor(9)
+            ? browserSessionsServerFrameV210Schema
+            : browserSessionsServerFrameV28Schema
       ).safeParse(envelope);
       if (!parsed.success) {
         this.warnMalformedFrame(envelope, parsed.error.issues);
@@ -379,11 +401,15 @@ export class BrowserSessionsStreamClient {
       )
         return;
       this.callbacks.onServerFrame(
-        this.servesV2Minor(9)
+        this.servesV2Minor(BROWSER_SESSIONS_PHONE_DENSITY_MINOR)
           ? browserSessionsServerFrameSchema.parse(parsed.data)
-          : liftBrowserSessionsServerFrameFromV28(
-              browserSessionsServerFrameV28Schema.parse(parsed.data),
-            ),
+          : this.servesV2Minor(9)
+            ? liftBrowserSessionsServerFrameFromV210(
+                browserSessionsServerFrameV210Schema.parse(parsed.data),
+              )
+            : liftBrowserSessionsServerFrameFromV28(
+                browserSessionsServerFrameV28Schema.parse(parsed.data),
+              ),
       );
       return;
     }
@@ -454,10 +480,22 @@ function liftBrowserSessionsServerFrameFromV24(
     case "viewportState":
       return { ...frame, touch: false };
     case "electronViewportRequest":
-      return { ...frame, touch: false, remoteHolder: false };
+      return {
+        ...frame,
+        touch: false,
+        remoteHolder: false,
+        phoneDensity: false,
+      };
     default:
       return frame;
   }
+}
+
+function liftBrowserSessionsServerFrameFromV210(
+  frame: BrowserSessionsServerFrameV210,
+): BrowserSessionsServerFrame {
+  if (frame.kind !== "electronViewportRequest") return frame;
+  return { ...frame, phoneDensity: false };
 }
 
 function liftBrowserSessionsServerFrameFromV28(
@@ -487,7 +525,12 @@ function liftBrowserSessionsServerFrameFromV28(
     case "viewportState":
       return { ...frame, touch: false };
     case "electronViewportRequest":
-      return { ...frame, touch: false, remoteHolder: false };
+      return {
+        ...frame,
+        touch: false,
+        remoteHolder: false,
+        phoneDensity: false,
+      };
     default:
       return frame;
   }

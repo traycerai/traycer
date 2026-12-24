@@ -48,7 +48,6 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -57,6 +56,10 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import {
+  resetSkillBell,
+  seedSkillBell,
+} from "@/components/notifications/__tests__/skill-bell-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -75,7 +78,6 @@ import {
   useHostNotificationsStore,
   type HostNotificationFeedEntry,
 } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -176,18 +178,13 @@ function resetSharedState(): void {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSideTabStripStore.setState({ widthPx: 240, collapsed: false });
-  // Tabs only, the view the Layered cases are written about; the shipped
-  // strip lists the agents too, and `activateActivityView` picks that one.
-  useLayoutStore.setState({
-    ...DEFAULT_LAYOUT_SNAPSHOT,
-    arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
-  });
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   useTitleBarDragStore.setState({ suppressors: new Set() });
   useNotificationsPopoverStore.getState().setOpen(false);
-  __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
+  resetSkillBell();
   useKeybindingStore.getState().resetAll();
   window.localStorage.clear();
 }
@@ -272,19 +269,7 @@ function seedFeed(needsYou: number, unread: number): void {
   });
 }
 
-/** Vertical, expanded, Activity: the one arrangement `useLiveAgentsInStrip` admits. */
-function activateActivityView(): void {
-  act(() => {
-    useLayoutStore.setState({
-      arrangement: {
-        ...DEFAULT_ARRANGEMENT,
-        tabStripPlacement: "left",
-        sideStripView: "activity",
-      },
-    });
-  });
-}
-
+/** Vertical and expanded: the arrangement `useLiveAgentsInStrip` admits. */
 function openEpicTabs(names: ReadonlyArray<string>): void {
   const refs = names.map((name): TabRef => {
     const id = `e-${name.toLowerCase().replaceAll(" ", "-")}`;
@@ -366,7 +351,23 @@ describe("SideStripNavRows", () => {
       ).not.toBe(0);
     });
 
-    it("Layered view: unread with nothing to count is a dot, and the neutral pill is the Needs you task count", async () => {
+    it("gives the inbox drawer the viewport height fallback while keeping PopoverContent max-h", async () => {
+      renderStrip("left");
+      await screen.findByTestId("side-tab-strip");
+
+      act(() => {
+        useNotificationsPopoverStore.getState().setOpen(true);
+      });
+      const drawer = await screen.findByTestId("side-strip-inbox-drawer");
+      expect(drawer.className).toContain(
+        "h-(--radix-popover-trigger-height,100dvh)",
+      );
+      expect(drawer.className).toContain(
+        "max-h-(--radix-popover-content-available-height)",
+      );
+    });
+
+    it("unread with nothing to count is a dot, and the neutral pill is the Needs you task count", async () => {
       renderStrip("left");
       await screen.findByTestId("side-tab-strip");
 
@@ -386,7 +387,7 @@ describe("SideStripNavRows", () => {
       expect(screen.queryByTestId("side-strip-inbox-quiet-dot")).toBeNull();
     });
 
-    it("Layered view: with no task waiting, failures keep a count, in the same neutral badge, over the unread total", async () => {
+    it("with no task waiting, failures keep a count, in the same neutral badge, over the unread total", async () => {
       renderStrip("left");
       await screen.findByTestId("side-tab-strip");
 
@@ -409,25 +410,6 @@ describe("SideStripNavRows", () => {
       ).toBe("Notifications, 2 need attention");
     });
 
-    it("Activity view: with no task waiting, the pill is the attention count in the same neutral badge, as in the Layered view", async () => {
-      activateActivityView();
-      renderStrip("left");
-      await screen.findByTestId("side-tab-strip");
-
-      act(() => {
-        useHostNotificationsStore.getState().applySnapshot({
-          attention: { entries: [], nextCursor: null },
-          recent: { entries: [], nextCursor: null },
-          summary: { unreadCount: 5, attentionCount: 2 },
-        });
-      });
-
-      const pill = screen.getByTestId("side-strip-inbox-count");
-      expect(pill.textContent).toBe("2");
-      expect(pill.dataset.tone).toBe("attention");
-      expect(pill.dataset.variant).toBe("muted");
-    });
-
     it("expanded: draws no unavailable indicator beside a count, and still names the state", async () => {
       renderStrip("left");
       await screen.findByTestId("side-tab-strip");
@@ -447,6 +429,21 @@ describe("SideStripNavRows", () => {
       expect(
         screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
       ).toBe("Notifications, 2 need you, status unavailable");
+    });
+
+    it("says an unread prompt's task once, though its task and its row are both counted", async () => {
+      renderStrip("left");
+      await screen.findByTestId("side-tab-strip");
+
+      // One approval drives the task in the amber count and its unread row in
+      // the failures' count.
+      seedApprovals(1);
+
+      const row = screen.getByRole("button", {
+        name: "Notifications, 1 needs you",
+      });
+      const pill = within(row).getByTestId("side-strip-inbox-count");
+      expect(pill.textContent).toBe("1");
     });
 
     it("does not label an unread Needs action row when that kind is switched off", async () => {
@@ -530,6 +527,114 @@ describe("SideStripNavRows", () => {
       ).toBe("Notifications");
     });
 
+    describe("over waiting skill rows and changed-without-approval lines", () => {
+      beforeEach(() => {
+        useSettingsStore.setState({
+          notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+        });
+      });
+
+      it.each([
+        {
+          mix: "waiting rows only",
+          decisions: 1,
+          notices: 0,
+          failures: 0,
+          label: "Notifications, unread activity",
+          count: null,
+          tone: null,
+          quietDot: true,
+        },
+        {
+          mix: "waiting rows and failures",
+          decisions: 1,
+          notices: 0,
+          failures: 2,
+          label: "Notifications, 2 need attention",
+          count: "2",
+          tone: "attention",
+          quietDot: false,
+        },
+        {
+          mix: "lines only",
+          decisions: 0,
+          notices: 2,
+          failures: 0,
+          label: "Notifications, unread activity",
+          count: null,
+          tone: null,
+          quietDot: true,
+        },
+        {
+          mix: "waiting rows, lines and a failure",
+          decisions: 1,
+          notices: 2,
+          failures: 1,
+          label: "Notifications, 1 needs attention",
+          count: "1",
+          tone: "attention",
+          quietDot: false,
+        },
+        {
+          mix: "none",
+          decisions: 0,
+          notices: 0,
+          failures: 0,
+          label: "Notifications",
+          count: null,
+          tone: null,
+          quietDot: false,
+        },
+      ])(
+        "$mix: says $label, with the count $count in $tone and a quiet dot $quietDot",
+        async ({
+          decisions,
+          notices,
+          failures,
+          label,
+          count,
+          tone,
+          quietDot,
+        }) => {
+          // A known summary: an unknown one adds "status unavailable" to the label.
+          act(() => {
+            useHostNotificationsStore.getState().applySnapshot({
+              attention: { entries: [], nextCursor: null },
+              recent: { entries: [], nextCursor: null },
+              summary: { unreadCount: 0, attentionCount: failures },
+            });
+          });
+          seedSkillBell("test-user", { decisions, notices });
+          renderStrip("left");
+          await screen.findByTestId("side-tab-strip");
+
+          const row = screen.getByRole("button", { name: label });
+          const pill = within(row).queryByTestId("side-strip-inbox-count");
+          expect(pill?.textContent ?? null).toBe(count);
+          expect(pill?.dataset.tone ?? null).toBe(tone);
+          expect(
+            within(row).queryByTestId("side-strip-inbox-quiet-dot") !== null,
+          ).toBe(quietDot);
+        },
+      );
+
+      it("counts only the tasks in amber when lines wait beside them", async () => {
+        renderStrip("left");
+        await screen.findByTestId("side-tab-strip");
+        seedApprovals(3);
+        act(() => {
+          seedSkillBell("test-user", { decisions: 0, notices: 2 });
+        });
+
+        const row = screen.getByRole("button", {
+          name: "Notifications, 3 need you",
+        });
+        const pill = within(row).getByTestId("side-strip-inbox-count");
+        expect(pill.textContent).toBe("3");
+        expect(pill.dataset.tone).toBe("needs-you");
+      });
+    });
+
     it("shows the All tasks shortcut only when a binding exists", async () => {
       renderStrip("left");
       await screen.findByTestId("side-tab-strip");
@@ -596,6 +701,34 @@ describe("SideStripNavRows", () => {
       expect(
         screen.queryByTestId("side-strip-inbox-attention-badge"),
       ).toBeNull();
+    });
+
+    it("collapsed: waiting skill rows are a dot in the corner and no count, and beside failures the badge counts the failures alone", async () => {
+      useSideTabStripStore.setState({ collapsed: true });
+      renderStrip("left");
+      await screen.findByTestId("side-tab-strip");
+      seedFeed(0, 0);
+
+      act(() => {
+        seedSkillBell("test-user", { decisions: 1, notices: 0 });
+      });
+
+      expect(screen.getByTestId("side-strip-inbox-quiet-dot")).toBeTruthy();
+      expect(
+        screen.queryByTestId("side-strip-inbox-attention-badge"),
+      ).toBeNull();
+
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: { unreadCount: 0, attentionCount: 2 },
+        });
+      });
+
+      expect(
+        screen.getByTestId("side-strip-inbox-attention-badge").textContent,
+      ).toBe("2");
     });
 
     it("collapsed: shows no badge with nothing waiting", async () => {
@@ -709,11 +842,10 @@ describe("SideStripNewTask (F7)", () => {
   });
 });
 
-describe("SideStripNewTask in the Activity view (always primary)", () => {
+describe("SideStripNewTask (always primary)", () => {
   beforeEach(() => {
     resetSharedState();
     signIn();
-    activateActivityView();
   });
 
   afterEach(() => {

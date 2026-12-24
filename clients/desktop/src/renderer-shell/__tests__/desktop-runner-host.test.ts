@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DesktopSystemWake } from "../../ipc-contracts/host-types";
+import type {
+  DesktopSystemWake,
+  RegisteredHostsPush,
+} from "../../ipc-contracts/host-types";
+import type { ConnectorReturnDelivery } from "@traycer-clients/shared/platform/connector-return";
 import type {
   HostControllerStatus,
   HostLifecycleSetRequest,
@@ -106,11 +110,15 @@ interface FakeBridgeHandle {
     readonly bytes: ArrayBuffer;
   }>;
   emit(snapshot: LocalHostSnapshot | null): void;
+  emitRegisteredHostsChange(push: RegisteredHostsPush): void;
   emitSystemResumed(wake: DesktopSystemWake): void;
   systemResumedBridgeSubscriptionCount(): number;
   emitSystemSuspended(): void;
   emitPqConflict(entry: HostPqKeySignal): void;
   pqConflictBridgeSubscriptionCount(): number;
+  emitConnectorReturn(delivery: ConnectorReturnDelivery): void;
+  connectorReturnBridgeSubscriptionCount(): number;
+  connectorReturnOwnerSnapshots(): readonly (readonly string[])[];
 }
 
 function buildFakeBridge(
@@ -120,11 +128,15 @@ function buildFakeBridge(
   let firstSubscriberServed = false;
   const handlers = new Set<(snapshot: LocalHostSnapshot | null) => void>();
   const registeredHostsHandlers = new Set<
-    (push: RegisteredHostsChange) => void
+    (push: RegisteredHostsPush) => void
   >();
   const systemResumedHandlers = new Set<(wake: DesktopSystemWake) => void>();
   const systemSuspendedHandlers = new Set<() => void>();
   const pqConflictHandlers = new Set<(entry: HostPqKeySignal) => void>();
+  const connectorReturnHandlers = new Set<
+    (delivery: ConnectorReturnDelivery) => void
+  >();
+  const connectorReturnOwners: Array<readonly string[]> = [];
 
   const tokenSlot = { value: null as string | null };
   const respawnCounter = { count: 0 };
@@ -186,6 +198,7 @@ function buildFakeBridge(
       Promise.resolve({ kind: "unauthorized" as const }),
     botConnectorSettings: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -339,6 +352,16 @@ function buildFakeBridge(
     openMicrophoneSettings: async () => undefined,
     openFullDiskAccessSettings: async () => undefined,
     beginAuthAttempt: () => undefined,
+    connectorReturnScheme: "traycer-dev-test-slot",
+    onConnectorReturn: (
+      handler: (delivery: ConnectorReturnDelivery) => void,
+    ) => {
+      connectorReturnHandlers.add(handler);
+      return { dispose: () => connectorReturnHandlers.delete(handler) };
+    },
+    setConnectorReturnOwners: (attemptIds: readonly string[]) => {
+      connectorReturnOwners.push([...attemptIds]);
+    },
     onAuthCallback: (_handler: () => void) => ({
       dispose: () => undefined,
     }),
@@ -375,9 +398,7 @@ function buildFakeBridge(
     // plus a dispose closure), but WITHOUT the replay: production has no
     // cache to replay from either (`host-bridge.ts` - "nothing for a cache
     // or a first-subscribe pull to repair").
-    onRegisteredHostsChange: (
-      handler: (push: RegisteredHostsChange) => void,
-    ) => {
+    onRegisteredHostsChange: (handler: (push: RegisteredHostsPush) => void) => {
       registeredHostsHandlers.add(handler);
       return {
         dispose: () => {
@@ -817,6 +838,7 @@ function buildFakeBridge(
       },
       hostKeyPin: {
         onMismatch: () => ({ dispose: () => undefined }),
+        verify: () => Promise.resolve(false),
         snapshotPqSignals: () => Promise.resolve([]),
         onPqSignal: (handler) => {
           pqConflictHandlers.add(handler);
@@ -1059,6 +1081,11 @@ function buildFakeBridge(
         handler(snapshot);
       }
     },
+    emitRegisteredHostsChange(push: RegisteredHostsPush): void {
+      for (const handler of registeredHostsHandlers) {
+        handler(push);
+      }
+    },
     emitSystemResumed(wake: DesktopSystemWake): void {
       for (const handler of systemResumedHandlers) {
         handler(wake);
@@ -1080,8 +1107,49 @@ function buildFakeBridge(
     pqConflictBridgeSubscriptionCount(): number {
       return pqConflictHandlers.size;
     },
+    emitConnectorReturn(delivery: ConnectorReturnDelivery): void {
+      for (const handler of connectorReturnHandlers) handler(delivery);
+    },
+    connectorReturnBridgeSubscriptionCount(): number {
+      return connectorReturnHandlers.size;
+    },
+    connectorReturnOwnerSnapshots(): readonly (readonly string[])[] {
+      return connectorReturnOwners;
+    },
   };
 }
+
+describe("DesktopRunnerHost connector return bridge", () => {
+  it("exposes the registered scheme, forwards delivery and disposes the preload subscription", () => {
+    const bridge = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: bridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const observed: ConnectorReturnDelivery[] = [];
+    const delivery: ConnectorReturnDelivery = {
+      attemptId: "550e8400-e29b-41d4-a716-446655440000",
+      receipt: "recorded-fake-receipt",
+    };
+    const subscription = host.onConnectorReturn((value) =>
+      observed.push(value),
+    );
+
+    expect(host.connectorReturnScheme).toBe("traycer-dev-test-slot");
+    host.setConnectorReturnOwners([delivery.attemptId]);
+    expect(bridge.connectorReturnOwnerSnapshots()).toEqual([
+      [delivery.attemptId],
+    ]);
+    bridge.emitConnectorReturn(delivery);
+    expect(observed).toEqual([delivery]);
+
+    subscription.dispose();
+    bridge.emitConnectorReturn(delivery);
+    expect(observed).toEqual([delivery]);
+    expect(bridge.connectorReturnBridgeSubscriptionCount()).toBe(0);
+    host.dispose();
+  });
+});
 
 describe("DesktopRunnerHost post-quantum conflict fanout", () => {
   it("forwards the conflict event from each renderer to the shared fence and disposes each listener", () => {
@@ -1246,6 +1314,47 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
       "send",
       87_000,
     );
+  });
+});
+
+describe("DesktopRunnerHost.destroySandbox", () => {
+  it("hands the preload bridge the once-recorded flag only when it is asked for", async () => {
+    const destroySandbox = vi.fn<DesktopPreloadBridge["destroySandbox"]>(
+      async () => ({ kind: "ok", settled: false }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, destroySandbox },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    await host.destroySandbox("bearer-1", "sbx_1", true, undefined);
+    await host.destroySandbox("bearer-1", "sbx_1", true, true);
+
+    expect(destroySandbox.mock.calls).toEqual([
+      ["bearer-1", "sbx_1", true],
+      ["bearer-1", "sbx_1", true, true],
+    ]);
+  });
+});
+
+describe("DesktopRunnerHost.runSandboxVerb once-recorded flag", () => {
+  it("hands the bridge the flag, after the capacity-wait slot, only when it is asked for", async () => {
+    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
+      async () => ({ kind: "ok", settled: false, state: "suspending" }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, runSandboxVerb },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const args = ["bearer-1", "sbx_1", "suspend", null, 87_000] as const;
+
+    await host.runSandboxVerb(...args, undefined, true);
+    await host.runSandboxVerb(...args, undefined, undefined);
+
+    expect(runSandboxVerb.mock.calls).toEqual([
+      [...args, false, true],
+      [...args],
+    ]);
   });
 });
 
@@ -2236,5 +2345,195 @@ describe("DesktopRunnerHost.appIconBadge", () => {
     await host.appIconBadge.setCount(6);
     expect(setAppBadgeCount).toHaveBeenCalledTimes(1);
     expect(setAppBadgeCount).toHaveBeenCalledWith(6);
+  });
+});
+
+describe("DesktopRunnerHost.fleetHoldsListing", () => {
+  it("acknowledges only an adoptedInFleetRevision listing until auth session, host-key state, or a newer fleet revision moves", async () => {
+    let fireAuthChange: () => void = () => undefined;
+    const fake = buildFakeBridge(null);
+    const adoptedResponse = { hosts: [] };
+    const plainResponse = { hosts: [] };
+    const listRegisteredHosts = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: "ok" as const,
+        response: adoptedResponse,
+        adoptedInFleetRevision: 1,
+      })
+      .mockResolvedValueOnce({
+        kind: "ok" as const,
+        response: plainResponse,
+      });
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts,
+        windows: {
+          ...fake.bridge.windows,
+          authSession: {
+            ...fake.bridge.windows.authSession,
+            onChange: (handler) => {
+              fireAuthChange = () => {
+                handler({
+                  status: "signed-out",
+                  token: null,
+                  profile: null,
+                  credentialVersion: 1,
+                });
+              };
+              return { dispose: () => undefined };
+            },
+          },
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    const forwardedPushes: RegisteredHostsChange[] = [];
+    const pushSub = host.onRegisteredHostsChange((push) => {
+      forwardedPushes.push(push);
+    });
+
+    // Main publishes a listing's own push (fleetRevision: 1) before adopting it;
+    // that own push must not invalidate the listing's acknowledgement.
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-1",
+      response: adoptedResponse,
+      fleetRevision: 1,
+    });
+    expect(forwardedPushes).toEqual([
+      { identityKey: "user-1", response: adoptedResponse },
+    ]);
+
+    const first = await host.listRegisteredHosts("token-1");
+    expect(first).toEqual({ kind: "ok", response: adoptedResponse });
+    if (first.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(first.response)).toBe(true);
+    expect(host.fleetHoldsListing(structuredClone(first.response))).toBe(false);
+
+    const second = await host.listRegisteredHosts("token-1");
+    if (second.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(second.response)).toBe(false);
+
+    fireAuthChange();
+    expect(host.fleetHoldsListing(first.response)).toBe(false);
+
+    pushSub?.dispose();
+    host.dispose();
+  });
+
+  it("invalidates an adopted listing when a newer fleet adoption publishes during or after listRegisteredHosts", async () => {
+    const fake = buildFakeBridge(null);
+    const firstPending = Promise.withResolvers<{
+      readonly kind: "ok";
+      readonly response: { hosts: [] };
+      readonly adoptedInFleetRevision: number;
+    }>();
+    const secondPending = Promise.withResolvers<{
+      readonly kind: "ok";
+      readonly response: { hosts: [] };
+      readonly adoptedInFleetRevision: number;
+    }>();
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts: vi
+          .fn()
+          .mockImplementationOnce(() => firstPending.promise)
+          .mockImplementationOnce(() => secondPending.promise),
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    // Case 1: newer fleet adoption (rev 2) publishes while rev 1 reply is in flight.
+    const inFlightFirst = host.listRegisteredHosts("token-1");
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-1",
+      response: { hosts: [] },
+      fleetRevision: 1,
+    });
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-1",
+      response: { hosts: [] },
+      fleetRevision: 2,
+    });
+    firstPending.resolve({
+      kind: "ok",
+      response: { hosts: [] },
+      adoptedInFleetRevision: 1,
+    });
+    const first = await inFlightFirst;
+    if (first.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(first.response)).toBe(false);
+
+    // Case 2: rev 2 reply lands while rev 2 is current, then rev 3 publishes.
+    const inFlightSecond = host.listRegisteredHosts("token-1");
+    secondPending.resolve({
+      kind: "ok",
+      response: { hosts: [] },
+      adoptedInFleetRevision: 2,
+    });
+    const second = await inFlightSecond;
+    if (second.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(second.response)).toBe(true);
+
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-1",
+      response: { hosts: [] },
+      fleetRevision: 3,
+    });
+    expect(host.fleetHoldsListing(second.response)).toBe(false);
+
+    host.dispose();
+  });
+
+  it("rejects adoptedInFleetRevision when auth session changes while listRegisteredHosts is in flight", async () => {
+    let fireAuthChange: () => void = () => undefined;
+    const fake = buildFakeBridge(null);
+    const pending = Promise.withResolvers<{
+      readonly kind: "ok";
+      readonly response: { hosts: [] };
+      readonly adoptedInFleetRevision: number;
+    }>();
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts: vi.fn(() => pending.promise),
+        windows: {
+          ...fake.bridge.windows,
+          authSession: {
+            ...fake.bridge.windows.authSession,
+            onChange: (handler) => {
+              fireAuthChange = () => {
+                handler({
+                  status: "signed-out",
+                  token: null,
+                  profile: null,
+                  credentialVersion: 1,
+                });
+              };
+              return { dispose: () => undefined };
+            },
+          },
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    const inFlight = host.listRegisteredHosts("token-1");
+    fireAuthChange();
+    pending.resolve({
+      kind: "ok",
+      response: { hosts: [] },
+      adoptedInFleetRevision: 1,
+    });
+
+    const result = await inFlight;
+    expect(result).toEqual({ kind: "ok", response: { hosts: [] } });
+    if (result.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(result.response)).toBe(false);
+
+    host.dispose();
   });
 });

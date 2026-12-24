@@ -1,7 +1,4 @@
-import {
-  INERT_ARTIFACT_RECORDS,
-  INERT_ROOT_STATE_PORT,
-} from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { DesktopMenuCommandPayload } from "@/lib/windows/types";
 import { vi, type MockInstance } from "vitest";
@@ -140,7 +137,6 @@ function buildHandle(
     wakeTransport: () => undefined,
     isClean: () => false,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
     ...INERT_ARTIFACT_RECORDS,
   };
 }

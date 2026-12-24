@@ -1,4 +1,4 @@
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import { mayHaveReachedHost } from "@traycer-clients/shared/host-transport/host-messenger";
 import { appLogger } from "@/lib/logger";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
@@ -29,6 +29,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import {
   markedPendingSendFacts,
+  pendingSandboxIssueCurrent,
   pendingSandboxSendFacts,
   pendingSandboxSendRecordMatches,
   pendingSandboxSendRecordText,
@@ -52,11 +53,11 @@ export function pendingDispatchInFlight(id: string): boolean {
 
 interface PendingDispatchExecution {
   readonly environment: PendingSendFacts;
-  readonly create: () => Promise<CreateChatResponseV12>;
+  readonly create: (current: () => boolean) => Promise<CreateChatResponseV17>;
   readonly register: () => void;
   readonly refuse: () => void;
-  readonly finish: (response: CreateChatResponseV12) => void;
-  readonly fail: (error: unknown) => void;
+  readonly finish: (response: CreateChatResponseV17) => void;
+  readonly fail: (error: unknown, boundary: number) => void;
 }
 
 /** Resolve only after receipt processing and the in-flight guard are finished. */
@@ -75,18 +76,41 @@ export async function runPendingDispatch(
     }),
   );
   if (!plan.effects.includes("dispatch")) return;
+  // Do not write our boundary over progress another window already made.
+  if (!pendingSandboxIssueCurrent(send, dispatch, send.observationRequestedAt))
+    return;
   dispatchesInFlight.add(send.id);
   try {
-    if (
-      usePendingSandboxSendStore.getState().holdObservation(send.id, plan) ===
-      null
-    )
-      return;
-    let response: CreateChatResponseV12;
+    const boundary = usePendingSandboxSendStore
+      .getState()
+      .holdObservation(send.id, plan);
+    if (boundary === null) return;
+    let response: CreateChatResponseV17;
     try {
-      response = await execution.create();
+      response = await execution.create(() => {
+        const live = readPendingSandboxSend(send.id);
+        if (
+          live === null ||
+          live.observationRequestedAt !== boundary ||
+          !sameDispatch(live, dispatch) ||
+          live.stopRequested ||
+          live.ended ||
+          live.returnRequested !== undefined
+        )
+          return false;
+        const facts = pendingSandboxSendFacts(
+          send.id,
+          UNKNOWN_PENDING_SEND_FACTS,
+        );
+        return (
+          facts.current &&
+          facts.owns &&
+          facts.accountActive &&
+          pendingSandboxIssueCurrent(send, dispatch, boundary)
+        );
+      });
     } catch (error: unknown) {
-      execution.fail(error);
+      execution.fail(error, boundary);
       return;
     }
     if (response.refusal !== undefined) {
@@ -152,9 +176,9 @@ interface MarkedPendingDispatchExecution {
   /** `issueCurrent` is read at the transport's issue boundary and each resend. */
   readonly create: (
     issueCurrent: () => boolean,
-  ) => Promise<CreateChatResponseV12>;
+  ) => Promise<CreateChatResponseV17>;
   readonly register: () => void;
-  readonly finish: (response: CreateChatResponseV12) => void;
+  readonly finish: (response: CreateChatResponseV17) => void;
   /** The legacy classification: whether a failed create was definitely refused. */
   readonly refusal: (error: unknown) => boolean;
   /** The legacy known refusal's report and what it says, once main recorded it. */
@@ -387,8 +411,7 @@ async function recordLatchedMarkedOutcome(
  */
 export async function claimMarkedPendingDispatch(
   send: PendingSandboxSend,
-  input: PendingSandboxSendDispatch["input"],
-  delivery: PendingSandboxSendDispatch["delivery"],
+  claim: PendingSandboxSendDispatch,
   operationCurrent: () => boolean,
 ): Promise<"claimed" | "held" | "uncertain" | "unproved"> {
   if (dispatchesInFlight.has(send.id)) return "unproved";
@@ -407,7 +430,7 @@ export async function claimMarkedPendingDispatch(
           modelReady: true,
           stageCurrent:
             stage?.phase === "handoff" &&
-            stage.createdHostId === input.hostId &&
+            stage.createdHostId === claim.input.hostId &&
             stage.failure === null,
         },
         proof,
@@ -417,11 +440,7 @@ export async function claimMarkedPendingDispatch(
       proof.state === "unclaimed" &&
       decision.effects.includes("persist-claim")
     ) {
-      const claimed: PendingSandboxSendDispatch = structuredClone({
-        input,
-        status: "sending",
-        delivery,
-      });
+      const claimed: PendingSandboxSendDispatch = structuredClone(claim);
       result = proof.claim(
         pendingSandboxSendRecordText({
           ...send,
@@ -494,7 +513,7 @@ interface MarkedRun {
 }
 
 type MarkedCreateAnswer =
-  | { readonly answered: true; readonly response: CreateChatResponseV12 }
+  | { readonly answered: true; readonly response: CreateChatResponseV17 }
   | { readonly answered: false; readonly error: unknown };
 
 /** The run's boundary, written by main for a claim the kernel dispatches, and the record it reloaded. */
@@ -623,7 +642,7 @@ async function recordMarkedCreateFailure(
 /** The host accepted the claim: main records its receipt, and the UI finishes as legacy's does. */
 async function recordMarkedCreateReceipt(
   run: MarkedRun,
-  response: CreateChatResponseV12,
+  response: CreateChatResponseV17,
   plan: PendingSendTransition,
 ): Promise<void> {
   const { send, dispatch, execution, latch } = run;
@@ -702,7 +721,7 @@ function recordMarkedReceipt(
  */
 async function recordUnsavedMarkedReceipt(
   run: MarkedRun,
-  response: CreateChatResponseV12,
+  response: CreateChatResponseV17,
   recorded: "held" | "uncertain",
 ): Promise<void> {
   const { send, dispatch, execution, latch } = run;

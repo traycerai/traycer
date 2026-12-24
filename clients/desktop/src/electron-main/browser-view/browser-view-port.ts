@@ -1,4 +1,9 @@
-import type { BrowserWindowConstructorOptions, WebContents } from "electron";
+import type {
+  BrowserWindowConstructorOptions,
+  MouseInputEvent,
+  WebContents,
+  WebFrameMain,
+} from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
@@ -309,17 +314,27 @@ export interface BrowserViewFocusedFrame extends BrowserViewFrame {
   isDestroyed(): boolean;
 }
 
+export interface BrowserViewZoomLockTarget {
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
+}
+
 export interface BrowserViewWebContents {
   readonly id: number;
   readonly session: BrowserStorageSession;
   readonly debugger: BrowserViewDebugger;
   /** Set only while this guest holds its window's keyboard focus. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
+  readonly mainFrame?: WebFrameMain | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;
+  /** Sends a mouse event to the page itself, never to a page embedded in it. */
+  sendInputEvent(mouse: MouseInputEvent): void;
   /** Runs in a world of its own: page scripts cannot see or replace its globals. */
   executeJavaScriptInIsolatedWorld(
     worldId: number,
@@ -343,6 +358,11 @@ export interface BrowserViewWebContents {
   stopFindInPage(action: "clearSelection"): void;
   getZoomFactor(): number;
   setZoomFactor(factor: number): void;
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
+  invalidate(): void;
   setBackgroundThrottling(allowed: boolean): void;
   setDevToolsWebContents(webContents: BrowserViewDevToolsWebContents): void;
   openDevTools(options: BrowserViewOpenDevToolsOptions): void;

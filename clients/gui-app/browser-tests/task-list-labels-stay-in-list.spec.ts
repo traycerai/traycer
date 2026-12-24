@@ -8,27 +8,32 @@ declare global {
   }
 }
 
-/** The strip's scrolling task list. */
+/** The rows of the long section, which scroll under its fixed heading. */
 function taskList(page: Page): Locator {
-  return page.getByRole("tablist", { name: "Open tabs" });
+  return page
+    .locator("[data-task-list-section]", {
+      has: page.getByRole("button", { name: "acme, 59", exact: true }),
+    })
+    .locator("[data-task-list-section-body]");
 }
 
 async function openPopulatedStrip(page: Page): Promise<void> {
   await page.goto(
-    `${fixture("app-column-top")}?placement=left&account=1&history=1&wco=mac&host=1&listing=1&ticked=pair`,
+    `${fixture("app-column-top")}?placement=left&account=1&history=1&wco=mac&host=1&listing=1&group=environment`,
   );
   await page.waitForFunction(() => window.__appColumnTopProbe !== undefined);
   await page.locator("main").waitFor();
   await page.evaluate(() => {
     window.__appColumnTopProbe?.openTabsAcrossSections(60, 59);
-    window.__appColumnTopProbe?.setSwitcherSelection("all");
   });
-  await expect(page.locator("[data-task-list-section]")).toHaveCount(3);
+  // Each heading carries a screen-reader-only label, which is what the list
+  // must hold inside itself. An environment holding no task draws none.
+  await expect(page.locator("[data-task-list-section]")).toHaveCount(2);
   await expect(
-    page.getByRole("button", { name: "acme, 59 open" }),
+    page.getByRole("button", { name: "acme, 59", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Personal, 1 open" }),
+    page.getByRole("button", { name: "Personal, 1", exact: true }),
   ).toBeVisible();
   await expect(page.locator("[data-task-list-row]")).toHaveCount(60);
   await expect
@@ -38,8 +43,10 @@ async function openPopulatedStrip(page: Page): Promise<void> {
     .toBe(true);
 }
 
-async function expectContainedAbsoluteLabels(page: Page): Promise<void> {
-  const result = await taskList(page).evaluate((scroller) => {
+async function expectContainedAbsoluteLabels(
+  container: Locator,
+): Promise<void> {
+  const result = await container.evaluate((scroller) => {
     const outside: string[] = [];
     for (const element of scroller.querySelectorAll<HTMLElement>("*")) {
       if (getComputedStyle(element).position !== "absolute") continue;
@@ -81,7 +88,11 @@ for (const height of [840, 834]) {
     await page.setViewportSize({ width: 1400, height });
     await openPopulatedStrip(page);
     await expectDocumentLocked(page);
-    await expectContainedAbsoluteLabels(page);
+    // The headings' labels stay in the list, and the rows' in their section.
+    await expectContainedAbsoluteLabels(
+      page.getByRole("tablist", { name: "Open tabs" }),
+    );
+    await expectContainedAbsoluteLabels(taskList(page));
   });
 }
 

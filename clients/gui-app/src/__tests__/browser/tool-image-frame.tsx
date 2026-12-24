@@ -1,6 +1,6 @@
 import { useEffect, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -14,6 +14,7 @@ import {
 } from "@/components/chat/segments/attachment-image";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE FRAME A CHAT IMAGE HOLDS WHILE IT LOADS: the real `AttachmentImage` and
@@ -162,7 +163,7 @@ export function Providers(props: {
   readonly children: ReactNode;
 }): ReactElement {
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={createPageQueryClient()}>
       {props.children}
     </QueryClientProvider>
   );

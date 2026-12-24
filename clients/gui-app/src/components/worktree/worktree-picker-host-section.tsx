@@ -6,7 +6,6 @@ import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-o
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
-import { useHostBinding } from "@/lib/host";
 
 /**
  * Host block shared by the worktree picker popovers (git diff panel,
@@ -36,9 +35,7 @@ export function WorktreePickerHostSection(
     props.surfaceKey,
     props.defaultHostId ?? null,
   );
-  const binding = useHostBinding();
-  const directory = binding === null ? null : binding.directory;
-  useRefreshHostDirectoryOnOpen(true, directory);
+  useRefreshHostDirectoryOnOpen(true);
 
   return (
     <div className="border-b border-border/60 p-2.5">

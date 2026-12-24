@@ -92,18 +92,10 @@ const holder = vi.hoisted((): TestHolder => ({
   },
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useEpicArtifactRecords: () => holder.records,
-  useEpicPermissionRole: () => holder.role,
-  useEpicNodeHostId: () => null,
-  useEpicActiveAgentIds: () => new Set<string>(),
-  useEpicAgentActivityTiers: () => new Map<string, string>(),
-  // Read by the archive rule the Show facet brings with it.
-  useEpicArchivedNodeIds: (): ReadonlyArray<string> => [],
-  useEpicChatHarnessId: () => null,
-  // `type` matters here and not in the sibling list suite: the fuzzy title
-  // search reads it to decide which nodes are searchable at all.
-  useEpicTreeIndex: () => ({
+// `type` matters here and not in the sibling list suite: the fuzzy title
+// search reads it to decide which nodes are searchable at all.
+function treeIndex() {
+  return {
     rootIds: [],
     childrenByParent: {},
     nodeById: Object.fromEntries(
@@ -118,7 +110,18 @@ vi.mock("@/lib/epic-selectors", () => ({
         },
       ]),
     ),
-  }),
+  };
+}
+
+vi.mock("@/lib/epic-selectors", () => ({
+  useEpicArtifactRecords: () => holder.records,
+  useEpicPermissionRole: () => holder.role,
+  useEpicNodeHostId: () => null,
+  useEpicActiveAgentIds: () => new Set<string>(),
+  useEpicAgentActivityTiers: () => new Map<string, string>(),
+  // Read by the archive rule the Show facet brings with it.
+  useEpicArchivedNodeIds: (): ReadonlyArray<string> => [],
+  useEpicTreeIndex: () => treeIndex(),
 }));
 // Search availability uses the task's artifact count.
 // The artifact search RPC needs a QueryClient this suite has no reason to
@@ -133,7 +136,7 @@ vi.mock(
 );
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>
-    selector({ artifacts: holder.artifacts }),
+    selector({ artifacts: holder.artifacts, tree: treeIndex() }),
 }));
 // The archive rule asks which tiles are open, so an archived-but-open row is
 // never hidden. Partial mock: everything else in the canvas store stays real.
@@ -150,9 +153,6 @@ vi.mock("@/components/epic-canvas/mobile/use-switcher-activate", () => ({
 }));
 vi.mock("@/components/epic-canvas/mobile/switcher-row-actions", () => ({
   SwitcherRowActions: () => null,
-}));
-vi.mock("@/components/epic-canvas/mobile/switcher-agent-icon", () => ({
-  SwitcherAgentIcon: () => null,
 }));
 vi.mock("@/components/epic-canvas/mobile/switcher-create-actions", () => ({
   SwitcherNewArtifactMenu: () => (

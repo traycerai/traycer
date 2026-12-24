@@ -160,7 +160,7 @@ export function InterviewQuestionPager(props: {
 }) {
   if (props.total <= 1) return null;
   return (
-    <div className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground">
+    <div className="flex max-w-full shrink-0 flex-wrap items-center justify-center gap-1 text-ui-xs text-muted-foreground">
       <Button
         type="button"
         size="icon-xs"

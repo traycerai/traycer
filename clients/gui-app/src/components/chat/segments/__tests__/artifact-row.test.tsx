@@ -38,11 +38,17 @@ import type {
   ArtifactsSlice,
   DeletedArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { mentionAttachmentFromAttrs } from "@/lib/composer/tiptap-json-content";
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
 import {
   ARTIFACT_ID,
   HEAD_SHA,
   OTHER_SHA,
+  SCOPE_BASE,
   STAMP,
   STAMP_SHA,
   UNKNOWN_SHA,
@@ -50,6 +56,12 @@ import {
   savedVersion,
   scopeWithClient,
 } from "./artifact-row-fixtures";
+import {
+  CHAT_ARTIFACT_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 
 const HEAD_BYTES_BASE64 = "aGVhZCBieXRlcw=="; // "head bytes"
@@ -357,6 +369,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useComposerDraftStore.setState({ drafts: {} });
 });
 
 /** The version the stamp captured, as the artifact's history lists it. */
@@ -401,6 +414,15 @@ function taskTree(
       </TooltipProvider>
     </QueryClientProvider>
   );
+}
+
+function openInPanelButton(): HTMLElement {
+  return screen.getByRole("button", { name: "Open in panel" });
+}
+
+/** A drag of Open in panel, released away from the card. */
+function dragOpenInPanel(): void {
+  dragWithMouse(openInPanelButton(), document.body);
 }
 
 function toolbarButtons(): (string | null)[] {
@@ -1027,6 +1049,7 @@ describe("<ArtifactRow />", () => {
       expect(servedEntrySha256()).toBe(STAMP_SHA);
       expect(toolbarButtons()).toEqual([
         "HTML version history: Latest",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Expand",
@@ -1042,11 +1065,41 @@ describe("<ArtifactRow />", () => {
       expect(servedEntrySha256()).toBe(STAMP_SHA);
       expect(toolbarButtons()).toEqual([
         "HTML version history: v1 of 3",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Expand",
       ]);
       expect(commentsButton(raiseCard()).disabled).toBe(true);
+    });
+
+    it("inserts only the artifact mention chip into the same chat after the existing draft", () => {
+      serveChangedSinceCapture();
+      const draft = {
+        type: "paragraph",
+        content: [{ type: "text", text: "I approve" }],
+      };
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(SCOPE_BASE, { type: "doc", content: [draft] }, null);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+      fireEvent.click(
+        within(raiseCard()).getByRole("button", { name: "Quote in chat" }),
+      );
+
+      expect(screen.queryByRole("dialog", { name: "My Artifact" })).toBeNull();
+      const blocks =
+        readComposerDraftSnapshot(SCOPE_BASE).content.content ?? [];
+      expect(blocks).toHaveLength(2);
+      expect(blocks[0]).toEqual(draft);
+      expect(blocks[1]?.type).toBe("paragraph");
+      expect(
+        mentionAttachmentFromAttrs(blocks[1]?.content?.[0]?.attrs),
+      ).toMatchObject({
+        artifactId: ARTIFACT_ID,
+        artifactType: "html",
+        label: "My Artifact",
+      });
     });
 
     it("moves to the current version when the reader picks Latest, and Open in panel then follows Latest", async () => {
@@ -1140,6 +1193,7 @@ describe("<ArtifactRow />", () => {
       ).toBeTruthy();
       for (const name of [
         "HTML version history: Latest",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Comments",
@@ -1261,6 +1315,113 @@ describe("<ArtifactRow />", () => {
           within(after).getByRole("button", { name: "Comments" }),
         ).toHaveProperty("disabled", false);
       });
+    });
+
+    describe("dragging Open in panel", () => {
+      function renderDraggableRow(viewTabId: string | null) {
+        const onDrag =
+          vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+        render(
+          <DragSurface onDrag={onDrag}>
+            {taskTree(
+              viewTabId,
+              scopeWithClient(makeArtifactReadClient(neverRespond)),
+              STAMP,
+            )}
+          </DragSurface>,
+        );
+        return onDrag;
+      }
+
+      it("carries the older version the card shows", () => {
+        serveChangedSinceCapture();
+        const onDrag = renderDraggableRow("tab-1");
+        expect(openInPanelButton().classList).toContain("cursor-grab");
+
+        dragOpenInPanel();
+
+        expect(onDrag.mock.calls).toMatchObject([
+          [
+            {
+              kind: CHAT_ARTIFACT_DND_TYPE,
+              epicId: "epic-1",
+              viewTabId: "tab-1",
+              artifact: {
+                id: ARTIFACT_ID,
+                type: "html",
+                name: "My Artifact",
+                hostId: "host-1",
+                shownHtmlVersion: {
+                  manifest: { files: STAMP.manifest.files, capturedAt: 1_000 },
+                  entryPath: "index.html",
+                },
+              },
+            },
+          ],
+        ]);
+      });
+
+      it("carries Latest once the reader picks it", async () => {
+        serveChangedSinceCapture();
+        const onDrag = renderDraggableRow("tab-1");
+        await pickFromVersionMenu(userEvent.setup(), /Latest/);
+
+        dragOpenInPanel();
+
+        expect(onDrag.mock.calls).toMatchObject([
+          [{ artifact: { shownHtmlVersion: null } }],
+        ]);
+      });
+
+      it.each(["[Enter]", "[Space]"])(
+        "opens the tile on %s instead of starting a drag",
+        async (key) => {
+          serveChangedSinceCapture();
+          const onDrag = renderDraggableRow("tab-1");
+          act(() => openInPanelButton().focus());
+
+          await userEvent.setup().keyboard(key);
+
+          expect(onDrag).not.toHaveBeenCalled();
+          expect(expandMocks.openTile).toHaveBeenCalledOnce();
+        },
+      );
+
+      it.each([
+        {
+          where: "in the expanded view",
+          viewTabId: "tab-1",
+          coarsePointer: false,
+          raised: true,
+        },
+        {
+          where: "with no owning view tab",
+          viewTabId: null,
+          coarsePointer: false,
+          raised: false,
+        },
+        {
+          where: "on a coarse pointer",
+          viewTabId: "tab-1",
+          coarsePointer: true,
+          raised: false,
+        },
+      ])(
+        "neither drags nor shows a grab cursor $where, and still opens on a click",
+        ({ viewTabId, coarsePointer, raised }) => {
+          serveChangedSinceCapture();
+          expandMocks.coarsePointer.current = coarsePointer;
+          const onDrag = renderDraggableRow(viewTabId);
+          if (raised) raiseCard();
+
+          dragOpenInPanel();
+
+          expect(onDrag).not.toHaveBeenCalled();
+          expect(openInPanelButton().classList).not.toContain("cursor-grab");
+          fireEvent.click(openInPanelButton());
+          expect(expandMocks.openTile).toHaveBeenCalledOnce();
+        },
+      );
     });
   });
 

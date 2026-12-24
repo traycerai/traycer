@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A bot's conversation draws "Waiting" beside the time of a message the host
+// A bot's conversation draws a waiting bar in place of the time of a message the host
 // holds for the next turn, and a tap on it opens the steer dialog. Real input
 // in Chrome decides what jsdom cannot: where the dialog's send button lands
 // under a finger, what Enter does on the focused button, and which control a
@@ -66,8 +66,8 @@ async function sendHeldForNextTurn(page: Page, text: string): Promise<void> {
 }
 
 /**
- * Sends a message held as a same-turn steer, verifies plain "Waiting" text
- * appears, then stores it and verifies "Waiting" clears without changing the
+ * Sends a message held as a same-turn steer, verifies the plain waiting bar
+ * appears, then stores it and verifies the bar clears without changing the
  * bubble's height.
  */
 async function expectSteerWaitingKeepsBubbleHeight(page: Page): Promise<void> {
@@ -85,7 +85,7 @@ async function expectSteerWaitingKeepsBubbleHeight(page: Page): Promise<void> {
 
   const waiting = page.getByTestId("courier-waiting");
   await expect(waiting).toBeVisible();
-  await expect(waiting).toHaveText("Waiting");
+  await expect(waiting.getByTestId("courier-waiting-bar")).toBeVisible();
   await expect(page.getByTestId("courier-waiting-send")).toHaveCount(0);
 
   const bubble = page.locator(
@@ -131,7 +131,7 @@ test("Enter on the dialog's focused Wait closes it and sends nothing", async ({
   expect(await sentFromDialog(page)).toBe(0);
 });
 
-test("same-turn steer shows plain Waiting text and keeps the bubble height unchanged once stored", async ({
+test("same-turn steer shows the plain waiting bar and keeps the bubble height unchanged once stored", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
@@ -178,17 +178,24 @@ for (const width of [390, 320]) {
       for (const gapMs of [100, 300]) {
         await page.touchscreen.tap(x, y);
         await page.waitForTimeout(gapMs);
-        // The dialog's send button opens under the finger that opened it.
-        const under = await page.evaluate(
-          ([px, py]) =>
-            document
-              .elementFromPoint(px, py)
-              ?.closest("button")
-              ?.getAttribute("data-testid") ?? null,
-          [x, y],
-        );
-        expect(under).toBe("steer-settings-conflict-confirm");
-        await page.touchscreen.tap(x, y);
+        // The second tap lands on the send button wherever the dialog draws
+        // it: under the finger at 390, above it at 320 where the footer
+        // stacks.
+        const target = await page.evaluate(() => {
+          const button = document.querySelector(
+            '[data-testid="steer-settings-conflict-confirm"]',
+          );
+          if (button === null) return null;
+          const rect = button.getBoundingClientRect();
+          const px = rect.left + rect.width / 2;
+          const py = rect.top + rect.height / 2;
+          const hit = document.elementFromPoint(px, py)?.closest("button");
+          return hit === button ? { px, py } : null;
+        });
+        if (target === null) {
+          throw new Error("the dialog's send button is not the hit target");
+        }
+        await page.touchscreen.tap(target.px, target.py);
         await nextFrames(page, 5);
         expect(await sentFromDialog(page)).toBe(0);
         await page.keyboard.press("Escape");
@@ -232,7 +239,7 @@ for (const width of [390, 320]) {
       expect(hit).toMatch(/Show more/);
     });
 
-    test("same-turn steer shows plain Waiting text and keeps the bubble height unchanged once stored", async ({
+    test("same-turn steer shows the plain waiting bar and keeps the bubble height unchanged once stored", async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: 470 });

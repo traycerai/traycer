@@ -293,7 +293,13 @@ describe("browser.sessions CDP bridge", () => {
       (option): string => String(option.shape.kind.def.values[0]),
     );
     const directlyDispatchedKinds = commandKinds.filter(
-      (kind) => kind !== "cdpApplyTextEdit",
+      (kind) =>
+        kind !== "cdpApplyTextEdit" &&
+        kind !== "cdpTouchSelectionHandle" &&
+        kind !== "cdpDropTouchSelectionHandle" &&
+        kind !== "cdpRefreshTouchSelection" &&
+        kind !== "cdpTouchMenuAction" &&
+        kind !== "cdpResolveClosedRoot",
     );
     expect(Object.keys(CURATED_CDP_METHOD_BY_KIND).sort()).toEqual(
       directlyDispatchedKinds.sort(),
@@ -511,6 +517,7 @@ describe("browser.sessions@2.3 CDP additions", () => {
           deleteBefore: 0,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "private field edit",
           composing: false,
         },

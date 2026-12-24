@@ -35,7 +35,7 @@ const PENDING: AddressedEnvironment = { environmentId: null, resolved: false };
  * last answer unless it explicitly refuses authority.
  */
 export function usePersonalEnvironment(enabled: boolean): PersonalEnvironment {
-  const environments = useEnvironmentListQuery(enabled);
+  const environments = useEnvironmentListQuery(enabled ? "personal" : false);
   const { refetch } = environments;
   const retry = useCallback(() => {
     void refetch();

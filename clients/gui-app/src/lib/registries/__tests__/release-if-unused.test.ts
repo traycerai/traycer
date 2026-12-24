@@ -5,8 +5,8 @@ import {
   releaseOpenEpicSessionIfUnused,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The registry is keyed by EPIC and the UI is keyed by TAB, and one window can
@@ -27,27 +27,12 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
  * this helper only AFTER removing their own tab from the store, so the question
  * it asks is exactly "does a DIFFERENT tab still hold this epic".
  */
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function mountSession(epicId: string): void {
   __getOpenEpicRegistryForTests().acquireMounted(epicId, () =>
     openStoreForTest({
       epicId: epicId,
       userId: null,
-      // The factories go to the COMPOSITION now: the store stopped
-      // constructing a runtime, so a `streamClientFactory` has nowhere
-      // else to go.
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     }),
   );
@@ -110,7 +95,7 @@ describe("releaseOpenEpicSessionIfUnused", () => {
   });
 });
 
-describe("releaseOpenEpicSession (a task tab closed in the strip)", () => {
+describe("releaseOpenEpicSession (a task moved to another window)", () => {
   it("disposes the epic's session at once, whichever host serves it, though the epic is still named by an open tab record", () => {
     mountSession("epic-1");
     openTabFor("epic-1");

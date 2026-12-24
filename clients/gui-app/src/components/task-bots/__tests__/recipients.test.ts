@@ -1,3 +1,5 @@
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { afterEach, describe, expect, it } from "vitest";
 import { act } from "@testing-library/react";
 import {
@@ -83,6 +85,48 @@ function ids(recipients: ReadonlyArray<Recipient>): string[] {
 }
 
 describe("taskRecipients", () => {
+  it("keeps the full task census stable across a Send to projection", () => {
+    const task = openTask([
+      bot("stated", { hostId: HERE }),
+      chatProjection("team-orphan", {
+        hostId: HERE,
+        userId: "env_team",
+        parentId: "missing-parent",
+      }),
+    ]);
+    task.store.setState((state) => ({
+      ordinaryTeamCensusHostId: HERE,
+      chatRecords: state.chats,
+      chatRecordListAuthoritative: true,
+      hostTransportStatus: "open",
+      snapshotLoaded: true,
+      accessLost: false,
+      permissionRole: "editor",
+      chatMigration: {
+        ...state.chatMigration,
+        result: {
+          runId: 0,
+          quiet: false,
+          outcome: "done",
+          reason: null,
+          kindlessAreUpdating: false,
+          chatCreateReadiness: "ready",
+          uncheckedChatIds: [],
+          setAsideChatIds: [],
+          counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+        },
+      },
+    }));
+    const full = task.store.getState();
+    const { epicId, chats, chatMigration } = full;
+    const before = taskChatCensus(full);
+    expect(before.ordinaryTeamChatIds).toEqual(new Set(["team-orphan"]));
+    expect(
+      ids(taskRecipients({ epicId, chats, chatMigration }, HERE, null)),
+    ).toEqual(["stated"]);
+    expect(taskChatCensus(full)).toBe(before);
+  });
+
   it("lists bots in the order they were added, each followed by its threads, the newest started first", () => {
     // Started order, last-written order and id order all differ, so only the
     // started order puts these threads where the task panel does.
@@ -161,7 +205,10 @@ describe("taskRecipients", () => {
 
     const panelThreads = summarizeTaskBots({
       chats: chats.map((chat) => taskChatRowOf(chat, {})),
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        uncheckedChatIds: [],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),
@@ -200,17 +247,13 @@ describe("taskRecipients", () => {
     ]);
   });
 
-  it("leaves out workers, archived chats, threads nobody has written in, an artifact's chat and the threads of an archived bot", () => {
+  it("lists a live thread with an empty title, and leaves out workers, archived chats, an artifact's chat and the threads of an archived bot", () => {
     const state = openTask([
       bot("bot-live", { createdAt: 1 }),
       bot("bot-archived", { createdAt: 2, archivedAt: 100 }),
       thread("thread-written", "bot-live", { updatedAt: 9 }),
+      thread("thread-empty", "bot-live", { title: "", updatedAt: 8 }),
       thread("thread-archived", "bot-live", { archivedAt: 100 }),
-      thread("thread-unwritten", "bot-live", { title: "" }),
-      thread("thread-blank-anchor", "bot-live", {
-        title: "",
-        anchorMessageId: "",
-      }),
       thread("thread-of-archived-bot", "bot-archived", {}),
       worker("worker-of-bot", "bot-live", {}),
       worker("worker-of-thread", "thread-written", {}),
@@ -222,6 +265,7 @@ describe("taskRecipients", () => {
 
     expect(ids(taskRecipients(state, HERE, null))).toEqual([
       "bot-live",
+      "thread-empty",
       "thread-written",
     ]);
   });
@@ -391,9 +435,13 @@ describe("taskRecipients", () => {
               outcome: "done",
               reason: null,
               kindlessAreUpdating: false,
-              exemptChatIds: [],
+              chatCreateReadiness: "ready",
               uncheckedChatIds: [
-                { chatId: "bot-unchecked", ownerUserId: "owner-1" },
+                {
+                  chatId: "bot-unchecked",
+                  ownerUserId: "owner-1",
+                  reason: "no-evidence",
+                },
               ],
               setAsideChatIds: [],
               counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
@@ -415,15 +463,35 @@ describe("taskRecipients", () => {
   });
 });
 
+describe("taskRecipients and threads nobody has written in", () => {
+  it("lists a thread whose host says it was written in, or says nothing, and leaves out one nobody has written in", () => {
+    const recipients = recipientsOf(
+      [
+        bot("bot-a", { createdAt: 1 }),
+        thread("never", "bot-a", { createdAt: 5, firstMessageAt: null }),
+        thread("numbered", "bot-a", { createdAt: 4, firstMessageAt: 9 }),
+        thread("older-host", "bot-a", { createdAt: 3 }),
+      ],
+      null,
+    );
+
+    expect(ids(recipients)).toEqual(["bot-a", "numbered", "older-host"]);
+  });
+});
+
 describe("botBehindChat", () => {
   const chats = [
     bot("bot-a", {}),
     thread("thread-written", "bot-a", { title: "Written" }),
-    thread("thread-unwritten", "bot-a", { title: "" }),
+    thread("thread-empty", "bot-a", { title: "" }),
     worker("worker-of-bot", "bot-a", {}),
     worker("worker-of-written", "thread-written", {}),
     worker("worker-of-worker", "worker-of-written", {}),
-    worker("worker-of-unwritten", "thread-unwritten", {}),
+    worker("worker-of-empty", "thread-empty", {}),
+    thread("thread-never", "bot-a", { firstMessageAt: null }),
+    thread("thread-numbered", "bot-a", { firstMessageAt: 5 }),
+    worker("worker-of-never", "thread-never", {}),
+    worker("worker-of-numbered", "thread-numbered", {}),
     chatProjection("loop-1", { parentId: "loop-2" }),
     chatProjection("loop-2", { parentId: "loop-1" }),
   ];
@@ -436,11 +504,22 @@ describe("botBehindChat", () => {
       "thread-written",
     ],
     [
-      "a worker under a thread nobody has written in",
-      "worker-of-unwritten",
-      "bot-a",
+      "a worker under a thread with an empty title",
+      "worker-of-empty",
+      "thread-empty",
     ],
     ["a thread", "thread-written", "bot-a"],
+    ["a thread a number says was written in", "thread-numbered", "bot-a"],
+    [
+      "a worker under a thread a number says was written in",
+      "worker-of-numbered",
+      "thread-numbered",
+    ],
+    [
+      "a worker under a thread nobody has written in, which has no panel row",
+      "worker-of-never",
+      "bot-a",
+    ],
     ["a bot", "bot-a", null],
     ["a chat in a parent loop", "loop-1", null],
   ])("answers for %s", (_name, chatId, expected) => {

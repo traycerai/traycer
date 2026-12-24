@@ -5,11 +5,18 @@ import {
   botChannelWriteSchema,
   botChannelsResponseReaderSchema,
   botChannelsResponseSchema,
+  connectorBindingDetailsAnswerReaderSchema,
+  connectorBindingDetailsListResponseReaderSchema,
+  connectorBindingAllowResponseReaderSchema,
+  connectorBindingListQuerySchema,
   connectorBindingListResponseReaderSchema,
   connectorBindingOptionsResponseReaderSchema,
+  connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   botTelegramClaimAnswerReaderSchema,
   botTelegramClaimAnswerSchema,
+  connectorBindingAllowRequestSchema,
+  connectorBindingDetailsReaderSchema,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 
@@ -341,6 +348,25 @@ describe("connector binding wire", () => {
     updatedAt: "2026-12-12T08:30:00.000Z",
   } as const;
 
+  it("accepts an optional trimmed proposal reference on the strict list query", () => {
+    expect(connectorBindingListQuerySchema.parse(BOT)).toEqual(BOT);
+    expect(
+      connectorBindingListQuerySchema.parse({
+        ...BOT,
+        proposalRef: " card-1 ",
+      }),
+    ).toEqual({ ...BOT, proposalRef: "card-1" });
+    for (const invalid of [
+      { ...BOT, environmentId: "env-1" },
+      { ...BOT, proposalRef: " " },
+      { ...BOT, proposalRef: "x".repeat(65) },
+    ]) {
+      expect(connectorBindingListQuerySchema.safeParse(invalid).success).toBe(
+        false,
+      );
+    }
+  });
+
   it("takes a write without an environment id and refuses one that names it", () => {
     expect(connectorBindingWriteSchema.parse(binding)).toEqual(binding);
     expect(
@@ -351,12 +377,213 @@ describe("connector binding wire", () => {
     ).toBe(false);
   });
 
+  it("keeps binding writes strict and separate from server-owned state", () => {
+    expect(
+      connectorBindingWriteSchema.safeParse({
+        ...binding,
+        paused: true,
+        origin: "chat",
+      }).success,
+    ).toBe(false);
+
+    const state = {
+      ...BOT,
+      bindingId: binding.id,
+      paused: true,
+      updatedAt: binding.updatedAt,
+    };
+    expect(connectorBindingStateWriteSchema.parse(state)).toEqual(state);
+    for (const invalid of [
+      { ...state, taskId: undefined },
+      { ...state, botOwnerKey: undefined },
+      { ...state, botChatId: undefined },
+      { ...state, bindingId: undefined },
+      { ...state, paused: undefined },
+      { ...state, updatedAt: undefined },
+      { ...state, origin: "chat" },
+      { ...state, extra: true },
+    ]) {
+      expect(connectorBindingStateWriteSchema.safeParse(invalid).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("reads pause and origin with safe defaults and exposes server support", () => {
+    expect(
+      connectorBindingDetailsListResponseReaderSchema.parse({
+        bindings: [binding],
+      }),
+    ).toEqual({
+      bindings: [{ ...binding, paused: false, origin: "manual" }],
+      supportsPause: false,
+    });
+    expect(
+      connectorBindingDetailsListResponseReaderSchema.parse({
+        bindings: [{ ...binding, paused: true, origin: "chat", extra: true }],
+        supportsPause: true,
+        futureField: true,
+      }),
+    ).toEqual({
+      bindings: [{ ...binding, paused: true, origin: "chat" }],
+      supportsPause: true,
+    });
+    expect(
+      connectorBindingDetailsAnswerReaderSchema.parse({
+        binding: { ...binding, paused: true, origin: "chat" },
+      }),
+    ).toEqual({ binding: { ...binding, paused: true, origin: "chat" } });
+  });
+
+  it("reads Allow's detailed binding and preserves alreadyAdded", () => {
+    for (const alreadyAdded of [false, true]) {
+      expect(
+        connectorBindingAllowResponseReaderSchema.parse({
+          binding: { ...binding, paused: false, origin: "chat" },
+          alreadyAdded,
+        }),
+      ).toEqual({
+        binding: { ...binding, paused: false, origin: "chat" },
+        alreadyAdded,
+      });
+    }
+    for (const response of [
+      { binding: { ...binding, paused: false, origin: "chat" } },
+      {
+        binding: { ...binding, paused: false, origin: "chat" },
+        alreadyAdded: "yes",
+      },
+      {
+        binding: { ...binding, paused: false, origin: "invalid" },
+        alreadyAdded: false,
+      },
+    ]) {
+      expect(
+        connectorBindingAllowResponseReaderSchema.safeParse(response).success,
+      ).toBe(false);
+    }
+  });
+
+  it("reads explicit proposal decisions and requires a bound decision to match one visible row", () => {
+    for (const state of ["unseen", "removed", "disconnected"] as const) {
+      expect(
+        connectorBindingDetailsListResponseReaderSchema.parse({
+          bindings: [binding],
+          proposalDecision: { state },
+        }).proposalDecision,
+      ).toEqual({ state });
+    }
+
+    const bound = {
+      state: "bound",
+      bindingId: binding.id,
+      createdAt: binding.createdAt,
+    } as const;
+    expect(
+      connectorBindingDetailsListResponseReaderSchema.parse({
+        bindings: [binding],
+        proposalDecision: bound,
+      }).proposalDecision,
+    ).toEqual(bound);
+    for (const response of [
+      { bindings: [], proposalDecision: bound },
+      {
+        bindings: [binding],
+        proposalDecision: { ...bound, createdAt: "2026-12-12T08:31:00.000Z" },
+      },
+      {
+        bindings: [
+          binding,
+          { ...binding, createdAt: "2026-12-12T08:31:00.000Z" },
+        ],
+        proposalDecision: bound,
+      },
+    ]) {
+      expect(
+        connectorBindingDetailsListResponseReaderSchema.safeParse(response)
+          .success,
+      ).toBe(false);
+    }
+  });
+
   it("reads a list whose bindings carry the resolved environment, dropping it", () => {
     expect(
       connectorBindingListResponseReaderSchema.parse({
-        bindings: [{ ...binding, environmentId: "env-1" }],
+        bindings: [
+          {
+            ...binding,
+            environmentId: "env-1",
+            paused: true,
+            origin: "chat",
+          },
+        ],
+        supportsPause: true,
       }),
     ).toEqual({ bindings: [binding] });
+  });
+
+  it("accepts the strict Allow request keyed by the proposal and rule", () => {
+    const request = {
+      ...BOT,
+      proposalRef: "proposal-block-1",
+      installKey: "install-1",
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["install-1"],
+      },
+      catalogueId: "sentry",
+      scopeKey: "project:checkout-web",
+      eventKind: "issue.created",
+      filters: { levels: ["fatal"] },
+    };
+
+    expect(connectorBindingAllowRequestSchema.parse(request)).toEqual(request);
+    expect(
+      connectorBindingAllowRequestSchema.safeParse({
+        ...request,
+        scopeKind: "project",
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorBindingAllowRequestSchema.safeParse({
+        ...request,
+        unreviewed: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("reads originRef through the detail readers while leaving the legacy reader separate", () => {
+    const details = {
+      ...binding,
+      paused: false,
+      origin: "chat",
+      originRef: "proposal-block-1",
+    };
+
+    expect(connectorBindingDetailsReaderSchema.parse(details)).toEqual(details);
+    expect(
+      connectorBindingDetailsReaderSchema.parse({
+        ...details,
+        originRef: null,
+      }),
+    ).toEqual({ ...details, originRef: null });
+    const olderDetails = connectorBindingDetailsReaderSchema.parse(binding);
+    expect(olderDetails).toMatchObject({ paused: false, origin: "manual" });
+    expect(olderDetails).not.toHaveProperty("originRef");
+    expect(
+      connectorBindingDetailsListResponseReaderSchema.parse({
+        bindings: [details],
+      }),
+    ).toEqual({ bindings: [details], supportsPause: false });
+    expect(
+      connectorBindingDetailsAnswerReaderSchema.parse({ binding: details }),
+    ).toEqual({ binding: details });
+    expect(
+      connectorBindingListResponseReaderSchema.parse({
+        bindings: [details],
+      }),
+    ).toEqual({ bindings: [binding] });
+    expect(connectorBindingWriteSchema.safeParse(details).success).toBe(false);
   });
 
   it("reads an options page and drops a key added to an option", () => {

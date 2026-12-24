@@ -26,6 +26,10 @@ import {
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
 import {
+  beginModelCatalogRead,
+  shareModelCatalogResult,
+} from "@/lib/query/model-catalog-evidence";
+import {
   guardHostDispatch,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
@@ -55,6 +59,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import {
+  guardedHostSelect,
   withHostQueryErrorBoundary,
   withHostMutationErrorBoundary,
 } from "@/lib/query/host-query-error-boundary";
@@ -739,6 +744,14 @@ export function useHostQueryWithResponseMap<
           cancelCurrentFetch();
           throw new HostRequestControlFlowError("authority-superseded");
         }
+        const acceptModelCatalog = beginModelCatalogRead({
+          method,
+          client,
+          hostId: servingHostId,
+          queryClient,
+          queryKey,
+          signal,
+        });
         let response: ResponseOfMethod<Registry, Method>;
         if (dispatchesWithOptions(args)) {
           const send = (record: DispatchGuardRecord) =>
@@ -767,7 +780,7 @@ export function useHostQueryWithResponseMap<
           response = await client.requestWithSignal(method, payload, signal);
         }
         return await mapResponse({
-          response,
+          response: acceptModelCatalog(response),
           queryClient,
           queryKey,
           requestContext,
@@ -785,6 +798,10 @@ export function useHostQueryWithResponseMap<
   const finalOptions = queryOptions<TData, HostRpcError, TSelected>({
     ...queryOptionsWithoutReservedFields,
     ...tablePollingOptions,
+    ...(method === "agent.gui.listModels" &&
+    baseOptions.structuralSharing === undefined
+      ? { structuralSharing: shareModelCatalogResult }
+      : {}),
     // The refusal is lasting until a computer serves, which moves the key.
     ...(computerNeeded ? { retry: false } : {}),
     // With a `select`, TanStack shares the selected value through this
@@ -803,19 +820,8 @@ export function useHostQueryWithResponseMap<
           },
         }
       : {}),
-    // A throw inside a caller-supplied `select` is stored by the observer
-    // as `result.error` - the same `HostRpcError`-typed channel the queryFn
-    // boundary protects - so it must be normalized too.
     select:
-      select === undefined
-        ? undefined
-        : (data) => {
-            try {
-              return select(data);
-            } catch (error) {
-              throw toHostRpcError(error, method);
-            }
-          },
+      select === undefined ? undefined : guardedHostSelect(select, method),
     queryKey,
     queryFn: request,
     // The builder's stamp is an identity input to the coordinator. It must
@@ -928,6 +934,13 @@ export interface UseHostMutationOptions<
    * way to have a command applied twice under one name.
    */
   readonly idempotencyKey?: (variables: TVariables) => string | null;
+  /** Keep a refused write pending on its original press, before any settlement. */
+  readonly sendPending?: (
+    client: HostRequester<Registry>,
+    request: RequestOfMethod<Registry, Method>,
+    send: () => Promise<ResponseOfMethod<Registry, Method>>,
+    signal: AbortSignal | undefined,
+  ) => Promise<ResponseOfMethod<Registry, Method>>;
   /**
    * Substitutes the response the rest of the mutation sees, with the ability to
    * SEND AGAIN first.
@@ -1225,23 +1238,32 @@ function dispatchOnPress<
             });
     const send = (): Promise<ResponseOfMethod<Registry, Method>> =>
       sendOnPress(write, args.method, null, mappedDispatch);
-    const dispatched =
-      settings === null
-        ? await send()
-        : await sendFollowedSave(
-            pendingOnPress(
-              write,
-              await settings.follow.follow(params, client, settings.origin),
-            ),
+    let dispatched: ResponseOfMethod<Registry, Method>;
+    if (settings !== null) {
+      dispatched = await sendFollowedSave(
+        pendingOnPress(
+          write,
+          await settings.follow.follow(params, client, settings.origin),
+        ),
+        send,
+        (saved) =>
+          settings.follow.answerSaved({
+            request: params,
+            client,
+            saved,
             send,
-            (saved) =>
-              settings.follow.answerSaved({
-                request: params,
-                client,
-                saved,
-                send,
-              }),
-          );
+          }),
+      );
+    } else if (args.sendPending !== undefined) {
+      dispatched = await args.sendPending(
+        client,
+        params,
+        send,
+        args.signalFor?.(variables),
+      );
+    } else {
+      dispatched = await send();
+    }
     // Between the dispatch and `onResponse`, so a substituted response is
     // what every arm below sees - including the caller's `onSuccess` and
     // whatever `mutateAsync` resolves with.

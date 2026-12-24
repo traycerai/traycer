@@ -75,7 +75,6 @@ import {
 export const HOST_ID = "host-sign-in-again";
 export const PROFILE_ID = "work";
 export const PROFILE_LABEL = "Work";
-export const SIGN_IN_AGAIN = "Sign in again";
 export const SIGN_IN_TO_LABEL = `Sign in to ${PROFILE_LABEL}`;
 export const DIFFERENT_ACCOUNT = `That sign-in is a different account. ${PROFILE_LABEL} was not changed.`;
 export const UNPROVEN =

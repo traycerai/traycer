@@ -1,11 +1,14 @@
 import type { SandboxEgressEvent } from "@traycer/protocol/host/sandbox-egress";
-import { sandboxEgressRefusalCopyFor } from "@traycer/protocol/host/sandbox-egress-refusal-copy";
+import {
+  sandboxEgressEventCopyFor,
+  type SandboxEgressEventCopy,
+} from "@traycer/protocol/host/sandbox-egress-event-copy";
 
 /**
- * One typed egress event as the sandbox card shows it. The same table the
- * transcript reads names a refusal (`sandbox-egress-refusal-copy.ts`), so a
- * database, SSH or broker refusal - which reaches its own client only as that
- * protocol's authentication failure - reads here as what it really was.
+ * One typed egress event as the sandbox card shows it. The words come from
+ * `sandbox-egress-event-copy.ts`, so a database, SSH or broker refusal - which
+ * reaches its own client only as that protocol's authentication failure -
+ * reads here as what it really was.
  */
 export interface SandboxEgressEventLine {
   readonly id: string;
@@ -62,6 +65,15 @@ function formatWaited(waitedMs: number): string {
   return seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
 }
 
+/** For a code from a newer host: it may not have been a refusal. */
+function unknownEventCopy(host: string | null): SandboxEgressEventCopy {
+  return {
+    headline: "Network event",
+    description: `Something happened with a connection to ${host ?? "a destination"}.`,
+    failed: false,
+  };
+}
+
 export function sandboxEgressEventLine(
   event: SandboxEgressEvent,
 ): SandboxEgressEventLine {
@@ -72,21 +84,27 @@ export function sandboxEgressEventLine(
   };
   switch (event.kind) {
     case "egress.refused": {
+      // Older hosts named the local agent socket on signing refusals.
+      // A routed server can legitimately have the same name.
+      const signingSocket =
+        event.route === null &&
+        event.protocol === "ssh" &&
+        event.host === "ssh-agent" &&
+        event.secret === null &&
+        event.howToRequest === null;
       const subject = {
         secret: clampOrNull(event.secret),
-        host: clampOrNull(event.host),
+        host: signingSocket ? null : clampOrNull(event.host),
         protocol: clampOrNull(event.protocol),
       };
-      const copy = sandboxEgressRefusalCopyFor(event.code, subject);
+      const copy =
+        sandboxEgressEventCopyFor(event.code, subject) ??
+        unknownEventCopy(subject.host);
       return {
         ...base,
-        tone: "refused",
-        headline:
-          copy === null ? `Refused: ${clamp(event.code)}` : copy.headline,
-        description:
-          copy === null
-            ? `A connection to ${subject.host ?? "a destination"} was refused.`
-            : copy.description,
+        tone: copy.failed ? "refused" : "notice",
+        headline: copy.headline,
+        description: copy.description,
         route: event.route,
       };
     }

@@ -23,6 +23,7 @@
  * it back on ingest. Both halves live in the state adapter, which is the only
  * lane with a positional cursor at `@1.0`.
  */
+import type { ArtifactPlacing } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   LaneId,
   RecordReplicaEvent,
@@ -94,5 +95,7 @@ export type ArtifactLaneRequest =
        */
       readonly docGuid: string;
       readonly update: Uint8Array;
+      /** What `update` places again of earlier documents, or null. */
+      readonly placed: ArtifactPlacing | null;
     }
   | { readonly kind: "awareness"; readonly frame: Uint8Array };

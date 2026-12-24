@@ -11,9 +11,10 @@ import {
 } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { htmlVersionCapturedAt } from "./html-version-selection";
 
 const CHAT_ARTIFACT_SOURCE: EpicCanvasChatArtifactDragData = {
   kind: CHAT_ARTIFACT_DND_TYPE,
@@ -40,6 +41,35 @@ describe("sourceToTileRef - chat-artifact branch", () => {
     expect(ref === null ? "" : ref.instanceId).not.toBe("");
   });
 
+  it("opens the tile on the older version the source shows", () => {
+    const shownHtmlVersion = htmlVersionCapturedAt(1_000);
+
+    expect(
+      sourceToTileRef({
+        ...CHAT_ARTIFACT_SOURCE,
+        artifact: {
+          ...CHAT_ARTIFACT_SOURCE.artifact,
+          type: "html",
+          shownHtmlVersion,
+        },
+      }),
+    ).toMatchObject({ type: "html", htmlVersion: shownHtmlVersion });
+  });
+
+  it("pins no version on the tile when the source shows Latest", () => {
+    const ref = sourceToTileRef({
+      ...CHAT_ARTIFACT_SOURCE,
+      artifact: {
+        ...CHAT_ARTIFACT_SOURCE.artifact,
+        type: "html",
+        shownHtmlVersion: null,
+      },
+    });
+
+    expect(ref).toMatchObject({ type: "html" });
+    expect(ref).not.toHaveProperty("htmlVersion");
+  });
+
   it("mints a fresh instanceId on every call (C2)", () => {
     const first = sourceToTileRef(CHAT_ARTIFACT_SOURCE);
     const second = sourceToTileRef(CHAT_ARTIFACT_SOURCE);
@@ -62,15 +92,6 @@ describe("canDropOnHeaderStrip - chat-artifact", () => {
   it("rejects a null source", () => {
     expect(canDropOnHeaderStrip(null)).toBe(false);
   });
-});
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
 });
 
 const SIDEBAR_CHAT: ChatProjection = {
@@ -110,15 +131,7 @@ describe("sourceToTileRef - sidebar-node branch", () => {
     const handle = openStoreForTest({
       epicId: "epic-dnd",
       userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       // Explicit: `null` means this suite never writes, so a write in
       // one that said so fails rather than resolving quietly.
       writeCommand: null,
@@ -140,6 +153,8 @@ describe("sourceToTileRef - sidebar-node branch", () => {
       ownerUserId: null,
       mentionOnly: false,
       chatRow: false,
+      rowKind: null,
+      title: null,
     };
     const ref = sourceToTileRef(source);
 

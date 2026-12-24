@@ -458,6 +458,7 @@ describe("useLayoutStore", () => {
       expect(snapshot.overrides).not.toHaveProperty("queue");
       expect(snapshot.arrangement.dock).toEqual([
         "todo",
+        "goal",
         "changedFiles",
         "runningAgents",
         "background",
@@ -492,6 +493,7 @@ describe("useLayoutStore", () => {
           "background",
           "sandboxes",
           "todo",
+          "goal",
           "changedFiles",
           "runningAgents",
         ],
@@ -1828,7 +1830,6 @@ describe("the defaults that changed for a new install only", () => {
     tabStripPlacement: "top",
     sidebarSide: "left",
     minimapSide: "right",
-    sideStripView: "layered",
     sidebarStartCollapsed: false,
   };
 
@@ -1877,7 +1878,6 @@ describe("the defaults that changed for a new install only", () => {
       minimapSide: "right",
       sidebarSide: "left",
       sidebarStartCollapsed: false,
-      sideStripView: "activity",
     });
     expect(railStacks(state().arrangement.rail)).toEqual([
       { kind: "stack", id: "stack:railBots+railArtifacts" },
@@ -2017,7 +2017,6 @@ describe("the defaults that changed for a new install only", () => {
         overrides: {},
         arrangement: v8Arrangement({
           sidebarStartCollapsed: true,
-          sideStripView: "activity",
         }),
       },
       8,
@@ -2028,7 +2027,6 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toMatchObject({
       ...EARLIER_INSTALL_FIELDS,
       sidebarStartCollapsed: true,
-      sideStripView: "activity",
     });
     expect(state().arrangement.rail).toEqual(DEFAULT_RAIL);
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
@@ -2071,14 +2069,13 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toEqual(DEFAULT_ARRANGEMENT);
   });
 
-  it("keeps a version-7 record's own picks: a vertical strip at the right listing its agents, the pair unstacked", async () => {
+  it("keeps a version-7 record's own picks: a vertical strip at the right, the pair unstacked", async () => {
     writeLayoutRecordAtVersion(
       {
         basePreset: "default",
         overrides: {},
         arrangement: v15Arrangement({
           tabStripPlacement: "right",
-          sideStripView: "activity",
           rail: DEFAULT_ARRANGEMENT.rail.filter(
             (entry) => entry.kind === "panel",
           ),
@@ -2091,7 +2088,6 @@ describe("the defaults that changed for a new install only", () => {
 
     expect(state().arrangement.tabStripPlacement).toBe("right");
     expect(state().arrangement.sidebarStartCollapsed).toBe(false);
-    expect(state().arrangement.sideStripView).toBe("activity");
     expect(railStacks(state().arrangement.rail)).toEqual([]);
   });
 

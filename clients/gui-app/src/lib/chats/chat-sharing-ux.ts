@@ -7,10 +7,17 @@
  * surfaces cannot disagree about when an affordance appears or what it says.
  */
 
+import type { EpicCollaboratorsView } from "@/hooks/epics/use-epic-collaborators-query";
+
 export const UNPUBLISHED_SHARING_TOOLTIP =
   "Publishes shortly; it will follow your task sharing setting";
 
 export const SHARED_WITH_TASK_TOOLTIP = "Shared with task";
+
+export const PARENT_BOT_PRIVATE_TOOLTIP =
+  "This bot is private. Share the bot first to share this thread.";
+
+export const PRIVATE_CHAT_TOOLTIP = "Private";
 
 export type ChatSharingMenuAction = "share" | "make-private";
 
@@ -32,6 +39,9 @@ export type ChatSharingMenuDecision =
  * unpublished chat — no folded cloud row yet — still shows the entry,
  * disabled, because `setVisibility` needs the cloud row to exist and the
  * create-arm default already encodes the user's intent.
+ *
+ * A thread under a private bot is private with it and cannot be shared on its
+ * own (`parentBotPrivate`), so its entry offers Share, disabled, and says why.
  */
 export function decideChatSharingMenuEntry(input: {
   readonly support: "available" | "disabled" | "hidden";
@@ -39,11 +49,20 @@ export function decideChatSharingMenuEntry(input: {
   readonly canMutate: boolean;
   readonly visibility: "private" | "task" | null;
   readonly pending: boolean;
+  readonly parentBotPrivate: boolean;
 }): ChatSharingMenuDecision {
   if (input.support === "hidden" || !input.isChat) return { kind: "hidden" };
   const action = input.visibility === "task" ? "make-private" : "share";
   if (input.support === "disabled")
     return { kind: "entry", action, disabled: true, disabledTooltip: null };
+  if (input.parentBotPrivate) {
+    return {
+      kind: "entry",
+      action: "share",
+      disabled: true,
+      disabledTooltip: PARENT_BOT_PRIVATE_TOOLTIP,
+    };
+  }
   const unpublished = input.visibility === null;
   return {
     kind: "entry",
@@ -106,4 +125,16 @@ export function taskHasCollaborators(
 ): boolean {
   if (view === undefined) return false;
   return view.directUsers.length > 1 || view.teams.length > 0;
+}
+
+/** Environment attachments and team-owned tasks keep their grants within the team. */
+export function taskSharesOnlyWithTeam(
+  view: EpicCollaboratorsView | undefined,
+): boolean {
+  if (view === undefined) return false;
+  return (
+    view.ownerTeam !== null ||
+    (view.teams.some((team) => team.role === "owner") &&
+      !view.directUsers.some((person) => person.role === "owner"))
+  );
 }

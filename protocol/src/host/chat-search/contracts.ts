@@ -5,6 +5,7 @@ import {
 import {
   chatSearchRequestSchema,
   chatSearchRequestSchemaV10,
+  chatSearchRequestSchemaV11,
   chatSearchResponseSchema,
   chatSearchResponseSchemaV10,
 } from "@traycer/protocol/host/chat-search/schemas";
@@ -31,7 +32,7 @@ export const chatSearchV10 = defineRpcContract({
 export const chatSearchV11 = defineRpcContract({
   method: "chat.search",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: chatSearchRequestSchema,
+  requestSchema: chatSearchRequestSchemaV11,
   responseSchema: chatSearchResponseSchema,
 });
 
@@ -41,6 +42,28 @@ export const chatSearchUpgradeV10ToV11 = defineUpgradePath<
 >({
   from: chatSearchV10.schemaVersion,
   to: chatSearchV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * `1.2`: a request can leave out either list. The messages asked for alone
+ * include the chats whose title matches, which a request for both lists
+ * leaves to the title list.
+ */
+export const chatSearchV12 = defineRpcContract({
+  method: "chat.search",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: chatSearchRequestSchema,
+  responseSchema: chatSearchResponseSchema,
+});
+
+export const chatSearchUpgradeV11ToV12 = defineUpgradePath<
+  typeof chatSearchV11,
+  typeof chatSearchV12
+>({
+  from: chatSearchV11.schemaVersion,
+  to: chatSearchV12.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

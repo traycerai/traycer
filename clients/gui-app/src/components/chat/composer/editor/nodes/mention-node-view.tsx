@@ -12,7 +12,15 @@ function MentionNodeViewBase(props: NodeViewProps) {
 
   if (mention === null) {
     return (
-      <NodeViewWrapper as="span" contentEditable={false}>
+      <NodeViewWrapper
+        as="span"
+        contentEditable={false}
+        className={
+          props.node.attrs.contextType === "user"
+            ? "comment-mention"
+            : undefined
+        }
+      >
         {mentionPlainTextFromAttrs(props.node.attrs)}
       </NodeViewWrapper>
     );

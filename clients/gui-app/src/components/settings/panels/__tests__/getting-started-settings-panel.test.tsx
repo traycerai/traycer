@@ -18,7 +18,7 @@ import {
   profile,
   provider,
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 
@@ -341,11 +341,20 @@ describe("GettingStartedSettingsPanel", () => {
     startNewTaskMock.mockReset();
     setSectionMock.mockReset();
     useSettingsEnvironmentPickStore.setState({ pick: null });
+    useOnePlanMoveStore.setState({
+      request: null,
+      keptLocalHostIds: new Set(),
+      keptLocalByAccount: {},
+    });
   });
 
   afterEach(() => {
     cleanup();
-    useMoveSheetStore.setState({ target: null });
+    useOnePlanMoveStore.setState({
+      request: null,
+      keptLocalHostIds: new Set(),
+      keptLocalByAccount: {},
+    });
   });
 
   it("draws the design's four always-on steps and no tour, appearance, or browser cards", () => {
@@ -486,7 +495,6 @@ describe("GettingStartedSettingsPanel", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-task"));
     expect(startNewTaskMock).toHaveBeenCalledExactlyOnceWith({
       replace: false,
-      environmentId: null,
     });
     expect(activateTabIntentMock).not.toHaveBeenCalled();
 
@@ -544,9 +552,12 @@ describe("GettingStartedSettingsPanel", () => {
 
     fireEvent.click(card);
 
-    expect(useMoveSheetStore.getState().target).toEqual({
+    expect(useOnePlanMoveStore.getState().request).toEqual({
       hostId: "old",
-      hostName: "Old laptop",
+      from: "local",
+      to: { kind: "personal" },
+      picked: null,
+      opening: 1,
     });
   });
 
@@ -576,9 +587,12 @@ describe("GettingStartedSettingsPanel", () => {
 
     fireEvent.click(card);
 
-    expect(useMoveSheetStore.getState().target).toEqual({
+    expect(useOnePlanMoveStore.getState().request).toEqual({
       hostId: "old",
-      hostName: "Old laptop",
+      from: "local",
+      to: { kind: "personal" },
+      picked: null,
+      opening: 1,
     });
   });
 

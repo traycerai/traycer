@@ -13,7 +13,6 @@ import {
   taskChatCensus,
   type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -53,9 +52,9 @@ export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
  * categories. Every row is the same chat mention - the host resolves it as a
  * chat - named the way the task panel names it.
  *
- * `currentChatId` is the chat whose composer the menu belongs to: its own bot
- * is not offered to it, and neither is the chat itself. `null` where there is
- * no chat yet (a new task or a new conversation).
+ * `currentChatId` is the chat whose composer the menu belongs to: the chat
+ * itself is not offered to it. `null` where there is no chat yet (a new task
+ * or a new conversation).
  */
 export function taskBotMentionEntries(input: {
   readonly state: TaskChatCensusState;
@@ -72,7 +71,7 @@ export function taskBotMentionEntries(input: {
   let botTitle = "";
   for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
     if (kind === "bot") botTitle = title;
-    if (!chatMentionableInBox(state, chat.id, currentChatId)) continue;
+    if (!chatMentionableInBox(chat.id, currentChatId)) continue;
     const entry = chatMentionEntry(chat, {
       epicId,
       epicTitle,
@@ -89,7 +88,7 @@ export function taskBotMentionEntries(input: {
     if (
       chat === null ||
       listed.has(chat.id) ||
-      !chatMentionableInBox(state, chat.id, currentChatId)
+      !chatMentionableInBox(chat.id, currentChatId)
     ) {
       return [];
     }
@@ -116,8 +115,8 @@ export function taskBotMentionEntries(input: {
  * One chat of the open task as the @-menu's row for it, for a chat dragged
  * onto a message box: a bot named as the Bots category names it, a thread as
  * the Threads category does, any other chat as the Workers category does.
- * `null` where the menu of `currentChatId`'s box offers no such bot or
- * thread: the chat itself, and the box's own bot.
+ * `null` for the chat of `currentChatId`'s own box, which its menu does not
+ * offer.
  */
 export function taskChatMentionEntry(input: {
   readonly state: TaskChatCensusState;
@@ -127,7 +126,7 @@ export function taskChatMentionEntry(input: {
   readonly currentChatId: string | null;
 }): EpicChatMentionEntry | null {
   const { state, epicId, epicTitle, chatId, currentChatId } = input;
-  if (!chatMentionableInBox(state, chatId, currentChatId)) return null;
+  if (!chatMentionableInBox(chatId, currentChatId)) return null;
   const chat = chatRow(state.chats.byId, chatId);
   if (chat === null) return null;
   const census = taskChatCensus(state);
@@ -146,7 +145,7 @@ export function taskChatMentionEntry(input: {
     return chatMentionEntry(chat, {
       epicId,
       epicTitle,
-      label: threadDisplayTitle(chat.title, null),
+      label: displayTitle(chat.title, "thread"),
       description: displayTitle(bot.title, "bot"),
     });
   }
@@ -160,22 +159,16 @@ export function taskChatMentionEntry(input: {
 
 /**
  * Whether the message box of `currentChatId` may mention `chatId`: any chat of
- * the task but the box's own chat and the bot that chat belongs to (a
- * thread's or a worker's bot). Every @-menu category (Bots, Threads, Workers,
- * root search) and a drop onto the box ask this one rule. `null` is a box
- * with no chat yet, which may mention any.
+ * the task but the box's own chat. A thread or a worker may mention the bot it
+ * belongs to. Every @-menu category (Bots, Threads, Workers, root search) and
+ * a drop onto the box ask this one rule. `null` is a box with no chat yet,
+ * which may mention any.
  */
 export function chatMentionableInBox(
-  state: TaskChatCensusState,
   chatId: string,
   currentChatId: string | null,
 ): boolean {
-  if (currentChatId === null) return true;
-  if (chatId === currentChatId) return false;
-  return (
-    owningBotId(state.chats.byId, currentChatId, taskChatCensus(state)) !==
-    chatId
-  );
+  return chatId !== currentChatId;
 }
 
 /**

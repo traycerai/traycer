@@ -241,12 +241,7 @@ async function expectRowsTight(
   }
 }
 
-/**
- * Every control's hit area is 36 wide (scaled) and a pixel short of its row's
- * height at each end, and a press 1px inside its top and bottom edges reaches
- * it. The row's two controls touch without overlapping, and no hit area meets
- * another row's.
- */
+/** Touch keeps the add control finger-sized and leaves the menu trigger undrawn. */
 async function expectControlsFillTheRow(
   page: Page,
   ids: ReadonlyArray<string>,
@@ -256,30 +251,22 @@ async function expectControlsFillTheRow(
   const noted: unknown[] = [];
   for (const id of ids) {
     const measured = await measureRow(rowTarget(page, id));
-    expect(measured.controls.length).toBeGreaterThanOrEqual(2);
-    const own: Rect[] = [];
-    for (const control of measured.controls) {
-      noted.push({
-        row: id,
-        label: control.label,
-        box: control.box,
-        hit: control.hit,
-      });
-      expect(Math.abs(control.hit.width - 36 * scale)).toBeLessThanOrEqual(0.5);
-      // The row's height less a pixel of margin above and below.
-      expect(
-        Math.abs(control.hit.height - (measured.box.height - 2)),
-      ).toBeLessThanOrEqual(0.5);
-      expect(
-        Math.abs(control.hit.y - (measured.box.y + 1)),
-      ).toBeLessThanOrEqual(0.5);
-      expect(control.missed).toEqual([]);
-      own.push(control.hit);
-    }
-    const [first, second] = [...own].sort((a, b) => a.x - b.x);
-    expect(first.x + first.width).toBeLessThanOrEqual(second.x + 0.01);
-    expect(second.x - (first.x + first.width)).toBeLessThanOrEqual(0.5);
-    hits.push(...own);
+    const menuTrigger = menuOf(page, id);
+    await expect(menuTrigger.locator("svg")).toHaveCount(0);
+    expect(
+      await menuTrigger.evaluate(
+        (node) => getComputedStyle(node).pointerEvents,
+      ),
+    ).toBe("none");
+    const add = page.getByTestId(`epic-sidebar-add-${id}`);
+    const hit = await hitAreaOf(add);
+    noted.push({ row: id, hit });
+    expect(Math.abs(hit.width - 36 * scale)).toBeLessThanOrEqual(0.5);
+    expect(
+      Math.abs(hit.height - (measured.box.height - 2)),
+    ).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(hit.y - (measured.box.y + 1))).toBeLessThanOrEqual(0.5);
+    hits.push(hit);
   }
   note("controls", noted);
   expect(anyOverlap(hits)).toBe(false);
@@ -489,17 +476,14 @@ for (const width of [360, 390] as const) {
       });
     }
 
-    test("a press at the corner of the ⋯'s hit area, outside its drawn box, opens its menu", async ({
-      page,
-    }) => {
+    test("the undrawn menu trigger has no touch hit area", async ({ page }) => {
       await openTree(page, true, 16);
 
-      await tapCorner(page, menuOf(page, TICKET));
-
-      await expect(menuOf(page, TICKET)).toHaveAttribute(
-        "aria-expanded",
-        "true",
-      );
+      const trigger = menuOf(page, TICKET);
+      await expect(trigger.locator("svg")).toHaveCount(0);
+      expect(
+        await trigger.evaluate((node) => getComputedStyle(node).pointerEvents),
+      ).toBe("none");
     });
 
     test("a press at the corner of the add-child button's hit area, outside its drawn box, opens its menu", async ({

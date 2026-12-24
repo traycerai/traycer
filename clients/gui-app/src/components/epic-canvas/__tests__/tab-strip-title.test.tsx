@@ -4,14 +4,17 @@ const fleetIndicators = vi.hoisted(() => ({
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: ({
     scopes,
+    unaskedHostIds,
   }: {
     scopes: ReadonlyArray<{ hostId: string; chatIds: ReadonlyArray<string> }>;
+    unaskedHostIds: ReadonlySet<string>;
   }) =>
     scopes.map((scope) => ({
       hostId: scope.hostId,
       chatIds: scope.chatIds,
       dead: false,
       reachable: true,
+      asked: !unaskedHostIds.has(scope.hostId),
       data: {
         epics: {},
         chats: Object.fromEntries(
@@ -39,7 +42,6 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import {
   publishAgentActivity,
   resetAgentActivity,
@@ -47,9 +49,22 @@ import {
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  __resetAppLocalNotificationsStoreForTests,
+  emitChatStreamErrorNotification,
+  useAppLocalNotificationsStore,
+} from "@/stores/notifications/app-local-notifications-store";
 import type { SplitDirection } from "@/stores/epics/canvas/types";
 import { TestEpicSessionWrapper } from "./test-epic-session";
-import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  listChatRecords,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
 
 import { anyTooltipHasText } from "@/components/ui/__tests__/tooltip-probe";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -75,13 +90,10 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 
-// `EpicSessionProvider` opens its own durable transport via this factory, and
-// UNCONDITIONALLY now. The stub here used to THROW, which was safe only while
-// the `__setEpicStreamClientFactoryForTests` override made the provider
-// short-circuit before `openTransport` ran; with that branch deleted, every
-// test in this file reached the throw. The fake supplies "no socket in tests"
-// instead. This suite needs no live replica, so it keeps the jsdom setup
-// file's coreless worker and does not touch the worker seam.
+// `EpicSessionProvider` opens its own durable transport via this factory; the
+// fake supplies "no socket in tests". This suite needs no live replica, so it
+// keeps the jsdom setup file's coreless worker and does not touch the worker
+// seam.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
@@ -168,30 +180,30 @@ let queryClient: QueryClient;
 // these tests read the status a chat's tab draws.
 const BOT_CHAT_ID = "bot-1";
 
-function seedChat(
-  chats: Y.Map<unknown>,
-  id: string,
-  parentId: string | null,
-): void {
-  const chat = new Y.Map<unknown>();
-  chat.set("id", id);
-  chat.set("title", "New chat");
-  chat.set("parentId", parentId);
-  chat.set("createdAt", 0);
-  chat.set("updatedAt", 0);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(id, chat);
-}
+const CHAT_ROWS = [
+  listedChatRecord({
+    chatId: BOT_CHAT_ID,
+    title: "New chat",
+    parentChatId: null,
+    ownerUserId: "viewer-1",
+    originHostId: TAB.hostId,
+    docResident: true,
+  }),
+  listedChatRecord({
+    chatId: CHAT_ID,
+    title: "New chat",
+    parentChatId: BOT_CHAT_ID,
+    ownerUserId: "viewer-1",
+    originHostId: TAB.hostId,
+    docResident: true,
+  }),
+];
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  seedChat(chats, BOT_CHAT_ID, null);
-  seedChat(chats, CHAT_ID, BOT_CHAT_ID);
-  epic.set("title", "Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic",
+  artifactRecords: [],
+  chats: CHAT_ROWS,
+};
 
 function renderTabStrip(tab: typeof TAB, canRenameTabs: boolean): void {
   const onSelectTab = vi.fn<(groupId: string, tabId: string) => void>();
@@ -211,7 +223,7 @@ function renderTabStrip(tab: typeof TAB, canRenameTabs: boolean): void {
         leading: boolean,
       ) => void
     >();
-  const onRevealInSidebar = vi.fn<(tabId: string) => void>();
+  const onRevealInSidebar = vi.fn<() => void>();
 
   render(
     <QueryClientProvider client={queryClient}>
@@ -259,32 +271,21 @@ function markChatWorking(): void {
   ]);
 }
 
-/**
- * Edit the root replica from outside it.
- *
- * A registry handle is a PRODUCTION handle and has no `Y.Doc` - the replica is
- * on the worker thread. The root-state port is the way in: decode the current
- * state, mutate the decoded copy, and send back only the DIFF as a local edit.
- *
- * The diff matters. Applying a whole freshly-built document instead would put
- * this test's own client id on ops for types the replica already has, and Yjs
- * would merge two independently-created `chats` maps rather than editing the
- * one that exists. Encoding against the state vector taken before the mutation
- * keeps the edit on the replica's own lineage.
- */
-async function setChatArchived(archivedAt: number | null): Promise<void> {
+/** Lists the tab's chat again with `edit`. A document-resident row changes at its own revision 0. */
+function listChatRowEdit(
+  edit: Pick<
+    ChatRecordSummaryV17,
+    "title" | "archived" | "archivedAt" | "updatedAt"
+  >,
+): void {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected open epic handle");
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, await handle.encodeRootState());
-  const before = Y.encodeStateVector(scratch);
-  const chats: unknown = scratch.getMap("epic").get("chats");
-  if (!(chats instanceof Y.Map)) throw new Error("expected chats map");
-  const chat: unknown = chats.get(CHAT_ID);
-  if (!(chat instanceof Y.Map)) throw new Error("expected chat map");
-  chat.set("archivedAt", archivedAt);
-  await handle.applyRootUpdate(Y.encodeStateAsUpdate(scratch, before), true);
-  scratch.destroy();
+  listChatRecords(
+    handle,
+    CHAT_ROWS.map((row) =>
+      row.chatId === CHAT_ID ? { ...row, ...edit } : row,
+    ),
+  );
 }
 
 describe("TabStrip title", () => {
@@ -295,13 +296,14 @@ describe("TabStrip title", () => {
         mutations: { retry: false },
       },
     });
-    harness.install(seedDocWithChat, "owner");
+    harness.install(SEED, "owner");
     fleetIndicators.chats = {};
   });
 
   afterEach(() => {
     cleanup();
     queryClient.clear();
+    __resetAppLocalNotificationsStoreForTests();
     resetAgentActivity();
     harness.teardown();
     useEpicCanvasStore.getState().clearAllTitleGenerationPending();
@@ -314,10 +316,13 @@ describe("TabStrip title", () => {
 
     expect(screen.getAllByRole("tab", { name: "New chat" })).toHaveLength(1);
 
-    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
-    if (handle === null) throw new Error("expected open epic handle");
-    await act(async () => {
-      await handle.store.getState().renameArtifact(CHAT_ID, "Generated title");
+    act(() => {
+      listChatRowEdit({
+        title: "Generated title",
+        archived: false,
+        archivedAt: null,
+        updatedAt: 0,
+      });
     });
 
     await waitFor(() => {
@@ -347,8 +352,13 @@ describe("TabStrip title", () => {
     const title = screen.getByTestId(`tab-title-${TAB.instanceId}`);
     expect(within(title).queryByText("Archived")).toBeNull();
 
-    await act(async () => {
-      await setChatArchived(123);
+    act(() => {
+      listChatRowEdit({
+        title: "New chat",
+        archived: true,
+        archivedAt: 123,
+        updatedAt: 0,
+      });
     });
 
     await waitFor(() => {
@@ -361,8 +371,13 @@ describe("TabStrip title", () => {
     );
     expect(screen.getByTestId(`tab-item-${TAB.instanceId}`)).toBeTruthy();
 
-    await act(async () => {
-      await setChatArchived(null);
+    act(() => {
+      listChatRowEdit({
+        title: "New chat",
+        archived: false,
+        archivedAt: null,
+        updatedAt: 0,
+      });
     });
 
     await waitFor(() => {
@@ -448,7 +463,7 @@ describe("TabStrip title", () => {
     ).toBeNull();
   });
 
-  it("shows running chat status over the title spinner on first-send overlap", async () => {
+  it("keeps the title spinner while showing a running dot on first-send overlap", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
 
     renderTabStrip(TAB, true);
@@ -464,16 +479,16 @@ describe("TabStrip title", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByTestId(`chat-tab-spinner-activity-${CHAT_ID}`),
+        screen.getByTestId(`chat-tab-state-activity-${CHAT_ID}`),
       ).toBeTruthy();
     });
-    expect(anyTooltipHasText("Agent in progress")).toBe(true);
+    expect(anyTooltipHasText("Running")).toBe(true);
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
+    ).toBeTruthy();
   });
 
-  it("shows the chat's pending-approval status instead of the title spinner", async () => {
+  it("shows the chat's pending-approval dot beside the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
     fleetIndicators.chats = {
       [CHAT_ID]: {
@@ -490,13 +505,14 @@ describe("TabStrip title", () => {
 
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
-    expect(
-      screen.getByTestId(`chat-tab-spinner-approval-${CHAT_ID}`),
     ).toBeTruthy();
+    expect(
+      screen.getByTestId(`chat-tab-state-approval-${CHAT_ID}`),
+    ).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Needs you" })).toBeTruthy();
   });
 
-  it("shows the chat's pending-interview status instead of the title spinner", async () => {
+  it("shows the chat's pending-interview dot beside the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
     fleetIndicators.chats = {
       [CHAT_ID]: {
@@ -513,13 +529,14 @@ describe("TabStrip title", () => {
 
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
-    expect(
-      screen.getByTestId(`chat-tab-spinner-interview-${CHAT_ID}`),
     ).toBeTruthy();
+    expect(
+      screen.getByTestId(`chat-tab-state-interview-${CHAT_ID}`),
+    ).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Needs you" })).toBeTruthy();
   });
 
-  it("shows the chat's unread-failure status instead of the title spinner", async () => {
+  it("shows the chat's unread-failure dot beside the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
     fleetIndicators.chats = {
       [CHAT_ID]: {
@@ -536,14 +553,55 @@ describe("TabStrip title", () => {
 
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
-    const failure = screen.getByTestId(`chat-tab-spinner-failure-${CHAT_ID}`);
-    expect(
-      failure.closest("[data-status-glyph]")?.getAttribute("data-status-glyph"),
-    ).toBe("failure");
+    ).toBeTruthy();
+    const failure = screen.getByTestId(`chat-tab-state-failure-${CHAT_ID}`);
+    expect(failure.getAttribute("data-status-dot")).toBe("failure");
+    expect(screen.getByRole("status", { name: "Failed" })).toBeTruthy();
   });
 
-  it("shows the chat's unread-done status instead of the title spinner", async () => {
+  it("updates the mounted row from an app-local unread failure and clears it when read", async () => {
+    useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
+    useAppLocalNotificationsStore.getState().activateIdentity("viewer-1");
+    renderTabStrip(TAB, true);
+    const row = await screen.findByTestId(`tab-item-${TAB.instanceId}`);
+    expect(
+      screen.getByTestId(`tab-title-generating-${TAB.instanceId}`),
+    ).toBeTruthy();
+
+    act(() => {
+      emitChatStreamErrorNotification({
+        hostId: TAB.hostId,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        details: {
+          code: "CONNECTION_LOST",
+          reason: "Connection lost",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+    });
+    expect(screen.getByTestId(`tab-item-${TAB.instanceId}`)).toBe(row);
+    expect(
+      screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId(`chat-tab-state-failure-${CHAT_ID}`),
+    ).toBeTruthy();
+
+    act(() => {
+      useAppLocalNotificationsStore.getState().markAllAsRead(Date.now());
+    });
+    expect(
+      screen.queryByTestId(`chat-tab-state-failure-${CHAT_ID}`),
+    ).toBeNull();
+    expect(
+      screen.getByTestId(`tab-title-generating-${TAB.instanceId}`),
+    ).toBeTruthy();
+    expect(screen.getByTestId(`tab-item-${TAB.instanceId}`)).toBe(row);
+  });
+
+  it("shows the chat's unread-done dot beside the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
     fleetIndicators.chats = {
       [CHAT_ID]: {
@@ -560,8 +618,13 @@ describe("TabStrip title", () => {
 
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
-    expect(screen.getByTestId(`chat-tab-spinner-done-${CHAT_ID}`)).toBeTruthy();
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByTestId(`chat-tab-state-done-${CHAT_ID}`)
+        .getAttribute("data-status-dot"),
+    ).toBe("done");
+    expect(screen.getByRole("status", { name: "Unread" })).toBeTruthy();
   });
 
   it("clears chat title spinner when generation completes with the same title", async () => {
@@ -574,29 +637,13 @@ describe("TabStrip title", () => {
       screen.getByTestId(`tab-title-generating-${TAB.instanceId}`),
     ).toBeTruthy();
 
-    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
-    if (handle === null) throw new Error("expected open epic handle");
-    // Through the root-state port, for the reason `setChatArchived` above
-    // gives: a registry handle has no `Y.Doc`, and the diff is what keeps this
-    // edit on the replica's own lineage.
-    await act(async () => {
-      const scratch = new Y.Doc();
-      Y.applyUpdate(scratch, await handle.encodeRootState());
-      const before = Y.encodeStateVector(scratch);
-      const chats = scratch.getMap<unknown>("epic").get("chats");
-      if (!(chats instanceof Y.Map)) {
-        throw new Error("expected chats map");
-      }
-      const chat: unknown = chats.get(CHAT_ID);
-      if (!(chat instanceof Y.Map)) {
-        throw new Error("expected chat map");
-      }
-      chat.set("updatedAt", Date.now() + 1_000);
-      await handle.applyRootUpdate(
-        Y.encodeStateAsUpdate(scratch, before),
-        true,
-      );
-      scratch.destroy();
+    act(() => {
+      listChatRowEdit({
+        title: "New chat",
+        archived: false,
+        archivedAt: null,
+        updatedAt: Date.now() + 1_000,
+      });
     });
 
     await waitFor(() => {

@@ -10,7 +10,6 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { isValidElement } from "react";
 import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -21,6 +20,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -60,6 +60,7 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { connectionChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -74,7 +75,11 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
-import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 import {
   HOST_ID,
@@ -85,6 +90,7 @@ import {
   originSignInTestState,
   hostDirectoryTestState,
   hydrateBoundary,
+  layoutPhaseProbe,
 } from "./chat-tile-evicted-send-mock-state";
 
 export const EPIC_ID = "epic-evicted-send";
@@ -241,21 +247,20 @@ export function expectRetainedDraftToast(content: string): void {
 
 const epicHarness = createEpicSessionTestHarness(EPIC_ID);
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ARTIFACT.id);
-  chat.set("title", CHAT_ARTIFACT.name);
-  chat.set("parentId", null);
-  chat.set("createdAt", 0);
-  chat.set("updatedAt", 0);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(CHAT_ARTIFACT.id, chat);
-  epic.set("title", "Epic Evicted Send");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic Evicted Send",
+  artifactRecords: [],
+  chats: [
+    listedChatRecord({
+      chatId: CHAT_ARTIFACT.id,
+      title: CHAT_ARTIFACT.name,
+      parentChatId: null,
+      ownerUserId: SAVED_CREATOR_USER_ID,
+      originHostId: HOST_ID,
+      docResident: true,
+    }),
+  ],
+};
 
 type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 
@@ -286,6 +291,7 @@ function installChatStreams(): void {
         sent.push(frame);
       },
       sameTurnSteeringProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -388,6 +394,11 @@ export function openStreamInTurn(
           ownerUserId: access.ownerUserId,
           canAct: access.canAct,
         },
+        chatRole: { kind: "bot" },
+        accessVerdict: access.canAct
+          ? { kind: "allowed" }
+          : { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: turn === "streaming" ? "running" : "idle",
         activeTurn: null,
@@ -428,6 +439,37 @@ export function openStreamInTurn(
   });
 }
 
+/**
+ * Arms one reconnect of the host's session for the layout phase of the first
+ * commit that draws its snapshot as granting access: after that render and
+ * before its passive effects, where nothing else can run.
+ */
+export function armReconnectBetweenGrantingRenderAndEffects(): void {
+  layoutPhaseProbe.current = () => {
+    const stream = streams.at(1);
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (stream === undefined || handle === null) return;
+    const live = handle.store.getState();
+    if (
+      !live.snapshotLoaded ||
+      live.connectionStatus !== "open" ||
+      connectionChatAccessVerdict(live).kind !== "allowed"
+    )
+      return;
+    layoutPhaseProbe.current = null;
+    stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    stream.callbacks.onConnectionStatus("open", null, null, null);
+  };
+}
+
+export function reconnectBetweenRenderAndEffectsHappened(): boolean {
+  return layoutPhaseProbe.current === null;
+}
+
 export function acceptMessage(stream: ChatStream, frame: SendFrame): void {
   act(() => {
     stream.callbacks.onMessageAccepted({
@@ -454,6 +496,7 @@ export function acceptMessage(stream: ChatStream, frame: SendFrame): void {
 interface Hydrate {
   readonly params: unknown;
   readonly resolve: (response: HydrateChatResponse) => void;
+  readonly reject: (error: HostRpcError) => void;
 }
 
 export const hydrates: Hydrate[] = [];
@@ -473,8 +516,8 @@ function buildHydrateClient(
     requestId: () => `req-hydrate-${String(hydrates.length + 1)}`,
     handlers: {
       "epic.hydrateChat": (params) =>
-        new Promise<HydrateChatResponse>((resolve) => {
-          hydrates.push({ params, resolve });
+        new Promise<HydrateChatResponse>((resolve, reject) => {
+          hydrates.push({ params, resolve, reject });
         }),
     },
   });
@@ -696,6 +739,33 @@ export async function answerHydrate(index: number): Promise<void> {
   });
 }
 
+export async function failHydrate(index: number): Promise<void> {
+  await waitFor(() => {
+    expect(hydrates.length).toBeGreaterThan(index);
+  });
+  act(() => {
+    hydrates[index]?.reject(
+      new HostRpcError({
+        code: "CHAT_EVICTED_UNREACHABLE",
+        message: "The host could not reach the chat's cloud copy.",
+        requestId: `req-hydrate-${String(index + 1)}`,
+        method: "epic.hydrateChat",
+        fatalDetails: null,
+      }),
+    );
+  });
+}
+
+/** Retained-draft notices on screen: a message the composer could not take back. */
+export function retainedToasts() {
+  return toast
+    .getToasts()
+    .filter(
+      (entry) =>
+        "duration" in entry && entry.duration === Number.POSITIVE_INFINITY,
+    );
+}
+
 /**
  * The marks of messages the host has not accepted yet: a transcript row whose
  * header reads "<sender> - Sending" (its hidden announcement is not counted),
@@ -779,11 +849,12 @@ export function resetEvictedSendFixture(): void {
   // The image's bytes are already on the chat's host, so its hash goes bare.
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, [HASH]);
   resetEvictedTilePaneVisible();
+  layoutPhaseProbe.current = null;
   streams.length = 0;
   snapshotMessages.length = 0;
   hydrates.length = 0;
   installChatStreams();
-  epicHarness.install(seedDocWithChat, "editor");
+  epicHarness.install(SEED, "editor");
 }
 
 export function teardownEvictedSendFixture(): void {

@@ -2,7 +2,6 @@ import { createElement } from "react";
 import { deferredComponent } from "@/lib/deferred-component";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { epicHasUnsyncedEdits } from "@/lib/registries/epic-session-registry";
 import { buildNestedFocusSearchPatch } from "@/lib/epic-nested-focus-route";
 import { epicPathname, epicTabRoute } from "@/lib/routes";
 import { existingEpicTabIntent } from "@/lib/tab-navigation/intents";
@@ -129,7 +128,6 @@ export const epicTabModule: TabKindModule<"epic", EpicTabBuildSource> = {
     requestClose: (tab, close) => {
       close({ kind: "epic", id: tab.id });
     },
-    requiresCloseConfirm: (tab) => epicHasUnsyncedEdits(tab.epicId),
     openInNewWindow: (tab, deps) => {
       if (isTabStructurallyLocked({ kind: "epic", id: tab.id })) return;
       deps.epicFlow.requestOpenInNewWindow({

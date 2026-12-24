@@ -4,12 +4,18 @@ import { AlertTriangle, ExternalLink } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import {
+  canonicalEnvOverrideKey,
+  chooseEnvOverrideRow,
+} from "@traycer/protocol/host/environment/env-override-key";
+import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
+import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliState,
   type ProviderLoginCapability,
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderReauthReason } from "./use-provider-reauth-gate";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -968,18 +974,19 @@ function OAuthWaitingRow({
   readonly onCancel: () => void;
 }) {
   const openLink = useOpenLink();
-  const autoOpen = useAutoOpenLoginUrl(
+  const { autoOpen, antigravityCode } = useAutoOpenLoginUrl({
     isLocalHost,
     loginCapability,
     loginUrl,
-    (url) => {
+    codePaste,
+    onOpen: (url) => {
       void openLink(url, "auth", null);
     },
-  );
+  });
   const processingCode = codePaste.phase !== "idle";
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
-    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
+    antigravityCode,
     queuePending: false,
     startingCopy: null,
     cancelRequested: false,
@@ -1158,15 +1165,26 @@ function useEnvironmentTokenSave(enabled: boolean): {
       setIssue({ kind: "refused", line: SAVE_FAILED });
       return true;
     }
-    const row = items.data?.find(
+    if (items.isError || items.data === undefined) {
+      if (items.isError) void items.refetch();
+      setIssue({ kind: "refused", line: SAVE_FAILED });
+      return true;
+    }
+    const canonicalKey = canonicalEnvOverrideKey(key);
+    const matchingRows = items.data.filter(
       (item) =>
         item.kind === "env_override" &&
-        item.key === key &&
-        (item.os === null || item.os === "any"),
+        canonicalEnvOverrideKey(item.key) === canonicalKey &&
+        isAllOs(item.os),
     );
+    const row = chooseEnvOverrideRow(matchingRows, null);
     submitted.set(value);
     put.mutate(
-      { environmentId, key, revision: row?.revision ?? null },
+      {
+        environmentId,
+        key: row?.key ?? canonicalKey,
+        revision: row?.revision ?? null,
+      },
       {
         onSuccess: (result) => {
           setIssue(configurationWriteIssue(result));
@@ -1289,7 +1307,13 @@ function TokenReauthForm({
       return;
     }
     setTokenError(null);
-    if (environmentSave.save(`${providerId}:${activeVar}`, trimmed, afterWrite))
+    if (
+      environmentSave.save(
+        `${harnessIdOfProvider(providerId)}:${activeVar}`,
+        trimmed,
+        afterWrite,
+      )
+    )
       return;
     if (apiKeySupported) {
       sentApiKey.current = trimmed;

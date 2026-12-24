@@ -68,8 +68,8 @@ for (const layout of DESKTOP_LAYOUTS) {
         const eye = page.locator(EYE);
         if (detailed) {
           await page.evaluate(() => window.__eyeProbe?.chooseView(true));
-          await expect(eye).toHaveAttribute("aria-pressed", "true");
         }
+        await expect(eye).toHaveAttribute("aria-pressed", String(detailed));
         await page.mouse.move(2, 2);
         await expect.poll(async () => (await wordsWidth(page)) < 1).toBe(true);
         await shot(page, testInfo, `${view}-rest`);
@@ -133,8 +133,8 @@ test.describe("phone 390", () => {
       const eye = page.locator(EYE);
       if (detailed) {
         await page.evaluate(() => window.__eyeProbe?.chooseView(true));
-        await expect(eye).toHaveAttribute("aria-pressed", "true");
       }
+      await expect(eye).toHaveAttribute("aria-pressed", String(detailed));
       await expect.poll(async () => (await wordsWidth(page)) < 1).toBe(true);
       await shot(page, testInfo, `${view}-rest`);
 
@@ -174,8 +174,8 @@ test.describe("phone 390 keyboard up", () => {
       const eye = page.locator(EYE);
       if (detailed) {
         await page.evaluate(() => window.__eyeProbe?.chooseView(true));
-        await expect(eye).toHaveAttribute("aria-pressed", "true");
       }
+      await expect(eye).toHaveAttribute("aria-pressed", String(detailed));
       await page.locator(EDITOR).first().click();
       await expect(page.locator(EDITOR).first()).toBeFocused();
       await shot(page, testInfo, `${view}-keyboard-up`);

@@ -14,6 +14,8 @@ import {
   listGuiAgentModelsRequestSchemaV11,
   listGuiAgentModelsRequestSchemaV12,
   listGuiAgentModelsResponseSchema,
+  listProviderModelsRequestSchema,
+  listProviderModelsResponseSchema,
   listGuiHarnessesRequestSchema,
   listGuiHarnessesResponseSchema,
   listGuiHarnessesResponseSchemaV10,
@@ -103,6 +105,8 @@ import {
   chatSubscribeV158,
   chatSubscribeV159,
   chatSubscribeV161,
+  chatSubscribeV162,
+  chatSubscribeV163,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
 // ─── GUI-surface catalog (`agent.gui.*`) ──────────────────────────────────
@@ -1460,6 +1464,13 @@ export const agentGuiListModelsUpgradeV11ToV12 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const agentGuiListProviderModelsV10 = defineRpcContract({
+  method: "agent.gui.listProviderModels",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: listProviderModelsRequestSchema,
+  responseSchema: listProviderModelsResponseSchema,
+});
+
 export const agentGuiListCommandsV10 = defineRpcContract({
   method: "agent.gui.listCommands",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -1575,4 +1586,6 @@ export {
   chatSubscribeV158,
   chatSubscribeV159,
   chatSubscribeV161,
+  chatSubscribeV162,
+  chatSubscribeV163,
 };

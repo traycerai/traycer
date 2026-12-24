@@ -95,7 +95,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -122,6 +121,7 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -152,15 +152,6 @@ const EMPTY_RESTORE: ChatRestoreContextValue = {
   accumulatedSetComplete: true,
   revertFileChanges: () => null,
 };
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 let epicHandle: OpenedStoreForTest;
 
@@ -211,6 +202,8 @@ function surfacesProps(
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -286,6 +279,7 @@ function surfacesProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: EMPTY_RESTORE,
     backgroundItems: NO_BACKGROUND_ITEMS,
     providerFallback: NO_PROVIDER_FALLBACK,
@@ -338,10 +332,7 @@ beforeEach(() => {
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);

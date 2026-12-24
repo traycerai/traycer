@@ -593,6 +593,29 @@ describe("<FileArtifactViewer />", () => {
     expect(blob.size).toBe(150_000);
   });
 
+  it.each(["data.bin", "report.pdf", "clip.mp4"])(
+    "says %s could not be loaded while its contents have not arrived",
+    async (name) => {
+      const { readSpan } = servingSpan(textBytes(""));
+
+      renderViewer(
+        name,
+        {
+          sha256:
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          byteLength: 0,
+          mediaType: "application/octet-stream",
+          status: "queued",
+        },
+        readSpan,
+      );
+
+      expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryByTestId("pdf-preview")).toBeNull();
+    },
+  );
+
   it("shows a text file's content", async () => {
     const bytes = textBytes("hello from the file");
     const { readSpan } = servingSpan(bytes);

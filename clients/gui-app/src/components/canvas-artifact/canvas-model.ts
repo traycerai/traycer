@@ -8,7 +8,6 @@ import type {
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { artifactMountsShareSite } from "@/lib/sandbox/artifact-serving/artifact-address";
 
-export const CANVAS_LOCAL_ORIGIN = Symbol("canvas-local");
 const LIVE_BOARD_BYTES_PER_SLOT = 40 * 1024;
 /**
  * How many board frames a canvas keeps live, in slots of
@@ -56,9 +55,6 @@ export function canvasDevice(
     ? "phone"
     : "tablet";
 }
-/** The selection/board inspector is parked, not removed: the panels stay in
- * the tree behind this flag until the inspector earns its place in the UI. */
-export const CANVAS_INSPECTOR_ENABLED: boolean = false;
 export const BOARD_HEADER_HEIGHT = 36;
 export type CanvasTool =
   | "select"

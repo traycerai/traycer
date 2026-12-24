@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -9,10 +9,8 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { LazyMotion, domAnimation } from "motion/react";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
 import { WINDOW_TRAILING_INSET_CLASS } from "@/components/layout/header/title-bar-drag";
@@ -37,7 +35,14 @@ import {
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
-import { seedPersonalTasks } from "./personal-tasks-seed";
+import {
+  FIXTURE_LOCAL_HOST,
+  seedListedTasks,
+  type SeededTask,
+} from "./listed-tasks-seed";
+import { FixtureOrganizationContext } from "./organization-fixture-context";
+import { seedTaskLabelNames } from "./organization-seed";
+import { ViewerContext } from "./viewer-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
@@ -49,6 +54,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real column frame, header and side tab strip, because where the content
@@ -62,9 +68,14 @@ import "@/index.css";
  * `?home=1` turns Home on, which draws its fixed row over the task list (and
  * its tile on the rail), and
  * `__appColumnTopProbe.setStripWidth` sets the task list's width, and
- * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts. The
- * switcher pictures case changes its selection and team label through the
- * probe so it can keep one fixture boot per layout.
+ * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts, and
+ * `__appColumnTopProbe.openNewTaskDraft` opens a new-task draft as the front
+ * tab, as New task does. `?group=environment|ownership` stores that grouping
+ * for the task list. `?labels=1` (with `?listing=mixed`) puts custom labels on
+ * two of the tasks, as the account's organization view holds them, and
+ * `?team=0` leaves the team out of the person's environments. `?viewer=1` (with `?account=1`) gives the host runtime the
+ * signed-in person as its request context, so the task list knows whose tasks
+ * are "Mine"; without it the list has no viewer.
  */
 declare global {
   interface Window {
@@ -76,10 +87,7 @@ declare global {
       ) => void;
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
-      readonly setSwitcherSelection: (
-        selection: "all" | "pair" | "personal" | "team",
-      ) => void;
-      readonly setTeamLabel: (teamLabel: string) => Promise<void>;
+      readonly openNewTaskDraft: () => void;
     };
   }
 }
@@ -102,46 +110,66 @@ const CHROME_INPUT: AppColumnChromeInput = {
 };
 const CHROME = appColumnChrome(CHROME_INPUT);
 
-const LOCAL_HOST: LocalHostSnapshot = {
-  hostId: "fixture-host-workstation",
-  websocketUrl: "ws://127.0.0.1:9/workstation",
-  version: "2.0.0",
-  pid: 1,
-  systemHostName: "workstation-7",
-  displayName: "workstation-7",
-  availability: "available",
-};
-
-const REMOTE_CONNECTING_HOST: HostDirectoryEntry = {
-  hostId: "fixture-host-laptop",
-  label: "Studio laptop",
-  kind: "remote",
-  websocketUrl: "ws://127.0.0.1:9/fixture-host-laptop",
-  version: "2.0.0",
-  transportDialability: "dialable",
-};
-
-const TICKED = search.get("ticked");
-const TEAM_LABEL = search.get("teamlabel");
-const REMOTE_HOSTS: readonly HostDirectoryEntry[] =
-  TICKED === "computer-connecting" ? [REMOTE_CONNECTING_HOST] : [];
-
 // `?host=1` makes this computer the app's host, which the listing below is read
 // from; with `?listing=1`, `openTabs` makes the tabs Personal's tasks and
-// answers the environment directory. `?ticked=personal` ticks Personal alone,
-// `?ticked=pair` Personal and the team "acme", and `?ticked=computer-connecting`
-// ticks only a remote computer whose lease stays connecting, and
-// `?ticked=team` ticks only the team "acme" (it needs `?listing=1`, which
-// answers the directory); `?teamlabel=<text>` names that team <text>.
+// answers the environment directory.
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
-  localHost: search.get("host") === "1" ? LOCAL_HOST : null,
-  hosts: REMOTE_HOSTS,
+  localHost: search.get("host") === "1" ? FIXTURE_LOCAL_HOST : null,
+  hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
+
+const GROUP = search.get("group");
+if (GROUP === "environment" || GROUP === "ownership") {
+  useSideTabStripStore.setState({ groupBy: GROUP });
+}
+
+/**
+ * What `?listing=mixed` lists, in strip order: the viewer's own tasks, a
+ * team's task by a teammate and one shared by a teammate, so the task list
+ * has more than one environment and more than one owner. `?listing=1` lists
+ * only the viewer's own.
+ */
+const MIXED_TASKS: readonly (Omit<SeededTask, "id"> & {
+  /** The custom labels `?labels=1` puts on it. */
+  readonly labels: readonly string[];
+})[] = [
+  { title: "Fix the flaky checkout test", placement: "personal", labels: [] },
+  {
+    title: "Draft the Q1 roadmap",
+    placement: "personal",
+    labels: ["Roadmap", "Q1"],
+  },
+  {
+    title: "Review the billing migration",
+    placement: "team",
+    labels: ["Backend", "Urgent", "Q1"],
+  },
+  { title: "Tidy the onboarding copy", placement: "personal", labels: [] },
+  { title: "Plan the offsite agenda", placement: "shared", labels: [] },
+  { title: "Speed up the search index", placement: "personal", labels: [] },
+];
+
+/** The custom labels the `index`th tab's task carries under `?labels=1`. */
+function seededLabels(index: number): readonly string[] {
+  return search.get("listing") === "mixed"
+    ? MIXED_TASKS[index % MIXED_TASKS.length].labels
+    : [];
+}
+
+/** The task the `index`th tab is, by the listing the page asked for. */
+function seededTask(index: number): SeededTask {
+  const id = `fixture-tab-${String(index)}`;
+  if (search.get("listing") === "mixed") {
+    const mixed = MIXED_TASKS[index % MIXED_TASKS.length];
+    return { id, title: mixed.title, placement: mixed.placement };
+  }
+  return { id, title: `Task ${String(index)}`, placement: "personal" };
+}
 
 if (FRAMELESS) {
   Reflect.set(runnerHost, "menu", {
@@ -187,12 +215,9 @@ if (search.get("home") === "1") {
 
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 let requestCounter = 0;
-let seededTabs: readonly TabRef[] = [];
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
@@ -225,30 +250,15 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
+      // A task's hover card lists its bots; this one has none.
+      "epic.listChatRecords": () => ({
+        kind: "snapshot",
+        listStamp: null,
+        chats: [],
+        publicationRedirectRevision: null,
+      }),
     },
   });
-
-if (TICKED === "personal") {
-  useSideTabStripStore.setState({
-    excludedEnvironmentIds: ["local:fixture-host-workstation", "env-acme"],
-  });
-} else if (TICKED === "team") {
-  useSideTabStripStore.setState({
-    excludedEnvironmentIds: ["personal", "local:fixture-host-workstation"],
-  });
-} else if (TICKED === "pair") {
-  useSideTabStripStore.setState({
-    excludedEnvironmentIds: ["local:fixture-host-workstation"],
-  });
-} else if (TICKED === "computer-connecting") {
-  useSideTabStripStore.setState({
-    excludedEnvironmentIds: [
-      "personal",
-      "env-acme",
-      "local:fixture-host-workstation",
-    ],
-  });
-}
 
 window.__appColumnTopProbe = {
   setStripWidth: (widthPx) => {
@@ -257,65 +267,30 @@ window.__appColumnTopProbe = {
   setNeedsYouCount: (count) => {
     useNeedsYouTaskCountStore.setState({ count });
   },
-  setSwitcherSelection: (selection) => {
-    const local = "local:fixture-host-workstation";
-    const excludedEnvironmentIds = {
-      all: [],
-      pair: [local],
-      personal: [local, "env-acme"],
-      team: ["personal", local],
-    }[selection];
-    useSideTabStripStore.setState({ excludedEnvironmentIds });
-  },
-  setTeamLabel: async (teamLabel) => {
-    await seedPersonalTasks({
-      queryClient,
-      accountId: "fixture-user",
-      hostIds: [LOCAL_HOST.hostId],
-      tasks: seededTabs.map(
-        (ref, index) => [ref.id, `Task ${String(index)}`] as const,
-      ),
-      teamTaskIds: [],
-      teamLabel,
-    });
-  },
   openTabs: (count) => {
-    const refs: TabRef[] = [];
-    if (TICKED === "computer-connecting") {
-      const draftId = useLandingDraftStore
-        .getState()
-        .createDraftWithId("fixture-computer-draft", null);
-      useLandingDraftStore.getState().setDraftIntro(draftId, {
-        kind: "task",
-        environment: {
-          id: `local:${REMOTE_CONNECTING_HOST.hostId}`,
-          bucket: "local",
-          ownerId: null,
-          hostId: REMOTE_CONNECTING_HOST.hostId,
-        },
-        badgeColor: null,
-        openedAt: 1,
-        accountId: "fixture-user",
-        hostId: REMOTE_CONNECTING_HOST.hostId,
+    const tasks = Array.from({ length: count }, (_, index) =>
+      seededTask(index),
+    );
+    if (search.get("labels") === "1") {
+      tasks.forEach((task, index) => {
+        seedTaskLabelNames({ kind: "epic", id: task.id }, seededLabels(index));
       });
-      refs.push({ kind: "draft", id: draftId });
     }
-    for (let index = 0; index < count; index += 1) {
-      const id = `fixture-tab-${String(index)}`;
+    const refs: TabRef[] = tasks.map((task) => {
       useEpicCanvasStore
         .getState()
-        .seedEpic(id, { tabId: id, name: `Task ${String(index)}` }, []);
-      refs.push({ kind: "epic", id });
-    }
-    seededTabs = refs;
-    if (search.get("listing") === "1") {
-      void seedPersonalTasks({
+        .seedEpic(task.id, { tabId: task.id, name: task.title }, []);
+      return { kind: "epic", id: task.id };
+    });
+    const listing = search.get("listing");
+    if (listing === "1" || listing === "mixed") {
+      void seedListedTasks({
         queryClient,
         accountId: "fixture-user",
-        hostIds: [LOCAL_HOST.hostId],
-        tasks: refs.map((ref, index) => [ref.id, `Task ${String(index)}`]),
-        teamTaskIds: [],
-        teamLabel: TEAM_LABEL,
+        hostIds: [FIXTURE_LOCAL_HOST.hostId],
+        tasks,
+        includeTeam: search.get("team") !== "0",
+        teamLabel: null,
       });
     }
     const items: StripItem[] = refs.map((ref) => ({
@@ -329,21 +304,62 @@ window.__appColumnTopProbe = {
       stripOrder: refs,
     });
   },
+  openNewTaskDraft: () => {
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("fixture-new-task", null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: "task",
+      badgeColor: null,
+      openedAt: 1,
+      accountId: "fixture-user",
+      hostId: FIXTURE_LOCAL_HOST.hostId,
+    });
+    const ref: TabRef = { kind: "draft", id: draftId };
+    const item: StripItem = { kind: "tab", id: tabItemId(ref), ref };
+    const tabs = useTabsStore.getState();
+    useTabsStore.setState({
+      items: [...tabs.items, item],
+      activeItemId: item.id,
+      stripOrder: [...tabs.stripOrder, ref],
+    });
+  },
   openTabsAcrossSections: (count, teamTaskCount) => {
     window.__appColumnTopProbe?.openTabs(count);
     if (search.get("listing") !== "1") return;
-    void seedPersonalTasks({
+    void seedListedTasks({
       queryClient,
       accountId: "fixture-user",
-      hostIds: [LOCAL_HOST.hostId],
-      tasks: seededTabs.map(
-        (ref, index) => [ref.id, `Task ${String(index)}`] as const,
-      ),
-      teamTaskIds: seededTabs.slice(0, teamTaskCount).map((ref) => ref.id),
-      teamLabel: TEAM_LABEL,
+      hostIds: [FIXTURE_LOCAL_HOST.hostId],
+      tasks: Array.from({ length: count }, (_, index) => ({
+        ...seededTask(index),
+        placement: index < teamTaskCount ? "team" : "personal",
+      })),
+      includeTeam: search.get("team") !== "0",
+      teamLabel: null,
     });
   },
 };
+
+/** The fixture, with the account's organization view while `?labels=1`. */
+function WithLabels(): ReactNode {
+  return search.get("labels") === "1" ? (
+    <FixtureOrganizationContext>
+      <Fixture />
+    </FixtureOrganizationContext>
+  ) : (
+    <Fixture />
+  );
+}
+
+/** `children`, with the host runtime's signed-in person while `?viewer=1`. */
+function withViewer(children: ReactNode): ReactNode {
+  return search.get("viewer") === "1" ? (
+    <ViewerContext>{children}</ViewerContext>
+  ) : (
+    children
+  );
+}
 
 export function Fixture(): ReactNode {
   return (
@@ -380,14 +396,14 @@ function buildRouter() {
             invalidator={null}
             requestId={null}
             remoteFetcher={() =>
-              Promise.resolve({ kind: "hosts", entries: REMOTE_HOSTS })
+              Promise.resolve({ kind: "hosts", entries: [] })
             }
             fallback={<div data-fixture-runtime-fallback />}
           >
             <LazyMotion features={domAnimation}>
               <TooltipProvider>
                 <WindowsBridgeContext.Provider value={WINDOWS_BRIDGE}>
-                  <Fixture />
+                  {withViewer(<WithLabels />)}
                 </WindowsBridgeContext.Provider>
               </TooltipProvider>
             </LazyMotion>

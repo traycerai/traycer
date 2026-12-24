@@ -3,7 +3,9 @@ import {
   cloudResolverRequests,
   installPublishedChatTileHooks,
   runtime,
+  runtimeClient,
   mockUseHostReachability,
+  LEGACY_TEAM_SANDBOX_HOST_ID,
   mountPublishedChatCanvas,
   fixtureState,
   transcriptQueryTestState,
@@ -12,6 +14,7 @@ import {
 import {
   act,
   fireEvent,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -28,6 +31,7 @@ import {
   chatSubscribeV17,
   chatSubscribeV18,
 } from "@traycer/protocol/host/agent/gui/contracts";
+import type { ResolveCloudChatHeadResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -41,9 +45,55 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  setDefaultDetailedView,
+  useDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-installPublishedChatTileHooks();
+const UNWRITTEN_PUBLISHED_BOT_CASE =
+  "lets an unwritten published bot's eye change the device default";
+
+installPublishedChatTileHooks((testName) =>
+  testName.endsWith(UNWRITTEN_PUBLISHED_BOT_CASE)
+    ? { setDetailedChoice: false, seedOwnerRecord: false }
+    : {},
+);
+
+const KEPT_MESSAGE = {
+  role: "user",
+  messageId: "kept-message",
+  sender: { type: "user", userId: "u-1" },
+  message: {
+    kind: "user",
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "image-1",
+                fileName: "shot.png",
+                b64content: null,
+                hash: "a".repeat(64),
+                mimeType: "image/png",
+                size: 3,
+              },
+            },
+            { type: "text", text: "Kept in the old room" },
+          ],
+        },
+      ],
+    },
+    browserAnnotations: [],
+  },
+  timestamp: 1,
+  sessionAnchor: null,
+};
 
 /** Count listeners still attached after a render replaces the prior body. */
 function trackClientSubscriptions(client: HostClient<HostRpcRegistry>) {
@@ -91,6 +141,71 @@ describe("TabGroupView with the live and published chat renderers", () => {
     TASK_ID,
     waitForCanvasHandle,
   } = canvas;
+
+  /**
+   * Traycer cloud lists the chat without content, and a computer answers the
+   * second read with a text and an image. Returns the hosts asked for the chat
+   * and those asked for the image.
+   */
+  function answerWithoutContent(): {
+    readonly replicaHosts: string[];
+    readonly imageHosts: string[];
+  } {
+    const published = fixtureState.cloudResolverFixture;
+    const messenger = runtime.messenger;
+    const binding = fixtureState.accountBinding;
+    if (published === null || messenger === null || binding === null) {
+      throw new Error("expected the published chat and the test hosts");
+    }
+    // The image is asked for through the binding's client.
+    vi.spyOn(binding.hostClient, "createRequesterForHostId").mockImplementation(
+      (hostId) => runtimeClient().createRequesterForHostId(hostId),
+    );
+    fixtureState.cloudResolverDeferred = {
+      promise: Promise.resolve({
+        chat: published.summary,
+        outcome: { status: "unpublished" },
+      }),
+      resolve: () => undefined,
+    };
+    transcriptQueryTestState.useRealReplicaRead = true;
+    const replicaHosts: string[] = [];
+    const imageHosts: string[] = [];
+    const request = messenger.request.bind(messenger);
+    const spy = vi
+      .spyOn(messenger, "request")
+      .mockImplementation((method, params, options) => {
+        if (method === "epic.listCloudChats") {
+          return Promise.resolve({ chats: [published.summary] });
+        }
+        const { hostId } = options.authority.endpoint;
+        if (method === "epic.readChatAttachment") {
+          imageHosts.push(hostId);
+          return Promise.resolve({ ok: false, reason: "missing" });
+        }
+        if (method !== "epic.chatReplicaRead") {
+          return request(method, params, options);
+        }
+        replicaHosts.push(hostId);
+        return Promise.resolve({
+          outcome: {
+            status: "ok",
+            chat: {
+              chatId: OWNER_NODE.id,
+              title: OWNER_NODE.name,
+              userId: "u-1",
+              hostId: OWNER_NODE.hostId,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+            messages: [KEPT_MESSAGE],
+            events: [],
+          },
+        });
+      });
+    onTestFinished(() => spy.mockRestore());
+    return { replicaHosts, imageHosts };
+  }
 
   function setThreadAuthority(
     hostId: string | null,
@@ -177,6 +292,190 @@ describe("TabGroupView with the live and published chat renderers", () => {
     setThreadAuthority(null, "u-1");
 
     expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+  });
+
+  it("shows the unavailable(no-evidence) history notice with Report on a published copy resolved via epic.resolveCloudChatHead@1.3", async () => {
+    if (fixtureState.cloudResolverFixture === null) {
+      throw new Error("expected cloudResolverFixture");
+    }
+    mockUseHostReachability.mockImplementation((hostId) =>
+      hostId === OWNER_NODE.hostId
+        ? {
+            status: "unreachable",
+            hostLabel: "Owner's computer",
+            unavailability: "offline",
+            hostKind: "remote",
+          }
+        : {
+            status: "reachable",
+            hostLabel: "Pool",
+          },
+    );
+    fixtureState.cloudResolverFixture = {
+      ...fixtureState.cloudResolverFixture,
+      summary: {
+        ...fixtureState.cloudResolverFixture.summary,
+        chatKind: "bot" as const,
+        oldHistory: {
+          version: 1,
+          state: "unavailable" as const,
+          reason: "no-evidence" as const,
+        },
+      },
+    };
+    const publishedNode = {
+      ...publishedCanvasChat(POOL_ID),
+      instanceId: "published-copy-history-unavailable",
+    };
+    transcriptQueryTestState.useRealChatSessionView = true;
+    openCanvasChat(publishedNode);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    await screen.findByTestId("chat-tile");
+
+    const notice = await screen.findByTestId("chat-history-issue-notice");
+    expect(notice.getAttribute("data-state")).toBe("unavailable");
+    expect(notice.textContent).toContain("can't be forked or cloned");
+  });
+
+  it(UNWRITTEN_PUBLISHED_BOT_CASE, async () => {
+    mockUseHostReachability.mockImplementation((hostId) =>
+      hostId === OWNER_NODE.hostId
+        ? {
+            status: "unreachable",
+            hostLabel: "Owner's computer",
+            unavailability: "offline",
+            hostKind: "remote",
+          }
+        : {
+            status: "reachable",
+            hostLabel: "Pool",
+          },
+    );
+    const published = await publishCloudChat({
+      ...DEFAULT_PUBLISH,
+      cohorts: [],
+    });
+    fixtureState.cloudResolverFixture = {
+      ...published,
+      summary: {
+        ...published.summary,
+        chatKind: "bot",
+        oldHistory: { version: 1, state: "new" },
+      },
+    };
+    setDefaultDetailedView(true);
+    const publishedNode = {
+      ...publishedCanvasChat(POOL_ID),
+      instanceId: "published-unwritten-default-bot",
+    };
+    openCanvasChat(publishedNode);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    await screen.findByTestId("chat-tile");
+
+    const defaultView = renderHook(() => useDefaultDetailedView());
+    const eye = await screen.findByRole("button", {
+      name: "Leave detailed view",
+    });
+    fireEvent.click(eye);
+
+    expect.soft(defaultView.result.current).toBe(false);
+    const remainingEye = screen.queryByTestId("courier-detailed-view-toggle");
+    expect.soft(remainingEye).not.toBeNull();
+    expect.soft(remainingEye?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps the displayed published transcript readable while retrying a pending history read", async () => {
+    if (fixtureState.cloudResolverFixture === null) {
+      throw new Error("expected cloudResolverFixture");
+    }
+    mockUseHostReachability.mockImplementation((hostId) =>
+      hostId === OWNER_NODE.hostId
+        ? {
+            status: "unreachable",
+            hostLabel: "Owner's computer",
+            unavailability: "offline",
+            hostKind: "remote",
+          }
+        : {
+            status: "reachable",
+            hostLabel: "Pool",
+          },
+    );
+    const baseFixture = fixtureState.cloudResolverFixture;
+    fixtureState.cloudResolverFixture = {
+      ...baseFixture,
+      summary: {
+        ...baseFixture.summary,
+        chatKind: "bot" as const,
+        oldHistory: undefined,
+      },
+    };
+    const publishedNode = {
+      ...publishedCanvasChat(POOL_ID),
+      instanceId: "published-copy-history-pending-retry",
+    };
+    transcriptQueryTestState.useRealCloudTranscript = true;
+    transcriptQueryTestState.useRealChatSessionView = true;
+    openCanvasChat(publishedNode);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+
+    const notice = await screen.findByTestId("chat-history-issue-notice");
+    expect(notice.getAttribute("data-state")).toBe("pending");
+    const headReadsBeforeRetry = cloudResolverRequests.length;
+
+    let resolveNextHead:
+      | ((response: ResolveCloudChatHeadResponseV13) => void)
+      | null = null;
+    const nextHeadPromise = new Promise<ResolveCloudChatHeadResponseV13>(
+      (resolve) => {
+        resolveNextHead = resolve;
+      },
+    );
+    fixtureState.cloudResolverDeferred = {
+      promise: nextHeadPromise,
+      resolve: (response) => {
+        resolveNextHead?.(response);
+      },
+    };
+
+    fireEvent.click(screen.getByTestId("chat-history-retry"));
+    await waitFor(() => {
+      expect(cloudResolverRequests.length).toBeGreaterThan(
+        headReadsBeforeRetry,
+      );
+    });
+    // The already displayed transcript remains mounted while the retry read is in flight.
+    expect(screen.queryByText("here is the change")).not.toBeNull();
+    expect(
+      screen.queryByTestId(`published-chat-tile-load-${publishedNode.id}`),
+    ).toBeNull();
+
+    const settledFixture = {
+      ...baseFixture,
+      summary: {
+        ...baseFixture.summary,
+        chatKind: "bot" as const,
+        oldHistory: {
+          version: 1 as const,
+          state: "unfolded" as const,
+        },
+      },
+    };
+    fixtureState.cloudResolverFixture = settledFixture;
+    fixtureState.cloudResolverDeferred = null;
+    act(() => {
+      resolveNextHead?.(servingBehaviour(settledFixture).resolve());
+    });
+    await advanceLegendListTime(0);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("chat-history-issue-notice")).toBeNull();
+    });
+    expect(screen.queryByText("here is the change")).not.toBeNull();
   });
 
   function recordPublishedReadResponders(): string[] {
@@ -607,6 +906,87 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(readsByHost).toContain(POOL_ID);
     expect(readsByHost).not.toContain(OWNER_NODE.hostId);
     expect(readsByHost).not.toContain("host-1");
+  });
+
+  /** A live tab of a chat, as the task's list opens it. */
+  function liveChatNode(instanceId: string): EpicCanvasTileRef {
+    return {
+      id: OWNER_NODE.id,
+      type: "chat",
+      name: OWNER_NODE.name,
+      hostId: OWNER_NODE.hostId,
+      instanceId,
+    };
+  }
+
+  /** Opens a chat whose computer is unreachable and that has no local record. */
+  async function openUnreachableChat(node: EpicCanvasTileRef): Promise<void> {
+    handleHostIds.set(canvas.session, OWNER_NODE.hostId);
+    canvas.sessionClientHostId = OWNER_NODE.hostId;
+    canvas.session.store.setState({ chats: { allIds: [], byId: {} } });
+    mockUseHostReachability.mockReturnValue({
+      status: "unreachable",
+      hostLabel: "Ada's Mac",
+    });
+    await clearChatPartCache(undefined);
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+  }
+
+  it("asks the serving computer for a chat Traycer cloud holds without content while its owner is unreachable", async () => {
+    const authority = createCanvasAuthority("ready");
+    await act(async () => authority.serveFromB());
+    markCanvasOwnerDead(authority);
+    const { replicaHosts, imageHosts } = answerWithoutContent();
+    await openUnreachableChat(liveChatNode("left-out-chat-copy"));
+
+    expect(await screen.findByText("Kept in the old room")).not.toBeNull();
+    expect(screen.queryByText("Not published yet")).toBeNull();
+    expect(replicaHosts).toEqual(["host-1"]);
+    await waitFor(() =>
+      expect(new Set(imageHosts)).toEqual(new Set(["host-1"])),
+    );
+  });
+
+  it("asks the first computer that serves the app and keeps its text once that computer is gone and another serves", async () => {
+    const authority = createCanvasAuthority("dead");
+    const { replicaHosts } = answerWithoutContent();
+    await openUnreachableChat(liveChatNode("left-out-chat-late-computer"));
+    expect(await screen.findByText("Not published yet")).not.toBeNull();
+    expect(replicaHosts).toEqual([]);
+
+    await act(async () => authority.serveFromB());
+    expect(await screen.findByText("Kept in the old room")).not.toBeNull();
+    expect(replicaHosts).toEqual(["host-1"]);
+
+    act(() => authority.loseB());
+    expect(authority.authority.engine.snapshot().servingPeer).toEqual({
+      kind: "pool",
+    });
+    await advanceLegendListTime(0);
+    expect(screen.queryByText("Kept in the old room")).not.toBeNull();
+    expect(replicaHosts).toEqual(["host-1"]);
+
+    act(() => authority.serveFromC());
+    expect(authority.authority.engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: LEGACY_TEAM_SANDBOX_HOST_ID,
+    });
+    await advanceLegendListTime(0);
+    expect(screen.queryByText("Kept in the old room")).not.toBeNull();
+    expect(replicaHosts).toEqual(["host-1"]);
+  });
+
+  it("keeps asking the computer a copy's tab is bound to", async () => {
+    const authority = createCanvasAuthority("ready");
+    await act(async () => authority.serveFromB());
+    markCanvasOwnerDead(authority);
+    const { replicaHosts } = answerWithoutContent();
+    await openUnreachableChat(publishedCanvasChat(LEGACY_TEAM_SANDBOX_HOST_ID));
+
+    expect(await screen.findByText("Kept in the old room")).not.toBeNull();
+    expect(replicaHosts).toEqual([LEGACY_TEAM_SANDBOX_HOST_ID]);
   });
 
   it("reports the pool incompatibility when the complete-identity copy read is unusable", async () => {

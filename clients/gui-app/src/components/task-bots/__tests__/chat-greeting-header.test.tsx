@@ -33,7 +33,6 @@ function recordGreeting(
     script,
     mode,
     at: GREETED_AT,
-    opensInTabId: null,
   });
 }
 

@@ -154,13 +154,9 @@ describe("composer placement freezes its submit client", () => {
     expect(submitRest).toEqual(readRest);
   });
 
-  it("a deposed pin's read client follows the resolved host, not the pin", () => {
-    // The defect this pins: the hook must read `pin.honoredSelection` for the
-    // READ client, never `pin.selection`. While the pin is deposed,
-    // `selection` still NAMES THE DEAD HOST ("host-a"), so reverting the hook
-    // to read `selection` would resolve the read client against "host-a"
-    // instead of following the live host - this case must fail if that
-    // happens.
+  it("keeps both clients on a picked host that died, and marks it dead", () => {
+    // Reads and creates must not part: neither may move to the live host
+    // while the chip names the picked one.
     useSurfaceHostSelectionStore
       .getState()
       .setSelection(COMPOSER_KEY, "host-a");
@@ -180,27 +176,12 @@ describe("composer placement freezes its submit client", () => {
 
     const { result } = renderHook(() => useComposerPlacement(null));
 
-    // Confirms the deposed setup actually landed: the raw pin still names the
-    // dead host, while the honored one has fallen through to `null`.
-    expect(result.current.pin.selection).toBe("host-a");
-    expect(result.current.pin.honoredSelection).toBeNull();
-
-    // READ client: resolved via `honoredSelection` (`null` while deposed), so
-    // it lands on the mutable app-wide client - the same tag a following
-    // composer gets - rather than one pinned explicitly to "host-a".
-    expect(result.current.target.client?.getActiveHostId()).toBe(
-      "app-wide-mutable",
-    );
-    // SUBMIT client: resolved via `resolvedHostId`, which is "host-b" while
-    // deposed, so the two clients agree on the live host even though the pin
-    // still names the dead one.
+    expect(result.current.pin.honoredSelection).toBe("host-a");
+    expect(result.current.target.client?.getActiveHostId()).toBe("host-a");
     expect(result.current.submitTarget.client?.getActiveHostId()).toBe(
-      "host-b",
+      "host-a",
     );
-    // The literal ids requested from `useHostClientForHostId`, in call order:
-    // `null` for the read client (never "host-a"), then "host-b" for submit.
-    // Reverting the hook to `pin.selection` would push "host-a" first here,
-    // which is exactly what turns the two assertions above into failures.
-    expect(mocks.resolvedFor).toEqual([null, "host-b"]);
+    expect(result.current.submitTarget.namedHostDead).toBe(true);
+    expect(mocks.resolvedFor).toEqual(["host-a", "host-a"]);
   });
 });

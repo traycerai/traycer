@@ -9,6 +9,7 @@
  * tab out of the tile tree entirely, so it has no focus target to commit.
  */
 import { toast } from "sonner";
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import type { AnalyticsSource } from "@/lib/analytics";
 import {
   convertBrowserTabToPip,
@@ -95,7 +96,7 @@ function trackIfCanvasChanged(
  * artifact's current version, instead of staying on whatever it was showing.
  * Any other open (the sidebar row) leaves the tile's choice alone.
  */
-function adoptIntentHtmlVersion(
+export function adoptIntentHtmlVersion(
   args: Pick<ExecuteTileOpenArgs, "node" | "store" | "adoptHtmlVersion">,
   tabId: string,
   instanceId: string,
@@ -247,7 +248,7 @@ type PlacementReport = (placement: TilePlacement) => void;
 export function executeTileOpen(
   args: ExecuteTileOpenArgs,
 ): NestedFocusTarget | null {
-  return runTileOpen(args, null);
+  return notePersonOpening(args, runTileOpen(args, null));
 }
 
 /**
@@ -259,7 +260,18 @@ export function executeTileOpenReportingPlacement(
   args: ExecuteTileOpenArgs,
   report: PlacementReport,
 ): NestedFocusTarget | null {
-  return runTileOpen(args, report);
+  return notePersonOpening(args, runTileOpen(args, report));
+}
+
+/** A background open has no target: the person stays on another tile. */
+function notePersonOpening(
+  args: ExecuteTileOpenArgs,
+  target: NestedFocusTarget | null,
+): NestedFocusTarget | null {
+  if (args.provenance === "user" && target?.tileInstanceId !== undefined) {
+    notePersonTileOpening(target.tileInstanceId);
+  }
+  return target;
 }
 
 function runTileOpen(

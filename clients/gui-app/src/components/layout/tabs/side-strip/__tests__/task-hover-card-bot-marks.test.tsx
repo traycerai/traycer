@@ -92,6 +92,8 @@ function renderCard(taskId: string): void {
             servingHostId: null,
             tabId: "tab-1",
             factoryBadge: null,
+            environmentName: null,
+            counts: null,
             close: {
               label: "Close",
               testId: "tab-close-task-1",
@@ -280,8 +282,8 @@ describe("a worker's failure on the hover card", () => {
     ]);
   }
 
-  it.each(["w-direct", "w-thread", "w-nested"])(
-    "says Failed on the bot for a failed worker %s, and not once it is read",
+  it.each(["w-direct", "w-nested"])(
+    "says Failed on the bot for a failed direct worker %s, and not once it is read",
     (workerId) => {
       warmWithWorkers();
       failChats([workerId]);
@@ -298,6 +300,16 @@ describe("a worker's failure on the hover card", () => {
       expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
     },
   );
+
+  it("says no Failed on the bot for a failed worker under a thread", () => {
+    warmWithWorkers();
+    failChats(["w-thread"]);
+    renderCard(OPEN_TASK);
+
+    expect(drawnByTestId(cardRows()[0], "side-tab-failed-chip")).toHaveLength(
+      0,
+    );
+  });
 
   it("says no Failed for an archived worker's failure", () => {
     warmWithWorkers();

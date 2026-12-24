@@ -99,6 +99,8 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -170,6 +172,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: SAMPLE_TODO,
+    codexGoal: null,
     restoreContext: SAMPLE_RESTORE,
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: SAMPLE_BACKGROUND_ITEMS,

@@ -51,6 +51,21 @@ describe("historyRowProvenance", () => {
     expect(historyRowProvenance(item)).toBe("preserved-orphan");
   });
 
+  it("reads a synced-home row with pending work as not synced", () => {
+    const item = historyItem({ syncPending: true });
+
+    expect(historyRowProvenance(item)).toBe("local-only");
+  });
+
+  it("keeps a preserved orphan ahead of pending first-sync status", () => {
+    const item = historyItem({
+      isPreservedOrphan: true,
+      syncPending: true,
+    });
+
+    expect(historyRowProvenance(item)).toBe("preserved-orphan");
+  });
+
   it("reads a local-home row as local-only", () => {
     const item = historyItem({ isLocalHome: true });
 

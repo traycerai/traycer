@@ -14,6 +14,7 @@ import {
 } from "@/lib/drafts/draft-inventory";
 import {
   hasDraftMirrorSession,
+  readSessionEpoch,
   subscribeDraftMirrorSessions,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -23,25 +24,6 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 const NO_COMPOSER_DRAFTS: DraftInventoryInput["composer"] = {};
 const NO_NEW_CHAT_DRAFTS: DraftInventoryInput["newChat"] = {};
-
-/**
- * Session registry ticks. `hasDraftMirrorSession` reads a live Map, so the
- * memo below needs something that CHANGES when a session is acquired or
- * released; the coordinator's subscription is the notification and this is
- * its snapshot.
- */
-let sessionEpoch = 0;
-
-function subscribeSessionEpoch(onStoreChange: () => void): () => void {
-  return subscribeDraftMirrorSessions(() => {
-    sessionEpoch += 1;
-    onStoreChange();
-  });
-}
-
-function readSessionEpoch(): number {
-  return sessionEpoch;
-}
 
 /**
  * `epoch` is deliberately unread: the answer comes from the coordinator's
@@ -82,7 +64,7 @@ export function useDraftInventory(
   );
   const openChatDraftKeys = useOpenChatDraftKeys();
   const epoch = useSyncExternalStore(
-    subscribeSessionEpoch,
+    subscribeDraftMirrorSessions,
     readSessionEpoch,
     readSessionEpoch,
   );

@@ -14,6 +14,7 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -36,14 +37,18 @@ import { negotiatedListTasksServesLocalFirst } from "@/lib/cloud-epic-tasks-quer
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   useCloudEpicTasksPagesStore,
+  cloudEpicTasksHasPendingKeptReopen,
+  cloudEpicTasksHasPendingResetReopen,
   cloudEpicTasksPageIdentity,
   cloudEpicTasksPageGeneration,
   endCloudEpicTasksKeptPagesRead,
+  keepCloudEpicTasksRowsLeavingFirstPage,
   readCloudEpicTasksFirstPageKeepingPages,
   registerCloudEpicTasksPageIdentity,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
   LIST_CLOUD_TASKS_REQUEST,
+  UnsupportedHistoryFilterError,
   cloudEpicTasksFirstPageQueryOptions,
   cloudEpicTasksLastKnownQueryKey,
   cloudEpicTasksQueryKey,
@@ -51,14 +56,18 @@ import {
   fetchCloudEpicTasksFirstPageByHostId,
   registerCloudEpicTasksClient,
   type ListCloudTasksRequest,
+  type UnsupportedHistoryFilterReason,
 } from "@/lib/cloud-epic-tasks-query";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
+  cloudEpicTasksRequestKeepsPages,
+  markCloudEpicTasksResettingInvalidationForScope,
   writeCloudEpicTasksLastKnown,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   claimLocalFirstRevalidation,
   isCurrentLocalFirstRevalidation,
+  readLocalFirstRevalidationKeptPages,
   releaseLocalFirstRevalidation,
   type LocalFirstRevalidationLease,
 } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
@@ -110,6 +119,31 @@ interface LocalFirstRevalidationVariables {
   readonly lease: LocalFirstRevalidationLease;
   readonly request: ListCloudTasksRequest;
   readonly scope: CloudEpicTasksRequestScope;
+  readonly pageIdentity: string;
+}
+
+/**
+ * Whether a resetting invalidation (e.g., task-kind change, title reread,
+ * ambiguous-history reset) invalidated the first-page query while this
+ * local-first follow-up was in flight. Dropping its `setQueryData` prevents
+ * an older follow-up from clearing `isInvalidated` on an inactive query and
+ * hiding the reset on reopen, while still letting non-invalidating tail resets
+ * (such as `removeDeletedEpicsFromCloudTaskCaches`) settle and fence deletes.
+ */
+function isLocalFirstFollowUpSupersededByReset(
+  queryClient: QueryClient,
+  variables: LocalFirstRevalidationVariables,
+): boolean {
+  if (cloudEpicTasksHasPendingResetReopen(variables.pageIdentity)) {
+    return true;
+  }
+  const targetQuery = queryClient
+    .getQueryCache()
+    .find({ queryKey: variables.queryKey, exact: true });
+  return (
+    targetQuery?.state.isInvalidated === true &&
+    !cloudEpicTasksHasPendingKeptReopen(variables.pageIdentity)
+  );
 }
 
 type PendingLocalFirstResponse = ListTasksResponse & {
@@ -142,6 +176,7 @@ export interface CloudEpicTasksQueryResult {
   readonly firstPagePending: boolean;
   /** `query.error`, except while the cached page is shown in its place. */
   readonly firstPageError: Error | null;
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly fetchNextPage: () => void;
   /**
    * The cursor {@link fetchNextPage} requests. It stays the same after a page
@@ -187,7 +222,7 @@ export interface CloudEpicTasksQueryResult {
   /**
    * The host's statement about the WHOLE rendered union - the first page and
    * every retained "Show more" tail - worst-of per member, or `null` when no
-   * page in it said anything (an older host, or a pre-`@1.5` negotiation).
+   * page in it said anything.
    *
    * Read this rather than `query.data.completeness`: `tasks` above is the
    * union, so a first-page-only statement presents first-page-complete status
@@ -252,12 +287,11 @@ function registerCloudEpicTasksClientIfAvailable(
   registerCloudEpicTasksClient(hostId, client);
 }
 
-// `negotiatedListTasksServesLocalFirst` - the version gate an unverified
-// session applies before constructing the local-first initial leg - lives in
+// `negotiatedListTasksServesLocalFirst` - the gate an unverified session
+// applies before constructing the local-first initial leg - lives in
 // `@/lib/cloud-epic-tasks-query/local-first-admission` so the route loaders'
 // prefetch of that same leg and the landing composer's create admission share
-// it. Its doc there explains why the request looks identical either way and
-// why the decision must precede the request.
+// it. Its doc there explains why the decision must precede the request.
 
 interface InitialLegAdmission {
   /** The initial (non-cursor) leg may be dispatched. */
@@ -425,6 +459,7 @@ export function useCloudEpicTasksQueryForClient(
     userId,
     enabled: options.enabled,
     request: effectiveRequest,
+    replicaPage,
   });
   const firstPage = useMemo(() => {
     if (sourcePage === undefined || hostId === null) return undefined;
@@ -454,10 +489,11 @@ export function useCloudEpicTasksQueryForClient(
   // state) lets loaded pages survive the host surface unmounting/remounting -
   // e.g. closing and reopening the History overlay - and a scope change simply
   // selects that scope's own pages rather than discarding them.
-  const identity =
-    hostId === null || userId === null
-      ? `${hostId ?? ""}|${userId ?? ""}|${JSON.stringify(effectiveRequest)}`
-      : cloudEpicTasksPageIdentity(hostId, userId, effectiveRequest);
+  const identity = resolveCloudTasksPageIdentity(
+    hostId,
+    userId,
+    effectiveRequest,
+  );
   const rawExtraPages = useCloudEpicTasksPagesStore(
     (state) => state.pagesByIdentity[identity] ?? EMPTY_PAGES,
   );
@@ -465,10 +501,32 @@ export function useCloudEpicTasksQueryForClient(
     () =>
       hostId === null
         ? []
-        : rawExtraPages.map((page) => projectPoolPage(page, hostId, true)),
-    [rawExtraPages, projectPoolPage, hostId],
+        : rawExtraPages.map((page) =>
+            projectPoolPage(
+              hostId !== POOL_HOST_ID &&
+                firstPage &&
+                !isPlaceholderData &&
+                !presentsCachedPage
+                ? { ...page, syncPendingTaskIds: firstPage.syncPendingTaskIds }
+                : page,
+              hostId,
+              true,
+            ),
+          ),
+    [
+      rawExtraPages,
+      projectPoolPage,
+      hostId,
+      firstPage,
+      isPlaceholderData,
+      presentsCachedPage,
+    ],
   );
   const appendPage = useCloudEpicTasksPagesStore((state) => state.appendPage);
+  const filterUnsupported =
+    query.error instanceof UnsupportedHistoryFilterError
+      ? query.error.reason
+      : null;
   // Next-page fetching flows through TanStack Query (host RPC must, per
   // gui-app/AGENTS.md) so retries/errors are handled by Query rather than a
   // hand-rolled promise + Zustand loading flag. `onSuccess` tags the page with
@@ -522,6 +580,12 @@ export function useCloudEpicTasksQueryForClient(
     },
     onError: (error, variables) => {
       if (variables.signal?.aborted) return;
+      // The first page proved this filter; a computer that stops answering it
+      // mid-walk adds nothing, and the rows already loaded stay correct.
+      if (error instanceof UnsupportedHistoryFilterError) {
+        toast.error("Couldn't load more tasks.");
+        return;
+      }
       // A stale RequestContext is expected during an identity transition. It
       // failed before any host dispatch, so it must not surface as a user
       // gesture failure; actual host errors retain the established toast.
@@ -554,23 +618,48 @@ export function useCloudEpicTasksQueryForClient(
             ) {
               return;
             }
+            if (isLocalFirstFollowUpSupersededByReset(queryClient, variables)) {
+              releaseLocalFirstRevalidation(queryClient, variables.lease);
+              return;
+            }
             // Settled: the episode is claimable again. The page may no longer
             // be `pending` (a demotion marked it `unavailable` meanwhile), in
             // which case this result is dropped and the authorization-restored
             // edge below reopens the page and re-claims.
-            releaseLocalFirstRevalidation(queryClient, variables.lease);
-            queryClient.setQueryData<ListTasksResponse>(
-              variables.queryKey,
-              (current) => {
-                if (!isPendingLocalFirstResponse(current)) return current;
-                return page;
-              },
+            const keptPages = readLocalFirstRevalidationKeptPages(
+              queryClient,
+              variables.lease,
             );
+            releaseLocalFirstRevalidation(queryClient, variables.lease);
+            const committed = isPendingLocalFirstResponse(
+              queryClient.getQueryData<ListTasksResponse>(variables.queryKey),
+            );
+            if (committed) {
+              queryClient.setQueryData<ListTasksResponse>(
+                variables.queryKey,
+                page,
+              );
+            }
+            if (committed && keptPages !== null) {
+              keepCloudEpicTasksRowsLeavingFirstPage(
+                keptPages.pageIdentity,
+                keptPages.pageGeneration,
+                keptPages.previousFirstPage,
+                page,
+              );
+            }
             if (historyReadCrossedDelete(variables.scope.userId, page)) {
+              markCloudEpicTasksResettingInvalidationForScope(
+                queryClient,
+                variables.scope,
+              );
               void queryClient.invalidateQueries(
                 {
-                  queryKey: variables.queryKey,
-                  exact: true,
+                  predicate: (query) =>
+                    cloudEpicTasksQueryKeyMatchesScope(
+                      query.queryKey,
+                      variables.scope,
+                    ),
                 },
                 { cancelRefetch: false },
               );
@@ -583,6 +672,9 @@ export function useCloudEpicTasksQueryForClient(
               return;
             }
             releaseLocalFirstRevalidation(queryClient, variables.lease);
+            if (isLocalFirstFollowUpSupersededByReset(queryClient, variables)) {
+              return;
+            }
             queryClient.setQueryData<ListTasksResponse>(
               variables.queryKey,
               (current) => markLocalFirstCloudUnavailable(current),
@@ -644,11 +736,13 @@ export function useCloudEpicTasksQueryForClient(
       lease,
       request: effectiveRequest,
       scope,
+      pageIdentity: identity,
     });
   }, [
     authorizesCloudLeg,
     effectiveRequest,
     hostId,
+    identity,
     queryClient,
     queryData,
     fetchingPendingPage,
@@ -760,7 +854,10 @@ export function useCloudEpicTasksQueryForClient(
   // programmatic caller; gating only the dispatch would leave a "Show more"
   // button that silently does nothing.
   const hasNextPage =
-    lastNextCursor !== null && !isPlaceholderData && authorizesCloudLeg;
+    lastNextCursor !== null &&
+    !isPlaceholderData &&
+    authorizesCloudLeg &&
+    filterUnsupported === null;
 
   const fetchNextPage = useCallback(() => {
     if (
@@ -769,6 +866,7 @@ export function useCloudEpicTasksQueryForClient(
       hostId === null ||
       userId === null ||
       !authorizesCloudLeg ||
+      filterUnsupported !== null ||
       // ...and the verdict as it stands NOW: a sentinel or a held callback can
       // fire after the demotion that the render-captured flag predates.
       !authorizesCloudCapability(useAuthStore.getState().status)
@@ -792,6 +890,7 @@ export function useCloudEpicTasksQueryForClient(
   }, [
     authorizesCloudLeg,
     effectiveRequest,
+    filterUnsupported,
     hostId,
     identity,
     lastNextCursor,
@@ -805,13 +904,19 @@ export function useCloudEpicTasksQueryForClient(
       signal: AbortSignal,
     ): Promise<readonly HistoryListedTask[] | null> => {
       if (
-        isFetchingNextPage ||
-        isPlaceholderData ||
-        queryData === undefined ||
+        !canWalkAllCloudPages({
+          isFetchingNextPage,
+          isPlaceholderData,
+          hasQueryData: queryData !== undefined,
+          hostId,
+          userId,
+          filterUnsupported,
+        }) ||
         hostId === null ||
         userId === null
-      )
+      ) {
         return null;
+      }
       registerCloudEpicTasksPageIdentity(identity);
       const generation = cloudEpicTasksPageGeneration(identity);
       const paging = new AbortController();
@@ -865,18 +970,20 @@ export function useCloudEpicTasksQueryForClient(
         userId,
         effectiveRequest,
       );
+      const firstPage =
+        queryClient.getQueryData<ListTasksResponse>(
+          cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
+        ) ?? queryData;
+      if (firstPage === undefined) return null;
       return collectPageTasks([
-        projectHistoryPage(
-          queryClient.getQueryData<ListTasksResponse>(
-            cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
-          ) ?? queryData,
-          {
-            hostId,
-            request: effectiveRequest,
-            ...local,
-            cursorPage: false,
-          },
-        ),
+        projectHistoryPage(firstPage, {
+          hostId,
+          request: effectiveRequest,
+          ...local,
+          userId,
+          replicaPage,
+          cursorPage: false,
+        }),
         ...(
           useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity] ?? []
         ).map((page) =>
@@ -884,6 +991,7 @@ export function useCloudEpicTasksQueryForClient(
             hostId,
             request: effectiveRequest,
             ...local,
+            userId,
             cursorPage: true,
           }),
         ),
@@ -892,6 +1000,7 @@ export function useCloudEpicTasksQueryForClient(
     [
       client,
       effectiveRequest,
+      filterUnsupported,
       hostId,
       identity,
       isFetchingNextPage,
@@ -900,6 +1009,7 @@ export function useCloudEpicTasksQueryForClient(
       mutateNextPageAsync,
       queryClient,
       queryData,
+      replicaPage,
       userId,
     ],
   );
@@ -914,7 +1024,7 @@ export function useCloudEpicTasksQueryForClient(
     //
     // Both the render's answer AND the dispatch-time one: the render-captured
     // flag covers a surface that re-rendered, the live read covers a callback
-    // captured under a verdict (or a `1.6` negotiation) that no longer holds.
+    // captured under a verdict (or a negotiation) that no longer holds.
     //
     // Returns the fetch's own promise so a surface that awaits the refresh
     // (pull-to-refresh ends its spinner on it) follows the real request, and
@@ -926,22 +1036,48 @@ export function useCloudEpicTasksQueryForClient(
     return queryRefetch();
   }, [identity, initialLegRefused, mayDispatchInitialLegNow, queryRefetch]);
 
-  const requestSort = effectiveRequest.sort;
+  const keepsPages = cloudEpicTasksRequestKeepsPages(effectiveRequest);
   const refetchKeepingPages = useCallback(() => {
     if (initialLegRefused || !mayDispatchInitialLegNow()) {
       return Promise.resolve(undefined);
     }
-    // Only the Recent order places a displaced row: directly below the first
-    // page. Any other order resets as a manual refresh does.
-    if (requestSort !== "recent") return queryRefetch();
+    if (!keepsPages) {
+      endCloudEpicTasksKeptPagesRead(identity);
+      return queryRefetch();
+    }
     return readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch);
   }, [
     identity,
     initialLegRefused,
+    keepsPages,
     mayDispatchInitialLegNow,
     queryRefetch,
-    requestSort,
   ]);
+
+  if (filterUnsupported !== null) {
+    return {
+      hostId,
+      currentUserId: userId,
+      tasks: EMPTY_TASKS,
+      query,
+      firstPage: undefined,
+      presentsCachedPage: false,
+      firstPagePending: false,
+      firstPageError: null,
+      filterUnsupported,
+      fetchNextPage,
+      nextCursor: null,
+      fetchAllPages,
+      hasNextPage,
+      hasUnloadedItems: false,
+      isFetchingNextPage,
+      refetch,
+      refetchKeepingPages,
+      isCloudPagePending: false,
+      completeness: null,
+      initialLegRefused,
+    };
+  }
 
   return {
     hostId,
@@ -952,6 +1088,7 @@ export function useCloudEpicTasksQueryForClient(
     presentsCachedPage,
     firstPagePending,
     firstPageError,
+    filterUnsupported: null,
     fetchNextPage,
     nextCursor: lastNextCursor,
     fetchAllPages,
@@ -965,6 +1102,35 @@ export function useCloudEpicTasksQueryForClient(
     completeness,
     initialLegRefused,
   };
+}
+
+function resolveCloudTasksPageIdentity(
+  hostId: string | null,
+  userId: string | null,
+  request: ListCloudTasksRequest,
+): string {
+  if (hostId === null || userId === null) {
+    return `${hostId ?? ""}|${userId ?? ""}|${JSON.stringify(request)}`;
+  }
+  return cloudEpicTasksPageIdentity(hostId, userId, request);
+}
+
+function canWalkAllCloudPages(args: {
+  readonly isFetchingNextPage: boolean;
+  readonly isPlaceholderData: boolean;
+  readonly hasQueryData: boolean;
+  readonly hostId: string | null;
+  readonly userId: string | null;
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
+}): boolean {
+  return (
+    !args.isFetchingNextPage &&
+    !args.isPlaceholderData &&
+    args.hasQueryData &&
+    args.hostId !== null &&
+    args.userId !== null &&
+    args.filterUnsupported === null
+  );
 }
 
 function readPoolHistoryContribution(
@@ -985,6 +1151,7 @@ function readPoolHistoryContribution(
 }
 
 function usePoolHistoryProjection(input: {
+  readonly replicaPage: ListTasksResponse | undefined;
   readonly hostId: string | null;
   readonly userId: string | null;
   readonly enabled: boolean;
@@ -994,7 +1161,7 @@ function usePoolHistoryProjection(input: {
   answeringHostId: string,
   cursorPage: boolean,
 ) => HistoryListedPage {
-  const { hostId, request } = input;
+  const { hostId, request, replicaPage } = input;
   const userId = input.enabled ? input.userId : null;
   const { filters } = request;
   const computerId = useSelectionAuthorityStore((state) =>
@@ -1019,13 +1186,18 @@ function usePoolHistoryProjection(input: {
   return useCallback(
     (page, answeringHostId, cursorPage) =>
       projectHistoryPage(page, {
+        replicaPage: !cursorPage ? replicaPage : undefined,
+        userId,
         hostId: answeringHostId,
         request,
-        contribution: localContribution,
+        contribution:
+          answeringHostId === POOL_HOST_ID || !userId
+            ? localContribution
+            : historyContribution(userId, answeringHostId, filters),
         contributingPeerId: computerId,
         cursorPage,
       }),
-    [computerId, localContribution, request],
+    [computerId, localContribution, request, replicaPage, userId, filters],
   );
 }
 

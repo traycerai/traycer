@@ -4,8 +4,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // Open, Suspend and Destroy follow the row's own width: beside the body once
 // the card is at least 28rem, and on one line under the details below that. Where a box sits
-// is what jsdom cannot decide. The fixture is the real row in the chat card's
-// frame (`sandbox-status-row.html`).
+// is what jsdom cannot decide, and so is each tile's share of its row in the
+// chat's sandbox card. The fixture is the real row and the real tile list
+// (`sandbox-status-row.html`).
 
 test.use({
   viewport: { width: 1280, height: 800 },
@@ -209,3 +210,100 @@ test("at the narrow width no card overflows sideways, and a long name wraps", as
   );
   expect(frozenName.height).toBeGreaterThan(awakeName.height);
 });
+
+for (const { width, across } of [
+  { width: "44rem", across: 3 },
+  { width: "22rem", across: 2 },
+] as const) {
+  test(`at ${width} up to ${String(across)} tiles share a row, and every row is full`, async ({
+    page,
+  }) => {
+    await openFixture(page);
+    const lists = page.getByTestId(`fixture-tiles-${width}`);
+    for (const count of [1, 2, 3, 4, 5, 6]) {
+      const list = lists.getByTestId(`fixture-tiles-of-${String(count)}`);
+      const outer = await box(list, `the list of ${String(count)}`);
+      const tiles = await list
+        .getByTestId("sandbox-tile")
+        .evaluateAll((elements) =>
+          elements.map((element) => {
+            const { top, left, right, height } =
+              element.getBoundingClientRect();
+            const name = element.querySelector<HTMLElement>(
+              '[data-testid="sandbox-status-row-name"]',
+            );
+            return {
+              top,
+              left,
+              right,
+              height,
+              overflow: element.scrollWidth - element.clientWidth,
+              nameWidth: name?.offsetWidth ?? 0,
+            };
+          }),
+        );
+      const rows = Map.groupBy(tiles, (tile) => Math.round(tile.top));
+      const full = Math.floor(count / across);
+      const rest = count % across;
+      expect([...rows.values()].map((row) => row.length)).toEqual([
+        ...Array.from({ length: full }, () => across),
+        ...(rest === 0 ? [] : [rest]),
+      ]);
+      for (const row of rows.values()) {
+        const widths = row.map((tile) => tile.right - tile.left);
+        expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(
+          1,
+        );
+        expect(Math.abs(row[0].left - outer.x)).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(row[row.length - 1].right - rightOf(outer)),
+        ).toBeLessThanOrEqual(1);
+        const heights = row.map((tile) => tile.height);
+        expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(
+          1,
+        );
+      }
+      for (const tile of tiles) {
+        expect(tile.overflow).toBeLessThanOrEqual(0);
+        expect(tile.nameWidth).toBeGreaterThan(90);
+      }
+    }
+  });
+}
+
+for (const presses of [["Add 3"], ["Add 1", "Add 1", "Add 1"]] as const) {
+  test(`a tile that starts a row is on it from its first frame (${presses.join(", ")})`, async ({
+    page,
+  }) => {
+    await openFixture(page);
+    const growing = page.getByTestId("fixture-growing");
+    // Pressed and read inside one task a frame, while the tiles still open.
+    const rows = await growing.evaluate(async (section, labels) => {
+      const buttons = [...section.querySelectorAll("button")];
+      for (const label of labels) {
+        buttons.find((button) => button.textContent === label)?.click();
+        await new Promise(requestAnimationFrame);
+      }
+      const tiles = [
+        ...section.querySelectorAll('[data-testid="sandbox-tile"]'),
+      ];
+      const tops = tiles.map((tile) =>
+        Math.round(tile.getBoundingClientRect().top),
+      );
+      return {
+        opening: section
+          .getAnimations({ subtree: true })
+          .some(
+            ({ effect, playState }) =>
+              playState === "running" &&
+              effect instanceof KeyframeEffect &&
+              effect.target instanceof HTMLLIElement,
+          ),
+        perRow: [...Map.groupBy(tops, (top) => top).values()].map(
+          (row) => row.length,
+        ),
+      };
+    }, presses);
+    expect(rows).toEqual({ opening: true, perRow: [3, 1] });
+  });
+}

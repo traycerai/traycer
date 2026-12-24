@@ -312,6 +312,7 @@ describe("hostOptionStatusWord - a sandbox's lifecycle word against its health",
       },
       sandbox: {
         state: input.state,
+        registryState: input.state,
         frozen: input.frozen,
         summary: null,
         ownerKind: "unknown",
@@ -378,7 +379,7 @@ describe("hostOptionStatusWord - a sandbox's lifecycle word against its health",
     ).toBe("Awake");
   });
 
-  it("keeps the registry word on computer list and picker rows for an updating split-state row", () => {
+  it("uses the sandbox list row's state on computer list and picker rows for a split-state row", () => {
     expect(
       hostOptionStatusWord(
         buildAutomationHostScopeOptionFixture({
@@ -389,7 +390,7 @@ describe("hostOptionStatusWord - a sandbox's lifecycle word against its health",
         }),
         AVAILABLE_HOST_ROW_SURFACE_STATE,
       ),
-    ).toBe("Not running");
+    ).toBe("Starting");
   });
 });
 
@@ -409,6 +410,7 @@ describe("sandboxWordYieldsToHealth", () => {
       },
       sandbox: {
         state: input.state,
+        registryState: input.state,
         frozen: false,
         summary: null,
         ownerKind: "unknown",

@@ -1,9 +1,5 @@
-import { HELD_BODY_RESTORE_HOLD_MS } from "@/stores/epics/open-epic/held-body-restore-hold";
 import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
-import {
-  INERT_ARTIFACT_RECORDS,
-  INERT_ROOT_STATE_PORT,
-} from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   afterEach,
   beforeEach,
@@ -136,7 +132,6 @@ function buildHandle(epicId: string, title: string): FakeHandle {
     wakeTransport: () => undefined,
     isClean: () => !state.isDirty,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
     ...INERT_ARTIFACT_RECORDS,
     setDirty: (isDirty, queueSize) => {
       state.isDirty = isDirty;
@@ -150,6 +145,7 @@ function buildHandle(epicId: string, title: string): FakeHandle {
 
 interface FreshRequest {
   readonly requestId: string;
+  readonly reviewOnly?: boolean;
 }
 
 interface FreshReply {
@@ -644,18 +640,21 @@ describe("QuitInterceptBridge", () => {
     registry.acquire("eB", () => handleB);
     handleA.setDirty(true, 4);
 
+    const replied = Promise.withResolvers<FreshReply>();
+    fake.respondFreshUnsyncedSnapshot.mockImplementation((reply) => {
+      replied.resolve(reply);
+      return Promise.resolve();
+    });
+
     render(<QuitInterceptBridge />);
 
     // A fresh query arrives before the ambient debounce fires.
     act(() => {
       fake.emitFreshQuery({ requestId: "req-42" });
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const reply = await replied.promise;
 
     expect(fake.respondFreshUnsyncedSnapshot).toHaveBeenCalledTimes(1);
-    const reply = fake.respondFreshUnsyncedSnapshot.mock.calls[0][0];
     expect(reply.requestId).toBe("req-42");
     expect(reply.snapshot).toEqual([
       {
@@ -685,13 +684,19 @@ describe("QuitInterceptBridge", () => {
     registry.acquire("eA", () => handleA);
     handleA.setDirty(true, 4);
 
-    let resolveFlush: (() => void) | null = null;
+    const flushStarted = Promise.withResolvers<void>();
+    const flushGate = Promise.withResolvers<void>();
+    const replied = Promise.withResolvers<FreshReply>();
+    fake.respondFreshUnsyncedSnapshot.mockImplementation((reply) => {
+      replied.resolve(reply);
+      return Promise.resolve();
+    });
     const flushBridge: DesktopPerWindowProjectionBridge = {
       update: () => Promise.resolve(),
-      flush: () =>
-        new Promise<void>((resolve) => {
-          resolveFlush = resolve;
-        }),
+      flush: () => {
+        flushStarted.resolve();
+        return flushGate.promise;
+      },
       dispose: () => undefined,
     };
     setActiveDesktopPerWindowProjectionBridge(flushBridge);
@@ -701,22 +706,16 @@ describe("QuitInterceptBridge", () => {
     act(() => {
       fake.emitFreshQuery({ requestId: "req-flush" });
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushStarted.promise;
 
     // Flush still pending -> the reply must NOT have gone out yet.
     expect(fake.respondFreshUnsyncedSnapshot).not.toHaveBeenCalled();
 
-    await act(async () => {
-      resolveFlush?.();
-      await Promise.resolve();
-    });
+    flushGate.resolve();
+    const reply = await replied.promise;
 
     expect(fake.respondFreshUnsyncedSnapshot).toHaveBeenCalledTimes(1);
-    expect(fake.respondFreshUnsyncedSnapshot.mock.calls[0][0].requestId).toBe(
-      "req-flush",
-    );
+    expect(reply.requestId).toBe("req-flush");
   });
 
   it("includes the later canvas edit sent while a fresh quit reply waits for desktop", async () => {
@@ -861,28 +860,29 @@ describe("QuitInterceptBridge", () => {
 
   it("defers the fresh-snapshot reply until file recovery persistence completes", async () => {
     const fake = installAppLifecycleFake();
-    let resolveRecovery: (() => void) | null = null;
+    const recoveryStarted = Promise.withResolvers<void>();
+    const recoveryGate = Promise.withResolvers<void>();
+    const replied = Promise.withResolvers<FreshReply>();
+    fake.respondFreshUnsyncedSnapshot.mockImplementation((reply) => {
+      replied.resolve(reply);
+      return Promise.resolve();
+    });
     vi.spyOn(fileEditRuntimeRegistry, "flushRecovery").mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveRecovery = resolve;
-        }),
+      () => {
+        recoveryStarted.resolve();
+        return recoveryGate.promise;
+      },
     );
 
     render(<QuitInterceptBridge />);
     act(() => {
       fake.emitFreshQuery({ requestId: "req-file-recovery" });
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await recoveryStarted.promise;
     expect(fake.respondFreshUnsyncedSnapshot).not.toHaveBeenCalled();
 
-    await act(async () => {
-      resolveRecovery?.();
-      await Promise.resolve();
-    });
-    expect(fake.respondFreshUnsyncedSnapshot).toHaveBeenCalledWith({
+    recoveryGate.resolve();
+    await expect(replied.promise).resolves.toEqual({
       requestId: "req-file-recovery",
       snapshot: [],
     });
@@ -896,6 +896,11 @@ describe("QuitInterceptBridge", () => {
     const handleA = buildHandle("eA", "Alpha");
     registry.acquire("eA", () => handleA);
     handleA.setDirty(true, 4);
+    const replied = Promise.withResolvers<FreshReply>();
+    fake.respondFreshUnsyncedSnapshot.mockImplementation((reply) => {
+      replied.resolve(reply);
+      return Promise.resolve();
+    });
 
     const flushBridge: DesktopPerWindowProjectionBridge = {
       update: () => Promise.resolve(),
@@ -909,24 +914,20 @@ describe("QuitInterceptBridge", () => {
     act(() => {
       fake.emitFreshQuery({ requestId: "req-reject" });
     });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    const reply = await replied.promise;
 
     expect(fake.respondFreshUnsyncedSnapshot).toHaveBeenCalledTimes(1);
-    expect(fake.respondFreshUnsyncedSnapshot.mock.calls[0][0].requestId).toBe(
-      "req-reject",
-    );
+    expect(reply.requestId).toBe("req-reject");
   });
 
   it("does not leave an unhandled rejection when the fresh-snapshot reply IPC itself rejects", async () => {
     // `respondFreshUnsyncedSnapshot` is an `ipcRenderer.invoke` that can
     // reject (main handler removed / sender gone). The response chain must
     // terminate in a `.catch` rather than surfacing an unhandled rejection.
-    const errorSpy = vi
-      .spyOn(appLogger, "error")
-      .mockImplementation(() => undefined);
+    const logged = Promise.withResolvers<void>();
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {
+      logged.resolve();
+    });
     const fake = installAppLifecycleFake();
     fake.respondFreshUnsyncedSnapshot.mockImplementation(() =>
       Promise.reject(new Error("ipc channel closed")),
@@ -941,11 +942,7 @@ describe("QuitInterceptBridge", () => {
     act(() => {
       fake.emitFreshQuery({ requestId: "req-ipc-rejects" });
     });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await logged.promise;
 
     expect(errorSpy).toHaveBeenCalledWith(
       "[quit-intercept] fresh-snapshot reply failed",
@@ -1023,7 +1020,6 @@ describe("QuitInterceptBridge", () => {
     const replaced = registry.replaceMounted(epicId, dirty, clean, {
       hostStamp: "host-a",
       ownerIdentityKey: "key-a",
-      editsTransferredToReplacement: false,
     });
     if (!replaced) {
       throw new Error("replaceMounted did not accept the outgoing handle");
@@ -1133,96 +1129,282 @@ describe("QuitInterceptBridge", () => {
     expect(screen.queryByText("Previous person's task")).toBeNull();
   });
 
-  describe("a Quit with only journaled edits awaiting sync", () => {
-    const BOUND = HELD_BODY_RESTORE_HOLD_MS;
-    const ROW = {
-      epicId: "eHeld",
-      title: "Held",
-      queueSize: 0,
-      isDirty: true,
-      workRevision: "same",
-      unsyncable: false,
-    };
-
-    /**
-     * The registry as a Quit sees it when the ordinary rows are empty and the
-     * stored cuts are all that is left. The row is the same one throughout, so
-     * a partial save is visible only in the count of outstanding cuts.
-     */
-    function waitingForSync(cuts: { count: number }) {
+  describe("reviewOnly polling, leading-edge unsyncable push, and aggregated quit guards", () => {
+    it("reviewOnly: true skips projection/file-recovery flushes and clears its 150ms journal timer on settle", async () => {
       const fake = installAppLifecycleFake();
       const registry = __getOpenEpicRegistryForTests();
-      vi.spyOn(registry, "getUnsyncedExitSnapshot").mockReturnValue([]);
-      vi.spyOn(registry, "getUnsyncedQuitSnapshot").mockReturnValue([ROW]);
-      vi.spyOn(registry, "hasUnresolvedHeldBodyReads").mockReturnValue(false);
-      vi.spyOn(registry, "countJournaledCutsAwaitingSync").mockImplementation(
-        () => cuts.count,
+      const projectionFlush = vi.fn(() => Promise.resolve());
+      const fileRecoveryFlush = vi.spyOn(
+        fileEditRuntimeRegistry,
+        "flushRecovery",
       );
-      // Any registry change reaches the open dialog, as any other task's would.
-      let traffic = 0;
-      const unrelated = () => {
-        traffic += 1;
-        const id = `eOther${traffic}`;
-        registry.acquire(id, () => buildHandle(id, "Other"));
-      };
+      setActiveDesktopPerWindowProjectionBridge({
+        update: () => Promise.resolve(),
+        flush: projectionFlush,
+        dispose: () => undefined,
+      });
+
+      const journalGate = Promise.withResolvers<void>();
+      vi.spyOn(registry, "flushHeldBodyJournal").mockImplementation(
+        () => journalGate.promise,
+      );
+      const replied = Promise.withResolvers<FreshReply>();
+      fake.respondFreshUnsyncedSnapshot.mockImplementation((reply) => {
+        replied.resolve(reply);
+        return Promise.resolve();
+      });
+
+      render(<QuitInterceptBridge />);
+      // Drain the initial mount debounce timer so only the bounded journal timer is counted.
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(vi.getTimerCount()).toBe(0);
+
+      act(() => {
+        fake.emitFreshQuery({ requestId: "req-review", reviewOnly: true });
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      expect(projectionFlush).not.toHaveBeenCalled();
+      expect(fileRecoveryFlush).not.toHaveBeenCalled();
+      expect(fake.respondFreshUnsyncedSnapshot).not.toHaveBeenCalled();
+
+      journalGate.resolve();
+      const reply = await replied.promise;
+      expect(reply).toEqual({ requestId: "req-review", snapshot: [] });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(projectionFlush).not.toHaveBeenCalled();
+      expect(fileRecoveryFlush).not.toHaveBeenCalled();
+    });
+
+    it("pushes immediately on unsyncable rising edge while keeping ordinary edits debounced", () => {
+      const fake = installAppLifecycleFake();
+      const registry = __getOpenEpicRegistryForTests();
+      const handleA = buildHandle("eA", "Alpha");
+      registry.acquireMounted("eA", () => handleA);
+
       render(<QuitInterceptBridge />);
       act(() => {
-        fake.emitQuitRequest({
-          requestId: "held-1",
-          kind: "quit",
-          snapshot: [ROW],
+        vi.advanceTimersByTime(100);
+      });
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(1);
+
+      // Clean -> dirty pushes on the leading edge so a frozen window's first
+      // edit is already cached in main before the 100ms debounce elapses.
+      act(() => {
+        handleA.setDirty(true, 1);
+      });
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(2);
+      expect(fake.setUnsyncedEditsSnapshot.mock.calls[1][0]).toEqual([
+        expect.objectContaining({
+          epicId: "eA",
+          isDirty: true,
+          unsyncable: false,
+        }),
+      ]);
+
+      // Subsequent edits while already dirty stay debounced (no per-key IPC).
+      act(() => {
+        handleA.setDirty(true, 2);
+      });
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(2);
+
+      // Retaining the dirty handle flips unsyncable false -> true: pushes on leading edge.
+      act(() => {
+        const clean = buildHandle("eA", "Alpha");
+        registry.replaceMounted("eA", handleA, clean, {
+          hostStamp: "host-a",
+          ownerIdentityKey: "key-a",
         });
       });
-      return { fake, unrelated };
-    }
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(3);
+      expect(fake.setUnsyncedEditsSnapshot.mock.calls[2][0]).toEqual([
+        expect.objectContaining({ epicId: "eA", unsyncable: true }),
+      ]);
 
-    const advance = (ms: number) =>
+      // A second task becoming newly dirty/unsyncable while eA is already
+      // unsyncable also pushes immediately so main learns about it at once.
+      const handleB = buildHandle("eB", "Beta");
+      registry.acquireMounted("eB", () => handleB);
       act(() => {
-        vi.advanceTimersByTime(ms);
+        handleB.setDirty(true, 1);
       });
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(4);
+      expect(fake.setUnsyncedEditsSnapshot.mock.calls[3][0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ epicId: "eA", unsyncable: true }),
+          expect.objectContaining({ epicId: "eB", isDirty: true }),
+        ]),
+      );
+      act(() => {
+        const cleanB = buildHandle("eB", "Beta");
+        registry.replaceMounted("eB", handleB, cleanB, {
+          hostStamp: "host-b",
+          ownerIdentityKey: "key-b",
+        });
+      });
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(5);
+      expect(fake.setUnsyncedEditsSnapshot.mock.calls[4][0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ epicId: "eA", unsyncable: true }),
+          expect.objectContaining({ epicId: "eB", unsyncable: true }),
+        ]),
+      );
+    });
 
-    it("gives the cut still held a full interval after a partial acknowledgement, whatever else the app does meanwhile", () => {
-      const cuts = { count: 2 };
-      const { fake, unrelated } = waitingForSync(cuts);
+    it("aggregated: true blocks local auto-proceed when local edits clear, while snapshot: [] still proceeds and sign-out still cancels", () => {
+      const fake = installAppLifecycleFake();
+      const registry = __getOpenEpicRegistryForTests();
+      const handleA = buildHandle("eA", "Alpha");
+      registry.acquire("eA", () => handleA);
+      handleA.setDirty(true, 2);
 
-      advance(BOUND - 1);
-      // The host takes one cut just before the bound; the row does not change.
-      cuts.count = 1;
-      act(unrelated);
-      advance(1);
-      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
+      render(<QuitInterceptBridge />);
 
-      // Traffic that moves nothing about the cuts does not postpone it.
-      advance(2_000);
-      act(unrelated);
-      advance(BOUND - 2_000 - 2);
-      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
-      advance(1);
-      expect(fake.respondToQuitRequest).toHaveBeenCalledTimes(1);
+      // Empty snapshot still auto-proceeds even when aggregated: true.
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-empty",
+          kind: "quit",
+          aggregated: true,
+          snapshot: [],
+        });
+      });
       expect(fake.respondToQuitRequest).toHaveBeenCalledWith({
-        requestId: "held-1",
-        decision: "userCancelled",
+        requestId: "agg-empty",
+        decision: "proceed",
       });
-    });
 
-    it("leaves the choice open while restored words still need placement", () => {
-      const { fake, unrelated } = waitingForSync({ count: 0 });
-
-      advance(BOUND * 3);
-      act(unrelated);
-      advance(BOUND * 3);
-
-      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
+      // Aggregated quit stays open even after this window's own handle clears.
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-open",
+          kind: "quit",
+          aggregated: true,
+          snapshot: [
+            { epicId: "eA", title: "Alpha", queueSize: 2 },
+            { epicId: "eRemote", title: "Remote", queueSize: 1 },
+          ],
+        });
+      });
       expect(screen.getByTestId("quit-intercept-dialog")).not.toBeNull();
-    });
 
-    it("keeps the app open when a journaled edit stops making progress", () => {
-      const { fake } = waitingForSync({ count: 1 });
-
-      advance(BOUND - 1);
-      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
-      advance(1);
+      act(() => {
+        handleA.setDirty(false, 0);
+      });
       expect(fake.respondToQuitRequest).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("quit-intercept-dialog")).not.toBeNull();
+
+      // Main refreshing the same requestId updates the displayed task list in
+      // place without re-acknowledging or resetting the sign-out generation.
+      const acksBeforeRefresh = fake.acknowledgeQuitRequest.mock.calls.length;
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-open",
+          kind: "quit",
+          aggregated: true,
+          refresh: true,
+          snapshotRevision: 1,
+          snapshot: [{ epicId: "eRemote", title: "Remote", queueSize: 1 }],
+        });
+      });
+      expect(fake.acknowledgeQuitRequest).toHaveBeenCalledTimes(
+        acksBeforeRefresh,
+      );
+      expect(screen.getByText("Remote")).not.toBeNull();
+      expect(screen.queryByText("Alpha")).toBeNull();
+
+      // Sign-out (disposeAll) still cancels unconditionally.
+      act(() => {
+        registry.disposeAll();
+      });
+      expect(fake.respondToQuitRequest).toHaveBeenCalledTimes(2);
+      expect(fake.respondToQuitRequest).toHaveBeenLastCalledWith({
+        requestId: "agg-open",
+        decision: "userCancelled",
+        snapshotRevision: 1,
+      });
+      expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+
+      // A delayed refresh arriving AFTER sign-out or Cancel must be ignored
+      // completely: never re-acknowledged and never reopening stale titles.
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-open",
+          kind: "quit",
+          aggregated: true,
+          refresh: true,
+          snapshotRevision: 2,
+          snapshot: [
+            { epicId: "eRemote", title: "Stale Account", queueSize: 1 },
+          ],
+        });
+      });
+      expect(fake.acknowledgeQuitRequest).toHaveBeenCalledTimes(
+        acksBeforeRefresh,
+      );
+      expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+      expect(screen.queryByText("Stale Account")).toBeNull();
+
+      // Same-ID refresh arriving in the same act BEFORE React commits a
+      // sign-out must preserve the original disposal generation so sign-out
+      // still cancels and never leaves stale titles open.
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-signout-race",
+          kind: "quit",
+          aggregated: true,
+          snapshot: [{ epicId: "eOld", title: "Old Account", queueSize: 1 }],
+        });
+        registry.disposeAll();
+        fake.emitQuitRequest({
+          requestId: "agg-signout-race",
+          kind: "quit",
+          aggregated: true,
+          refresh: true,
+          snapshotRevision: 1,
+          snapshot: [{ epicId: "eOld", title: "Old Account", queueSize: 1 }],
+        });
+      });
+      expect(fake.respondToQuitRequest).toHaveBeenLastCalledWith({
+        requestId: "agg-signout-race",
+        decision: "userCancelled",
+        snapshotRevision: 1,
+      });
+      expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+      expect(screen.queryByText("Old Account")).toBeNull();
+
+      // Clicking Discard on the already-rendered X-only button in the same act
+      // as an incoming X+Y refresh (before React commits the updated list) must
+      // report the RENDERED revision (0, omitted) rather than the uncommitted
+      // ref revision (1) so main cancels instead of discarding unseen Y.
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-commit-race",
+          kind: "quit",
+          aggregated: true,
+          snapshot: [{ epicId: "eX", title: "Task X", queueSize: 1 }],
+        });
+      });
+      const discardButton = screen.getByTestId("quit-intercept-discard");
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-commit-race",
+          kind: "quit",
+          aggregated: true,
+          refresh: true,
+          snapshotRevision: 1,
+          snapshot: [
+            { epicId: "eX", title: "Task X", queueSize: 1 },
+            { epicId: "eY", title: "Task Y", queueSize: 1 },
+          ],
+        });
+        fireEvent.click(discardButton);
+      });
+      expect(fake.respondToQuitRequest).toHaveBeenLastCalledWith({
+        requestId: "agg-commit-race",
+        decision: "userConfirmedDiscard",
+      });
     });
   });
 

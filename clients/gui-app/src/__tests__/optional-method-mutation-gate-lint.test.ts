@@ -135,6 +135,8 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "target-choice gate plus call-and-catch: continueTargetHostId skips a host whose negotiated manifest (getNegotiatedHostMethods) lacks the method, and onError turns E_HOST_UNSUPPORTED into the Clone fallback (use-chat-continue-here.ts)",
   "epic.recordViewed":
     "doc comment: the local-home arm exists on every host this client negotiates with, unlike epic.setPinned's cloud arm (use-epic-record-viewed-mutation.ts)",
+  "epic.reorderPinned":
+    'sibling-method proxy gate: the Pinned block only renders and accepts drags when epic.listPinned has data (task-list.tsx); both methods entered the registry together; on a host lacking them without a pool, epic.listPinned answers E_HOST_UNSUPPORTED and removes the block, and if a drag lands from a saved copy onError restores the prior order and toasts "Couldn\'t save the order." (use-epic-reorder-pinned-mutation.ts)',
   "epic.setPinned":
     "render gate in JSX children outside the scan's call graph: HistoryPinControl in history-task-row.tsx (History and Current tasks), mobile-history-row.tsx, and tab-strip-context-menu.tsx use useEpicPinLocalHomeSupported -> useHostNegotiatedMethodVersion(client, 'epic.setPinned'); historyPinUnavailableReason / tabPinUnavailableReason blocks activation",
   "providers.clearProfileApiKey":
@@ -199,12 +201,12 @@ const FORMER_FLOOR_METHODS_WITH_CALL_SITES = [
   "epic.revokeCollaborator",
   "epic.setCommentThreadResolved",
   "epic.updateTitle",
-  "phase.migrateToEpic",
   "providers.addCustomPath",
   "providers.deleteEnvOverride",
   "providers.list",
   "providers.removeCustomPath",
   "providers.setEnabled",
+  "providers.setSelection",
   "providers.setEnvOverride",
   "snapshots.clearLocalSnapshots",
   "speech.ensureModel",
@@ -244,10 +246,6 @@ const UNVERIFIED_NO_GATE_FOUND: Readonly<Record<string, string>> = {
     "hooks/notifications/use-notification-mark-entity-read-mutation.ts:25 and stores/notifications/merged-notifications.ts:988 - no gate found",
   "providers.consumeRateLimitResetCredit":
     "hooks/providers/use-consume-rate-limit-reset-credit-mutation.ts:52 - no gate found",
-  "providers.fallbackPolicy.reset":
-    "hooks/providers/use-fallback-policy-reset-mutation.ts:69 - no gate found",
-  "providers.fallbackPolicy.restoreTierGroups":
-    "hooks/providers/use-fallback-policy-restore-tier-groups-mutation.ts:44 - no gate found",
   "providers.fallbackPolicy.set":
     "hooks/providers/use-fallback-policy-set-mutation.ts:42 - no gate found",
   "providers.submitLoginCode":

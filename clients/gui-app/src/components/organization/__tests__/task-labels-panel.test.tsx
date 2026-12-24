@@ -151,7 +151,7 @@ vi.mock("@/components/layout/tabs/tab-task-rights", async () => {
   };
 });
 
-// The Factory row is the real one. The task list and the computer it reads a
+// The Type menu is the real one. The task list and the computer it reads a
 // task's kind from are not stood up here (its own cases are in
 // use-epic-get-task-contexts-query.test.tsx): this file needs a task the
 // person may make a factory.
@@ -451,7 +451,7 @@ beforeEach(() => {
   state.supported = true;
   state.setTaskKind.mockReset();
   state.closeTab.mockReset();
-  // A refused write settles the Factory row at once, so no pressed state
+  // A refused write settles the Type menu at once, so no pressed state
   // outlives the case that pressed it.
   state.setTaskKind.mockImplementation(() =>
     Promise.reject(new Error("refused")),
@@ -497,6 +497,7 @@ function renderContextMenu(options: MenuOptions): void {
           canEdit={options.canEdit}
           title="Fix login"
           poolLabelFallback={options.poolLabelFallback}
+          includeType
           rightsUnknown={false}
         />
         <ContextMenuItem onSelect={() => state.closeTab()}>
@@ -511,7 +512,12 @@ function renderContextMenu(options: MenuOptions): void {
 
 function renderDropdown(): void {
   render(
-    <TaskOrganizationDropdown taskId={TASK_ID} canEdit title="Fix login" />,
+    <TaskOrganizationDropdown
+      taskId={TASK_ID}
+      canEdit
+      title="Fix login"
+      moveSource={{ teamId: null, permissionRole: "owner" }}
+    />,
     null,
   );
 }
@@ -688,7 +694,9 @@ describe("the Labels panel in a task's menu", () => {
       await advance(0);
 
       expect(document.activeElement).toBe(searchField());
-      expect(ownRow(/^Factory/).getAttribute("aria-disabled")).toBeNull();
+      expect(
+        screen.queryByRole("menuitemcheckbox", { name: /^Factory/ }),
+      ).toBeNull();
     });
   });
 
@@ -1325,12 +1333,17 @@ describe("the Labels panel in a task's menu", () => {
       ["an empty name", "   ", "Give the label a name."],
       ["a system label's name", "Imported", SYSTEM_NAME_REFUSAL],
       ["a system label's name in capitals", "AUTOMATION", SYSTEM_NAME_REFUSAL],
-      ["Factory, padded", "  factory ", SYSTEM_NAME_REFUSAL],
       [
         "a name the person uses, in other case",
         "bug",
         "You already have a label named “Bug”.",
       ],
+      [
+        "a name the person uses, with an accent",
+        "BÜG",
+        "You already have a label named “Bug”.",
+      ],
+      ["a system label's name with an accent", "ÍMPORTED", SYSTEM_NAME_REFUSAL],
     ] as const)("%s on a new label", async (_title, typed, message) => {
       const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
@@ -1340,6 +1353,44 @@ describe("the Labels panel in a task's menu", () => {
       expect(within(form).getByRole("alert").textContent).toBe(message);
       expect(state.command).not.toHaveBeenCalled();
       expect(editorForm("New label")).toBe(form);
+    });
+
+    describe("beside labels named with an emoji", () => {
+      beforeEach(() => {
+        seedLabels(
+          [ownLabel("butterfly", "🦋", BLUE), ownLabel("bug", "🐛 bugs", RED)],
+          [],
+        );
+      });
+
+      it.each([["🐼"], ["🚀 bugs"]])(
+        "takes %s, which differs from them by an emoji only",
+        async (typed) => {
+          hostTakesCommands();
+          const user = openPanel(EDITOR);
+          const form = await openNewLabelEditor(user);
+
+          await user.type(nameField(form), `${typed}{Enter}`);
+
+          expect(commands()[0]).toMatchObject({
+            kind: "catalog",
+            command: { operation: "create", name: typed },
+          });
+          expect(screen.queryByRole("alert")).toBeNull();
+        },
+      );
+
+      it("refuses 🐛 BUGS, which differs from theirs by case only", async () => {
+        const user = openPanel(EDITOR);
+        const form = await openNewLabelEditor(user);
+
+        await user.type(nameField(form), "🐛 BUGS{Enter}");
+
+        expect(within(form).getByRole("alert").textContent).toBe(
+          "You already have a label named “🐛 bugs”.",
+        );
+        expect(state.command).not.toHaveBeenCalled();
+      });
     });
 
     it("withdraws its refusal as soon as the name changes", async () => {
@@ -1366,17 +1417,24 @@ describe("the Labels panel in a task's menu", () => {
       expect(state.command).not.toHaveBeenCalled();
     });
 
-    it("refuses renaming a label to a system label's name", async () => {
+    it("allows renaming a custom label to Factory", async () => {
       const user = openPanel(EDITOR);
       const form = await openLabelEditor(user, "Docs");
 
       await user.clear(nameField(form));
       await user.type(nameField(form), "Factory{Enter}");
 
-      expect(within(form).getByRole("alert").textContent).toBe(
-        SYSTEM_NAME_REFUSAL,
-      );
-      expect(state.command).not.toHaveBeenCalled();
+      expect(commands()).toEqual([
+        {
+          kind: "catalog",
+          command: {
+            operation: "update",
+            labelId: "docs",
+            name: "Factory",
+            color: RED,
+          },
+        },
+      ]);
     });
 
     it("lets a label that already has a system label's name keep it through a recolour", async () => {
@@ -1429,6 +1487,7 @@ describe("the Labels panel in a task's menu", () => {
           ROADMAP,
           otherPersonsLabel("user-2", "elsewhere", "Elsewhere"),
           systemLabel("imported", "Imported"),
+          systemLabel("automation", "Automation"),
         ],
         [
           ROADMAP,
@@ -1459,7 +1518,7 @@ describe("the Labels panel in a task's menu", () => {
       ).toBeTruthy();
     });
 
-    it("shows Factory and a locked Imported there, and never Automation", async () => {
+    it("shows Imported there and never Factory", async () => {
       seedSharedImportedTask();
       const user = openPanel(EDITOR);
       const system = screen.getByRole("group", { name: "System labels" });
@@ -1475,34 +1534,14 @@ describe("the Labels panel in a task's menu", () => {
       await user.click(imported);
       expect(state.command).not.toHaveBeenCalled();
       expect(
-        within(system).getByRole("menuitemcheckbox", { name: /^Factory/ }),
-      ).toBeTruthy();
-      expect(screen.queryByText("Automation")).toBeNull();
+        screen.queryByRole("menuitemcheckbox", { name: /^Factory/ }),
+      ).toBeNull();
     });
 
     it("leaves Imported out of a task that does not carry it", () => {
       seedLabels([BUG, systemLabel("imported", "Imported")], []);
       openPanel(EDITOR);
-
-      const system = screen.getByRole("group", { name: "System labels" });
-      expect(within(system).getAllByRole("menuitemcheckbox")).toHaveLength(1);
-      expect(
-        within(system).getByRole("menuitemcheckbox", { name: /^Factory/ }),
-      ).toBeTruthy();
-    });
-
-    it("makes the task a factory from Factory, and closes the menu as it always has", async () => {
-      const user = openPanel(EDITOR);
-
-      await user.click(ownRow(/^Factory/));
-
-      expect(state.setTaskKind).toHaveBeenCalledWith({
-        hostId: "host-1",
-        epicId: TASK_ID,
-        kind: "factory",
-        appearance: { color: "blue", mascot: null },
-      });
-      expect(screen.queryByRole("menu")).toBeNull();
+      expect(screen.queryByRole("group", { name: "System labels" })).toBeNull();
     });
 
     it("lists what others put on the task read-only, with the owner's name", () => {
@@ -1565,7 +1604,7 @@ describe("the Labels panel in a task's menu", () => {
       searchField().focus();
       const seen: Array<string | null> = [];
 
-      for (let step = 0; step < 7; step += 1) {
+      for (let step = 0; step < 6; step += 1) {
         seen.push(focused());
         await user.keyboard("{ArrowDown}");
       }
@@ -1577,11 +1616,10 @@ describe("the Labels panel in a task's menu", () => {
         "Docs",
         "New label",
         "Copy Roadmap from Priya Shah to my labels",
-        "FactorySystem",
       ]);
       expect(focused()).toBe("Search labels");
       await user.keyboard("{ArrowUp}");
-      expect(focused()).toBe("FactorySystem");
+      expect(focused()).toBe("Copy Roadmap from Priya Shah to my labels");
     });
 
     it("sends a character typed on a row to the search field", async () => {
@@ -1717,7 +1755,7 @@ describe("the Labels panel in a task's menu", () => {
     it("creates a label with the keyboard alone, choosing its colour with the arrow keys", async () => {
       const user = openPanel(EDITOR);
       searchField().focus();
-      await user.keyboard("{ArrowUp}{ArrowUp}");
+      await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
       expect(focused()).toBe("New label");
 
       await user.keyboard("{Enter}");
@@ -1756,9 +1794,9 @@ describe("the Labels panel in a task's menu", () => {
       expect(ownRow("Bug").getAttribute("aria-checked")).toBe("true");
       expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
       expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
-      expect(ownRow(/^Factory/).textContent).toContain(
-        "You can't edit this task.",
-      );
+      expect(
+        screen.queryByRole("menuitemcheckbox", { name: /^Factory/ }),
+      ).toBeNull();
       await user.type(searchField(), "docs{Enter}");
       expect(state.command).not.toHaveBeenCalled();
     });
@@ -2026,17 +2064,6 @@ describe("the Labels sheet on a phone", () => {
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Done" }));
 
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("closes once a Factory press has switched the task's kind", async () => {
-    render(null, sheet);
-
-    await userEvent
-      .setup()
-      .click(screen.getByRole("checkbox", { name: /^Factory/ }));
-
-    expect(state.setTaskKind).toHaveBeenCalledOnce();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 

@@ -3,7 +3,6 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
@@ -17,6 +16,7 @@ import {
   FIXTURE_ORGANIZATION_OWNER_ID,
   seedTaskLabelColors,
 } from "./organization-seed";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The tabs the real-Chrome side-strip fixtures open, written through the
@@ -117,18 +117,79 @@ const MINUTE_MS = 60_000;
 /**
  * A row of the cloud feed, which the strip reads both for its prompts and for
  * each task's indicator once the fixture runs in the `cloud` feed mode: a task
- * waiting on an approval or a reply, or finished or failed and unread.
+ * waiting on an approval or a reply, or finished or failed and unread. A
+ * `sibling` row is the task's second chat's, so it adds to the first chat's
+ * state rather than replacing it.
  */
-function feedRow(input: {
+function feedRow(input: FeedRowInput): HostNotificationsCloudFeedRowV17 {
+  return feedRowInChat(input, null);
+}
+
+function feedSummary(rows: ReadonlyArray<HostNotificationsCloudFeedRowV17>) {
+  return {
+    totalCount: rows.length,
+    unreadCount: rows.filter((row) => row.entry.readAt === null).length,
+    attentionCount: rows.filter(
+      (row) =>
+        row.entry.readAt === null && row.entry.severity === "needs_action",
+    ).length,
+  };
+}
+
+let sideStripMarkRows: HostNotificationsCloudFeedRowV17[] = [];
+
+/** Flips a seeded completion signal to compare one row before and after unread weight. */
+export function setSideStripCompletionUnread(
+  epicId: string,
+  unread: boolean,
+): void {
+  const entryId = `${epicId}-completion-row`;
+  if (!sideStripMarkRows.some((row) => row.entryId === entryId)) {
+    throw new Error(`no completion row seeded for ${epicId}`);
+  }
+  const rows = sideStripMarkRows.map((row) => {
+    if (row.entryId !== entryId) return row;
+    return {
+      ...row,
+      entry: {
+        ...row.entry,
+        readAt: unread ? null : row.entry.updatedAt,
+      },
+    };
+  });
+  sideStripMarkRows = rows;
+  const notifications = useCloudNotificationsStore.getState();
+  notifications.applySnapshot({
+    rows,
+    summary: feedSummary(rows),
+    version: (notifications.version ?? 1) + 1,
+  });
+}
+
+interface FeedRowInput {
   readonly epicId: string;
   readonly minutesAgo: number;
   readonly kind:
     | { readonly prompt: "approval" | "interview"; readonly agentTitle: string }
-    | { readonly stopped: "done" | "failed" };
-}): HostNotificationsCloudFeedRowV17 {
-  const { epicId, kind } = input;
-  const entryId = `${epicId}-row`;
-  const chatId = `${epicId}-chat`;
+    | { readonly stopped: "done" | "failed" }
+    | { readonly sibling: "done" };
+}
+
+/**
+ * `feedRow` in the task's chat named `chat` (its own entry too), so one task
+ * can hold several chats' rows; `null` for the task's first chat.
+ */
+export function feedRowInChat(
+  input: FeedRowInput,
+  chat: string | null,
+): HostNotificationsCloudFeedRowV17 {
+  const { epicId } = input;
+  const sibling = "sibling" in input.kind;
+  const kind =
+    "sibling" in input.kind ? ({ stopped: "done" } as const) : input.kind;
+  const own = chat ?? (sibling ? "sibling" : null);
+  const entryId = own === null ? `${epicId}-row` : `${epicId}-${own}-row`;
+  const chatId = `${epicId}-${own ?? "chat"}`;
   const at = Date.now() - input.minutesAgo * MINUTE_MS;
   const base = {
     id: entryId,
@@ -195,6 +256,35 @@ function feedRow(input: {
 }
 
 /**
+ * The `replies` scene's rows: an approval and a failure, each with an unread
+ * reply in the task's second chat.
+ */
+function replyRows(): HostNotificationsCloudFeedRowV17[] {
+  return [
+    feedRow({
+      epicId: "fixture-react",
+      minutesAgo: 9,
+      kind: { prompt: "approval", agentTitle: "Profiler pass" },
+    }),
+    feedRow({
+      epicId: "fixture-react",
+      minutesAgo: 4,
+      kind: { sibling: "done" },
+    }),
+    feedRow({
+      epicId: "fixture-launch",
+      minutesAgo: 40,
+      kind: { stopped: "failed" },
+    }),
+    feedRow({
+      epicId: "fixture-launch",
+      minutesAgo: 22,
+      kind: { sibling: "done" },
+    }),
+  ];
+}
+
+/**
  * The Activity view with every section: two tasks waiting on the person (an
  * approval and a reply), one finished and one failed and unread, three working
  * (the current one, one with two agents, one with one) and three idle. GUI
@@ -202,9 +292,14 @@ function feedRow(input: {
  * Written through the product's own stores, as `seedSideStripTabs` is: the
  * strip draws all of it, reading the cloud feed, so the fixture mounts it in
  * the `cloud` feed mode. With `longTitles`, Staging's title and the agent its
- * request names are longer than an expanded strip's row.
+ * request names are longer than an expanded strip's row. With `replies`, two
+ * more tasks hold an unread reply in a second chat beside a prompt or a
+ * failure: React UI performance an approval, Launch notes a failure.
  */
-export function seedSideStripSections(longTitles: boolean): void {
+export function seedSideStripSections(
+  longTitles: boolean,
+  replies: boolean,
+): void {
   const staging = epicRef(
     longTitles
       ? "Staging CDP verification across every regional cluster"
@@ -279,8 +374,11 @@ export function seedSideStripSections(longTitles: boolean): void {
         minutesAgo: 31,
         kind: { stopped: "failed" },
       }),
+      ...(replies ? replyRows() : []),
     ],
-    summary: { totalCount: 4, unreadCount: 4, attentionCount: 2 },
+    summary: replies
+      ? { totalCount: 8, unreadCount: 8, attentionCount: 4 }
+      : { totalCount: 4, unreadCount: 4, attentionCount: 2 },
     version: 1,
   });
 }
@@ -388,15 +486,6 @@ export function seedSideStripPairOutcomes(): void {
   });
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** A session for `epicId` holding `chats` (id, title), so the strip names its agents. */
 function warmEpic(
   epicId: string,
@@ -405,10 +494,7 @@ function warmEpic(
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const byId: Record<string, ChatProjection> = {};
@@ -445,10 +531,7 @@ function openEditableSession(epicId: string): void {
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handle.store.setState({
@@ -608,7 +691,7 @@ export function moveSideStripLongListTask(
  * rows carry Needs you and Failed under names of different lengths: `Ab`,
  * and two long ones.
  */
-export function seedSideStripMarks(named: boolean): void {
+export function seedSideStripMarks(named: boolean, unreadName: boolean): void {
   const turn = epicRef("Turn only");
   const background = epicRef("Background only");
   const both = epicRef("Both tiers");
@@ -673,25 +756,49 @@ export function seedSideStripMarks(named: boolean): void {
     "local",
     "connected",
   );
-  useCloudNotificationsStore.getState().applySnapshot({
-    rows: [
-      "fixture-needs",
-      "fixture-meter",
-      "fixture-everything",
-      ...namedIds,
-    ].map((epicId, index) =>
-      feedRow({
-        epicId,
-        minutesAgo: 2 + index,
-        kind: { prompt: "approval", agentTitle: "Deploy agent" },
-      }),
-    ),
-    summary: {
-      totalCount: 3 + namedIds.length,
-      unreadCount: 3 + namedIds.length,
-      attentionCount: 3 + namedIds.length,
-    },
-    version: 1,
+  const rows = [
+    "fixture-needs",
+    "fixture-meter",
+    "fixture-everything",
+    ...namedIds,
+  ].map((epicId, index) =>
+    feedRow({
+      epicId,
+      minutesAgo: 2 + index,
+      kind: { prompt: "approval", agentTitle: "Deploy agent" },
+    }),
+  );
+  if (unreadName) {
+    rows.push(
+      feedRowInChat(
+        {
+          epicId: "fixture-renamed",
+          minutesAgo: 1,
+          kind: { stopped: "done" },
+        },
+        "completion",
+      ),
+    );
+    const readDone = feedRowInChat(
+      {
+        epicId: "fixture-untouched",
+        minutesAgo: 1,
+        kind: { stopped: "done" },
+      },
+      "completion",
+    );
+    rows.push({
+      ...readDone,
+      entry: { ...readDone.entry, readAt: readDone.entry.updatedAt },
+    });
+  }
+  sideStripMarkRows = rows;
+  const feed = useCloudNotificationsStore.getState();
+  // Past the store's own version, so the probe's reset replaces a toggled feed.
+  feed.applySnapshot({
+    rows,
+    summary: feedSummary(rows),
+    version: (feed.version ?? 0) + 1,
   });
   const notifications = useAppLocalNotificationsStore.getState();
   notifications.activateIdentity(FIXTURE_ORGANIZATION_OWNER_ID);

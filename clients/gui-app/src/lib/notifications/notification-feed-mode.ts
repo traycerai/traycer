@@ -1,3 +1,5 @@
+import type { RequiredHostMethodVersion } from "@traycer-clients/shared/host-transport/host-messenger";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { use, useMemo, useState } from "react";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
@@ -78,6 +80,22 @@ export const NOTIFICATIONS_PARTITIONED_LIST_MINOR = 2;
 export const NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR = 1;
 export const NOTIFICATIONS_PARTITIONED_MARK_ALL_READ_MINOR = 1;
 export const NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR = 1;
+
+export function markAllReadFloor(): RequiredHostMethodVersion {
+  return {
+    method: "host.notifications.markAllRead",
+    version: { major: 1, minor: NOTIFICATIONS_PARTITIONED_MARK_ALL_READ_MINOR },
+  };
+}
+
+export function canMarkNotificationEntityRead(hostId: string): boolean {
+  const { method, version } = markAllReadFloor();
+  return meetsNegotiatedFloor(
+    readNegotiatedMethodVersion(hostId, method),
+    version.major,
+    version.minor,
+  );
+}
 
 /** The cloud feed's partitionSnapshot first appears at 1.2. */
 export function servesCloudNotificationPartition(

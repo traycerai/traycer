@@ -34,7 +34,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: { sandboxes: [] } }),
+  useSandboxRow: () => undefined,
 }));
 
 vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({
@@ -43,7 +43,7 @@ vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => true,
   useHostMethodSchemaVersion: (_hostId: string | null, method: string) =>
-    method === "epic.updateChatRunSettings" ? { major: 1, minor: 2 } : null,
+    method === "epic.updateChatRunSettings" ? { major: 1, minor: 3 } : null,
 }));
 vi.mock("../picker/use-composer-picker-items", () => ({
   useComposerPickerItems: () => undefined,
@@ -98,9 +98,7 @@ vi.mock(
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => ["/repo"],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
+vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
 vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
   usePaneFocused: () => true,
 }));

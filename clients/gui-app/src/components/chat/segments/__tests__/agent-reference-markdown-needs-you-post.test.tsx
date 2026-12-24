@@ -88,9 +88,9 @@ vi.mock("@/lib/tab-navigation", () => ({
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const PR_URL = "https://github.com/example/repo/pull/42";
 
@@ -266,10 +266,7 @@ describe("an agent chip's label", () => {
     const handle = openStoreForTest({
       epicId: "epic-7",
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     handle.store.setState({
@@ -292,15 +289,6 @@ describe("an agent chip's label", () => {
     expect(chatTitleRequests()).toEqual([]);
     handle.dispose();
   });
-});
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
 });
 
 function liveChat(id: string, title: string): ChatProjection {

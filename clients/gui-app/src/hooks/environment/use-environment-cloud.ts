@@ -24,7 +24,8 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   readConfigurationHistory,
-  readConfigurationHostList,
+  readConfigurationHostSummaries,
+  type EnvironmentHostSummaries,
 } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   writeConfigurationItemForHost,
@@ -35,8 +36,12 @@ import type {
   EnvironmentHistoryRequest,
   EnvironmentHistoryResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  noteHostListReadStarted,
+  withAnsweredVersionPolicies,
+} from "@/hooks/environment/answered-version-policies";
 import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -143,11 +148,27 @@ function readOnOperation<T>(
   method: keyof HostRpcRegistry & string,
   read: (cloud: EnvironmentCloud) => Promise<T>,
 ): Promise<T> {
+  return beginEnvironmentCloudRead(
+    cloud === null ? null : () => cloud,
+    method,
+    read,
+  );
+}
+
+/**
+ * Runs one cloud `read` of `method` on the sign-in current when it begins,
+ * failing with the `HostRpcError` the host gives for `method`.
+ */
+export function beginEnvironmentCloudRead<T>(
+  source: EnvironmentCloudSource | null,
+  method: keyof HostRpcRegistry & string,
+  read: (cloud: EnvironmentCloud) => Promise<T>,
+): Promise<T> {
   return withHostQueryErrorBoundary(method, async () => {
     cloudVerdictPreflight(method)();
-    if (cloud === null) throw hostClientUnavailableError(method);
+    if (source === null) throw hostClientUnavailableError(method);
     try {
-      return await read(cloud);
+      return await read(source());
     } catch (error) {
       throw environmentCloudHostError(method, error);
     }
@@ -307,7 +328,7 @@ export function beginEnvironmentItemWriteForHost(
 export interface EnvironmentCloudAnswers {
   readonly hostList: (
     environmentId: string,
-  ) => Promise<EnvironmentHostListResponseV12>;
+  ) => Promise<EnvironmentHostSummaries>;
   readonly history: (
     request: EnvironmentHistoryRequest,
   ) => Promise<EnvironmentHistoryResponse>;
@@ -318,10 +339,17 @@ export function beginEnvironmentCloudAnswers(
 ): EnvironmentCloudAnswers {
   const cloud = source === null ? null : source();
   return {
-    hostList: (environmentId) =>
-      readOnOperation(cloud, "environment.host.list", (bound) =>
-        readConfigurationHostList(bound, environmentId),
-      ),
+    // Every reader of a host list sends it here, so each read is ordered
+    // against version-policy answers whichever query observer sent it.
+    hostList: async (environmentId) => {
+      const readOrder = noteHostListReadStarted();
+      const answer = await readOnOperation(
+        cloud,
+        "environment.host.list",
+        (bound) => readConfigurationHostSummaries(bound, environmentId),
+      );
+      return withAnsweredVersionPolicies(answer, readOrder);
+    },
     history: (request) =>
       readOnOperation(cloud, "environment.history", (bound) =>
         readConfigurationHistory(bound, request),
@@ -410,6 +438,7 @@ export function useEnvironmentCloudOwnRead<
   /** A mounted review must see proposals that do not move the live revision. */
   readonly staleTime?: number;
   readonly poll?: boolean;
+  readonly cacheKeyIdentity?: readonly unknown[];
 }): UseQueryResult<TData, HostRpcError> {
   const { method, params, read } = args;
   const cloud = useEnvironmentCloud();
@@ -437,6 +466,7 @@ export function useEnvironmentCloudOwnRead<
         method,
         params,
         viewerId,
+        ...(args.cacheKeyIdentity ?? []),
       ],
       meta: {
         ...stampHostRpcMethod(undefined, method),
@@ -445,15 +475,7 @@ export function useEnvironmentCloudOwnRead<
       // The context is handed on whole, so its `signal` is touched only by a
       // read that uses it.
       queryFn: (query) =>
-        withHostQueryErrorBoundary(method, async () => {
-          cloudVerdictPreflight(method)();
-          if (cloud === null) throw hostClientUnavailableError(method);
-          try {
-            return await read(cloud(), query);
-          } catch (error) {
-            throw environmentCloudHostError(method, error);
-          }
-        }),
+        beginEnvironmentCloudRead(cloud, method, (bound) => read(bound, query)),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),

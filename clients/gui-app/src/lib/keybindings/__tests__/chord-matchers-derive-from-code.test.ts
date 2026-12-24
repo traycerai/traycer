@@ -125,12 +125,13 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // not resolve registered shortcut identity, which remains code-derived.
   "gui-app/src/components/browser-tile/browser-viewport-handles.tsx": 6,
   "gui-app/src/components/browser-tile/browser-viewport-toolbar.tsx": 5,
-  // Escape and Shift+Enter on a canvas artifact: the overlay clears the
-  // selected element before the board itself deselects, or moves the
-  // selection to its parent element, and the structure gesture abandons a
-  // drag or resize in flight. Named keys, not registered chords.
+  // Escape and Shift+Enter on a canvas artifact: board full view closes its
+  // board picker or leaves full view ahead of tooltips, and the overlay clears
+  // the selected element before the board itself deselects or moves selection
+  // to its parent element. Named keys, not registered chords.
+  "gui-app/src/components/canvas-artifact/canvas-fullscreen.tsx": 1,
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
-  "gui-app/src/components/canvas-artifact/use-canvas-structure-gesture.ts": 1,
+  "gui-app/src/components/canvas-artifact/use-canvas-fullscreen-surface.ts": 1,
   "gui-app/src/components/chat/chat-messages.tsx": 11,
   // Marks editor input before Tiptap handles editing keys and layout-aware
   // undo or redo. The event still goes to the editor's normal keymaps.
@@ -218,6 +219,8 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Arrows, Home and End walking the minimap's own list - named keys inside an
   // open card, not chords.
   "gui-app/src/components/minimap/minimap-list-card.tsx": 2,
+  // Enter and Space activate a focused row. A departing row blocks both keys.
+  "gui-app/src/components/notifications/notification-row.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-coachmark.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-page.tsx": 4,
   // A task menu's Labels panel walks itself: Up and Down through its rows,
@@ -225,7 +228,12 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // one level back, and a character typed on a row sent to its search
   // field. Named keys and typed text, not registered chords.
   "gui-app/src/components/organization/task-labels-panel.tsx": 12,
-  "gui-app/src/components/providers/profile-dropdown.tsx": 4,
+  // The open menu keeps its own navigation keys, R refreshes the previewed
+  // row's usage, ArrowRight moves from a row to its switch or sign-in button,
+  // and that button hands Left, Up, Down, Home and End back to its row. Named
+  // keys and a visible label's accelerator, not registered chords.
+  "gui-app/src/components/providers/profile-dropdown.tsx": 5,
+  "gui-app/src/components/providers/profile-picker-list.tsx": 7,
   "gui-app/src/components/remote-folder-picker-dialog.tsx": 2,
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,
@@ -236,6 +244,13 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
+  // Save and next on the Hosts page is Alt+ArrowDown: a named non-printable
+  // key, not registered shortcut identity.
+  "gui-app/src/components/settings/hosts/save-and-next.tsx": 1,
+  // Alt with an arrow moves a tier or model in its list, and Enter saves a
+  // tier's name: named non-printable keys, not registered shortcut identity.
+  "gui-app/src/components/settings/model-routing/routing-sort-row.ts": 3,
+  "gui-app/src/components/settings/model-routing/routing-tier-detail.tsx": 1,
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
@@ -258,10 +273,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // character. A key's release is matched to its press by the character it
   // typed where the browser reports no code (an Android soft keyboard), and
   // the key goes to the page under its own name. A mirrored field lets a typed
-  // character, Backspace, Delete or a multiline Enter edit its local copy, and
-  // leaves an unidentified or input-method key to the keyboard's own text.
-  // Typed text and page input, not a registered chord.
-  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 18,
+  // character, Backspace, Delete or a multiline Enter edit its local copy, lets
+  // Tab leave an untargeted field, notices dropped text keys when unchecked
+  // typing is refused, and leaves an unidentified or input-method key to the
+  // keyboard's own text. Typed text and page input, not a registered chord.
+  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 28,
   // Four for the paste chord and history-key translation, plus
   // screencastKeyCode: a named editing key the browser reports with no code
   // (every key from an Android soft keyboard) is sent under its own name, so
@@ -301,9 +317,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // key, not a keyboard key.
   "gui-app/src/markdown/shiki-highlight-cache.ts": 3,
   "gui-app/src/providers/keybinding-provider.tsx": 2,
-  // `${item.kind}:${item.key}` builds a row key for an environment
-  // configuration item; the `.key` there is a field, not a keyboard key.
-  "shared/environment/configuration-hosts.ts": 1,
+  // Both item.key reads name configuration data. One builds the item id,
+  // the other lists applied variable names from legacy host reports.
+  "shared/environment/configuration-hosts.ts": 2,
   // The mac/non-mac history-modifier check, kept separate from every
   // registered chord matcher above: it reads the character so it can
   // recognise the SAME convention (Cmd/Ctrl+Z, Ctrl+Y) regardless of which

@@ -17,11 +17,6 @@ import type {
   ComposerImageInsertion,
   UseComposerPasteResult,
 } from "@/hooks/composer/use-composer-paste";
-import {
-  isUnsyncedExitFenceHeld,
-  rollbackAdmittedBodyWrite,
-  runEpicWrite,
-} from "@/lib/windows/unsynced-exit-fence";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
@@ -47,7 +42,6 @@ import {
   type ArtifactBodyHold,
 } from "@/lib/epic-replica-reads";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 
@@ -129,11 +123,10 @@ function removeArtifactImagesAt(
 type AttachmentPresence = "present" | "missing" | "forbidden" | "unknown";
 
 /**
- * Asks `client`'s server for the bytes at the image's hash in its artifact.
- * `missing` is definite only from a server that tells it apart from bytes it
- * is still fetching (`1.1`); a `1.0` server, or a read that failed, says
- * nothing either way. It reads the bytes themselves, as no call answers
- * existence alone, which is why only a refusal or a lost answer asks.
+ * Asks `client`'s server for the bytes at the image's hash in its artifact. A
+ * read that failed says nothing either way. It reads the bytes themselves, as
+ * no call answers existence alone, which is why only a refusal or a lost
+ * answer asks.
  */
 async function attachmentPresence(
   client: NonNullable<ArtifactImageClient>,
@@ -141,23 +134,15 @@ async function attachmentPresence(
   artifactId: string,
   hash: string,
 ): Promise<AttachmentPresence> {
-  const hostId = client.getActiveHostId();
   try {
     const response = await client.request("epic.fetchArtifactAttachment", {
       epicId,
       artifactId,
       hash,
     });
-    if (response.ok || response.reason === "downloading") return "present";
-    const version =
-      hostId === null
-        ? null
-        : readNegotiatedMethodVersion(hostId, "epic.fetchArtifactAttachment");
-    return version !== null &&
-      version !== false &&
-      (version.major > 1 || version.minor >= 1)
-      ? "missing"
-      : "unknown";
+    return response.ok || response.reason === "downloading"
+      ? "present"
+      : "missing";
   } catch (error) {
     if (error instanceof HostRpcError && error.code === "FORBIDDEN")
       return "forbidden";
@@ -171,6 +156,24 @@ function refusesPicture(error: unknown): error is Error {
   return (
     error instanceof HostRpcError &&
     (error.code === "FORBIDDEN" || error.code === "E_INVALID_ARGUMENT")
+  );
+}
+
+/** The host could not store the picture. It is asked again while the artifact
+ * is open. The pool's own words tell the person to try again, so they are left out. */
+function reportArtifactImageDelay(
+  error: ArtifactImagePrepareRefusal,
+  hostId: string | null,
+): void {
+  reportableErrorToast(
+    "The image isn't in this artifact yet. Keep the artifact open while Traycer tries again.",
+    hostId === POOL_HOST_ID ? {} : { description: error.message },
+    {
+      title: "Could not store artifact image",
+      message: error.message,
+      code: null,
+      source: "Artifact editor",
+    },
   );
 }
 
@@ -300,14 +303,12 @@ function removeArtifactImage(
     return;
   }
   let removed: Y.XmlElement[] = [];
-  rollbackAdmittedBodyWrite(() => {
-    if (presence === "missing" || inserted)
-      removed = removeArtifactImagesAt(
-        fragment,
-        image.src,
-        presence === "forbidden" ? inserted?.position : undefined,
-      );
-  });
+  if (presence === "missing" || inserted)
+    removed = removeArtifactImagesAt(
+      fragment,
+      image.src,
+      presence === "forbidden" ? inserted?.position : undefined,
+    );
   forgetRefusedImages(fragment.doc, inserted, removed);
 }
 
@@ -360,12 +361,9 @@ function removeFromEditor(
     return true;
   });
   if (positions.length === 0) return;
-  rollbackAdmittedBodyWrite(() => {
-    const { tr } = editor.state;
-    for (const position of positions.reverse())
-      tr.delete(position, position + 1);
-    editor.view.dispatch(tr);
-  });
+  const { tr } = editor.state;
+  for (const position of positions.reverse()) tr.delete(position, position + 1);
+  editor.view.dispatch(tr);
 }
 
 /** The editor an image may enter now, or null while it may not. */
@@ -375,7 +373,6 @@ function admittedBody(
 ): Editor | null {
   const { editor } = state;
   if (
-    isUnsyncedExitFenceHeld() ||
     !state.canInsert() ||
     images.some((image) => !image.signedIn(state.client)) ||
     editor === null ||
@@ -641,11 +638,25 @@ export function useArtifactImagePaste(
         signedIn: PasteSignIn,
       ) => {
         let prepared: PreparedArtifactImage | null = null;
+        let delayReported = false;
         const [result] = await retry(
           [bytes],
           signal,
           async (client) => {
-            const response = await prepareBytes(client, bytes);
+            const response = await prepareBytes(client, bytes).catch(
+              (error: unknown) => {
+                // Nothing in the document shows that the image still waits.
+                if (
+                  !delayReported &&
+                  error instanceof ArtifactImagePrepareRefusal &&
+                  error.state === "io-error"
+                ) {
+                  delayReported = true;
+                  reportArtifactImageDelay(error, client.getActiveHostId());
+                }
+                throw error;
+              },
+            );
             prepared = {
               ...response,
               bytes,
@@ -759,7 +770,7 @@ export function useArtifactImagePaste(
                       handle,
                       () => pinnedDeletion() === true,
                     ).catch(() => null);
-              await runEpicWrite(() => {
+              try {
                 if (stillHere())
                   removeArtifactImage(
                     mounted.current ? live.current.editor : null,
@@ -767,8 +778,9 @@ export function useArtifactImagePaste(
                     body?.fragment ?? null,
                     bytes,
                   );
-                return Promise.resolve();
-              }).finally(() => body?.release());
+              } finally {
+                body?.release();
+              }
             }),
           );
           if (stillHere())
@@ -798,23 +810,21 @@ export function useArtifactImagePaste(
             const body =
               handle && (await holdBodyUntil(handle, refusalInFlight));
             try {
-              await runEpicWrite(() =>
-                commitArtifactImageWithRetry((attempt) => {
-                  if (
-                    !image.signedIn(client) ||
-                    client !== currentClient() ||
-                    handle !== registry.peek(epicId) ||
-                    refusalInFlight()
-                  )
-                    throw new DOMException("Paste interrupted", "AbortError");
-                  return operations.commit(
-                    client,
-                    artifactId,
-                    image.operationId,
-                    attempt,
-                  );
-                }),
-              ).finally(() => body?.release());
+              await commitArtifactImageWithRetry((attempt) => {
+                if (
+                  !image.signedIn(client) ||
+                  client !== currentClient() ||
+                  handle !== registry.peek(epicId) ||
+                  refusalInFlight()
+                )
+                  throw new DOMException("Paste interrupted", "AbortError");
+                return operations.commit(
+                  client,
+                  artifactId,
+                  image.operationId,
+                  attempt,
+                );
+              }).finally(() => body?.release());
               image.abortPending = false;
             } catch (error) {
               if (

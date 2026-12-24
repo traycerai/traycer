@@ -19,14 +19,16 @@
 }
 
 /* Shared surface fills; embedded command lists inherit transparency.
-   Tooltip appearances retain their inverted foreground/background tokens.
+   Tooltip and callout appearances retain their own surface fills.
    The surface lists in this file are plain selector lists, not `:is()`: the
    style engine files each selector under its attribute or class and tries it
    only on elements carrying one, where it tries an `:is()` list on every
    element. */
 [data-slot="dialog-content"],
 [data-slot="alert-dialog-content"],
-[data-slot="popover-content"]:not(:where([data-appearance="tooltip"])),
+[data-slot="popover-content"]:not(
+  :where([data-appearance="tooltip"], [data-appearance="callout"])
+),
 [data-slot="dropdown-menu-content"],
 [data-slot="dropdown-menu-sub-content"],
 [data-slot="context-menu-content"],
@@ -52,6 +54,9 @@
 }
 [data-composer-shell] {
   background-color: var(--canvas);
+}
+[data-composer-shell][data-composer-expanded] {
+  background-color: var(--card);
 }
 [data-composer-editor] {
   font-family: var(--traycer-font-prompt, var(--traycer-font-ui));

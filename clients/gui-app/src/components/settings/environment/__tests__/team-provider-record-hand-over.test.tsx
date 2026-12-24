@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
@@ -46,7 +46,7 @@ async function openTeamProviders(provider: ProviderCliState) {
     );
   });
   admitCurrentUserToTeamWindow();
-  render(<TeamProviders />, { wrapper: harness.Wrapper });
+  render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
   return harness;
 }
 
@@ -146,7 +146,7 @@ describe("team provider record writes are handed to the computer", () => {
   it.each([
     {
       action: "set",
-      button: "Save",
+      button: "Save for Acme",
       method: "PUT",
       before: "Not set",
       after: "Key set",

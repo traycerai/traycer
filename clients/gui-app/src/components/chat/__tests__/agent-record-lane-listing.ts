@@ -5,7 +5,6 @@
  */
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
-import { noopStreamClientFactory } from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
   getOpenEpicRegistry,
   handleHostIds,
@@ -18,6 +17,7 @@ import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/i
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTestOnLane } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 export interface LaneListing {
   readonly handle: OpenEpicStoreHandle;
@@ -116,7 +116,7 @@ export interface LaneListingInput {
   readonly lane: FakeEpicIndexLane | null;
   readonly register: boolean;
   /** The arm the worker has installed: `null` before installation. */
-  readonly arm: "lanes" | "legacy" | null;
+  readonly arm: "lanes" | null;
 }
 
 export function openLaneListing(input: LaneListingInput): LaneListing {
@@ -125,10 +125,7 @@ export function openLaneListing(input: LaneListingInput): LaneListing {
     {
       epicId: input.epicId,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     },
     sources.port,

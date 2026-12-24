@@ -11,6 +11,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -172,15 +173,6 @@ describe("ConfirmDestructiveDialog - focus returns to the opener", () => {
     //   even closes).
     // Both paths are observationally identical at this level, so this test
     // pins only "closing over a detached opener does not throw or hang".
-    //
-    // The guard's DISTINGUISHING consequence - a caller supplying its own
-    // replacement focus target - is pinned by `fallback-danger-zone.test.tsx`'s
-    // `focusResetOnMount` pair at the component level, and end to end by the
-    // panel suite's "R3: a reset refused AFTER the dialog has closed..." and
-    // "a confirmed reset returns focus to the remounted Reset button" cases.
-    // It is NOT pinned by the panel's other confirmed-reset test, which asserts
-    // policy values only and says nothing about focus - this comment claimed it
-    // did, and the coverage walk had already recorded that half as open.
     render(<Harness hideOpener />);
     const opener = screen.getByRole("button", { name: "Open" });
     // Both controls are resolved BEFORE the dialog opens: a modal Radix dialog
@@ -259,13 +251,15 @@ describe("ConfirmDestructiveDialog - dismissable while pending", () => {
   }
 
   it("locks Cancel and Escape while pending by default", () => {
-    const { onOpenChange } = renderPending(true, undefined);
+    const { onOpenChange, onConfirm } = renderPending(true, undefined);
     const cancel = screen.getByTestId<HTMLButtonElement>("confirm-cancel");
     expect(cancel.disabled).toBe(true);
     expect(cancel.textContent).toBe("Cancel");
-    expect(
-      screen.getByTestId<HTMLButtonElement>("confirm-action").disabled,
-    ).toBe(true);
+    const confirm = screen.getByTestId<HTMLButtonElement>("confirm-action");
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm);
+    expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByTestId("confirm-destructive-dialog"), {
       key: "Escape",
     });
@@ -297,10 +291,10 @@ describe("ConfirmDestructiveDialog - dismissable while pending", () => {
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
 
-    expect(
-      screen.getByTestId<HTMLButtonElement>("confirm-action").disabled,
-    ).toBe(true);
-    fireEvent.click(screen.getByTestId("confirm-action"));
+    const confirm = screen.getByTestId<HTMLButtonElement>("confirm-action");
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm);
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
@@ -432,5 +426,127 @@ describe("ConfirmDestructiveDialog - the cascade sentence", () => {
     expect(renderWithCascade("them")).toBe(
       "This will also delete 2 tickets nested under them.",
     );
+  });
+});
+
+describe("ConfirmDestructiveDialog - a question its title asks in full", () => {
+  function renderQuestion(body: {
+    readonly description: ReactNode;
+    readonly cascadeSummary: string | null;
+    readonly blockedReason: string | null;
+    readonly children: ReactNode;
+  }): void {
+    render(
+      <ConfirmDestructiveDialog
+        open
+        onOpenChange={() => {}}
+        title="Delete this?"
+        description={body.description}
+        cascadeSummary={body.cascadeSummary}
+        actionLabel="Delete"
+        isPending={false}
+        blockedReason={body.blockedReason}
+        onConfirm={() => {}}
+      >
+        {body.children}
+      </ConfirmDestructiveDialog>,
+    );
+  }
+
+  function descriptionSlot(): Element | null {
+    return document.querySelector('[data-slot="dialog-description"]');
+  }
+
+  it("is the title and the buttons, with nothing naming a description", () => {
+    const consoleError = vi.spyOn(console, "error");
+    const consoleWarn = vi.spyOn(console, "warn");
+    renderQuestion({
+      description: null,
+      cascadeSummary: null,
+      blockedReason: null,
+      children: undefined,
+    });
+
+    expect(descriptionSlot()).toBeNull();
+    expect(screen.getByRole("dialog").hasAttribute("aria-describedby")).toBe(
+      false,
+    );
+    screen.getByRole("heading", { name: "Delete this?" });
+    screen.getByRole("button", { name: "Cancel" });
+    screen.getByRole("button", { name: "Delete" });
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(consoleWarn).not.toHaveBeenCalled();
+  });
+
+  it("null children leave the title alone", () => {
+    renderQuestion({
+      description: null,
+      cascadeSummary: null,
+      blockedReason: null,
+      children: null,
+    });
+
+    expect(descriptionSlot()).toBeNull();
+  });
+
+  it("a description still renders as the dialog's description", () => {
+    renderQuestion({
+      description: "This cannot be undone.",
+      cascadeSummary: null,
+      blockedReason: null,
+      children: undefined,
+    });
+
+    screen.getByRole("dialog", { description: "This cannot be undone." });
+  });
+
+  it("children keep the body without a description", () => {
+    renderQuestion({
+      description: null,
+      cascadeSummary: null,
+      blockedReason: null,
+      children: <p>Also removes the saved token.</p>,
+    });
+
+    screen.getByText("Also removes the saved token.");
+  });
+
+  it("a cascade summary keeps the body without a description", () => {
+    renderQuestion({
+      description: null,
+      cascadeSummary: "2 tickets",
+      blockedReason: null,
+      children: undefined,
+    });
+
+    expect(screen.getByTestId("confirm-cascade-meta").textContent).toBe(
+      "This will also delete 2 tickets nested under it.",
+    );
+  });
+
+  it("a blocked reason keeps the body without a description", () => {
+    renderQuestion({
+      description: null,
+      cascadeSummary: null,
+      blockedReason: "Deselect the row still using this.",
+      children: undefined,
+    });
+
+    screen.getByText("Deselect the row still using this.");
+  });
+
+  it("an empty blocked reason is the title alone, with confirm disabled", () => {
+    renderQuestion({
+      description: null,
+      cascadeSummary: null,
+      blockedReason: "",
+      children: undefined,
+    });
+
+    expect(descriptionSlot()).toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Delete" })
+        .disabled,
+    ).toBe(true);
   });
 });

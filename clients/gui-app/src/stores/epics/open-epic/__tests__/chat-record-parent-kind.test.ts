@@ -2,7 +2,7 @@
  * A chat row's `parentKind` is a fact about its parent, restated by the serving
  * computer with no write to the chat (`chatParentKindSchema`), so a row at an
  * equal revision can carry a newer kind. These tests drive a real open-epic
- * session through `applyChatRecords` and `applyChatRecordDelta` and read the
+ * session through `applyChatRecords` and `applyChatRecordDeltas` and read the
  * projection the app renders from.
  */
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,22 +10,13 @@ import type {
   ChatParentKind,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const CHAT_ID = "chat-1";
-
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const handles: OpenedStoreForTest[] = [];
 
@@ -33,10 +24,7 @@ function openSession(): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: "epic-parent-kind",
     userId: null,
-    factories: {
-      streamClientFactory: fakeStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handles.push(handle);
@@ -52,7 +40,7 @@ function row(
   parentKind: ChatParentKind,
   overrides: Partial<CompatibleChatRecordSummary>,
 ): CompatibleChatRecordSummary {
-  return {
+  const base: CompatibleChatRecordSummary = {
     chatId: CHAT_ID,
     ownerUserId: "user-a",
     originHostId: "host-1",
@@ -71,8 +59,9 @@ function row(
     evicted: false,
     pendingMove: false,
     parentKind,
-    ...overrides,
+    ownerEpoch: 0,
   };
+  return Object.assign(base, overrides);
 }
 
 function parentKindOf(session: OpenedStoreForTest): ChatParentKind | undefined {
@@ -83,11 +72,16 @@ function applyDelta(
   session: OpenedStoreForTest,
   record: CompatibleChatRecordSummary,
 ): void {
-  session.store.getState().applyChatRecordDelta({
-    kind: "upsert",
-    epicId: "epic-parent-kind",
-    record,
-  });
+  const { ownerEpoch } = record;
+  if (ownerEpoch === null)
+    throw new Error("a streamed row states its watermark");
+  session.store.getState().applyChatRecordDeltas([
+    {
+      kind: "upsert",
+      epicId: "epic-parent-kind",
+      record: { ...record, publicId: record.publicId ?? null, ownerEpoch },
+    },
+  ]);
 }
 
 describe("a row restating its parent's kind at an equal revision", () => {
@@ -139,9 +133,7 @@ describe("a row restating its parent's kind at an equal revision", () => {
     const session = openSession();
     session.store.getState().applyChatRecords([row("chat", {})], null);
 
-    session.store
-      .getState()
-      .applyChatRecords([row("none", { originHostId: "host-2" })], null);
+    applyDelta(session, row("none", { originHostId: "host-2" }));
 
     expect(parentKindOf(session)).toBe("chat");
   });

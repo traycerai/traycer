@@ -449,6 +449,7 @@ function EditorDropTarget({
           viewTabId={VIEW_TAB_ID}
           hostId={TARGET_HOST_ID}
           chatId={chatId}
+          mentionRoots={[]}
           editorRef={handleRef}
         >
           {/* The editor itself stays on screen; only the box's drop zone is asked. */}

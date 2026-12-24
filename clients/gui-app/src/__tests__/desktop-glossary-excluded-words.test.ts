@@ -86,6 +86,42 @@ const ALLOWED: readonly Allowed[] = [
       "the environments redesign names the Settings sidebar group Environment",
   },
   {
+    file: "gui-app/src/lib/settings-sections.ts",
+    text: "Environments",
+    closedBy:
+      "the owner approved the Settings ▸ Environments page and sidebar switcher from the Round 3 prototype (T5)",
+  },
+  {
+    file: "gui-app/src/components/settings/environments/environments.definitions.ts",
+    text: "Environments",
+    closedBy:
+      "the owner approved the Settings ▸ Environments search entry from the Round 3 prototype (T5)",
+  },
+  {
+    file: "gui-app/src/components/settings/environments/environments-page.tsx",
+    text: "Find an environment or host",
+    closedBy:
+      "the owner approved the unified search placeholder on Settings ▸ Environments from the Round 3 prototype (T5)",
+  },
+  {
+    file: "gui-app/src/components/settings/environments/environments-page.tsx",
+    text: "No environment or host matches",
+    closedBy:
+      "the owner approved the unified search empty state on Settings ▸ Environments from the Round 3 prototype (T5)",
+  },
+  {
+    file: "gui-app/src/components/settings/environments/environments-page.tsx",
+    text: "Environments",
+    closedBy:
+      "the owner approved the Settings ▸ Environments landmark and phone drill-down back button (T5)",
+  },
+  {
+    file: "gui-app/src/components/settings/environments/environments-page.tsx",
+    text: "Current environment",
+    closedBy:
+      "the owner approved the active environment check mark accessible label on Settings ▸ Environments (T5)",
+  },
+  {
     file: "gui-app/src/components/settings/panels/host-overview-settings-card.tsx",
     text: "Environment",
     closedBy:
@@ -110,61 +146,40 @@ const ALLOWED: readonly Allowed[] = [
       "the owner approved the sandbox presence row on canvas Profile row · presence states (2026-11-10, task732222ed)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    text: "Environments: All",
+    file: "gui-app/src/components/layout/tabs/side-strip/task-list-header.tsx",
+    text: "Environment",
     closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+      "the owner ruled the task list's Group by names this choice Environment (Sidebar UX, 2026-12-16)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "Environments:  ",
+    file: "gui-app/src/components/epics/epics-filter-popover.tsx",
+    text: "Environment",
     closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+      "the owner's sidebar and History redesign names this History filter Environment (PR #7019)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "Environments:   environments",
+    file: "gui-app/src/components/settings/environment/configuration-scope-panel.tsx",
+    text: "Environment",
     closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
+      "the owner approved the Environment / Choose host picker on Providers and Variables & shells from the Settings prototype (2026-12-20, PR #6931)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    text: "All environments",
+    file: "gui-app/src/components/settings/environment/environment-sidebar-switcher.tsx",
+    text: "Switch environment",
     closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
+      "the owner approved the sidebar environment dropdown from the Settings prototype (2026-12-20, PR #6931)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "  environments",
+    file: "gui-app/src/components/settings/environment/environment-sidebar-switcher.tsx",
+    text: "Find an environment",
     closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
+      "the owner approved the sidebar environment dropdown's search from the Settings prototype (2026-12-20, PR #6931)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-environment-switcher.tsx",
-    text: "Environments",
+    file: "gui-app/src/components/settings/environment/environment-sidebar-switcher.tsx",
+    text: "No matching environments",
     closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
-  },
-  {
-    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
-    text: "Search environments, tasks and bots",
-    closedBy:
-      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
-  },
-  {
-    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
-    text: "Environments",
-    closedBy:
-      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
-  },
-  {
-    file: "gui-app/src/components/settings/skill-store/skills-sidebar-count.tsx",
-    text: "Changes waiting for you to decide, in every environment.",
-    closedBy:
-      "the owner approved the Skills page with this tooltip on the sidebar entry's count (2026-12-16, 3b87f2c3)",
+      "the owner approved the sidebar environment dropdown's empty search from the Settings prototype (2026-12-20, PR #6931)",
   },
 ];
 

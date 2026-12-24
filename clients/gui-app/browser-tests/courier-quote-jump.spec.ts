@@ -52,7 +52,7 @@ declare global {
         readonly requestId: number;
         readonly messageId: string | null;
         readonly blockId: string | null;
-        readonly glide: true | undefined;
+        readonly glide: "conversation" | "detailed" | undefined;
       }>;
       readonly outcomes: () => ReadonlyArray<{
         readonly requestId: number;
@@ -1018,9 +1018,8 @@ for (const layout of LAYOUTS) {
       expect(overlayLayers.afterBg).toBe("rgba(0, 0, 0, 0)");
       expect(overlayLayers.afterShadow).not.toBe("none");
       await expectLandedAndHeld(page, targetBlock);
-      // The highlight hugs the bubble itself rather than stretching into the
-      // empty beside-action strip lane, and keeps the message text at full
-      // opacity instead of dimming it.
+      // The highlight hugs the bubble itself and keeps the message text at
+      // full opacity instead of dimming it.
       const [blockBox, bubbleBox] = await Promise.all([
         targetBlock.boundingBox(),
         targetBlock.locator("[data-courier-bubble-box]").boundingBox(),

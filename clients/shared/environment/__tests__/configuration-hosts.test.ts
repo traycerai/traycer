@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { readEnvironmentHostInventory } from "../environment-host-inventory";
 import {
   readConfigurationHistory,
   readConfigurationHostList,
+  readConfigurationHostSummaries,
+  readHostVariables,
 } from "../configuration-hosts";
 import {
   EnvironmentCloudError,
@@ -71,6 +74,125 @@ function historyOf(
 
 const idsOf = (rows: readonly { readonly hostId: string }[]): string[] =>
   rows.map((row) => row.hostId);
+
+it("requests summaries without application reports and scopes variable names to the selected host", async () => {
+  const requests: string[] = [];
+  const cloud: EnvironmentCloud = {
+    ...authnHosts({ status: 404, text: "{}" }),
+    transport: async ({ url }) => {
+      const query = new URL(url).searchParams;
+      const view = query.get("view");
+      requests.push(`${view}:${query.get("hostId") ?? ""}`);
+      const body =
+        view === "summary"
+          ? {
+              latestAvailableVersion: "2.1",
+              summaries: [
+                {
+                  ...A,
+                  hostKind: "personal",
+                  reportedAt: null,
+                  online: true,
+                  hasLocalRow: false,
+                },
+              ],
+            }
+          : {
+              host: {
+                hostId: A.hostId,
+                kind: "personal",
+                hasLocalRow: false,
+                variableNames: ["HOME"],
+              },
+            };
+      return { status: 200, text: JSON.stringify(body) };
+    },
+  };
+  const result = await readConfigurationHostSummaries(cloud, ENVIRONMENT_ID);
+  expect(result.hosts).toEqual([
+    {
+      hostId: A.hostId,
+      hostLabel: A.hostName,
+      hostPlatform: null,
+      enrolledByUserId: null,
+      kind: "personal",
+      boundAt: null,
+      reachable: true,
+      lastReportedAt: null,
+      hasLocalRow: false,
+      appVersion: null,
+      desiredVersion: null,
+      updatePolicy: "manual",
+      updatesExternallyManaged: false,
+      sandboxState: null,
+      overrideCount: 0,
+      latestAvailableVersion: "2.1",
+    },
+  ]);
+  expect(
+    (await readHostVariables(cloud, ENVIRONMENT_ID, A.hostId))?.variableNames,
+  ).toEqual(["HOME"]);
+  expect(await readHostVariables(cloud, ENVIRONMENT_ID, C.hostId)).toBeNull();
+  expect(requests).toEqual([
+    "summary:",
+    "variables:host-a",
+    "variables:host-c",
+  ]);
+});
+
+it("reads the same compact defaults for fleet controls", async () => {
+  const cloud = authnHosts({
+    status: 200,
+    text: JSON.stringify({
+      summaries: [
+        {
+          ...SANDBOX,
+          hostKind: "sandbox",
+          online: false,
+          reportedAt: null,
+          sandboxState: "suspended",
+          overrideCount: 2,
+        },
+      ],
+      latestAvailableVersion: "2.0",
+    }),
+  });
+  expect(await readEnvironmentHostInventory(cloud, ENVIRONMENT_ID)).toEqual([
+    {
+      hostId: SANDBOX.hostId,
+      appVersion: null,
+      desiredVersion: null,
+      updatePolicy: "manual",
+      updatesExternallyManaged: false,
+      sandboxState: "suspended",
+      overrideCount: 2,
+      latestAvailableVersion: "2.0",
+    },
+  ]);
+});
+
+it("reads older servers without leaking other hosts' reports into the selection", async () => {
+  const item = { kind: "variable", status: "applied", code: "ok" };
+  const cloud = authnHosts({
+    status: 200,
+    text: JSON.stringify({
+      hosts: [
+        hostRow(A, { items: [{ ...item, key: "A" }] }),
+        hostRow(C, { items: [{ ...item, key: "C" }] }),
+        hostRow(SANDBOX, { purgePending: true }),
+      ],
+    }),
+  });
+  const { hosts } = await readConfigurationHostSummaries(cloud, ENVIRONMENT_ID);
+  expect(idsOf(hosts)).toEqual([A.hostId, C.hostId]);
+  expect(hosts[0]).not.toHaveProperty("applied");
+  expect(
+    (await readHostVariables(cloud, ENVIRONMENT_ID, C.hostId))?.variableNames,
+  ).toEqual(["C"]);
+  expect(
+    await readHostVariables(cloud, ENVIRONMENT_ID, SANDBOX.hostId),
+  ).toBeNull();
+});
 
 describe("readConfigurationHostList", () => {
   it("lists every computer and sandbox, whatever remote access authn reports for it", async () => {

@@ -974,6 +974,17 @@ describe("task create --sandbox", () => {
         "couldn't create the sandbox (insufficient_credit).",
       ),
     );
+    await expectFreshCreateKey();
+  });
+
+  it("mints a fresh cloud key when readiness rejects the accepted sandbox as terminal", async () => {
+    readyMock.mockRejectedValueOnce(
+      new TaskSandboxNeedsFreshKeyError("the sandbox is no longer available."),
+    );
+    await expectFreshCreateKey();
+  });
+
+  async function expectFreshCreateKey() {
     const error = await rejection(
       run({ sandbox: true, idempotencyKey: "fresh-1" }),
     );
@@ -1003,7 +1014,7 @@ describe("task create --sandbox", () => {
       taskId: nextKey,
       alreadyCreated: false,
     });
-  });
+  }
 
   it("keeps the sandbox record when the wake fails", async () => {
     readyMock.mockRejectedValueOnce(

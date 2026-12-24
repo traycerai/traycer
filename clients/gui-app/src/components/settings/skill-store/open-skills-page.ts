@@ -1,3 +1,4 @@
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import {
   PERSONAL_PICK,
@@ -11,8 +12,9 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
+  armSkillPageOpenIntent,
   armSkillReviewOpenIntent,
-  type SkillReviewAsked,
+  type SkillOpened,
 } from "@/stores/tabs/settings-open-intent-store";
 
 /** The sidebar's Environment pick that shows `environment`. */
@@ -25,43 +27,100 @@ export function environmentPickFor(
 }
 
 /**
- * The person picks what Settings ▸ Skills shows: the page remembers it, and
- * the sidebar's Environment picker moves to its environment, so the sections
- * under it are that environment's.
+ * The cloud environment a sidebar pick shows on the Skills page, or `null` when
+ * the pick is unresolved, a Local computer (which shows local provider-folder
+ * skills instead of Personal's cloud store), or not yet resolved in the list.
+ */
+export function environmentShownBy(
+  sidebarPick: EnvironmentPick,
+  personalId: string | null,
+  environments: EnvironmentListResponseV11["environments"] | undefined,
+): SkillsPickEnvironment | null {
+  if (sidebarPick.kind === "unresolved" || sidebarPick.kind === "local") {
+    return null;
+  }
+  if (sidebarPick.kind === "team") {
+    const team = environments?.find(
+      (environment) =>
+        environment.ownerKind === "organization" &&
+        environment.environmentId === sidebarPick.environmentId,
+    );
+    return team === undefined
+      ? null
+      : {
+          environmentId: team.environmentId,
+          name: team.label,
+          personal: false,
+        };
+  }
+  return personalId === null
+    ? null
+    : { environmentId: personalId, name: "Personal", personal: true };
+}
+
+/**
+ * The person picks what Settings ▸ Skills shows within the active environment
+ * (the environment itself, or one of its tasks or bots). Picking inside Skills
+ * never switches the sidebar's active environment.
  */
 export function chooseSkillsPick(pick: SkillsPick): void {
+  useSkillsPickStore.getState().setPick(pick);
+}
+
+/**
+ * Opens Settings ▸ Skills on `pick`, from anywhere (a bot's settings, a chat
+ * card, the bell), switching the sidebar's active environment to match `pick`.
+ */
+export function openSkillsPage(pick: SkillsPick): void {
   useSkillsPickStore.getState().setPick(pick);
   useSettingsEnvironmentPickStore
     .getState()
     .setPick(environmentPickFor(pick.environment));
-}
-
-/** Opens Settings ▸ Skills on `pick`, from anywhere: a bot's settings, the bell. */
-export function openSkillsPage(pick: SkillsPick): void {
-  chooseSkillsPick(pick);
   navigateToSettingsSection("skills");
 }
 
 /**
- * Opens an environment's Skills page with a waiting change's review over it,
- * as the bell's Review does. The page opens the review once its own list
- * confirms it still waits.
- */
-export function openSkillReview(
-  environment: SkillsPickEnvironment,
-  review: SkillReviewAsked,
-): void {
-  openSkillsPage(environmentPick(environment));
-  armSkillReviewOpenIntent(review);
-}
-
-/**
- * Opens an environment's Skills page with a skill open over it, as a click on
- * the skill's row does: from anywhere, as {@link openSkillReview} does.
+ * Opens an environment's Skills page from anywhere with `opens` over it: the
+ * skill as a click on its row opens it, a waiting change's review as the
+ * bell's Review does, or the skill's History at the change a chat's card
+ * stands for. The page opens it once its own list confirms it.
  */
 export function openSkill(
   environment: SkillsPickEnvironment,
-  skill: { readonly environmentId: string; readonly skillId: string },
+  skillId: string,
+  opens: SkillOpened,
 ): void {
-  openSkillReview(environment, { ...skill, version: null });
+  openSkillsPage(environmentPick(environment));
+  armSkillReviewOpenIntent({
+    environmentId: environment.environmentId,
+    skillId,
+    opens,
+  });
+}
+
+/**
+ * Opens an environment's Skills page on its Activity tab, as the bell's
+ * changed-without-approval line does. The tab's opening marks it read.
+ */
+export function openSkillActivity(environment: SkillsPickEnvironment): void {
+  openSkillsPage(environmentPick(environment));
+  armSkillPageOpenIntent({
+    environmentId: environment.environmentId,
+    opens: "activity",
+  });
+}
+
+/**
+ * Opens an environment's Skills page on its Skills tab with nothing open over
+ * it, where Needs approval leads, as the bell's row for several skills waiting
+ * there does.
+ */
+export function openSkillsNeedsApproval(
+  environment: SkillsPickEnvironment,
+): void {
+  openSkillsPage(environmentPick(environment));
+  armSkillPageOpenIntent({
+    environmentId: environment.environmentId,
+    opens: "needs approval",
+  });
 }

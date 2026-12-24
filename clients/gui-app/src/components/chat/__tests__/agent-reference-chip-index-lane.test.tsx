@@ -584,30 +584,24 @@ describe("a click on a chat of a task read through the index lane", () => {
   });
 
   describe("a task that reads its projection", () => {
-    it.each([
-      { name: "a session that does not read through the lane", arm: null },
-      { name: "the legacy arm", arm: "legacy" },
-    ] as const)(
-      "opens as it always did on $name, with no wait",
-      async ({ arm }) => {
-        const task = laneTask({
-          epicId: OPEN_TASK_ID,
-          hostId: HOST_ID,
-          chats: [CHAT_A],
-          readsThroughLane: arm === null ? false : true,
-          lane: null,
-          register: true,
-          arm,
-        });
+    it("opens as it always did on a session that does not read through the lane, with no wait", async () => {
+      const task = laneTask({
+        epicId: OPEN_TASK_ID,
+        hostId: HOST_ID,
+        chats: [CHAT_A],
+        readsThroughLane: false,
+        lane: null,
+        register: true,
+        arm: null,
+      });
 
-        await clickChip(task);
+      await clickChip(task);
 
-        await waitFor(() => {
-          expect(mocks.openTile).toHaveBeenCalledTimes(1);
-        });
-        expect(toastError).not.toHaveBeenCalled();
-      },
-    );
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    });
   });
 
   describe("the placement re-reads the record the click decided on", () => {

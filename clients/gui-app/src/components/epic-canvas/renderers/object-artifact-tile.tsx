@@ -1,7 +1,7 @@
 import {
-  PresentationCommentContext,
-  usePresentationCommentScope,
-} from "../pptx-preview/pptx-comment-context";
+  FileCommentContext,
+  useFileCommentScope,
+} from "../document-preview/file-comment-context";
 import { FileArtifactViewer } from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -12,7 +12,6 @@ import {
   IndexedCanvasArtifactSurface,
   type CanvasBoards,
 } from "@/components/canvas-artifact/canvas-artifact-surface";
-import { useCanvasLayoutDemand } from "@/components/canvas-artifact/use-canvas-layout";
 import { HtmlArtifactDownloadMenuItem } from "@/components/html-artifact/html-artifact-download-button";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
 import { FileArtifactVersionPicker } from "./file-artifact-version-picker";
@@ -156,7 +155,7 @@ function ProjectedObjectArtifactTile(props: {
     file: artifact?.kind === "file",
     live: projectedFileObject(artifact),
   });
-  const commentScope = usePresentationCommentScope(
+  const commentScope = useFileCommentScope(
     props.epicId,
     props.node,
     viewTabId,
@@ -166,8 +165,8 @@ function ProjectedObjectArtifactTile(props: {
   // though it reads no body document: on the host that lease is the demand
   // that runs the epic's file work, so the folder on disk is captured and a
   // collaborator's head is materialised while the artifact is being looked
-  // at. Without it a chat-only task never captures a hand-written folder. A
-  // canvas tile leases through its surface; a presentation needs only its comment room.
+  // at. Without it a chat-only task never captures a hand-written folder.
+  // A canvas gets layout and presence from its task subscription.
   useEpicArtifactBodyLease(artifact?.kind === "html" ? artifact.id : null);
   const artifacts = useEpicStore((state) => state.artifacts);
   const readSpan = useTabHostReadSpan(props.epicId);
@@ -201,10 +200,11 @@ function ProjectedObjectArtifactTile(props: {
   if (artifact === null) return <ArtifactUnavailable />;
   if (artifact.kind === "file" && fileVersion.object !== null) {
     return (
-      <PresentationCommentContext value={commentScope}>
+      <FileCommentContext value={commentScope}>
         <FileArtifactViewer
           key={`${artifact.id}:${fileVersion.object.sha256}`}
           epicId={props.epicId}
+          scrollInstanceId={props.node.instanceId}
           hostId={hostId}
           name={artifactFileName(artifact)}
           object={fileVersion.object}
@@ -212,7 +212,7 @@ function ProjectedObjectArtifactTile(props: {
           guard={null}
           toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
         />
-      </PresentationCommentContext>
+      </FileCommentContext>
     );
   }
   if (artifact.kind === "canvas") {
@@ -480,7 +480,7 @@ function IndexedFileTile(props: {
       }
     : listed;
   gap.settle(fileVersion.selectedVersion === null);
-  const commentScope = usePresentationCommentScope(
+  const commentScope = useFileCommentScope(
     epicId,
     node,
     viewTabId,
@@ -496,7 +496,7 @@ function IndexedFileTile(props: {
   if (viewed === null || row === null)
     return <IndexedContentAbsent row={row} />;
   return (
-    <PresentationCommentContext value={commentScope}>
+    <FileCommentContext value={commentScope}>
       <FileArtifactViewer
         key={`${node.id}:${viewed.guard?.scope ?? ""}:${viewed.object.sha256}`}
         epicId={epicId}
@@ -509,7 +509,7 @@ function IndexedFileTile(props: {
         guard={viewed.guard}
         toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
       />
-    </PresentationCommentContext>
+    </FileCommentContext>
   );
 }
 
@@ -604,7 +604,6 @@ function IndexedCanvasContent(props: {
   const boards = useIndexCanvasBoards(epicId, content);
   const row = rowOf(content);
   const canvas = row !== null && isCanvasRow(row);
-  useCanvasLayoutDemand(canvas ? node.id : null);
   if (content?.state === "closed" || (row !== null && !canvas))
     return <ArtifactUnavailable />;
   if (boards === null || row === null)

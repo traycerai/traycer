@@ -12,6 +12,7 @@ import {
   getSupportContextSnapshot,
 } from "@/lib/support-context-registry";
 import { SupportContextRegistryBridge } from "../support-context-registry-bridge";
+import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 
 /**
  * The bridge sits above every tab, so its `hostId` is the app-wide effective
@@ -155,6 +156,23 @@ describe("SupportContextRegistryBridge tab host", () => {
 
   it("leaves the tab host unavailable for a blank tab, whose host is a placeholder", () => {
     openActiveTile(blankRef("placeholder-host"));
+
+    render(<SupportContextRegistryBridge router={ROUTER} />);
+
+    expect(getSupportContextSnapshot().tabHostId).toEqual({
+      status: "unavailable",
+    });
+  });
+
+  it("leaves the tab host unavailable for an agent-conversation tab", () => {
+    openActiveTile(
+      makeAgentConversationTileRef({
+        epicId: "epic-1",
+        fromChatId: "launch",
+        toChatId: "changelog",
+        name: "Launch ⇄ Changelog",
+      }),
+    );
 
     render(<SupportContextRegistryBridge router={ROUTER} />);
 

@@ -8,6 +8,7 @@ import { ArtifactIndexTreePanelBody } from "./artifact-index-tree-panel";
 import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
 import { IndexedBulkDeleteScope } from "./indexed-bulk-delete-scope";
 import { IndexedBulkExportActions } from "./indexed-bulk-export-actions";
+import { ArtifactAttentionCount } from "@/components/task-bots/task-panel/task-attention-scope";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
@@ -624,7 +625,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
   artifacts: {
     live: {
       Body: ArtifactsPanelBody,
-      Count: null,
+      Count: ArtifactAttentionCount,
       Add: null,
       Actions: ArtifactsPanelActions,
       Subtitle: null,
@@ -985,6 +986,10 @@ export function LeftPanelBody(props: {
 }) {
   const { epicId, tabId, panels } = props;
   const top = panels[0].id;
+  const topCollapsed = useEpicLeftPanelStore(
+    (s) =>
+      collapsesAlone(top) && s.panelSectionCollapsedByPanelId[top] === true,
+  );
   const bodyDropData = useMemo<EpicCanvasDropTargetData>(
     () => ({
       kind: "left-panel-body",
@@ -1017,11 +1022,12 @@ export function LeftPanelBody(props: {
           epicId={epicId}
           tabId={tabId}
           panel={panels[0]}
-          // A lone panel IS the sidebar body, so it is never collapsible and
-          // a flag left in a record by a pair the user has since taken apart
-          // is inert rather than obeyed (L-157).
-          collapsible={false}
-          collapsed={false}
+          // A lone panel IS the sidebar body, so only Bots is collapsible in
+          // it, and a flag left in a record by a pair the user has since
+          // taken apart is inert on any other panel rather than obeyed
+          // (L-157).
+          collapsible={collapsesAlone(top)}
+          collapsed={topCollapsed}
         />
       )}
       {dropCue === null ? null : (
@@ -1033,6 +1039,14 @@ export function LeftPanelBody(props: {
       )}
     </div>
   );
+}
+
+/**
+ * Whether a panel's section collapses with no other section open: Bots does,
+ * and its own chevron opens it again.
+ */
+function collapsesAlone(panelId: RailPanelId): boolean {
+  return panelId === "bots";
 }
 
 /**
@@ -1074,9 +1088,8 @@ function useLeftPanelBodyDropCue(
  *
  * A COLLAPSED section hands its space to the open members rather than leaving
  * a gap: it goes `flex-none` at its header height, and the handles and
- * weights are the open members' alone. That is what makes a per-section collapse
- * safe here and unsafe on a lone panel - a lone panel has no other member to
- * hand its space to, so a lone collapsed panel would leave an empty column.
+ * weights are the open members' alone. A lone panel has no other member to hand
+ * its space to, so of those only Bots collapses (`collapsesAlone`).
  */
 const SECTION_SPLIT_GROUP_ID = "epic-left-panel-sections";
 /** Old `minSize="2rem"` floor, now enforced by the custom handle. */
@@ -1097,19 +1110,21 @@ function StackedPanelSections(props: {
   const collapsedById = useEpicLeftPanelStore(
     (s) => s.panelSectionCollapsedByPanelId,
   );
-  // At least one member is open, whatever the flags say (L-170, L-181). The
-  // flags are per panel and outlive the stack: unstacking or hiding the one
-  // member that was open leaves a stack of members that were all collapsed,
-  // and drawing that as title rows over an empty column is the state the
-  // last-open rule exists to rule out. The top member opens in that case; its
-  // flag is left alone, so the rule costs nothing once another member opens.
+  // At least one member of a stack without Bots is open, whatever the flags
+  // say (L-170, L-181). The flags are per panel and outlive the stack:
+  // unstacking or hiding the one member that was open leaves a stack of
+  // members that were all collapsed, and drawing that as title rows over an
+  // empty column is the state the last-open rule exists to rule out. The top
+  // member opens in that case; its flag is left alone, so the rule costs
+  // nothing once another member opens. A stack with Bots needs no opening:
+  // Bots collapses last too.
   const { collapsedFlags, expanded, fractions, referenceSum } = useMemo(() => {
-    const allCollapsed = panels.every(
-      (panel) => collapsedById[panel.id] === true,
+    const opensTop = panels.every(
+      (panel) => collapsedById[panel.id] === true && !collapsesAlone(panel.id),
     );
     const flags = panels.map(
       (panel, index) =>
-        collapsedById[panel.id] === true && !(allCollapsed && index === 0),
+        collapsedById[panel.id] === true && !(opensTop && index === 0),
     );
     const open = panels.filter((_panel, index) => !flags[index]);
     const fallback = 100 / open.length;
@@ -1138,10 +1153,10 @@ function StackedPanelSections(props: {
     [expanded, referenceSum, setPanelSectionWeights],
   );
   // Whether this member may be collapsed: never the last expanded one of the
-  // stack (L-170, L-181). A member that is collapsed keeps its control,
-  // because that control is its Expand.
-  const collapsibleFor = (collapsed: boolean): boolean =>
-    collapsed || expanded.length > 1;
+  // stack, unless it is Bots (L-170, L-181). A member that is collapsed keeps
+  // its control, because that control is its Expand.
+  const collapsibleFor = (panelId: RailPanelId, collapsed: boolean): boolean =>
+    collapsed || expanded.length > 1 || collapsesAlone(panelId);
   // The open members split the column on their stored weights with a handle
   // between each two; a collapsed member is its header alone, drawn inside
   // the split child of the open member above it (or ahead of the split when
@@ -1157,7 +1172,7 @@ function StackedPanelSections(props: {
         epicId={epicId}
         tabId={tabId}
         panel={panel}
-        collapsible={collapsibleFor(collapsed)}
+        collapsible={collapsibleFor(panel.id, collapsed)}
         collapsed={collapsed}
       />
     );
@@ -1271,8 +1286,8 @@ function LeftPanelSectionContent(props: {
   const Body = props.panel.Body;
   // Both facts are decided by the BODY, which is the only thing that can see
   // the stack: whether this section may be collapsed at all, and whether it
-  // is. A lone panel is never either (L-157), and the last expanded member of
-  // a stack is never collapsible (L-170).
+  // is. Only Bots collapses alone (L-157) or as the last expanded member of a
+  // stack (L-170).
   const collapsed = props.collapsed;
   return (
     <section
@@ -1756,12 +1771,11 @@ function SidebarBulkDeleteController(props: {
         chatsById,
         isChatRow: true,
         nodeId: id,
-        sessionHostId,
       });
       return route === "unavailable" ? [record.name] : [];
     });
     return describeBlockedChatWrites(blockedTitles);
-  }, [chatsById, pendingDeleteIds, recordById, sessionHostId, tree]);
+  }, [chatsById, pendingDeleteIds, recordById, tree]);
   const blockedDeleteReason = botBlockedReason ?? routeBlockedReason;
 
   const confirmedArtifacts = useEpicStore((state) =>
@@ -2162,7 +2176,6 @@ function useCollapseAllPanelAction(
 
 export function TreePanelActions(props: TreePanelActionsProps) {
   const usesArtifactIndex = useSidebarArtifactIndexTree() !== null;
-  const handoff = useNewTaskHandoff(props.epicId);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
@@ -2326,12 +2339,6 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     isDisconnected,
   );
   const artifactsAddDisabled = !canMutate || addIsPending;
-  // The role can arrive after the snapshot.
-  const awaitingPermission =
-    handoff !== null &&
-    permissionRole === null &&
-    !isDisconnected &&
-    !addIsPending;
   const artifactsPresentation = resolveDisabledPresentation(
     artifactsAddDisabled,
     artifactsDisabledTooltip,
@@ -2365,8 +2372,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
         aria-label={props.addLabel}
         aria-disabled={artifactsPresentation.ariaDisabled ? true : undefined}
         data-testid={props.triggerTestId}
-        retainEnabledAppearance={awaitingPermission}
-        className={awaitingPermission ? undefined : ARIA_DISABLED_TRIGGER_CLASS}
+        className={ARIA_DISABLED_TRIGGER_CLASS}
         disabled={artifactsPresentation.nativeDisabled}
       >
         {addIsPending ? (

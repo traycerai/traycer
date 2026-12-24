@@ -1,3 +1,7 @@
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "@/lib/persist/test-support/fake-web-locks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -830,12 +834,6 @@ describe("returnPendingSandboxSend", () => {
       signInAsPendingSendOwner();
       const intro = {
         kind: "task" as const,
-        environment: {
-          id: "personal",
-          bucket: "personal" as const,
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: null,
         openedAt: 7,
         accountId: "user-1",
@@ -873,17 +871,11 @@ describe("returnPendingSandboxSend", () => {
     }
   });
 
-  it("gives a message held as a New factory back as a New task under the same environment", async () => {
+  it("gives a message held as a New factory back as a New task", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
     Reflect.deleteProperty(navigator, "locks");
     try {
       signInAsPendingSendOwner();
-      const environment = {
-        id: "personal",
-        bucket: "personal" as const,
-        ownerId: null,
-        hostId: null,
-      };
       useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
       const id = handPendingSandboxSend({
         fromSurfaceKey: SURFACE,
@@ -892,7 +884,6 @@ describe("returnPendingSandboxSend", () => {
         content: MESSAGE_CONTENT,
         intro: {
           kind: "task",
-          environment,
           badgeColor: null,
           openedAt: 7,
           accountId: "user-1",
@@ -935,7 +926,6 @@ describe("returnPendingSandboxSend", () => {
           content: MESSAGE_CONTENT,
           intro: {
             kind: "task",
-            environment,
             badgeColor: null,
             openedAt: 7,
             accountId: "user-1",
@@ -1082,17 +1072,7 @@ describe("returnPendingSandboxSend", () => {
   );
 
   it("preserves an occupied task composer and puts an exclusively returned send in a fresh closed landing draft", async () => {
-    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-    Object.defineProperty(navigator, "locks", {
-      configurable: true,
-      value: {
-        request: (
-          _name: string,
-          _options: LockOptions,
-          callback: () => Promise<void>,
-        ) => callback(),
-      },
-    });
+    const locks = installFakeWebLocks();
     try {
       signInAsPendingSendOwner();
       const occupiedContent = {
@@ -1132,26 +1112,12 @@ describe("returnPendingSandboxSend", () => {
     } finally {
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.setState({ bySurface: {} });
-      if (originalLocks === undefined) {
-        Reflect.deleteProperty(navigator, "locks");
-      } else {
-        Object.defineProperty(navigator, "locks", originalLocks);
-      }
+      locks.restore();
     }
   });
 
   it("returns a send to the task composer when its only modal patch is a caret", async () => {
-    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-    Object.defineProperty(navigator, "locks", {
-      configurable: true,
-      value: {
-        request: (
-          _name: string,
-          _options: LockOptions,
-          callback: () => Promise<void>,
-        ) => callback(),
-      },
-    });
+    const locks = installFakeWebLocks();
     useNewConversationModalStore.getState().resetForTests();
     try {
       signInAsPendingSendOwner();
@@ -1176,6 +1142,7 @@ describe("returnPendingSandboxSend", () => {
           settings: PICKED_SETTINGS,
         });
         expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        await resumePendingSandboxMessageReturn("send-1");
         expect(usePendingSandboxSendStore.getState().sends).toEqual({});
       } finally {
         owner.release();
@@ -1184,26 +1151,12 @@ describe("returnPendingSandboxSend", () => {
       useNewConversationModalStore.getState().resetForTests();
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.setState({ bySurface: {} });
-      if (originalLocks === undefined) {
-        Reflect.deleteProperty(navigator, "locks");
-      } else {
-        Object.defineProperty(navigator, "locks", originalLocks);
-      }
+      locks.restore();
     }
   });
 
   it("keeps every exclusively returned message in its own closed landing draft", async () => {
-    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-    Object.defineProperty(navigator, "locks", {
-      configurable: true,
-      value: {
-        request: (
-          _name: string,
-          _options: LockOptions,
-          callback: () => Promise<void>,
-        ) => callback(),
-      },
-    });
+    const locks = installFakeWebLocks();
     try {
       signInAsPendingSendOwner();
       // An existing settings-only pick is an occupied modal, even without text.
@@ -1269,11 +1222,7 @@ describe("returnPendingSandboxSend", () => {
     } finally {
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.setState({ bySurface: {} });
-      if (originalLocks === undefined) {
-        Reflect.deleteProperty(navigator, "locks");
-      } else {
-        Object.defineProperty(navigator, "locks", originalLocks);
-      }
+      locks.restore();
     }
   });
 });
@@ -1301,35 +1250,32 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
   }
 
   const EMPTY_DOC = { type: "doc" as const, content: [] };
-  const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  let locks: FakeWebLocks | null = null;
 
   beforeEach(() => {
+    locks = installFakeWebLocks();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     // Sibling suites leave a replacement draft in the modal store: this one
     // asserts the return touches none, so it starts from a clean one.
     useNewConversationModalStore.getState().resetForTests();
     useComposerDraftStore
       .getState()
       .replaceDraft(epic1Chat(CHAT_ID), EMPTY_DOC, null);
-    Object.defineProperty(navigator, "locks", {
-      configurable: true,
-      value: {
-        request: (
-          _name: string,
-          _options: LockOptions,
-          callback: () => Promise<void>,
-        ) => callback(),
-      },
-    });
   });
 
   afterEach(() => {
     // A case's overrides (the image byte resolver) end with it.
     vi.restoreAllMocks();
-    if (originalLocks === undefined) {
-      Reflect.deleteProperty(navigator, "locks");
-    } else {
-      Object.defineProperty(navigator, "locks", originalLocks);
-    }
+    locks?.restore();
+    locks = null;
   });
 
   it("gives the message back to that chat's composer, and opens no new-agent modal and saves no landing draft", async () => {

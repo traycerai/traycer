@@ -391,6 +391,28 @@ export class ChatSessionRegistry {
   }
 
   /**
+   * Whether any live or warm session of one epic (shared or tile-instance
+   * keyed) matches `matches`, by chat id, bound host id, and session handle.
+   */
+  hasSessionWhere(
+    epicId: string,
+    matches: (
+      chatId: string,
+      hostId: string,
+      handle: ChatSessionStoreHandle,
+    ) => boolean,
+  ): boolean {
+    for (const entry of this.sessions.entries()) {
+      const handle = entry.session;
+      if (handle.epicId !== epicId) continue;
+      if (matches(handle.chatId, chatSessionKeyHostId(entry.key), handle)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * End now every session of one epic whose chat `ends` names, by the chat,
    * the host the session reads it from and the session: leased, warm, or kept
    * for one tile.

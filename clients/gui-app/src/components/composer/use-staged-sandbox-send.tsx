@@ -1,4 +1,11 @@
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import {
+  observeHostDirectory,
+  observeHostRegistration,
+  useSandboxSetupHeld,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
+import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
 import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { StagedStopFailure } from "@/components/composer/staged-sandbox-stop-failure";
@@ -34,6 +41,7 @@ import {
   useSandboxRepairGuestSetupOnHost,
 } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { v4 as uuidv4 } from "uuid";
@@ -72,6 +80,7 @@ import type {
   LocalCredentialRemovalFact,
 } from "@/lib/auth/auth-service";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
+import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   accountWriteLifetimeCurrent,
@@ -82,6 +91,8 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
+  isTaskTerminalSurface,
+  isWindowComposerSurfaceKey,
   stagedSandboxPinSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -89,15 +100,18 @@ import {
   attachHandoffOwnerClaimant,
   handoffOwnerLive,
   holdHandoffOwner,
+  isTerminalRequestRetiring,
   wakeHandoffOwner,
   markStagedSandboxInUse,
   preparingDraft,
+  retireTerminalRequest,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedSandboxLineage,
   type StagedSandboxLineage,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
+  stagedWaitWithdrawal,
   useStagedSandbox,
   useStagedSandboxStore,
   type HandoffOwnerWatch,
@@ -188,12 +202,37 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
             queryClient,
             userId,
             readSettings: async (hostId: string) => {
+              observeHostDirectory(binding.directory);
+              const entryBefore = binding.directory.findById(hostId) ?? null;
+              if (
+                entryBefore !== null &&
+                dialableHostEndpoint(entryBefore) === null
+              ) {
+                return null;
+              }
+              const startedRegistration = observeHostRegistration(
+                hostId,
+                entryBefore,
+              );
               const requestSettings = async () => {
+                const entryAtSend = binding.directory.findById(hostId) ?? null;
+                const sendRegistration = observeHostRegistration(
+                  hostId,
+                  entryAtSend,
+                );
+                if (
+                  (entryAtSend !== null &&
+                    dialableHostEndpoint(entryAtSend) === null) ||
+                  sendRegistration.epoch !== startedRegistration.epoch ||
+                  sendRegistration.signature !== startedRegistration.signature
+                ) {
+                  throw new Error("Host registration changed");
+                }
                 const client = resolveNamedHostClient(binding, hostId);
                 if (client === null) throw new Error("Host unavailable");
                 return client.request("environment.status", {});
               };
-              return queryClient
+              const answer = await queryClient
                 .fetchQuery(
                   queryOptions({
                     // A staged wake must not join a status read begun before it.
@@ -218,6 +257,24 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                     ? ("unsupported" as const)
                     : null,
                 );
+              const entryAfter = binding.directory.findById(hostId) ?? null;
+              const currentRegistration = observeHostRegistration(
+                hostId,
+                entryAfter,
+              );
+              if (
+                entryBefore !== null &&
+                dialableHostEndpoint(entryAfter) === null
+              ) {
+                return null;
+              }
+              if (
+                currentRegistration.epoch !== startedRegistration.epoch ||
+                currentRegistration.signature !== startedRegistration.signature
+              ) {
+                return null;
+              }
+              return answer;
             },
             wake: (hostId: string, gesture: SandboxVerbGesture) =>
               startSandboxWake(queryClient, binding, hostId, gesture),
@@ -274,6 +331,41 @@ export function startStagedTerminal(
 }
 
 /**
+ * Whether pressing Open terminal on `surfaceKey` should anchor `stage` to the
+ * active `draftId`. On the shared window surface, a pick moves to the draft
+ * shown unless its key is still saved (and not being retired) under its prior
+ * draft.
+ */
+function shouldAnchorLandingTerminalToDraft(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+  draftId: string | null,
+): boolean {
+  if (
+    draftId === null ||
+    stage === null ||
+    stage.phase === "handoff" ||
+    stage.target.kind !== "new"
+  )
+    return false;
+  if (stage.ownerId === null) return true;
+  if (
+    !isWindowComposerSurfaceKey(surfaceKey) ||
+    stage.phase !== "staged" ||
+    stage.sendTaken ||
+    stage.ownerId === draftId
+  )
+    return false;
+  const userId = signedInUserId();
+  return !(
+    stage.clientRequestId !== null &&
+    readTerminalRequest(userId, stage.ownerId)?.clientRequestId ===
+      stage.clientRequestId &&
+    !isTerminalRequestRetiring(userId, stage.ownerId, stage.clientRequestId)
+  );
+}
+
+/**
  * A terminal asked for on the landing composer's stage: the panel's `+` and
  * the staged block's `Open terminal instead`. The stage takes it as its first
  * action, and the start page's terminal panel opens it on the sandbox once it
@@ -290,9 +382,7 @@ export function openLandingStagedTerminal(
   const stage = readStagedSandbox(surfaceKey);
   if (
     draftId !== null &&
-    stage?.ownerId === null &&
-    stage.phase !== "handoff" &&
-    stage.target.kind === "new"
+    shouldAnchorLandingTerminalToDraft(surfaceKey, stage, draftId)
   ) {
     useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
   }
@@ -303,6 +393,8 @@ export function openLandingStagedTerminal(
     }),
   );
   if (ask.kind === "awake") {
+    // The terminal opens on the sandbox now: its saved request is done.
+    retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
     markStagedSandboxInUse(surfaceKey, ask.hostId);
     const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, ask.hostId);
@@ -333,7 +425,7 @@ export function useOpenLandingStagedTerminal(surfaceKey: string): () => void {
  */
 export function useStagedSandboxSend(input: {
   readonly surfaceKey: string | null;
-  readonly terminal: StagedSandboxTerminal | null;
+  readonly terminal: StagedSandboxTerminal<void> | null;
   /** The task the surface is in, which the create names; `null` on landing. */
   readonly taskId: string | null;
   /**
@@ -479,7 +571,22 @@ export function useStagedSandboxSend(input: {
     [ownerId, run, surfaceKey],
   );
 
-  const facts = useSetupLineFacts(stage);
+  const facts = useSetupLineFacts(
+    stage,
+    surfaceKey !== null && stagedTerminalOnly(surfaceKey, stage),
+  );
+  // Only the owning draft can resume preparation without another gesture.
+  useEffect(() => {
+    if (
+      facts?.setupHeld === "recovered" &&
+      stage?.phase === "creating" &&
+      stage.ownerId === ownerId &&
+      preparingDraft(stage) &&
+      surfaceKey !== null &&
+      readStagedSandbox(surfaceKey) === stage
+    )
+      runner(surfaceKey, false, { taskId, resume: true });
+  }, [facts?.setupHeld, ownerId, runner, stage, surfaceKey, taskId]);
   // A sandbox that rested on its own ends the wait with the draft kept, as
   // Cancel and keep the draft does: the next send wakes it.
   const rested =
@@ -493,15 +600,16 @@ export function useStagedSandboxSend(input: {
   const stop = useCallback((): void => {
     if (surfaceKey === null || stage === null) return;
     const clearCurrentStage = (): void => {
-      if (
-        readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId
-      )
-        useStagedSandboxStore.getState().clear(surfaceKey);
+      const current = readStagedSandbox(surfaceKey);
+      if (current?.clientRequestId !== stage.clientRequestId) return;
+      retireTerminalRequest(surfaceKey, current);
+      useStagedSandboxStore.getState().clear(surfaceKey);
     };
     if (stage.createdSandboxId === null) clearCurrentStage();
     else verb.mutate("stop", { onSuccess: clearCurrentStage });
   }, [stage, surfaceKey, verb]);
 
+  const mounted = useLiveFlag(true);
   const line =
     surfaceKey === null || stage === null || facts === null ? null : (
       <>
@@ -512,7 +620,17 @@ export function useStagedSandboxSend(input: {
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
+            onWaitCancelled: stagedWaitWithdrawal(
+              surfaceKey,
+              stage,
+              facts.capacityWaitSummary,
+              (current) => {
+                if (mounted() && stagedTerminalOnly(surfaceKey, current))
+                  useStagedSandboxStore.getState().cancel(surfaceKey);
+              },
+            ),
             onChooseAnotherHost: () => {
+              letGoOfPickedSandbox(surfaceKey, null);
               void useStagedSandboxStore
                 .getState()
                 .pick(surfaceKey, null, null);
@@ -591,12 +709,26 @@ function stagedCapacityWaitSummary(
 }
 
 /**
+ * A start on a composer surface that carries no message: the task's New
+ * terminal picker's, or one a terminal ask started that no send took since.
+ */
+function stagedTerminalOnly(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+): boolean {
+  if (stage === null) return false;
+  if (isTaskTerminalSurface(surfaceKey)) return true;
+  return stage.openTerminal && !stage.sendTaken;
+}
+
+/**
  * The facts the setup line reads beyond its stage: the cost line, and for the
  * shape refusal the region, the shape and whether a smaller one is affordable.
- * `null` while there is no stage.
+ * `terminalOnly` is the surface's to say. `null` while there is no stage.
  */
 export function useSetupLineFacts(
   stage: StagedSandbox | null,
+  terminalOnly: boolean,
 ): (SandboxSetupLineFacts & { readonly canPrepare: boolean }) | null {
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
@@ -612,6 +744,7 @@ export function useSetupLineFacts(
     stageSandboxId === null
       ? undefined
       : sandboxes?.find((candidate) => candidate.id === stageSandboxId);
+  const setupHeld = useSandboxSetupHeld(stageRow, sandboxList, stage);
   const sandboxAwake =
     stageRow === undefined ? null : stageRow.state === "awake";
   const sandboxResting =
@@ -662,10 +795,12 @@ export function useSetupLineFacts(
         shapeLabel: "",
         smallerShapeAffordable: false,
         sandboxAwake,
+        setupHeld,
         sandboxStoppable,
         sandboxResting,
         sandboxWakeRefusalMessage,
         capacityWaitSummary,
+        terminalOnly,
       };
     }
     const { shape, configuration } = stage.target;
@@ -706,22 +841,26 @@ export function useSetupLineFacts(
           smallest.awakeMcPerHour,
         ),
       sandboxAwake,
+      setupHeld,
       sandboxStoppable,
       sandboxResting,
       sandboxWakeRefusalMessage,
       capacityWaitSummary,
+      terminalOnly,
     };
   }, [
     catalogue,
     readinessLine,
     existingPrice,
     sandboxAwake,
+    setupHeld,
     sandboxResting,
     sandboxStoppable,
     sandboxWakeRefusalMessage,
     capacityWaitSummary,
     stage,
     teamBalanceMc,
+    terminalOnly,
     user,
   ]);
 }
@@ -1650,12 +1789,12 @@ export function terminalOpenButtonAction(
 }
 
 /** Where the surface opens a terminal on the new host, in its epic. */
-export interface StagedSandboxTerminal {
+export interface StagedSandboxTerminal<Result> {
   readonly epicId: string;
   readonly open: (
     target: TerminalLaunchTarget,
     provenance: NestedFocusProvenance,
-  ) => void;
+  ) => Result;
 }
 
 /**
@@ -1685,10 +1824,10 @@ function newHostRepairs(
  * settings there, then the wait resumes on the new verdict; `Open terminal`
  * opens a folderless one there once the host can.
  */
-export function useNewHostActions(
+export function useNewHostActions<Result>(
   surfaceKey: string | null,
   createdHostId: string | null,
-  terminal: StagedSandboxTerminal | null,
+  terminal: StagedSandboxTerminal<Result> | null,
   run: (fresh: boolean) => void,
 ): {
   readonly onRetryApplying: (() => void) | null;
@@ -1696,7 +1835,9 @@ export function useNewHostActions(
   readonly repairSetupPending: boolean;
   readonly applyingPending: boolean;
   readonly applyingError: boolean;
-  readonly onOpenTerminal: ((provenance: NestedFocusProvenance) => void) | null;
+  readonly onOpenTerminal:
+    | ((provenance: NestedFocusProvenance) => Result)
+    | null;
 } {
   const repair = useSandboxRepairGuestConfigurationOnHost(createdHostId ?? "");
   const operation = useSandboxSettingsOperation(createdHostId ?? "");
@@ -1753,10 +1894,15 @@ export function useNewHostActions(
       terminal === null || terminalTarget === null
         ? null
         : (provenance) => {
-            if (surfaceKey !== null && createdHostId !== null) {
+            const opened = terminal.open(terminalTarget, provenance);
+            if (
+              opened !== false &&
+              surfaceKey !== null &&
+              createdHostId !== null
+            ) {
               markStagedSandboxInUse(surfaceKey, createdHostId);
             }
-            terminal.open(terminalTarget, provenance);
+            return opened;
           },
   };
 }

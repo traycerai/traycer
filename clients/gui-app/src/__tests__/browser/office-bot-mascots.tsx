@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
@@ -32,6 +30,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 declare global {
   interface Window {
@@ -77,12 +76,7 @@ const AMBER_LOOK: ChatAppearance = {
   accessory: "flag",
 };
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-const META: SnapshotMetaEpic = {
-  schemaVersion: "1.0",
+const META: EarlyMetaEpic = {
   epicLight: {
     id: EPIC_ID,
     title: "Office Mascots Task",
@@ -103,14 +97,12 @@ const META: SnapshotMetaEpic = {
   repoMapping: [],
   workspaceFolders: [],
   unresolvedRepos: [],
-  hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
 };
 
 const SESSION: OpenedStoreForTest = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: META,
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: META,
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -289,9 +281,7 @@ const OFFICE_VIEW: CommGraphTileViewState = {
   officeCamera: null,
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",

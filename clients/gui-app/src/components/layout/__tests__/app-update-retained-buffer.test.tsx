@@ -12,6 +12,7 @@ import {
 } from "@/lib/registries/test-support/held-body-journal-suite";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import {
   act,
   cleanup,
@@ -20,17 +21,23 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
 import { AppUpdateToastController } from "@/components/layout/bridges/app-update-toast-controller";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { appLogger } from "@/lib/logger";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
+import {
+  createBodyObligationWorker,
+  openBodyObligationStore,
+} from "@/stores/epics/open-epic/test-support/body-obligation-worker";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type {
   DesktopAppUpdateCheckIntent,
   DesktopAppUpdateChannelChange,
@@ -89,15 +96,6 @@ const toastMock = vi.hoisted(() => {
 vi.mock("sonner", () => ({
   toast: toastMock,
 }));
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const IDLE_SNAPSHOT: DesktopAppUpdateSnapshot = {
   sequence: 0,
@@ -228,35 +226,25 @@ function seedRetainedBuffer(liveDirty: boolean): {
   const outgoing = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
   });
-  outgoing.doc.getMap("epic").set("title", "Rewrite the onboarding");
-  outgoing.store.setState({ isDirty: true, unsyncedQueueSize: 3 });
+  outgoing.store.setState({
+    epic: {
+      ...outgoing.store.getState().epic,
+      title: "Rewrite the onboarding",
+    },
+    isDirty: true,
+    unsyncedQueueSize: 3,
+  });
   registry.acquireMounted(EPIC_ID, () => outgoing);
 
   const incoming = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
@@ -267,7 +255,6 @@ function seedRetainedBuffer(liveDirty: boolean): {
   registry.replaceMounted(EPIC_ID, outgoing, incoming, {
     hostStamp: "host-a",
     ownerIdentityKey: "key-a",
-    editsTransferredToReplacement: false,
   });
   return {
     liveIsDirty: () => liveHandleHasUnsyncedEdits(incoming.store.getState()),
@@ -349,7 +336,6 @@ function installOtherWindowUnsyncable(
         isDirty: true,
         unsyncable: true,
       })),
-      otherWindowsUnknown: false,
     }),
   );
 }
@@ -363,7 +349,6 @@ function installAppLifecycle(
       readonly isDirty: boolean;
       readonly unsyncable: boolean;
     }>;
-    readonly otherWindowsUnknown: boolean;
   }>,
 ): () => void {
   const target = window as Window & WindowWithRunnerHost;
@@ -495,11 +480,7 @@ describe("app update install vs a retained unsynced buffer", () => {
     }
   });
 
-  it("a REJECTED app-wide check fails closed: prompts (naming the unchecked windows) instead of installing on this window's answer", async () => {
-    // Window A has nothing local; window B holds a retained
-    // buffer; the IPC that would have said so rejects. The old fallback took
-    // A's own "nothing" as the app's answer and installed - destroying B's
-    // work. A failed check is not a clean check.
+  it("falls back to local unsyncable work when the app-wide IPC check rejects", async () => {
     const restore = installAppLifecycle(() =>
       Promise.reject(new Error("ipc: main is not answering")),
     );
@@ -515,55 +496,33 @@ describe("app update install vs a retained unsynced buffer", () => {
       fireEvent.click(await screen.findByTestId("app-update-header-button"));
 
       await waitFor(() => {
-        expect(useDesktopDialogStore.getState().activeDialog).toBe(
-          "update-unsynced-confirm",
-        );
+        expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
       });
-      expect(bridge.installUpdate).not.toHaveBeenCalled();
-      const dialog = useDesktopDialogStore.getState();
-      // Nothing local to name, and the prompt must say WHY it is up anyway.
-      expect(dialog.updateUnsyncedEpics).toEqual([]);
-      expect(dialog.updateUnsyncedOtherWindowsUnknown).toBe(true);
+      expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
     } finally {
       errorSpy.mockRestore();
       restore();
     }
   });
 
-  it("a RESOLVED app-wide check that main marked incomplete also fails closed", async () => {
-    // The renderer half: the IPC did not reject - main answered,
-    // and answered "no unsyncable epics". What it ALSO said is that a window
-    // missed its fresh-snapshot deadline and its cached row stood in, so that
-    // empty list is a lower bound, not a census.
-    //
-    // Distinct from the rejection arm above in exactly the way that matters:
-    // there, the failure is visible as a thrown error and any conservative
-    // handler catches it. Here the promise RESOLVES, so a door that reads only
-    // the payload sees a clean, complete-looking "nothing to lose" and
-    // installs. Flattening main's flag to `false` is the whole defect.
+  it("prompts for local unsyncable work even if the app-wide IPC check rejects", async () => {
+    const live = seedRetainedBuffer(false);
+    assertRetainedPremise(live, false);
     const restore = installAppLifecycle(() =>
-      Promise.resolve({ epics: [], otherWindowsUnknown: true }),
+      Promise.reject(new Error("ipc: main is not answering")),
     );
+    const errorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     try {
-      // Premise: this window holds nothing either, so the ONLY thing standing
-      // between the click and an install is the flag under test.
-      expect(__getOpenEpicRegistryForTests().getUnsyncedEdits().length).toBe(0);
-
       const bridge = new FakeAppUpdatesBridge(readySnapshot(1));
       renderWithHost(<AppUpdateHeaderButton layout="icon" />, bridge);
 
       fireEvent.click(await screen.findByTestId("app-update-header-button"));
 
-      await waitFor(() => {
-        expect(useDesktopDialogStore.getState().activeDialog).toBe(
-          "update-unsynced-confirm",
-        );
-      });
-      expect(bridge.installUpdate).not.toHaveBeenCalled();
-      expect(
-        useDesktopDialogStore.getState().updateUnsyncedOtherWindowsUnknown,
-      ).toBe(true);
+      await expectPromptedInsteadOfInstalling(bridge, EPIC_ID);
     } finally {
+      errorSpy.mockRestore();
       restore();
     }
   });
@@ -577,21 +536,16 @@ describe("app update install vs a retained unsynced buffer", () => {
     const handle = openStoreForTest({
       epicId: "epic-syncable",
       userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       // Explicit: `null` means this suite never writes, so a write in
       // one that said so fails rather than resolving quietly.
       writeCommand: null,
     });
-    handle.doc.getMap("epic").set("title", "Syncable");
-    handle.store.setState({ isDirty: true, unsyncedQueueSize: 2 });
+    handle.store.setState({
+      epic: { ...handle.store.getState().epic, title: "Syncable" },
+      isDirty: true,
+      unsyncedQueueSize: 2,
+    });
     registry.acquireMounted("epic-syncable", () => handle);
 
     // Premise: there IS unsynced work, and none of it is unsyncable. Without
@@ -608,6 +562,124 @@ describe("app update install vs a retained unsynced buffer", () => {
       expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
     });
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
+  });
+
+  it("prompts when a live session holds pending or dropped memory-only body edits", async () => {
+    const epicId = "epic-memory-only";
+    const artifactId = "artifact-memory-only";
+    const registry = __getOpenEpicRegistryForTests();
+    const errorSpy = vi
+      .spyOn(appLogger, "error")
+      .mockImplementation(() => undefined);
+    const pair = createFakeBridgePair("sync");
+    const worker = createBodyObligationWorker(pair);
+    const { handle } = openBodyObligationStore(pair, epicId);
+
+    try {
+      handle.projection.apply({ installedArm: "lanes" }, 1);
+      registry.acquireMounted(epicId, () => handle);
+
+      const lease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(artifactId, "linger");
+      await lease.resident;
+
+      const fragment = handle.store.getState().getArtifactFragment(artifactId);
+      if (fragment === null) {
+        throw new Error("artifact body did not become resident");
+      }
+
+      const typeParagraph = (text: string): void => {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText(text)]);
+        fragment.insert(0, [paragraph]);
+      };
+
+      // 1. While the worker holds body/update without admitting it, the edit
+      //    lives only in renderer memory and is unsyncable.
+      typeParagraph("held edit");
+      expect(worker.bodyUpdateCalls).toHaveLength(1);
+      expect(handle.readOwedBodyCuts?.(artifactId)[0]?.state()).toBe("pending");
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.unsyncableWork()).toEqual([
+        expect.objectContaining({
+          epicId,
+          isDirty: true,
+          unsyncable: true,
+        }),
+      ]);
+
+      // 2. Once the worker admits ownership and projects the divergent room,
+      //    the session stays dirty yet becomes syncable across both ambient
+      //    and post-flush reads (untracked cuts are not marked journal-stalled).
+      worker.respondBodyUpdate(0, {
+        outcome: { kind: "queued", reason: "worker accepted" },
+        admission: { kind: "worker-owned", dirtyRevision: 2 },
+      });
+      await waitFor(() => {
+        expect(handle.readOwedBodyCuts?.(artifactId)[0]?.state()).toBe(
+          "worker-owned",
+        );
+      });
+      handle.projection.apply(
+        { isDirty: true, locallyDivergentRoomIds: [artifactId] },
+        2,
+      );
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.unsyncableWork()).toEqual([]);
+      expect(registry.getUnsyncedEditsAfterFlush()).toEqual([
+        expect.objectContaining({
+          epicId,
+          isDirty: true,
+          unsyncable: false,
+        }),
+      ]);
+
+      // 3. When the worker drops a subsequent body/update, the second cut
+      //    transitions to recoverable, stays unsyncable, and blocks Restart.
+      typeParagraph("dropped edit");
+      expect(worker.bodyUpdateCalls).toHaveLength(2);
+      const droppedCut = handle.readOwedBodyCuts?.(artifactId)[1];
+      expect(droppedCut?.state()).toBe("pending");
+      worker.respondBodyUpdate(1, {
+        outcome: { kind: "dropped", reason: "worker holds no replica" },
+        admission: { kind: "refused" },
+      });
+      await waitFor(() => {
+        expect(droppedCut?.state()).toBe("recoverable");
+      });
+
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.unsyncableWork()).toEqual([
+        expect.objectContaining({
+          epicId,
+          isDirty: true,
+          unsyncable: true,
+        }),
+      ]);
+
+      const bridge = new FakeAppUpdatesBridge(readySnapshot(1));
+      renderWithHost(<AppUpdateHeaderButton layout="icon" />, bridge);
+
+      fireEvent.click(await screen.findByTestId("app-update-header-button"));
+
+      await waitFor(() => {
+        expect(useDesktopDialogStore.getState().activeDialog).toBe(
+          "update-unsynced-confirm",
+        );
+      });
+      expect(bridge.installUpdate).not.toHaveBeenCalled();
+      expect(
+        useDesktopDialogStore
+          .getState()
+          .updateUnsyncedEpics.map((row) => row.epicId),
+      ).toEqual([epicId]);
+      expect(registry.retainedCountForTests(epicId)).toBe(0);
+    } finally {
+      worker.destroy();
+      handle.dispose();
+      errorSpy.mockRestore();
+    }
   });
 });
 

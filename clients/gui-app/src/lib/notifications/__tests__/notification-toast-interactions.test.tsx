@@ -27,7 +27,6 @@ const NOTIFICATION: MergedNotificationRow = {
   payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
   hostKind: "agent.stopped",
   appLocalKind: null,
-  globalEntry: null,
   severity: "done",
   outcome: "completed",
   resolvedAt: null,

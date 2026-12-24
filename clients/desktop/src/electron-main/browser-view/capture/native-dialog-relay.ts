@@ -9,7 +9,7 @@ import { log } from "../../app/logger";
  * `"-cancel-dialogs"` (emitted when Chromium cancels a page's dialogs, on
  * navigation or destruction) aborts the boxes it opened. The relay's crash
  * safety also rests on `"-ready-to-commit-navigation"`, emitted as a
- * navigation's commit goes to the page. Verified against Electron 42.11.18 by
+ * navigation's commit goes to the page. Verified against the installed Electron by
  * `__tests__/native-dialog-relay-electron-shape.test.ts`; an Electron bump
  * that changes any of them fails that test.
  */
@@ -271,6 +271,14 @@ export class NativeDialogRelay {
     this.source = source;
     this.port = port;
     this.pageUrl = pageUrl;
+  }
+
+  get hasOpenDialog(): boolean {
+    return (
+      this.held.size !== 0 ||
+      this.passedThrough !== null ||
+      this.electronBox !== null
+    );
   }
 
   get isEngaged(): boolean {

@@ -45,6 +45,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
+import { foldTraycerNoticeRows } from "@/stores/chats/traycer-notice-fold";
 import {
   chatActivityIndicator,
   composerTurnStatus,
@@ -65,12 +66,12 @@ import {
 } from "@/stores/chats/stream-flush-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
 
 /**
@@ -364,6 +365,9 @@ class ThreadHostDouble {
           pinnedUserProviderHandle: null,
         },
         access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: this.streaming ? "running" : "idle",
         activeTurn: null,
@@ -573,15 +577,6 @@ const threadByChatId = new Map(
   Object.values(threads).map((thread) => [thread.spec.chatId, thread]),
 );
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function chatTile(spec: ThreadSpec): EpicCanvasTileRef {
   return {
     id: spec.chatId,
@@ -597,10 +592,7 @@ const epicHandles = new Map(
     const handle = openStoreForTest({
       epicId: spec.epicId,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     getOpenEpicRegistry().acquire(spec.epicId, () => handle);
@@ -740,7 +732,11 @@ function ThreadBody(props: {
     : null;
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
-    () => foldBackgroundEventRows(unfolded, transcriptWindow),
+    () =>
+      foldTraycerNoticeRows(
+        foldBackgroundEventRows(unfolded, transcriptWindow),
+        transcriptWindow,
+      ),
     [unfolded, transcriptWindow],
   );
   const derived = transcript.transcriptDerived;

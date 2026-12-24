@@ -12,7 +12,13 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -20,8 +26,9 @@ interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
     readonly getLocalEntry: () => { readonly hostId: string } | null;
+    readonly getLocalHostId: () => string | null;
     readonly list: () => Promise<readonly []>;
-    readonly findById: (hostId: string) => null;
+    readonly findById: (hostId: string) => HostDirectoryEntry | null;
     readonly onChange: (listener: () => void) => {
       readonly dispose: () => void;
     };
@@ -71,6 +78,7 @@ import type {
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -78,6 +86,7 @@ import { formatSettingsDate } from "@/lib/settings/settings-date";
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
+  overviewHostDirectoryFixture,
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -218,12 +227,7 @@ function mount(management: IHostManagement | null): Mounted {
 function bindingWith(fixture: OverviewHostFixture): HostBindingMock {
   return {
     hostClient: fixture.client,
-    directory: {
-      getLocalEntry: () => null,
-      list: () => Promise.resolve([]),
-      findById: () => null,
-      onChange: () => ({ dispose: () => undefined }),
-    },
+    directory: overviewHostDirectoryFixture(),
   };
 }
 
@@ -324,7 +328,7 @@ function stubClipboard(): ClipboardWriteMock {
 type ClipboardWriteMock = Mock<(value: string) => Promise<void>>;
 
 function installationPane(): HTMLElement {
-  return screen.getByTestId("host-overview-tab-panel-installation");
+  return screen.getByTestId("host-overview-tab-panel-overview");
 }
 
 function inlineAbout(): HTMLElement {
@@ -636,6 +640,7 @@ describe("Overview ▸ Installation — account facts", () => {
     });
     const sandbox = {
       state: "awake" as const,
+      registryState: "awake" as const,
       frozen: false,
       summary,
       ownerKind: "unknown",
@@ -673,7 +678,7 @@ describe("Overview ▸ Installation — account facts", () => {
     ).toBe("under $0.01 an hour");
     expect(
       within(facts).getByTestId("sandbox-card-idle").textContent,
-    ).toContain("Destroyed after 10 min idle");
+    ).toContain("Suspends after 10 min idle");
     expect(
       within(facts).getByTestId("sandbox-card-last-active").textContent,
     ).toBe("No activity reported yet");
@@ -1044,16 +1049,16 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     const management = buildOverviewManagement({ cliManifest: manifestRead });
     readyLocal();
     const { queryClient } = mount(management);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("updates");
 
-    const trigger = screen.getByTestId("host-overview-tab-installation");
+    const trigger = screen.getByTestId("host-overview-tab-updates");
     const dot = await within(trigger).findByTestId(
       "host-overview-installation-dot",
     );
     expect(dot.textContent).toBe(" (command-line tools need an upgrade)");
-    const group = await within(installationPane()).findByTestId(
-      "host-overview-command-line-tools",
-    );
+    const group = await within(
+      screen.getByTestId("host-overview-tab-panel-updates"),
+    ).findByTestId("host-overview-command-line-tools");
     expect(group.textContent).toContain("Command-line tools");
     expect(
       within(group).getByTestId("settings-host-package-manager-upgrade-command")
@@ -1121,27 +1126,27 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     mount(
       buildOverviewManagement({ cliManifest: vi.fn(() => cliManifest(true)) }),
     );
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("updates");
 
     expect(
-      await within(installationPane()).findByTestId(
-        "host-overview-command-line-tools",
-      ),
+      await within(
+        screen.getByTestId("host-overview-tab-panel-updates"),
+      ).findByTestId("host-overview-command-line-tools"),
     ).not.toBeNull();
     expect(
-      within(screen.getByTestId("host-overview-tab-installation")).getByTestId(
+      within(screen.getByTestId("host-overview-tab-updates")).getByTestId(
         "host-overview-installation-dot",
       ),
     ).not.toBeNull();
   });
 
-  it("on a phone, rides the Installation option of the section select and its trigger once selected", async () => {
+  it("on a phone, rides the Updates option of the section select and its trigger once selected", async () => {
     window.innerWidth = 500;
     readyLocal();
     armSettingsOpenIntent({
       section: "host",
       resetToGeneral: false,
-      tab: "installation",
+      tab: "updates",
       draft: null,
       hostId: null,
     });
@@ -1156,11 +1161,11 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     ).not.toBeNull();
 
     await userEvent.setup().click(select);
-    const option = await screen.findByRole("option", { name: /Installation/ });
+    const option = await screen.findByRole("option", { name: /Updates/ });
     expect(
       within(option).getByTestId("host-overview-installation-dot"),
     ).not.toBeNull();
-    // Only the Installation option carries it.
+    // Only the Overview option carries it. The retired Installation tab is Overview.
     const others = screen
       .getAllByRole("option")
       .filter((candidate) => candidate !== option);

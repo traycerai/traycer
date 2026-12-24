@@ -36,7 +36,7 @@ function row(
   parentKind: ChatParentKind,
   overrides: Partial<CompatibleChatRecordSummary>,
 ): CompatibleChatRecordSummary {
-  return {
+  const base: CompatibleChatRecordSummary = {
     chatId,
     ownerUserId: "user-a",
     originHostId: "host-1",
@@ -55,8 +55,9 @@ function row(
     evicted: false,
     pendingMove: false,
     parentKind,
-    ...overrides,
+    ownerEpoch: 0,
   };
+  return Object.assign(base, overrides);
 }
 
 interface Panel {

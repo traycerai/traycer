@@ -1,3 +1,7 @@
+import {
+  captureDraftOwnerLifetime,
+  type DraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
 import { useMemo, useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type {
@@ -36,6 +40,7 @@ import {
 
 export interface LandingWorkspaceContext {
   readonly lifetime: AccountWriteLifetime;
+  readonly draftLifetime: DraftOwnerLifetime | null;
   readonly workspaceFolders: ReadonlyArray<string>;
   readonly workspaceFolderInfoByPath: Readonly<
     Record<string, WorkspaceFolderInfo>
@@ -45,6 +50,7 @@ export interface LandingWorkspaceContext {
   readonly stagedPick: {
     readonly key: WorktreeStagingKey;
     readonly revision: number;
+    readonly intent: WorktreeIntent;
   } | null;
   /** Whether every folder's cached summary has resolved on `hostId`. */
   readonly folderSummariesSettled: boolean;
@@ -64,6 +70,7 @@ export function readLandingWorkspaceContext(
   hostId: string | null,
 ): LandingWorkspaceContext {
   const lifetime = captureAccountWriteLifetime();
+  const draftLifetime = captureDraftOwnerLifetime();
   const draftState = useLandingDraftStore.getState();
   const activeDraft =
     draftId === null
@@ -81,6 +88,7 @@ export function readLandingWorkspaceContext(
       ? null
       : {
           key: landingStagingKey,
+          intent: stagedWorktreeIntent,
           revision: stagedWorktreeIntentRevision(landingStagingKey),
         };
   const worktreeIntentSuspended =
@@ -88,6 +96,7 @@ export function readLandingWorkspaceContext(
   if (activeDraft !== null) {
     return {
       lifetime,
+      draftLifetime,
       ...canonicalLaunchWorkspace(
         activeDraft.workspace,
         stagedWorktreeIntent,
@@ -122,6 +131,7 @@ export function readLandingWorkspaceContext(
   };
   return {
     lifetime,
+    draftLifetime,
     ...canonicalLaunchWorkspace(
       globalWorkspace,
       stagedWorktreeIntent,

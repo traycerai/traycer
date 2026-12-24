@@ -61,6 +61,7 @@ class FakeElectronCookieJar {
   setDisplayMediaRequestHandler(): void {}
   readonly webRequest = {
     onBeforeRequest: (): void => undefined,
+    onBeforeSendHeaders: (): void => undefined,
   };
   on(): void {}
 
@@ -314,6 +315,9 @@ vi.mock("electron", async () => {
       return 1;
     }
     setZoomFactor(): void {}
+    setVisualZoomLevelLimits(): Promise<void> {
+      return Promise.resolve();
+    }
     setBackgroundThrottling(): void {}
     setDevToolsWebContents(): void {}
     openDevTools(): void {}

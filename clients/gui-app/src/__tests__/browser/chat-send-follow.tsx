@@ -1,3 +1,4 @@
+import { signInComposerViewer } from "./composer-viewer";
 import {
   useMemo,
   useState,
@@ -11,7 +12,7 @@ import {
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -55,7 +56,6 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { ChatDiffTargetContext } from "@/components/chat/chat-diff-target";
@@ -107,8 +107,10 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { IDeviceDictationHost } from "@traycer-clients/shared/platform/runner-host";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A SEND INTO A CHAT, end to end: the real chat session store, fed scripted
@@ -125,6 +127,7 @@ import "@/index.css";
 const EPIC_ID = "epic-follow";
 const CHAT_ID = "chat-follow";
 const OWNER_ID = "owner-send";
+signInComposerViewer(OWNER_ID);
 const HOST_ID = "host-send";
 
 const SETTINGS: ChatRunSettings = {
@@ -403,6 +406,9 @@ function open(kind: ScenarioKind): void {
     snapshot: {
       chat: chatRecord(busy),
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: kind === "idle" ? "idle" : "running",
       turnInProgress: busy,
@@ -1076,9 +1082,7 @@ const driver: SendDriver = {
 };
 probeWindow.__followDriver = driver;
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 /**
  * `?focus-row`: the composer as the keyboard focus layout draws it, in the phone
@@ -1234,23 +1238,11 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** The epic the composer reads its title and attachments from. */
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
-  userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  userId: OWNER_ID,
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
@@ -1373,6 +1365,7 @@ export function Fixture(): ReactElement {
     sandboxes: [],
     queue,
     todo: null,
+    codexGoal: null,
   });
   const waitingSend = useMemo((): WaitingSend | null => {
     if (!WAITING) return null;
@@ -1483,8 +1476,10 @@ export function Fixture(): ReactElement {
               }
               setAskedQueueItemId(null);
             }}
+            onWait={null}
             reasons={WAITING_REASONS}
             changed={WAITING_CHANGED}
+            agentSwitch={null}
             waiting={
               WAITING_SEND_NOW
                 ? { kind: "send_now", heldReason: null, mayEndTurn: false }
@@ -1507,6 +1502,7 @@ export function Fixture(): ReactElement {
                     selfAgent={null}
                     activeAgents={[]}
                     todo={null}
+                    codexGoal={null}
                     restore={RESTORE}
                     queue={queue}
                     folded={chrome.folded}

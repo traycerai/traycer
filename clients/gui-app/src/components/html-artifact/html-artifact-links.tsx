@@ -26,7 +26,10 @@ import {
   resolveIndexArtifactPath,
   type IndexArtifactPathSource,
 } from "@/lib/host/resolve-index-artifact-path";
-import { artifactMountPath } from "@/lib/sandbox/artifact-serving/artifact-address";
+import {
+  artifactMountPath,
+  parseArtifactAddress,
+} from "@/lib/sandbox/artifact-serving/artifact-address";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { classifyHref } from "@/markdown/links/classify-href";
 import { resolveArtifactRelativeLinkPath } from "@/markdown/links/resolve-artifact-relative-link";
@@ -300,11 +303,12 @@ function TreeLinks(props: {
   const openPageLink = useCallback(
     (link: SandboxArtifactLink): void => {
       const target = treeLinkFor(link, props.epicId);
-      if (target === null) {
+      const page = parseArtifactAddress(link.pageUrl);
+      if (target === null || page === null) {
         toast("Couldn't open link");
         return;
       }
-      openTreePath(target.path, target.folderChain);
+      openTreePath({ ...target, pageArtifactId: page.artifactId });
     },
     [openTreePath, props.epicId],
   );

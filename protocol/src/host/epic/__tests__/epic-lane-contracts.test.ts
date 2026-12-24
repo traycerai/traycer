@@ -90,12 +90,13 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `epic.status.subscribe` grew `@1.1` to `@1.4` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
-    // `@1.5` for the optional chain position, `@1.6` for a client position request
-    // and `@1.7` for the artifact identity guard.
+    // `@1.5` for the optional chain position, `@1.6` for a client position
+    // request, `@1.7` for the records of earlier documents, `@1.8` for what a
+    // client placed again and `@1.9` for the artifact identity guard.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 7],
       ["epic.status.subscribe", 4],
-      ["artifact.subscribe", 7],
+      ["artifact.subscribe", 9],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
       expect(majorLine.latestMinor).toBe(latestMinor);
@@ -247,9 +248,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords at the pending-row minor, the public-id minors, the bot-facts minor, the description minor and the external-thread minor above them", () => {
+  it("installs epic.listChatRecords through parent-kind minor 16", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(13);
+    expect(majorLine.latestMinor).toBe(16);
     expect(Object.keys(majorLine.versions)).toEqual([
       "7",
       "8",
@@ -258,6 +259,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "11",
       "12",
       "13",
+      "14",
+      "15",
+      "16",
     ]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,
@@ -283,10 +287,24 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       major: 1,
       minor: 12,
     });
-    // @1.13 adds what the chat's parent is.
+    // @1.13 adds each row's transfer watermark.
     expect(majorLine.versions[13]?.contract.schemaVersion).toEqual({
       major: 1,
       minor: 13,
+    });
+    // @1.14 adds when each chat's first message was accepted.
+    expect(majorLine.versions[14]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 14,
+    });
+    expect(majorLine.versions[15]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 15,
+    });
+    // @1.16 adds what the chat's parent is.
+    expect(majorLine.versions[16]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 16,
     });
   });
 });

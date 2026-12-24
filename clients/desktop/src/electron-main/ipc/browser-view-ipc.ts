@@ -1,3 +1,4 @@
+import { showOpenDialog } from "../app/open-dialog";
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
 import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
 import {
@@ -699,6 +700,26 @@ export function registerBrowserViewIpc(
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
       return screen.getDisplayMatching(window.getBounds()).scaleFactor;
+    },
+    windowZoom: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
+      return window.webContents.getZoomFactor();
+    },
+    isWindowFocused: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      return window?.isDestroyed() === false && window.isFocused();
+    },
+    pointerScreenPoint: () => screen.getCursorScreenPoint(),
+    windowScreenPoint: (windowId, point) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) return null;
+      const content = window.getContentBounds();
+      const zoom = window.webContents.getZoomFactor();
+      return {
+        x: content.x + point.x * zoom,
+        y: content.y + point.y * zoom,
+      };
     },
     notifyHostWindowRendererReset: (windowId) => {
       bridge.markRendererUnavailable(windowId);
@@ -1705,6 +1726,16 @@ export function registerBrowserViewIpc(
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.browserViewGuestPressReport,
+    (event, payload) => {
+      manager.viewport.answerWindowPress(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.guestPressReport.parse(payload),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.browserViewAgentFocusReport,
     (event, payload) => {
       manager.agentFocus.report(
@@ -2193,9 +2224,11 @@ export function registerBrowserViewIpc(
             { name: "All files", extensions: ["*"] },
           ],
         };
-        const result = isElectronBrowserWindow(parentWindow)
-          ? await dialog.showOpenDialog(parentWindow, options)
-          : await dialog.showOpenDialog(options);
+        const result = await showOpenDialog(
+          "login",
+          isElectronBrowserWindow(parentWindow) ? parentWindow : undefined,
+          options,
+        );
         const picked = result.canceled ? undefined : result.filePaths[0];
         if (picked === undefined) return null;
         const path = normalizePickedFilePath(picked);

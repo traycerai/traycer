@@ -46,6 +46,7 @@ import { ClaimedComputerNotifier } from "@/providers/claimed-computer-notifier";
 import { OnboardingPage } from "@/components/onboarding/onboarding-page";
 import { FirstTaskImportBridge } from "@/components/onboarding/first-task-guide";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
+import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
 import { TabDetachOwner } from "@/components/layout/tabs/tab-detach-owner";
 import { AuthLandingPage } from "@/components/auth/auth-landing-page";
 import {
@@ -214,6 +215,7 @@ export function RootComponent() {
                     the first launch after the update, whatever the window
                     shows. */}
                 <EnvironmentSheetsHost />
+                <TaskMoveDialogHost />
                 {/* Mobile-only full-screen notifications surface (renders null on
                   desktop, where the header bell + popover are used instead). */}
                 <NotificationsMobileSheet />
@@ -262,13 +264,10 @@ export function RootSurface(props: {
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
   // One quit bridge for every shell, mounted above the split: sign-in and the
-  // tour render without `AppShell`, and a window that never answers the quit's
-  // fresh read leaves Quit asking for the system box. Answering from the live
-  // registry (it holds nothing for a signed-out window, and reports whatever a
-  // mixed window still holds) means the bridge must not be remounted when the
-  // window moves between the shells: a fence it holds across a sign-in or a
-  // sign-out is the same fence. Inside `HostReadyGate`, so a window whose host
-  // is not ready still answers nothing and gets the one box.
+  // tour render without `AppShell`, and keeping a single bridge mounted across
+  // shell transitions preserves its lifecycle readiness and snapshot state
+  // while answering from the live registry (empty when signed out, and
+  // reporting whatever a mixed window still holds). Inside `HostReadyGate`.
   return (
     <>
       <QuitInterceptBridge />

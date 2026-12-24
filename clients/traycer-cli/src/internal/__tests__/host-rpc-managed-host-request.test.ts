@@ -5,14 +5,17 @@ import {
   type LocalGrantRpcSocketFactory,
 } from "../../../../shared/host-transport/__tests__/local-team-grant-test-support";
 import { createCliWebSocketFactory } from "../cli-websocket";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import type { RequestOfMethod } from "../../../../shared/host-transport/host-messenger";
 import type { ManagedCliIdentity } from "@traycer/protocol/host/managed-cli-auth";
 import { readHostPidMetadata } from "../../host/pid-metadata";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { resolveHostAuth } from "../host-auth";
 import { createManagedHostRequest, PLAIN_DISPATCH } from "../host-rpc";
 import {
-  readManagedHostCredential,
   isManagedCliAuth,
+  MANAGED_ACCOUNT_UNCONFIRMED,
+  readManagedHostCredential,
 } from "../managed-host-auth";
 
 // A managed read and its later write stay on one host and one owner. The real
@@ -77,6 +80,7 @@ function storeCredential(token: string, identity: ManagedCliIdentity): void {
     token,
     expiresAtMs: Date.now() + 3_600_000,
     identity,
+    actorId: identity.kind === "user" ? identity.id : null,
   });
 }
 
@@ -152,7 +156,146 @@ async function readThenPrepareWrite(): Promise<
     );
 }
 
+async function leaveRequestUnanswered<
+  Method extends keyof HostRpcRegistry & string,
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  timeoutMs: number,
+  message: string,
+): Promise<void> {
+  const request = createManagedHostRequest()(method, params, {
+    ...PLAIN_DISPATCH,
+    responseTimeoutMs: timeoutMs,
+  });
+  const socket = await peer.nextSocket();
+  socket.fireOpen();
+  const open = await socket.waitForFrame(
+    (frame) => frame.kind === "open",
+    undefined,
+  );
+  if (open.kind !== "open") throw new Error("Expected a managed open");
+  socket.fireMessage({
+    kind: "openAck",
+    manifest: open.manifest,
+    optionalManifest: open.optionalManifest,
+    capabilities: [],
+  });
+  const frame = await socket.waitForFrame(
+    (sent) => sent.kind === "request",
+    undefined,
+  );
+  if (frame.kind !== "request") throw new Error("Expected a request");
+  await expect(request).rejects.toMatchObject({
+    code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    message,
+  });
+}
+
 describe("createManagedHostRequest", () => {
+  it("keeps an unanswered managed open as unreachable because no request was sent", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = createManagedHostRequest()(
+        "providers.list",
+        { native: null },
+        PLAIN_DISPATCH,
+      );
+      const rejection = expect(request).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+        message: `${MANAGED_ACCOUNT_UNCONFIRMED} Try again.`,
+      });
+      const socket = await peer.nextSocket();
+      socket.fireOpen();
+      const open = await socket.waitForFrame(
+        (frame) => frame.kind === "open",
+        undefined,
+      );
+      if (open.kind !== "open") throw new Error("Expected a managed open");
+
+      await vi.advanceTimersByTimeAsync(15_001);
+
+      expect(socket.sent).toEqual([open]);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a late model-list answer as safe to retry", async () => {
+    await leaveRequestUnanswered(
+      "agent.listHarnessModels",
+      {
+        epicId: null,
+        senderAgentId: null,
+        harnessId: "codex",
+        profileId: null,
+      },
+      5,
+      "The model list is taking longer than expected. Try again in a moment.",
+    );
+  });
+
+  it("reports a dropped model-list answer as unreadable and safe to retry", async () => {
+    const request = createManagedHostRequest()(
+      "agent.listHarnessModels",
+      {
+        epicId: null,
+        senderAgentId: null,
+        harnessId: "codex",
+        profileId: null,
+      },
+      PLAIN_DISPATCH,
+    );
+    const socket = await peer.nextSocket();
+    socket.fireOpen();
+    const open = await socket.waitForFrame(
+      (frame) => frame.kind === "open",
+      undefined,
+    );
+    if (open.kind !== "open") throw new Error("Expected a managed open");
+    socket.fireMessage({
+      kind: "openAck",
+      manifest: open.manifest,
+      optionalManifest: open.optionalManifest,
+      capabilities: [],
+    });
+    await socket.waitForFrame((frame) => frame.kind === "request", undefined);
+    socket.onclose?.({
+      code: 1006,
+      reason: "connection lost",
+      wasClean: false,
+    });
+
+    await expect(request).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message: "The model list could not be read. Try again in a moment.",
+    });
+  });
+
+  it("reports a late answer for other calls and preserves the account error for other transport failures", async () => {
+    await leaveRequestUnanswered(
+      "providers.list",
+      { native: null },
+      5,
+      "The host is taking longer than expected to answer. The request was sent and may still be carried out; check before sending it again.",
+    );
+
+    const request = createManagedHostRequest()(
+      "providers.list",
+      { native: null },
+      PLAIN_DISPATCH,
+    );
+    const socket = await peer.nextSocket();
+    socket.fireOpen();
+    socket.onerror?.({ message: "connection failed" });
+    await expect(request).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+      message: `${MANAGED_ACCOUNT_UNCONFIRMED} Try again.`,
+    });
+    expect(socket.sent.some((frame) => frame.kind === "request")).toBe(false);
+  });
+
   it("serves the write with a renewed credential for the same host and owner", async () => {
     const write = await readThenPrepareWrite();
     storeCredential("token-2", OWNER);

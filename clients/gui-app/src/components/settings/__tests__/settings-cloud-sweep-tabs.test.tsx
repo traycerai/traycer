@@ -117,7 +117,7 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     }
   });
 
-  it("Providers: selecting another provider in the rail and opening Env, MCP and Plans & limits tabs in the window", async () => {
+  it("Providers: selecting another provider in the rail and opening Env and Profiles & Limits tabs in the window, with no MCP tab on an environment", async () => {
     const user = userEvent.setup();
     const view = await renderSection("providers");
     assertCleanCloud(view.container, true);
@@ -127,7 +127,8 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     await settle();
     assertCleanCloud(view.container, true);
 
-    for (const tabName of ["Env", "MCP", "Plans & limits"]) {
+    expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
+    for (const tabName of ["Env", "Profiles & Limits"]) {
       await user.click(screen.getByRole("tab", { name: tabName }));
       await settle();
       assertCleanCloud(view.container, true);
@@ -155,25 +156,20 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     }
   });
 
-  it("Model routing: opening Equivalent models (with Test a model) and Overrides tabs on Studio", async () => {
+  it("Model routing: opening Test a model and When to switch on Studio", async () => {
     const user = userEvent.setup();
     selectComputerScope("environment-dropdown", STUDIO_ID, "Studio");
     const view = await renderSection("fallback");
     expect(refusalReport()).toEqual([]);
 
     await user.click(
-      screen.getByTestId("settings-fallback-tab-equivalentModels"),
+      await screen.findByRole("button", { name: "Test a model" }),
     );
     await settle();
     expect(refusalReport()).toEqual([]);
     expect(view.container.textContent).not.toMatch(RAW_REFUSAL);
 
-    await user.click(screen.getByTestId("fallback-test-model-button"));
-    await settle();
-    expect(refusalReport()).toEqual([]);
-    expect(view.container.textContent).not.toMatch(RAW_REFUSAL);
-
-    await user.click(screen.getByTestId("settings-fallback-tab-overrides"));
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
     await settle();
     expect(refusalReport()).toEqual([]);
     expect(view.container.textContent).not.toMatch(RAW_REFUSAL);
@@ -195,13 +191,13 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     expect(view.container.textContent).not.toMatch(RAW_REFUSAL);
   });
 
-  it("Host Overview: opening Updates, Data, Ports tabs and Doctor sheet on Studio", async () => {
+  it("Host Overview: opening Overview, Data, Ports tabs and Doctor sheet on Studio", async () => {
     const user = userEvent.setup();
     selectComputerScope("host-group", STUDIO_ID, "Studio");
     const view = await renderSection("host");
     expect(refusalReport()).toEqual([]);
 
-    for (const tab of ["updates", "data", "ports"] as const) {
+    for (const tab of ["overview", "data", "ports"] as const) {
       await user.click(screen.getByTestId(`host-overview-tab-${tab}`));
       await settle();
       expect(refusalReport()).toEqual([]);

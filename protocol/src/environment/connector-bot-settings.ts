@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { triggerInstallSnapshotSchema } from "./connector-trigger-descriptors";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   connectorBindingSchema,
   connectorProviderIdSchema,
+  triggerProposalRuleSchema,
 } from "./connector-bindings";
 
 /**
@@ -23,6 +25,32 @@ export const connectorBotKeySchema = lazySchema(() =>
   }),
 );
 export type ConnectorBotKey = z.infer<typeof connectorBotKeySchema>;
+
+const proposalRef = lazySchema(() => z.string().trim().min(1).max(64));
+
+export const connectorBindingListQuerySchema = lazySchema(() =>
+  connectorBotKeySchema.extend({ proposalRef: proposalRef.optional() }),
+);
+
+/** Allow names the card and the install the person selected. The server owns origin. */
+export const connectorBindingAllowRequestSchema = lazySchema(() =>
+  connectorBotKeySchema
+    .extend({
+      proposalRef,
+      installKey: identifier,
+      installSnapshot: triggerInstallSnapshotSchema,
+      ...triggerProposalRuleSchema.shape,
+    })
+    .refine(
+      ({ installKey, installSnapshot }) =>
+        installSnapshot.state === "disconnected" ||
+        installSnapshot.installKeys.includes(installKey),
+      "Choose an installation offered on the card",
+    ),
+);
+export type ConnectorBindingAllowRequest = z.infer<
+  typeof connectorBindingAllowRequestSchema
+>;
 
 export const connectorBindingOptionsQuerySchema = lazySchema(() =>
   connectorBotKeySchema.extend({
@@ -46,6 +74,8 @@ export const connectorBindingOptionsResponseSchema = lazySchema(() =>
   z.strictObject({
     options: z.array(connectorBindingOptionSchema).max(1_000),
     nextCursor: z.string().min(1).max(2_048).nullable(),
+    /** The saved Teams or Discord destination, only on the page that lists it. */
+    selectedScopeKey: identifier.optional(),
   }),
 );
 export const connectorBindingOptionsResponseReaderSchema = lazySchema(() =>
@@ -82,6 +112,64 @@ export const connectorBindingAnswerReaderSchema = lazySchema(() =>
   }),
 );
 
+/** Older editors spread their read into a strict write. Only opt-in readers
+ * receive these server-owned fields, including defaults for older servers. */
+export const connectorBindingDetailsReaderSchema = lazySchema(() =>
+  connectorBindingReaderSchema.extend({
+    paused: z.boolean().default(false),
+    origin: z.enum(["manual", "chat"]).default("manual"),
+    originRef: proposalRef.nullish(),
+  }),
+);
+export type ConnectorBindingDetails = z.infer<
+  typeof connectorBindingDetailsReaderSchema
+>;
+
+/** Only an explicit unseen decision lets a reopened card offer Allow. */
+const proposalDecisionSchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.object({ state: z.literal("unseen") }),
+    z.object({ state: z.literal("removed") }),
+    z.object({ state: z.literal("disconnected") }),
+    z.object({
+      state: z.literal("bound"),
+      bindingId: identifier,
+      createdAt: connectorBindingWriteSchema.shape.createdAt,
+    }),
+  ]),
+);
+export type ConnectorProposalDecision = z.infer<typeof proposalDecisionSchema>;
+
+export const connectorBindingDetailsListResponseReaderSchema = lazySchema(() =>
+  z
+    .object({
+      bindings: z.array(connectorBindingDetailsReaderSchema).max(1_000),
+      supportsPause: z.boolean().default(false),
+      proposalDecision: proposalDecisionSchema.optional(),
+    })
+    .refine(({ bindings, proposalDecision }) => {
+      if (proposalDecision?.state !== "bound") return true;
+      const matches = bindings.filter(
+        (binding) => binding.id === proposalDecision.bindingId,
+      );
+      return (
+        matches.length === 1 &&
+        matches[0]?.createdAt === proposalDecision.createdAt
+      );
+    }, "A bound proposal must identify one visible binding"),
+);
+export const connectorBindingDetailsAnswerReaderSchema = lazySchema(() =>
+  z.object({
+    binding: connectorBindingDetailsReaderSchema,
+  }),
+);
+
+export const connectorBindingAllowResponseReaderSchema = lazySchema(() =>
+  connectorBindingDetailsAnswerReaderSchema.extend({
+    alreadyAdded: z.boolean(),
+  }),
+);
+
 export const connectorBindingRemoveQuerySchema = lazySchema(() =>
   connectorBotKeySchema.extend({
     bindingId: identifier,
@@ -89,6 +177,17 @@ export const connectorBindingRemoveQuerySchema = lazySchema(() =>
 );
 export type ConnectorBindingRemoveQuery = z.infer<
   typeof connectorBindingRemoveQuerySchema
+>;
+
+/** PUT /state compares the version the editor read with the stored row. */
+export const connectorBindingStateWriteSchema = lazySchema(() =>
+  connectorBindingRemoveQuerySchema.extend({
+    paused: z.boolean(),
+    updatedAt: connectorBindingWriteSchema.shape.updatedAt,
+  }),
+);
+export type ConnectorBindingStateWrite = z.infer<
+  typeof connectorBindingStateWriteSchema
 >;
 
 /** Why Slack would not create or rename a bot's handle. */

@@ -17,10 +17,13 @@ import {
   COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
+  TASK_BOT_ORDER_DROP_TARGET_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
+  isBotOrderOnlySource,
   isRecord,
   readComposerAttachmentDropTargetData,
   readEpicCanvasDragSourceData,
+  readTaskBotOrderDropTargetData,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropTargetData,
   type EpicCanvasSidebarNodeDragData,
@@ -37,8 +40,9 @@ import {
 import { TOP_LEVEL_FILLABLE_TARGET } from "@/components/layout/tabs/top-level-tab-dnd";
 
 /**
- * The payload of a task panel bot or thread row's drag in flight
- * (`chatRow`), under its active id (which embeds the row's occurrence).
+ * The payload of a task panel row's drag in flight (`rowKind`: a bot, thread
+ * or teammate's bot row), under its active id (which embeds the row's
+ * occurrence).
  * Written only by the root provider at drag start, and cleared by it at drag
  * end, at drag cancel and when it unmounts, so a later drag never reads an
  * earlier one's payload.
@@ -100,6 +104,7 @@ function readActiveDragKind(active: Active): string | null {
 type EpicRootDropTargetKind =
   | EpicCanvasDropTargetData["kind"]
   | typeof COMPOSER_ATTACHMENT_DROP_TARGET_TYPE
+  | typeof TASK_BOT_ORDER_DROP_TARGET_TYPE
   | typeof HEADER_TAB_SLOT_DND_TYPE
   | typeof TOP_LEVEL_FILLABLE_TARGET;
 
@@ -131,13 +136,20 @@ function targetKindsForSource(
   source: EpicCanvasDragSourceData | null,
 ): ReadonlyArray<EpicRootDropTargetKind> {
   if (sourceKind === null) return [];
+  // Ahead of every chat row rule: a teammate's bot only reorders its list.
+  if (isBotOrderOnlySource(source)) return [TASK_BOT_ORDER_DROP_TARGET_TYPE];
   if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly) {
     return [COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
   }
   // A task panel chat row opens where an artifact row opens, but has no
-  // parent in the artifact tree to change, so no reparent targets.
+  // parent in the artifact tree to change, so no reparent targets. A bot row
+  // can also take a gap in its own Bots list, which the list admits.
   if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
-    return [...CANVAS_TARGET_KINDS, COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
+    return [
+      ...CANVAS_TARGET_KINDS,
+      COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
+      TASK_BOT_ORDER_DROP_TARGET_TYPE,
+    ];
   }
   if (sourceKind === HEADER_TAB_DND_TYPE) {
     return [HEADER_TAB_SLOT_DND_TYPE, TOP_LEVEL_FILLABLE_TARGET];
@@ -182,6 +194,8 @@ const TARGET_KIND_PRIORITY = {
   "sidebar-reparent-row": 7,
   "sidebar-reparent-folder": 7,
   "sidebar-reparent-panel": 8,
+  // A Bots list lies in the sidebar, where no other target takes a bot row.
+  [TASK_BOT_ORDER_DROP_TARGET_TYPE]: 7,
 } as const satisfies Record<EpicRootDropTargetKind, number>;
 
 function isEpicRootDropTargetKind(
@@ -214,6 +228,29 @@ export function getLastCollisionPointerPoint(): PointLike | null {
 
 export function clearLastCollisionPointerPoint(): void {
   lastCollisionPointerPoint = null;
+}
+
+/**
+ * Whether a Bots list takes the drag at `point`: it admits the dragged row,
+ * and the point is where its rows are seen. The list's box runs on under its
+ * search bar and past its scroller's edges, where none of it shows.
+ */
+function botOrderListTakes(
+  data: unknown,
+  source: EpicCanvasDragSourceData | null,
+  point: PointLike | null,
+): boolean {
+  const target = readTaskBotOrderDropTargetData(data);
+  if (target === null || source === null || point === null) return false;
+  const viewport = target.viewport();
+  return (
+    viewport !== null &&
+    point.x >= viewport.left &&
+    point.x < viewport.left + viewport.width &&
+    point.y >= viewport.top &&
+    point.y < viewport.top + viewport.height &&
+    target.accepts(source)
+  );
 }
 
 /**
@@ -260,6 +297,17 @@ export const epicRootCollisionDetection: CollisionDetection = (args) => {
       ) {
         return [];
       }
+    }
+    if (
+      kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+      !botOrderListTakes(
+        args.droppableContainers.find((candidate) => candidate.id === hit.id)
+          ?.data.current,
+        activeSource,
+        lastCollisionPointerPoint,
+      )
+    ) {
+      return [];
     }
     return [{ hit, rank: TARGET_KIND_PRIORITY[kind] }];
   });

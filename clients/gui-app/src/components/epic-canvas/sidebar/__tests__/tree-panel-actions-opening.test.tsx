@@ -15,6 +15,7 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
@@ -58,21 +59,11 @@ afterEach(() => {
 });
 
 describe("<TreePanelActions /> for a sent task", () => {
-  it("draws Add artifact enabled while the role has not followed the snapshot", () => {
+  it("draws Add artifact disabled while the role has not followed the snapshot", () => {
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
-      factories: {
-        streamClientFactory: () => ({
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        }),
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     handle.store.setState({ snapshotLoaded: true, permissionRole: null });
@@ -96,9 +87,11 @@ describe("<TreePanelActions /> for a sent task", () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByTestId("add").dataset.retainEnabledAppearance).toBe(
-      "true",
-    );
+    const add = screen.getByTestId("add");
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    expect(add).toHaveProperty("disabled", false);
+    expect(add.className).toContain("aria-disabled:cursor-not-allowed");
+    expect(add.dataset.retainEnabledAppearance).toBeUndefined();
   });
 });
 

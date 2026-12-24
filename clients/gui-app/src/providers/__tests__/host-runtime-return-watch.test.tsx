@@ -32,7 +32,6 @@ import {
   USER_ID,
   type WatchRunnerHost,
 } from "./host-runtime-relay-fixture";
-import type { IStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-stream-factory";
 import { relayFactoryHarness } from "./relay-factory-harness";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -50,19 +49,10 @@ vi.mock(
     const harnessModule = await import("./relay-factory-harness");
     return {
       ...actual,
-      createWhatwgStreamWebSocketFactory: () => {
-        const { relayFactoryHarness } = harnessModule;
-        const original = actual.createWhatwgStreamWebSocketFactory();
-        const factory: IStreamWebSocketFactory = {
-          create: (url, priority) => {
-            const delegate = relayFactoryHarness.delegate;
-            return delegate === null
-              ? original.create(url, priority)
-              : delegate.create(url, priority);
-          },
-        };
-        return factory;
-      },
+      createWhatwgStreamWebSocketFactory: () =>
+        harnessModule.createRelayHarnessSocketFactory(
+          actual.createWhatwgStreamWebSocketFactory(),
+        ),
     };
   },
 );
@@ -218,6 +208,10 @@ describe("return watch through the host runtime provider", () => {
     relay.hostAvailable = false;
     const window = await mountWindow(await signedInRunnerHost(), null);
     poolServes();
+    // Fake time cannot finish the dial, whose Noise setup awaits real
+    // WebCrypto. Once the dial reaches the relay it parks, and fake time
+    // repeats its refusals until the lease is dead.
+    await vi.waitFor(() => expect(relay.attachGrants).toHaveLength(1));
     await untilRemoteDead();
     await advance(REMOTE_SESSION_LINGER_MS + 1_000);
     expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });

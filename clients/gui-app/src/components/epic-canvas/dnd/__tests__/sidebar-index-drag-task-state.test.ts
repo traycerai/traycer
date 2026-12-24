@@ -20,6 +20,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 vi.mock("@traycer-clients/shared/host-transport/served-stream-majors", () => ({
   CLIENT_SERVED_STREAM_MAJORS: {},
@@ -36,17 +37,7 @@ function openTask(initial: TaskState) {
     epicId: DRAG.epicId,
     userId: null,
     writeCommand: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
   });
   opened.push(handle);
   handle.store.setState(initial);
@@ -146,7 +137,7 @@ describe("a sidebar drag begun on a projection with the task-selected state mode
     expect(sidebarDragHolds(drag)).toBe(false);
   });
 
-  it("refuses a task whose projection holds no artifact rows, and takes the legacy arm's", () => {
+  it("refuses a task whose projection holds no artifact rows", () => {
     served.handle = openTask({
       installedArm: "lanes",
       artifactRecordMode: modeOf("state2Index1"),
@@ -158,11 +149,5 @@ describe("a sidebar drag begun on a projection with the task-selected state mode
       artifactRecordMode: null,
     }).handle;
     expect(sidebarDragBinding({ ...DRAG }).kind).toBe("refused");
-
-    served.handle = openTask({
-      installedArm: "legacy",
-      artifactRecordMode: null,
-    }).handle;
-    expect(sidebarDragBinding({ ...DRAG }).kind).toBe("projection");
   });
 });

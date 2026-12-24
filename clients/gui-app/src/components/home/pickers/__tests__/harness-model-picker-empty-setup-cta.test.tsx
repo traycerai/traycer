@@ -307,6 +307,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
       expect(useProvidersFocusStore.getState().focusHarnessId).toBe(id);
       expect(onOpenProviderSettings).toHaveBeenCalledTimes(1);
+      expect(onOpenProviderSettings).toHaveBeenCalledWith("account");
     },
   );
 

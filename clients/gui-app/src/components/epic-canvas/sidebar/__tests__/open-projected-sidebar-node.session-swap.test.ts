@@ -16,15 +16,15 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import {
   defaultTestEpicSessionEnvironment,
-  deliverTestLegacyEpicSnapshot,
   fakeArtifactIndexLaneSource,
   installTestEpicSessionEnvironment,
-  installTestLegacyEpicStreamFactory,
+  installTestLaneEpicSessions,
   openTestEpicTab,
+  serveTestLaneEpicTask,
   setTestArtifactIndexLane,
-  type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   mountTestSelectionAuthority,
@@ -67,13 +67,13 @@ describe("openProjectedSidebarNodeInTabWhenAvailable across a session move", () 
   it("moves its pin to the new index session and opens on that session's live answer", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
-    const streams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
     openTestEpicTab("t1", EPIC_ID, "Title");
     __syncEpicParkingOpenTabsForTests();
     getEpicSessionController().attachSurface(EPIC_ID, "t1");
     await waitFor(() => expect(streams).toHaveLength(1));
-    act(() => deliverTestLegacyEpicSnapshot(streams[0], "room-a"));
+    act(() => serveTestLaneEpicTask(streams[0]));
     await waitFor(() => expect(lane.sessions).toHaveLength(1));
     const epicHandle = getOpenEpicRegistry().peek(EPIC_ID);
     if (epicHandle === null) throw new Error("the task is not open");
@@ -96,7 +96,7 @@ describe("openProjectedSidebarNodeInTabWhenAvailable across a session move", () 
       computers?.goCold("host-a");
     });
     await waitFor(() => expect(streams).toHaveLength(2));
-    act(() => deliverTestLegacyEpicSnapshot(streams[1], "room-b"));
+    act(() => serveTestLaneEpicTask(streams[1]));
     await waitFor(() => expect(lane.sessions).toHaveLength(2));
     await waitFor(() =>
       expect(lane.sessions[1].sentOfKind("pin")).toHaveLength(1),

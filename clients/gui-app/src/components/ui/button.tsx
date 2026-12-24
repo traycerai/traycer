@@ -78,13 +78,24 @@ const buttonVariants = cva(
         // taking the popover case from 1.000 - identical to the surface - up
         // to a visible 1.087. The `dark:*-input/*` fills stay: `--input`
         // never collapses.
-        outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
+        //
+        // Soft-disabled (`aria-disabled`, which keeps it focusable for the
+        // tooltip that says why), it keeps its resting fill under the
+        // pointer, so it reads as off rather than as something to press;
+        // keyboard focus still draws its ring. The attribute outranks the
+        // hover fill, and the `dark:` twin outranks the dark one.
+        outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 aria-disabled:hover:bg-background dark:aria-disabled:hover:bg-input/30 ${ON_STATE}`,
         // `outline`'s border with a translucent fill: a clickable ROW sitting
         // over other rows scrolling underneath it (session import's
         // already-imported task), where `outline`'s opaque `bg-background`
         // would occlude them. A row naming what is open beside it
         // (`aria-current`) takes the on state too.
         "card-row": `border-border bg-background/60 hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE} aria-[current=true]:border-foreground/20 aria-[current=true]:bg-foreground/8 aria-[current=true]:text-foreground dark:aria-[current=true]:bg-foreground/15`,
+        // A list row naming what is open beside it (`aria-current`), drawn on
+        // only where the two share the width (`@2xl`): on a narrow page the
+        // list stands alone, with nothing open.
+        "pane-row":
+          "hover:bg-foreground/5 hover:text-foreground active:press-scrim @2xl:aria-[current=true]:bg-foreground/8 @2xl:aria-[current=true]:text-foreground dark:@2xl:aria-[current=true]:bg-foreground/15",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/80 active:press-scrim aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         // Same two weights as `outline` above, and for the same reason: the
@@ -200,10 +211,6 @@ const buttonVariants = cva(
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
-        // A bubble's actions in a bot's conversation, on a pill that sits on
-        // the bubble's edge within its inset and the 8px gap under it.
-        "icon-2xs":
-          "size-5 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-7 rounded-sm in-data-[slot=button-group]:rounded-md",
         // `icon-xs` in a tree row a finger uses: the 24px box stays, and its
         // hit area reaches 6px to each side, the room it has beside the row's
@@ -262,12 +269,30 @@ const buttonVariants = cva(
         // exactly as the static chip wraps.
         "route-chip":
           "h-auto min-h-7 min-w-0 max-w-full shrink flex-wrap justify-start gap-1.5 rounded-lg px-2.5 py-1 text-left text-ui-sm font-normal whitespace-normal has-data-[icon=inline-end]:pr-2 [&_svg:not([class*='size-'])]:size-3.5",
+        // A quiet activity row of a conversation, as the Detailed view's
+        // activity rows are drawn (`chat/segments/segment-row.tsx`): a muted
+        // one-line label at the text size of its neighbours, left-aligned and
+        // no taller than its line. The bot view's lines lay one under their
+        // words, so it is their hover and their click.
+        "activity-row":
+          "h-auto min-w-0 max-w-full shrink justify-start gap-2 rounded-sm px-1 py-1 text-left text-ui-sm font-normal",
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",
+        // One action row of a phone bottom sheet: comfortable touch height,
+        // centred label, and an inset keyboard ring that never clips at edges.
+        "sheet-row":
+          "h-auto min-h-12 min-w-0 items-center justify-start gap-3 rounded-none px-5 py-3 text-left text-ui font-normal whitespace-normal focus-visible:ring-inset",
         // Text actions that must remain comfortable to tap on a phone.
         touch:
           "h-auto min-h-11 min-w-0 max-w-full gap-1.5 px-2 py-2 text-ui-xs whitespace-normal",
+        // One action inside a phone's floating Material selection pill.
+        "touch-pill":
+          "h-auto min-h-10 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-1.5 text-ui-sm font-normal whitespace-normal",
+        // One action inside iOS's floating selection capsule: 44px touch
+        // target with rounded-full ends and Safari-proportioned label padding.
+        "touch-callout":
+          "h-auto min-h-11 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-2 text-ui-sm font-normal whitespace-normal",
       },
     },
     defaultVariants: {

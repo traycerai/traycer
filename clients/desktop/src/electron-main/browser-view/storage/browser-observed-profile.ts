@@ -1,3 +1,4 @@
+import { isGuestCookie } from "@traycer/protocol/host/browser/connector-guest-policy";
 import {
   BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_BURST,
   BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES,
@@ -384,9 +385,16 @@ function refill(state: ObservedConnectionState, now: number): number {
  * revision.
  */
 export async function applyBrowserObservedProfile(
-  observed: BrowserObservedProfile,
+  incoming: BrowserObservedProfile,
   dependencies: BrowserObservedProfileDependencies,
 ): Promise<BrowserObservedProfileResult> {
+  const observed = {
+    ...incoming,
+    cookies:
+      incoming.cookies.length > BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES
+        ? []
+        : incoming.cookies.filter(isGuestCookie),
+  };
   const debugEnabled = isDebugEnabled();
   const decisions = debugEnabled
     ? observed.cookies.slice(0, 64).map((cookie) => ({
@@ -433,7 +441,7 @@ export async function applyBrowserObservedProfile(
     const scope = registrableDomain(observed.domain);
     if (scope === null) return refuseFrame(observed.domain, "domain-mismatch");
     if (
-      observed.cookies.length > BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES
+      incoming.cookies.length > BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES
     ) {
       return refuseFrame(scope, "over-bound");
     }

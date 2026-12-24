@@ -13,7 +13,7 @@ import { gzipSync } from "node:zlib";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { AppAdapter } from "electron-updater/out/AppAdapter";
 import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor";
@@ -35,6 +35,8 @@ interface FixtureState {
     readonly query: string;
     readonly range: string | null;
     readonly authorization: string | null;
+    /** Milliseconds from the case's start to the request's arrival. */
+    readonly atMs: number;
   }>;
   readonly assets: Map<string, Buffer>;
   readonly manifests: Map<string, string>;
@@ -105,13 +107,44 @@ const originalStagingToken = process.env.TRAYCER_STAGING_RELEASE_TOKEN;
 const originalFetch = globalThis.fetch;
 let fixtureServer: Server | null = null;
 let fixtureDirectory: string | null = null;
+// The running case's start, fixture and updater, for its failure report.
+let caseStartedAtMs = 0;
+let caseFixture: FixtureState | null = null;
+let caseUpdater: typeof import("../updater") | null = null;
 
-afterEach(async () => {
-  fixtureServer?.closeAllConnections();
-  await new Promise<void>(
-    (resolve) => fixtureServer?.close(() => resolve()) ?? resolve(),
+/**
+ * A timeout alone does not say where a case was. A failed case prints how far
+ * the updater got and each request the fixture received, with when it arrived,
+ * which tells a case stuck on one step from a case slow throughout. `status` is
+ * null until the updater has loaded, and `requests` until the fixture server
+ * has started. A passing case prints nothing.
+ */
+function reportFailedCase(): void {
+  console.error(
+    "desktop release reader: the failed case's updater and requests",
+    JSON.stringify({
+      afterMs: Math.round(performance.now() - caseStartedAtMs),
+      status: caseUpdater?.getAppUpdateSnapshot().status ?? null,
+      requests:
+        caseFixture?.requests.map(
+          (request) =>
+            `+${request.atMs}ms ${request.origin}${request.path}${request.query}${request.range === null ? "" : ` ${request.range}`}`,
+        ) ?? null,
+    }),
   );
-  fixtureServer = null;
+}
+
+beforeEach(() => {
+  caseStartedAtMs = performance.now();
+});
+
+afterEach(async ({ task }) => {
+  // Read before the teardown below closes the fixture's connections, which can
+  // move a stuck updater on to "error".
+  if (task.result?.state === "fail") reportFailedCase();
+  caseFixture = null;
+  caseUpdater = null;
+  await closeFixtureServer();
   if (fixtureDirectory !== null)
     rmSync(fixtureDirectory, { recursive: true, force: true });
   fixtureDirectory = null;
@@ -163,7 +196,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         selected.version,
         "stable",
       );
-      const { serverUrl, stop } = await startFixtureServer(state);
+      const { serverUrl } = await startFixtureServer(state);
       const { updater, autoUpdater } = await loadRealUpdater(
         serverUrl,
         "1.0.0",
@@ -203,7 +236,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
             `/desktop/${selected.version}/${selected.assetName}`,
         ),
       ).toBe(true);
-      await stop();
     },
   );
 
@@ -237,7 +269,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       stableHead.version,
       "rc",
     );
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, autoUpdater } = await loadRealUpdater(
       serverUrl,
       previousRc.version,
@@ -284,7 +316,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
           request.origin === "api.github.com",
       ),
     ).toBe(false);
-    await stop();
   });
 
   it("downloads fully when the installed version is outside the CDN index", async () => {
@@ -295,7 +326,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       "Traycer.exe",
     );
     const state = makeFixtureState([selected], selected.version, "stable");
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, autoUpdater } = await loadRealUpdater(serverUrl, "0.9.0", {
       environment: "production",
     });
@@ -332,7 +363,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
           request.origin === "api.github.com",
       ),
     ).toBe(false);
-    await stop();
   });
 
   it("lets an implicit RC follower graduate to its stable release", async () => {
@@ -354,7 +384,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       stable.version,
       "rc",
     );
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater } = await loadRealUpdater(serverUrl, "1.2.0-rc.1", {
       environment: "production",
     });
@@ -374,7 +404,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     expect(
       state.requests.some((request) => request.origin === "github.com"),
     ).toBe(false);
-    await stop();
   });
 
   it("uses the staging CDN without resolving credentials or sending authorization", async () => {
@@ -391,7 +420,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       null,
     );
     const state = makeFixtureState([previous, candidate], null, "staging");
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, credentialCalls } = await loadRealUpdater(
       serverUrl,
       previous.version,
@@ -424,7 +453,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     expect(
       state.requests.some((request) => request.origin === "api.github.com"),
     ).toBe(false);
-    await stop();
   });
 
   it("does not probe GitHub visibility for a CDN manifest 404 before authenticated fallback", async () => {
@@ -445,7 +473,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     state.failGithubUpdaterManifest = true;
     state.failCdnUpdaterManifest = true;
     state.failCdnManifest = true;
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, credentialCalls } = await loadRealUpdater(
       serverUrl,
       previous.version,
@@ -496,7 +524,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         (request) => request.path === "/repos/traycerai/traycer-internal",
       ),
     ).toHaveLength(probesBeforeCdnManifest);
-    await stop();
   });
 
   it("awaits and settles a revoked private staging credential before finishing its check", async () => {
@@ -517,7 +544,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         releaseProbe = resolve;
       }),
     };
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater } = await loadRealUpdater(
       serverUrl,
       "1.2.3-staging.3.gabc1234",
@@ -578,7 +605,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
           request.authorization === "token second-token",
       ),
     ).toBe(true);
-    await stop();
   });
 
   it("uses the authenticated private release when the staging index is unavailable", async () => {
@@ -590,7 +616,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     );
     const state = makeFixtureState([candidate], null, "staging");
     state.failIndex = true;
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, credentialCalls } = await loadRealUpdater(
       serverUrl,
       "1.2.3-staging.3.gabc1234",
@@ -628,7 +654,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         .filter((request) => request.origin.startsWith("releases.dev."))
         .every((request) => request.authorization === null),
     ).toBe(true);
-    await stop();
   });
 
   it("recovers a staging CDN installer failure from the same authenticated private release", async () => {
@@ -646,7 +671,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     );
     const state = makeFixtureState([previous, candidate], null, "staging");
     state.failCdnInstaller = true;
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, autoUpdater, credentialCalls } = await loadRealUpdater(
       serverUrl,
       previous.version,
@@ -710,7 +735,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         .filter((request) => request.origin.startsWith("releases.dev."))
         .every((request) => request.authorization === null),
     ).toBe(true);
-    await stop();
   });
 
   it.each([
@@ -753,7 +777,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       const stableHead = channel === "stable" ? candidate.version : "1.1.0";
       const state = makeFixtureState(releases, stableHead, channel);
       state.failCdnInstaller = true;
-      const { serverUrl, stop } = await startFixtureServer(state);
+      const { serverUrl } = await startFixtureServer(state);
       const { updater, autoUpdater } = await loadRealUpdater(
         serverUrl,
         installed,
@@ -808,7 +832,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
             request.range === "bytes=3-5",
         ),
       ).toBe(true);
-      await stop();
     },
   );
 
@@ -832,7 +855,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     );
     state.failIndex = true;
     state.failGithubInstaller = true;
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, autoUpdater } = await loadRealUpdater(
       serverUrl,
       previous.version,
@@ -881,7 +904,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       status: "ready",
       latestVersion: candidate.version,
     });
-    await stop();
   });
 
   it("uses the CDN as the retry origin after paginated GitHub RC discovery", async () => {
@@ -911,7 +933,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     ]);
     state.failIndex = true;
     state.failGithubInstaller = true;
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, autoUpdater } = await loadRealUpdater(
       serverUrl,
       previousRc.version,
@@ -970,7 +992,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       status: "ready",
       latestVersion: selectedRc.version,
     });
-    await stop();
   });
 
   it.each(["version", "name", "size", "sha512"] as const)(
@@ -998,7 +1019,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         candidate.tag,
         alternateManifest(candidate, mismatch),
       );
-      const { serverUrl, stop } = await startFixtureServer(state);
+      const { serverUrl } = await startFixtureServer(state);
       const { updater, autoUpdater, logger } = await loadRealUpdater(
         serverUrl,
         previous.version,
@@ -1044,7 +1065,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
               value instanceof Error && /503|unavailable/i.test(value.message),
           ),
       ).toBe(true);
-      await stop();
     },
   );
 
@@ -1062,7 +1082,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       offered.version,
       "stable",
     );
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, autoUpdater } = await loadRealUpdater(
       serverUrl,
       previous.version,
@@ -1098,7 +1118,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       );
     expect(installerRequestedFor(moved)).toBe(true);
     expect(installerRequestedFor(offered)).toBe(false);
-    await stop();
   });
 
   it("retries the selected stable tag after Latest moves and uses the new head on the next check", async () => {
@@ -1121,7 +1140,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       "stable",
     );
     state.failCdnInstaller = true;
-    const { serverUrl, stop } = await startFixtureServer(state);
+    const { serverUrl } = await startFixtureServer(state);
     const { updater, autoUpdater } = await loadRealUpdater(
       serverUrl,
       previous.version,
@@ -1187,7 +1206,6 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
           request.path === `/desktop/${moved.version}/latest.yml`,
       ),
     ).toBe(true);
-    await stop();
   });
 });
 
@@ -1211,6 +1229,7 @@ async function loadRealUpdater(
   credentialCalls: () => number;
   logger: { readonly warn: Mock };
 }> {
+  caseUpdater = null;
   vi.resetModules();
   Object.defineProperty(process, "platform", {
     configurable: true,
@@ -1335,6 +1354,7 @@ async function loadRealUpdater(
     },
   );
   const updater = await import("../updater");
+  caseUpdater = updater;
   autoUpdater.logger = {
     info: () => undefined,
     warn: () => undefined,
@@ -1351,25 +1371,31 @@ async function loadRealUpdater(
 
 async function startFixtureServer(
   state: FixtureState,
-): Promise<{ serverUrl: string; stop: () => Promise<void> }> {
-  fixtureServer = createServer((request, response) => {
+): Promise<{ serverUrl: string }> {
+  caseFixture = state;
+  const server = createServer((request, response) => {
     void routeRequest(state, request, response);
   });
-  await new Promise<void>((resolve) =>
-    fixtureServer?.listen(0, "127.0.0.1", resolve),
-  );
-  const address = fixtureServer.address();
+  fixtureServer = server;
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
   if (address === null || typeof address === "string")
     throw new Error("Fixture server has no TCP address");
-  const serverUrl = `http://127.0.0.1:${address.port}`;
+  return { serverUrl: `http://127.0.0.1:${address.port}` };
+}
+
+/**
+ * `close` alone waits for every connection that is not idle, and Node does not
+ * count one that never carried a request as idle. A client can leave such a
+ * connection open, so the rest are cut once the server accepts no more.
+ */
+async function closeFixtureServer(): Promise<void> {
   const server = fixtureServer;
-  return {
-    serverUrl,
-    stop: async () => {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      if (fixtureServer === server) fixtureServer = null;
-    },
-  };
+  if (server === null) return;
+  fixtureServer = null;
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeAllConnections();
+  await closed;
 }
 
 async function routeRequest(
@@ -1392,6 +1418,7 @@ async function routeRequest(
       typeof request.headers.authorization === "string"
         ? request.headers.authorization
         : null,
+    atMs: Math.round(performance.now() - caseStartedAtMs),
   });
   if (
     path === "/repos/traycerai/traycer-internal" &&

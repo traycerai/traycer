@@ -1,12 +1,11 @@
 /**
  * A canvas on a task that reads its own artifacts keeps drawing its boards
  * from the projected head, mounted at the projected folder and read through
- * the tab's host.
+ * the task session's host.
  */
 import { cleanup, render, screen } from "@testing-library/react";
-import * as Y from "yjs";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type {
   ArtifactProjection,
@@ -17,30 +16,26 @@ const SHA = "a".repeat(64);
 
 const mocks = vi.hoisted(() => ({
   sourceForBoard: null as ((path: string) => SandboxSource | null) | null,
-  tabHostRequests: [] as Array<{
+  sessionHostRequests: [] as Array<{
     readonly method: string;
     readonly params: unknown;
   }>,
-}));
-
-vi.mock("@/hooks/host/use-host-records-hub", () => ({
-  useHostRecordsHubQuery: () => ({
-    data: { recordsHub: false },
-    isError: false,
-    refetch: () => Promise.resolve(),
-  }),
-}));
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => ({
+  sessionHost: {
     requestWithSignal: (method: string, params: unknown) => {
-      mocks.tabHostRequests.push({ method, params });
+      mocks.sessionHostRequests.push({ method, params });
       return Promise.resolve({ kind: "unavailable", reason: "missing" });
     },
-  }),
+  },
 }));
-vi.mock("@/lib/epic-selectors", () => ({
-  useEpicArtifactFragment: () => ({ doc: LAYOUT_DOC }),
-  useEpicArtifactBodyAwareness: () => null,
+
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => mocks.sessionHost,
+}));
+vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
+  useEpicSessionHostId: () => "host-1",
+}));
+vi.mock("../use-canvas-layout", () => ({
+  useRecordsCanvasLayout: () => ({ store: LAYOUT_STORE, failure: null }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
@@ -66,7 +61,7 @@ vi.mock("../canvas-artifact-editor", () => ({
 
 import { CanvasArtifactSurface } from "../canvas-artifact-surface";
 
-const LAYOUT_DOC = new Y.Doc();
+const LAYOUT_STORE = new RecordsCanvasLayoutStore("epic-1", "board");
 
 const PLAN: ArtifactProjection = {
   id: "plan",
@@ -113,19 +108,21 @@ const PROJECTED: ArtifactsSlice = {
 afterEach(() => {
   cleanup();
   mocks.sourceForBoard = null;
-  mocks.tabHostRequests = [];
+  mocks.sessionHostRequests = [];
+});
+
+afterAll(() => {
+  LAYOUT_STORE.dispose();
 });
 
 describe("CanvasArtifactSurface on a task that reads its own artifacts", () => {
-  it("mounts a board from the projected head at the projected folder and reads it through the tab's host", async () => {
+  it("mounts a board from the projected head at the projected folder and reads it through the task session's host", async () => {
     render(
-      <TabHostContext value="host-1">
-        <CanvasArtifactSurface
-          epicId="epic-1"
-          artifactId="board"
-          artifact={CANVAS}
-        />
-      </TabHostContext>,
+      <CanvasArtifactSurface
+        epicId="epic-1"
+        artifactId="board"
+        artifact={CANVAS}
+      />,
     );
     await screen.findByTestId("canvas-editor");
 
@@ -136,7 +133,7 @@ describe("CanvasArtifactSurface on a task that reads its own artifacts", () => {
     expect(source.manifest).toBe(CANVAS.head);
     await source.readSpan(SHA, 0, 8, new AbortController().signal);
 
-    expect(mocks.tabHostRequests).toEqual([
+    expect(mocks.sessionHostRequests).toEqual([
       {
         method: "epic.readArtifactObject",
         params: {

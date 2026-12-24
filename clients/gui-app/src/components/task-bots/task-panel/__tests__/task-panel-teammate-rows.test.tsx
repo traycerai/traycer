@@ -48,10 +48,17 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
-import { teammateTaskBots } from "../teammate-task-chats";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
+import {
+  teammateTaskBots,
+  teammateThreadsOfOwnBots,
+} from "../teammate-task-chats";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { useOpenTaskBots } from "../use-task-bots";
-import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+} from "../use-teammate-task-bots";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
@@ -64,19 +71,12 @@ const opened = vi.hoisted(() => ({
   inBotsPaneOnLeft: [] as Array<{ epicId: string; ref: unknown }>,
   inSidePane: [] as Array<{ epicId: string; ref: unknown }>,
   poolRef: null as object | null,
+  ownerAnswers: false,
   cloudRefFor: [] as Array<{ chatId: string; name: string }>,
   openLinks: [] as Array<{
     readonly url: string;
     readonly kind: string;
     readonly event: unknown;
-  }>,
-}));
-const anchorLookups = vi.hoisted(() => ({
-  sources: [] as Array<{
-    readonly taskId: string;
-    readonly botChatId: string;
-    readonly botHostId: string | null;
-    readonly anchorMessageId: string | null;
   }>,
 }));
 const surfaceOwner = vi.hoisted(() => ({ value: null as string | null }));
@@ -93,28 +93,6 @@ vi.mock("@/lib/chats/chat-tile-surface-owner", async (importOriginal) => {
     ) => surfaceOwner.value ?? original.readChatTileSurfaceOwner(query),
   };
 });
-
-vi.mock(
-  "@/components/courier/use-thread-anchor-text",
-  async (importOriginal) => {
-    const original =
-      await importOriginal<
-        typeof import("@/components/courier/use-thread-anchor-text")
-      >();
-    return {
-      ...original,
-      useThreadAnchorText: (source: {
-        readonly taskId: string;
-        readonly botChatId: string;
-        readonly botHostId: string | null;
-        readonly anchorMessageId: string | null;
-      }) => {
-        anchorLookups.sources.push(source);
-        return original.useThreadAnchorText(source);
-      },
-    };
-  },
-);
 
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink:
@@ -152,6 +130,7 @@ vi.mock(
 
 vi.mock("@/lib/chats/chat-open-tile-ref", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/chats/chat-open-tile-ref")>()),
+  cloudChatOpensLive: () => opened.ownerAnswers,
   makeCloudChatOpenTileRef: (input: {
     readonly chat: CloudChatSummaryV13;
     readonly name: string;
@@ -181,6 +160,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -229,6 +209,26 @@ function cloudRow(
     isOwnedByViewer: false,
     ...extra,
   };
+}
+
+function cloudRowForOwner(
+  chatId: string,
+  ownerUserId: string,
+  extra: Partial<CloudChatSummaryV13>,
+): CloudChatSummaryV13 {
+  const row = cloudRow(chatId, extra);
+  return { ...row, identity: { ...row.identity, ownerUserId } };
+}
+
+function placeOf(row: HTMLElement): HTMLElement {
+  for (
+    let parent = row.parentElement;
+    parent !== null;
+    parent = parent.parentElement
+  ) {
+    if (parent.classList.contains("ms-5.5")) return parent;
+  }
+  throw new Error("teammate thread has no placement wrapper");
 }
 
 const THEIR_BOT = cloudRow("their-bot", { chatKind: "bot" });
@@ -295,11 +295,31 @@ function ThreadSurfaces(props: {
               : null,
           }}
           instanceId={`thread-tile-${index}`}
+          live
+          sessionOwnerUserId={
+            Object.hasOwn(props.ownerUserIds, chatId)
+              ? props.ownerUserIds[chatId]
+              : null
+          }
+          readSessionOwnerUserId={() =>
+            Object.hasOwn(props.ownerUserIds, chatId)
+              ? props.ownerUserIds[chatId]
+              : null
+          }
         />
       ))}
     </>
   );
 }
+
+/** The person's own bot as a team's computer records it. */
+const RECORDED: ReadonlySet<string> = new Set([
+  cloudChatRowKey({
+    taskId: EPIC_ID,
+    ownerUserId: "env_team",
+    chatId: "my-bot",
+  }),
+]);
 
 /** Whether the row's tooltips are off, as on a surface with no hover. */
 let tooltipsSuppressed = false;
@@ -328,14 +348,19 @@ function renderTabIn(
             value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
           >
             <TeammateTaskBotsContext
-              value={teammateTaskBots(teammates, {
-                statesKinds: true,
-                heldParentKind: () => null,
-              })}
+              value={teammateTaskBots(
+                teammates,
+                { heldParentKind: () => null },
+                RECORDED,
+              )}
             >
-              <TaskPanelDrawerContext value={inDrawer}>
-                <BotsTab />
-              </TaskPanelDrawerContext>
+              <TeammateThreadsOfOwnBotsContext
+                value={teammateThreadsOfOwnBots(teammates, RECORDED)}
+              >
+                <TaskPanelDrawerContext value={inDrawer}>
+                  <BotsTab />
+                </TaskPanelDrawerContext>
+              </TeammateThreadsOfOwnBotsContext>
             </TeammateTaskBotsContext>
           </EpicSessionContext>
         </TooltipsSuppressedProvider>
@@ -371,10 +396,11 @@ function renderThreadSurfaces(
           value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
         >
           <TeammateTaskBotsContext
-            value={teammateTaskBots([], {
-              statesKinds: true,
-              heldParentKind: () => null,
-            })}
+            value={teammateTaskBots(
+              [],
+              { heldParentKind: () => null },
+              new Set(),
+            )}
           >
             <ThreadSurfaces chatIds={chatIds} ownerUserIds={ownerUserIds} />
           </TeammateTaskBotsContext>
@@ -388,7 +414,6 @@ const LOCK_LINE =
   "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
 
 beforeEach(() => {
-  anchorLookups.sources = [];
   surfaceOwner.value = null;
   taskPanelLayout.reset();
   tooltipsSuppressed = false;
@@ -396,6 +421,7 @@ beforeEach(() => {
   opened.inBotsPaneOnLeft = [];
   opened.inSidePane = [];
   opened.poolRef = null;
+  opened.ownerAnswers = false;
   opened.cloudRefFor = [];
   opened.openLinks = [];
   useTaskPanelStore.setState({ threadFilterByTabId: {} });
@@ -518,6 +544,295 @@ describe("a teammate's bot in the Bots list", () => {
       },
     ]);
     expect(opened.inBotsPane).toEqual([]);
+  });
+
+  describe("on a team's computer", () => {
+    const TEAM_BOT = cloudRowForOwner("team-bot", "env_team", {
+      chatKind: "bot",
+    });
+
+    it("lists a colleague's bot, with no lock while that computer answers", () => {
+      opened.ownerAnswers = true;
+      renderTab("bots", [TEAM_BOT]);
+
+      const row = screen.getByTestId("task-panel-teammate-bot-row");
+      expect(within(row).getByText("Title of team-bot")).not.toBeNull();
+      expect(within(row).getByText("Team computer")).not.toBeNull();
+      expect(row.querySelector("svg.lucide-lock")).toBeNull();
+      expect(screen.getByText("Bots").parentElement?.textContent).toContain(
+        "2",
+      );
+    });
+
+    it("locks it, and names no other person, while that computer is out of reach", () => {
+      renderTab("bots", [TEAM_BOT]);
+
+      const row = screen.getByTestId("task-panel-teammate-bot-row");
+      expect(
+        within(row).getByText(
+          "On the team's computer, not reachable from here. Opens read-only from the last published copy.",
+        ),
+      ).not.toBeNull();
+      expect(row.querySelector("svg.lucide-lock")).not.toBeNull();
+    });
+
+    it("lists the person's own threads the records do not have under My threads too, and a colleague's thread of the person's bot under All threads", () => {
+      const own = { chatKind: "bot", isOwnedByViewer: true } as const;
+      renderTab("bots", [
+        TEAM_BOT,
+        cloudRowForOwner("my-bot", "env_team", own),
+        cloudRowForOwner("mine-on-theirs", "env_team", {
+          chatKind: "thread",
+          threadOf: "team-bot",
+          isOwnedByViewer: true,
+        }),
+        cloudRowForOwner("theirs-on-mine", "env_team", {
+          chatKind: "thread",
+          threadOf: "my-bot",
+        }),
+        cloudRowForOwner("mine-on-mine", "env_team", {
+          chatKind: "thread",
+          threadOf: "my-bot",
+          isOwnedByViewer: true,
+          createdAt: 1,
+        }),
+      ]);
+      const listed = (): Array<string | null> =>
+        screen
+          .queryAllByTestId("task-panel-teammate-thread-row")
+          .map((row) => row.getAttribute("data-chat-id"));
+
+      expect(listed()).toEqual(["mine-on-mine", "mine-on-theirs"]);
+
+      act(() => {
+        useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+      });
+
+      expect(listed()).toEqual([
+        "theirs-on-mine",
+        "mine-on-mine",
+        "mine-on-theirs",
+      ]);
+    });
+  });
+
+  it("nests shared thread ids inside each owner's bot block and draws rails past a branch", () => {
+    const sharedRows = [
+      cloudRowForOwner("same-bot", "owner-a", {
+        chatKind: "bot",
+        createdAt: 50,
+      }),
+      cloudRowForOwner("same-bot", "owner-b", {
+        chatKind: "bot",
+        createdAt: 50,
+      }),
+      cloudRowForOwner("same-source", "owner-a", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-bot",
+        createdAt: 100,
+      }),
+      cloudRowForOwner("same-child", "owner-a", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-source",
+        createdAt: 300,
+      }),
+      cloudRowForOwner("same-sibling", "owner-a", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-bot",
+        createdAt: 200,
+      }),
+      cloudRowForOwner("same-source", "owner-b", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-bot",
+        isArchived: true,
+        createdAt: 100,
+      }),
+      cloudRowForOwner("same-child", "owner-b", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-source",
+        createdAt: 300,
+      }),
+      cloudRowForOwner("same-sibling", "owner-b", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-bot",
+        createdAt: 200,
+      }),
+    ];
+    renderTab("bots", sharedRows);
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    const rows = screen.getAllByRole("button", {
+      name: /Title of same-(?:source|child|sibling)/,
+    });
+    const placements = rows.map((row) => {
+      const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+      const place = placeOf(row);
+      return [
+        key,
+        place.classList.contains("ps-(--thread-indent)"),
+        place.querySelector('span[aria-hidden][class*="border-s"]') !== null,
+      ];
+    });
+    expect(placements).toEqual([
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-a:same-bot:same-source`,
+        false,
+        false,
+      ],
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-a:same-bot:same-child`,
+        true,
+        true,
+      ],
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-a:same-bot:same-sibling`,
+        false,
+        false,
+      ],
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-b:same-bot:same-child`,
+        false,
+        false,
+      ],
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-b:same-bot:same-sibling`,
+        false,
+        false,
+      ],
+    ]);
+  });
+
+  it("keeps flat rows in newest-first order when no teammate thread has an origin", () => {
+    renderTab("bots", [
+      THEIR_BOT,
+      cloudRow("old-thread", {
+        chatKind: "thread",
+        threadOf: "their-bot",
+        parentChatId: "their-bot",
+        createdAt: 100,
+      }),
+      cloudRow("new-thread", {
+        chatKind: "thread",
+        threadOf: "their-bot",
+        parentChatId: "their-bot",
+        createdAt: 300,
+      }),
+      cloudRow("middle-thread", {
+        chatKind: "thread",
+        threadOf: "their-bot",
+        parentChatId: "their-bot",
+        createdAt: 200,
+      }),
+    ]);
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    const rows = screen.getAllByRole("button", {
+      name: /Title of (?:new|middle|old)-thread/,
+    });
+    expect(rows.map((row) => row.getAttribute("data-chat-id"))).toEqual([
+      "new-thread",
+      "middle-thread",
+      "old-thread",
+    ]);
+    for (const [index, row] of rows.entries()) {
+      const wrapper = placeOf(row);
+      expect(wrapper.classList.contains("ps-(--thread-indent)")).toBe(false);
+      expect(row.classList.contains("before:-top-0.75")).toBe(index === 0);
+    }
+  });
+
+  it("nests teammate rows in drawer tree order and caps a four-thread chain", () => {
+    renderTabIn(
+      "bots",
+      [
+        THEIR_BOT,
+        cloudRow("drawer-source", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "their-bot",
+          createdAt: 100,
+        }),
+        cloudRow("drawer-child", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "drawer-source",
+          createdAt: 200,
+        }),
+        cloudRow("drawer-grandchild", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "drawer-child",
+          createdAt: 300,
+        }),
+        cloudRow("drawer-great-grandchild", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "drawer-grandchild",
+          createdAt: 400,
+        }),
+        cloudRow("drawer-child-sibling", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "drawer-source",
+          createdAt: 150,
+        }),
+        cloudRow("drawer-root-sibling", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "their-bot",
+          createdAt: 50,
+        }),
+      ],
+      () => undefined,
+    );
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    const rows = screen.getAllByRole("button", {
+      name: /Title of drawer-/,
+    });
+    expect(rows.map((row) => row.getAttribute("data-chat-id"))).toEqual([
+      "drawer-source",
+      "drawer-child",
+      "drawer-grandchild",
+      "drawer-great-grandchild",
+      "drawer-child-sibling",
+      "drawer-root-sibling",
+    ]);
+
+    const indent = "calc(var(--spacing) * 6.75)";
+    for (const [index, row] of rows.entries()) {
+      const place = placeOf(row);
+      expect(place.style.getPropertyValue("--thread-indent")).toBe(
+        index === 0 || index === 5 ? "" : indent,
+      );
+    }
+    const rails = rows.flatMap((row) =>
+      Array.from(
+        placeOf(row).querySelectorAll<HTMLElement>(
+          'span[aria-hidden][class*="border-s"]',
+        ),
+      ),
+    );
+    expect(rails.length).toBeGreaterThan(0);
+    expect(
+      rails.every(
+        (rail) =>
+          rail.style.getPropertyValue("--thread-rail") ===
+          "calc(var(--spacing) * 0)",
+      ),
+    ).toBe(true);
   });
 });
 
@@ -694,7 +1009,7 @@ describe("external thread titles and links", () => {
     expect(opened.inBotsPaneOnLeft).toEqual([]);
   });
 
-  it("rejects known parent host or owner mismatches and keeps legacy bare-id navigation", () => {
+  it("rejects a known parent owner mismatch, and keeps navigation to a parent on another host and legacy bare-id navigation", () => {
     addThreadProjection(
       chatProjection("other-host-parent", {
         title: "Other host parent",
@@ -763,19 +1078,29 @@ describe("external thread titles and links", () => {
     );
 
     const headers = screen.getAllByTestId("courier-thread-header");
-    for (const title of [
-      "Other host parent thread",
-      "Other owner parent thread",
-    ]) {
+    const headerOf = (title: string) => {
       const header = headers.find((item) => item.textContent.includes(title));
       if (header === undefined) throw new Error(`Missing header for ${title}`);
-      const openButton = within(header).getByRole("button", {
-        name: "Open Bot",
-      });
-      expect(openButton.hasAttribute("disabled")).toBe(true);
-      expect(header.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
-    }
+      return header;
+    };
+    const otherOwner = headerOf("Other owner parent thread");
+    expect(
+      within(otherOwner)
+        .getByRole("button", { name: "Open Bot" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(otherOwner.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
     expect(opened.inBotsPaneOnLeft).toEqual([]);
+
+    fireEvent.click(
+      within(headerOf("Other host parent thread")).getByRole("button", {
+        name: "Open Other host parent",
+      }),
+    );
+    expect(opened.inBotsPaneOnLeft.map(({ ref }) => ref)).toMatchObject([
+      { id: "other-host-parent", hostId: "host-b" },
+    ]);
+    opened.inBotsPaneOnLeft.length = 0;
 
     const legacyHeader = headers.find((item) =>
       item.textContent.includes("Legacy parent thread"),
@@ -797,38 +1122,6 @@ describe("external thread titles and links", () => {
       id: "legacy-parent",
       type: "chat",
       hostId: handle.hostId,
-    });
-  });
-
-  it("does not look up an anchor through a known mismatched parent", () => {
-    addThreadProjection(
-      chatProjection("same-id-other-host", {
-        title: "Other host parent",
-        userId: ME,
-        hostId: "host-b",
-        chatKind: "bot",
-      }),
-    );
-    addThreadProjection(
-      chatProjection("anchored-mismatch-thread", {
-        title: "Anchored mismatched thread",
-        userId: ME,
-        hostId: HOST,
-        chatKind: "thread",
-        threadOf: "same-id-other-host",
-        parentId: "same-id-other-host",
-        anchorMessageId: "private-anchor",
-      }),
-    );
-    renderThreadSurfaces(["anchored-mismatch-thread"], {
-      "anchored-mismatch-thread": ME,
-    });
-
-    expect(anchorLookups.sources.at(-1)).toEqual({
-      taskId: EPIC_ID,
-      botChatId: "same-id-other-host",
-      botHostId: HOST,
-      anchorMessageId: null,
     });
   });
 
@@ -863,7 +1156,7 @@ describe("external thread titles and links", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
     const parent = handle.store.getState().chats.byId["mutable-parent"];
-    Object.assign(parent, { hostId: "host-b" });
+    Object.assign(parent, { userId: "another-user" });
     fireEvent.click(button);
 
     expect(opened.inBotsPaneOnLeft).toEqual([]);

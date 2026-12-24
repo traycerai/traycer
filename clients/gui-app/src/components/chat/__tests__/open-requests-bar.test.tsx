@@ -10,14 +10,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatDockLineSegment } from "@/components/chat/chat-dock-compact-strip";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import {
   chatDockKey,
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
+import {
+  clearCourierReply,
+  readCourierReply,
+} from "@/stores/courier/courier-reply-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   chatTranscriptJumpKey,
@@ -118,6 +132,8 @@ afterEach(() => {
   mockSession.handle = null;
   mockSession.byHost.clear();
   mockSession.phone = false;
+  clearCourierReply({ hostId: SCOPE.hostId, chatId: SCOPE.chatId });
+  coolAllEpics();
   resetStores();
 });
 
@@ -449,5 +465,94 @@ describe("OpenRequestsReader", () => {
       target: { kind: "block", blockId: NO_PICK.blockId },
       tileInstanceId: "tile-1",
     });
+  });
+
+  it("offers Reply for question rows (not permissions) in the Courier dock list and sheet, and arms the reply bar", () => {
+    const permission = fileEditPermissionRequest(
+      "perm-1",
+      ["/repo/src/a.ts"],
+      {},
+    );
+    seatRequests(session, OWNER_ACCESS, [WITH_PICK, permission]);
+    warmEpic(REQUEST_IDS.epicId, [
+      chatProjection(REQUEST_IDS.chatId, {
+        title: "Release helper",
+        userId: "owner-1",
+        hostId: SCOPE.hostId,
+        chatKind: "bot",
+      }),
+    ]);
+    const epicHandle = __getOpenEpicRegistryForTests().peek(REQUEST_IDS.epicId);
+    if (epicHandle === null) throw new Error("epic handle not warm");
+
+    const { unmount } = render(
+      withProviders(
+        <EpicSessionContext value={epicHandle}>
+          <CourierSkinContext value>
+            <RequestsLineHarness mounted />
+          </CourierSkinContext>
+        </EpicSessionContext>,
+        "tile-1",
+      ),
+    );
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const list = screen.getByTestId("open-requests-list");
+    expect(within(list).getByText(/Edit/)).toBeDefined();
+    expect(
+      within(list).queryByRole("button", { name: /Reply to Edit/ }),
+    ).toBeNull();
+    fireEvent.click(
+      within(list).getByRole("button", { name: "Reply to Currency" }),
+    );
+    expect(screen.queryByTestId("open-requests-list")).toBeNull();
+    expect(
+      readCourierReply({ hostId: SCOPE.hostId, chatId: SCOPE.chatId }),
+    ).toEqual({
+      author: "Release helper",
+      text: "Currency\n\nQuestion c",
+      quoted: { kind: "block", blockId: WITH_PICK.blockId },
+    });
+    unmount();
+    clearCourierReply({ hostId: SCOPE.hostId, chatId: SCOPE.chatId });
+
+    mockSession.phone = true;
+    render(
+      withProviders(
+        <EpicSessionContext value={epicHandle}>
+          <CourierSkinContext value>
+            <SheetChipHarness />
+          </CourierSkinContext>
+        </EpicSessionContext>,
+        "tile-1",
+      ),
+    );
+    fireEvent.click(screen.getByTestId("open-requests-chip"));
+    const sheet = screen.getByTestId("open-requests-sheet");
+    expect(
+      within(sheet).queryByRole("button", { name: /Reply to Edit/ }),
+    ).toBeNull();
+    fireEvent.click(
+      within(sheet).getByRole("button", { name: "Reply to Currency" }),
+    );
+    expect(screen.queryByTestId("open-requests-sheet")).toBeNull();
+    expect(
+      readCourierReply({ hostId: SCOPE.hostId, chatId: SCOPE.chatId }),
+    ).toEqual({
+      author: "Release helper",
+      text: "Currency\n\nQuestion c",
+      quoted: { kind: "block", blockId: WITH_PICK.blockId },
+    });
+  });
+
+  it("omits Reply in the open requests list outside Courier view", () => {
+    seatRequests(session, OWNER_ACCESS, [WITH_PICK]);
+    renderLine("tile-1", true);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const list = screen.getByTestId("open-requests-list");
+
+    expect(
+      within(list).queryByRole("button", { name: "Reply to Currency" }),
+    ).toBeNull();
   });
 });

@@ -1,8 +1,6 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
   CommandPaletteShell,
   RootView,
@@ -21,6 +19,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE COMMAND PALETTE LISTING A TASK'S BOTS.
@@ -35,12 +34,7 @@ import "@/index.css";
 const EPIC_ID = "palette-task-bots-epic";
 const HOST_ID = "palette-task-bots-host";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-const META: SnapshotMetaEpic = {
-  schemaVersion: "1.0",
+const META: EarlyMetaEpic = {
   epicLight: {
     id: EPIC_ID,
     title: "Task",
@@ -61,14 +55,12 @@ const META: SnapshotMetaEpic = {
   repoMapping: [],
   workspaceFolders: [],
   unresolvedRepos: [],
-  hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
 };
 
 const session = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: META,
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: META,
 });
 
 function bot(id: string, title: string, archivedAt: number | null) {
@@ -122,9 +114,7 @@ function BotsList(props: PaletteRootListProps): ReactElement {
   return <RootView {...props} items={items} loading={loading} />;
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "palette-task-bots",

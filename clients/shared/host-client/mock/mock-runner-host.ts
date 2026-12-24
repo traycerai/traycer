@@ -19,6 +19,11 @@ import {
   type TaskEnvironmentAttachmentResult,
 } from "../task-environment-attachment";
 import {
+  taskMoveViaHttp,
+  type TaskMoveCall,
+  type TaskMoveResult,
+} from "../task-move";
+import {
   skillsRequestViaHttp,
   type SkillsRequestResult,
   type SkillsRoute,
@@ -67,6 +72,7 @@ import {
   type SandboxCostFetchResult,
   type SandboxFetchResult,
   type SandboxCreateFetchResult,
+  type SandboxDestroyGuard,
   type SandboxListFetchResult,
   type SandboxCancelWakeFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -449,6 +455,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly appIconBadge: null = null;
   readonly systemBack: null = null;
   readonly statusBarTap: null = null;
+  readonly haptics: null = null;
   readonly deviceFlow: MockDeviceFlowHost = new MockDeviceFlowHost();
 
   /**
@@ -866,6 +873,16 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult> {
+    return taskMoveViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      call,
+    );
+  }
+
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
@@ -1005,7 +1022,8 @@ export class MockRunnerHost implements IRunnerHost {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return destroySandboxViaHttp(
       this.serverBaseUrl,
@@ -1013,6 +1031,7 @@ export class MockRunnerHost implements IRunnerHost {
       null,
       sandboxId,
       onlyIfIdle,
+      answerOnceRecorded,
     );
   }
 
@@ -1058,6 +1077,7 @@ export class MockRunnerHost implements IRunnerHost {
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
     waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
@@ -1068,6 +1088,7 @@ export class MockRunnerHost implements IRunnerHost {
       gesture,
       timeoutMs,
       waitForCapacity,
+      answerOnceRecorded,
     );
   }
 
@@ -1177,6 +1198,13 @@ export class MockRunnerHost implements IRunnerHost {
 
   async openFullDiskAccessSettings(): Promise<void> {
     // No-op: no OS settings pane in the in-memory host.
+  }
+
+  readonly connectorReturnScheme = null;
+  readonly connectorReturnStore = null;
+
+  onConnectorReturn(): Disposable {
+    return { dispose: () => undefined };
   }
 
   onAuthCallback(handler: () => void): Disposable {

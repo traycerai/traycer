@@ -12,6 +12,8 @@ import {
 } from "@/components/epic-canvas/panels/epic-sweep-action";
 import {
   EpicUsageLabelledButton,
+  TaskDashboardAction,
+  TaskDashboardMenuDialog,
   EpicUsageMenuDialog,
 } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
@@ -37,6 +39,14 @@ import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artif
  * session in this window shows none of them.
  */
 export function TaskCardStatus(props: {
+  readonly epicId: string;
+  readonly tabId: string | null;
+}): ReactNode {
+  if (props.tabId === null) return null;
+  return <OpenTabCardStatus epicId={props.epicId} tabId={props.tabId} />;
+}
+
+function OpenTabCardStatus(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
@@ -80,6 +90,12 @@ function TaskCardStatusRows(props: {
         {snapshotLoaded ? (
           <>
             <EpicDurabilityRemedies />
+            <TaskDashboardAction
+              surface="card"
+              onSelect={() =>
+                openDialog({ epicId, tabId, dialog: "dashboard" })
+              }
+            />
             <EpicUsageLabelledButton
               onSelect={() => {
                 openDialog({ epicId, tabId, dialog: "usage" });
@@ -164,6 +180,14 @@ function TaskCardDialogs(props: {
   };
   return (
     <TabSessionScope snapshot={snapshot}>
+      {target.dialog === "dashboard" ? (
+        <TaskDashboardMenuDialog
+          viewTabId={target.tabId}
+          epicId={target.epicId}
+          open
+          onOpenChange={onOpenChange}
+        />
+      ) : null}
       {target.dialog === "usage" ? (
         <EpicUsageMenuDialog
           epicId={target.epicId}

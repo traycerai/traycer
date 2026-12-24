@@ -70,6 +70,7 @@ function rowFor(input: {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: [input.summary],
+    sandboxListFailed: false,
     nowMs: 0,
   });
   const row = rows.find((option) => option.hostId === input.summary.hostId);
@@ -121,6 +122,7 @@ describe("hostOptionPickerGroup for a sandbox no host row stands for", () => {
       kind: "sandbox",
       sandbox: {
         state: "failed",
+        registryState: "failed",
         frozen: false,
         summary: listedSummary({
           hostId: "sbx-literal",

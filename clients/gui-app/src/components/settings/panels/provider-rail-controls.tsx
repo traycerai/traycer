@@ -39,6 +39,8 @@ export function ProviderRailControls(props: {
   readonly view: ProviderRailView;
   readonly onViewChange: (view: ProviderRailView) => void;
   readonly resultCount: number;
+  /** Off where every row is enabled by construction (a host's own view). */
+  readonly statusFilter: boolean;
 }) {
   const { view, onViewChange } = props;
   const setQuery = (query: string): void => onViewChange({ ...view, query });
@@ -84,10 +86,12 @@ export function ProviderRailControls(props: {
           </InputGroupAddon>
         ) : null}
       </InputGroup>
-      <ProviderRailFilterMenu
-        status={view.status}
-        onStatusChange={(status) => onViewChange({ ...view, status })}
-      />
+      {props.statusFilter ? (
+        <ProviderRailFilterMenu
+          status={view.status}
+          onStatusChange={(status) => onViewChange({ ...view, status })}
+        />
+      ) : null}
       <p className="sr-only" role="status" aria-live="polite">
         {railStatusMessage(view, props.resultCount)}
       </p>

@@ -23,6 +23,8 @@ type Release =
   | "two-reports"
   | "own-write-first"
   | "queued-zero-report"
+  | "layout-pass-first"
+  | "layout-pass-queued-report"
   | "structural-first";
 
 interface ArmPlan {
@@ -66,7 +68,7 @@ declare global {
     __loadRows?: (changes: readonly RowChange[]) => void;
     __hydrate?: (hydration: Hydration) => void;
     __sizeLog?: { key: string; size: number }[];
-    __scrollToIndex?: (index: number) => void;
+    __scrollToIndex?: (index: number) => Promise<void>;
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
@@ -90,6 +92,17 @@ declare global {
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
+    __endMeasuredFrameInHeader?: () => Promise<{
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      afterFrame: ListView | null;
+      cached: boolean;
+    }>;
+    __handoffAfterInnerShift?: () => {
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      adjustment: number;
+    };
     __listAdjustLanding?: () => number | null;
     __firstVisibleIndex?: () => number | null;
     __scrollToOffset?: (offset: number) => void;
@@ -634,6 +647,65 @@ function viewSettled(page: Page): Promise<void> {
 
 function sizeLogLength(page: Page): Promise<number> {
   return page.evaluate(() => window.__sizeLog?.length ?? 0);
+}
+
+async function indexedLandingSurvivesGrowth(
+  page: Page,
+  destinationIndex: number,
+): Promise<void> {
+  const resizedIndex = destinationIndex + 5;
+  await openAt(page, "?draw=4000");
+  const landing = await page.evaluate(
+    async ([selector, anchorId, destination, resized]) => {
+      const scroller = document.querySelector<HTMLElement>(selector);
+      if (
+        scroller === null ||
+        window.__structural === undefined ||
+        window.__scrollToIndex === undefined ||
+        window.__afterReports === undefined ||
+        window.__resizeRow === undefined ||
+        window.__sizeLog === undefined
+      ) {
+        throw new Error("missing indexed landing fixture");
+      }
+
+      window.__structural();
+      if (window.__listView?.()?.lock?.id !== anchorId) {
+        throw new Error("source row is not locked before the indexed jump");
+      }
+      const reportsFrom = window.__afterReports.length;
+      await window.__scrollToIndex(destination);
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      const mountedTop = (id: string): number => {
+        const row = document.querySelector(`[data-row="${id}"]`);
+        if (row === null) throw new Error(`missing ${id} after indexed jump`);
+        return row.getBoundingClientRect().top - scrollerTop;
+      };
+      const targetTop = Math.round(mountedTop(`row-${String(destination)}`));
+      const rowTop = mountedTop(`row-${String(resized)}`);
+      if (rowTop <= scroller.clientHeight || rowTop >= mountedTop(anchorId)) {
+        throw new Error("resized row is not between the landing and old lock");
+      }
+      const scrollTopAtLanding = scroller.scrollTop;
+      const landingLock = window.__afterReports[reportsFrom]?.lock?.id;
+      const sizesFrom = window.__sizeLog.length;
+
+      window.__resizeRow(resized, 200);
+      return { targetTop, scrollTopAtLanding, landingLock, sizesFrom };
+    },
+    [SCROLLER, ANCHOR, destinationIndex, resizedIndex] as const,
+  );
+
+  const targetId = `row-${String(destinationIndex)}`;
+  const resizedId = `row-${String(resizedIndex)}`;
+  expect(landing.landingLock).toBe(ANCHOR);
+  expect(landing.targetTop).toBe(0);
+  await waitForRowSize(page, resizedId, 200, landing.sizesFrom);
+  await viewSettled(page);
+  await nextFrames(page, 3);
+
+  expect(await scrollTop(page)).toBe(landing.scrollTopAtLanding);
+  await expectRowTopAt(page, targetId, landing.targetTop);
 }
 
 // The lock is the row that was at the view top when the commit landed. A
@@ -1223,7 +1295,7 @@ test.describe("reports the lock's release reads", () => {
         });
       window.__structural();
       const landed = nextScroll();
-      window.__scrollToIndex(20);
+      void window.__scrollToIndex(20);
       await landed;
       const landing = lock();
       if (delta === 0)
@@ -1260,6 +1332,14 @@ test.describe("reports the lock's release reads", () => {
     });
     expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
   });
+
+  for (const destinationIndex of [20, 0]) {
+    test(`row-${String(destinationIndex)} stays landed when a row below it grows above the old lock`, async ({
+      page,
+    }) => {
+      await indexedLandingSurvivesGrowth(page, destinationIndex);
+    });
+  }
 
   /** The view at the end of the list, with row-56 holding two blocks of the
    *  given heights and the given height of its own. */
@@ -1556,7 +1636,12 @@ test.describe("reports the lock's release reads", () => {
   async function gapGrowsUnderReader(
     page: Page,
     readerDelta: number,
-    release: "none" | "own-write-first" | "queued-zero-report",
+    release:
+      | "none"
+      | "own-write-first"
+      | "queued-zero-report"
+      | "layout-pass-first"
+      | "layout-pass-queued-report",
   ): Promise<void> {
     const samplesFrom = await sampleCount(page);
     await page.evaluate(
@@ -1767,6 +1852,77 @@ test.describe("reports the lock's release reads", () => {
     const p1 = await blockTop(page, "row-30", "p1");
     if (p1 === null) throw new Error("no P1");
     expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a list layout pass between the measure and the reader's scroll keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "layout-pass-first");
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a list layout pass before a queued browser report at the same offset keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "layout-pass-queued-report");
+    expect(await page.evaluate(() => window.__zeroReportTrusted)).toBe(true);
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a fresh handoff ignores a measurement retired before a cached header return", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("legend-list-deferred-size-lock")}?header=100&draw=1000`,
+    );
+    await expect(page.locator('[data-row="row-0"]')).toBeAttached();
+    const sizesFrom = await sizeLogLength(page);
+    await page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>('[data-row="row-0"]');
+      if (row === null) throw new Error("no reading row");
+      for (const [name, height] of [
+        ["p2", 120],
+        ["gap", 60],
+        ["p1", 300],
+      ] as const) {
+        const block = document.createElement("div");
+        block.dataset.block = name;
+        block.style.height = `${String(height)}px`;
+        row.append(block);
+      }
+      row.style.height = "480px";
+    });
+    await waitForRowSize(page, "row-0", 480, sizesFrom);
+    await writeScrollTop(page, 350);
+    await expectRowTopAt(page, "row-0", -250);
+
+    const first = await page.evaluate(() =>
+      window.__endMeasuredFrameInHeader?.(),
+    );
+    expect(first?.waiting).toEqual({
+      lock: { id: "row-1" },
+      framePending: true,
+    });
+    expect(first?.afterReport).toEqual({ lock: null, framePending: true });
+    expect(first?.afterFrame).toEqual({ lock: null, framePending: false });
+    expect(first?.cached).toBe(true);
+
+    const next = await page.evaluate(() => window.__handoffAfterInnerShift?.());
+    expect(next).toEqual({
+      waiting: { lock: { id: "row-1" }, framePending: true },
+      afterReport: { lock: null, framePending: false },
+      adjustment: 0,
+    });
   });
 
   test("a reader who scrolls further than the view from where the list's own write landed resets the lock and the deferred frame", async ({

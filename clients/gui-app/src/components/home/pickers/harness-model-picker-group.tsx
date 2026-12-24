@@ -1,8 +1,8 @@
-import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import {
-  AgentSpinningDots,
-  MutedAgentSpinner,
-} from "@/components/ui/agent-spinning-dots";
+  HarnessIcon,
+  PendingHarnessIcon,
+} from "@/components/home/pickers/harness-icon";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { Settings } from "lucide-react";
 import { useId, type ReactNode } from "react";
@@ -60,6 +60,8 @@ interface ProviderRailProps {
   readonly onOpenProviderSettings: (focusTab: string) => void;
   readonly onRefresh: () => Promise<void>;
   readonly refreshDisabledReason: string | undefined;
+  /** No account dot on any entry. */
+  readonly hideAccountDots?: boolean;
 }
 
 export function ProviderRail(props: ProviderRailProps) {
@@ -78,6 +80,7 @@ export function ProviderRail(props: ProviderRailProps) {
     onOpenProviderSettings,
     onRefresh,
     refreshDisabledReason,
+    hideAccountDots = false,
   } = props;
   const entries = visibleRailEntries({
     harnesses,
@@ -107,7 +110,7 @@ export function ProviderRail(props: ProviderRailProps) {
         {entries.map((entry, index) => (
           <ProviderRailButton
             key={railEntryKey(entry.harness.id)}
-            entry={entry}
+            entry={hideAccountDots ? { ...entry, accentDot: null } : entry}
             index={index}
             active={railEntryKey(entry.harness.id) === activeEntryKey}
             disabled={harnessAvailabilityUnsettled(entry.harness)}
@@ -341,19 +344,7 @@ function ProviderRailButton(props: ProviderRailButtonProps) {
         onClick={handleClick}
       >
         {unsettled ? (
-          <>
-            <span className="opacity-25">
-              <HarnessIcon harnessId={harness.id} />
-            </span>
-            <span className="absolute inset-0 flex items-center justify-center">
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-                tone="muted"
-              />
-            </span>
-          </>
+          <PendingHarnessIcon harnessId={harness.id} />
         ) : (
           <>
             <RailButtonIcon entry={entry} />

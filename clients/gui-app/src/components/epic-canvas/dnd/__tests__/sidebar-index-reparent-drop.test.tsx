@@ -319,6 +319,8 @@ function sourceOn(nodeId: string, hostId: string): RowDrag {
     nodeId,
     ownerUserId: null,
     chatRow: false,
+    rowKind: null,
+    title: null,
     mentionOnly: false,
   };
 }
@@ -611,7 +613,7 @@ describe("a task with no index session", () => {
 const rawNestedFocus: NavigateNestedFocus = (_epicId, _tabId, prepare) =>
   prepare();
 
-const BOX_A = { hostId: HOST_A, chatId: null };
+const BOX_A = { hostId: HOST_A, chatId: null, mentionRoots: [] };
 
 /** The task's canvas, one tile open in its one pane. */
 function openCanvas(): { readonly tabId: string; readonly paneId: string } {
@@ -715,6 +717,7 @@ describe("a drag of a drawn row of a task read through the index lane, on the ca
       mentionAttachmentFromDragSource(sourceOf("s"), {
         hostId: HOST_B,
         chatId: null,
+        mentionRoots: [],
       }),
     ).toBeNull();
   });

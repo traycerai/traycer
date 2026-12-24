@@ -6,10 +6,8 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
@@ -26,7 +24,11 @@ import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
-import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import {
+  botChatView,
+  CourierSkinContext,
+} from "@/components/courier/courier-skin-context";
+import { DetailedBotScope } from "@/components/courier/detailed-bot-scope";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -45,6 +47,7 @@ import {
   chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type BotChatView,
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
@@ -65,6 +68,7 @@ import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A REPLY'S QUOTE TAKES THE READER TO THE MESSAGE IT ANSWERS, in real Chrome.
@@ -115,7 +119,7 @@ interface QuoteJumpProbe {
     readonly requestId: number;
     readonly messageId: string | null;
     readonly blockId: string | null;
-    readonly glide: true | undefined;
+    readonly glide: BotChatView | undefined;
   }>;
   /** Outcomes reported by `ChatMessages.onScrollRequestSettled`, oldest first. */
   readonly outcomes: () => ReadonlyArray<{
@@ -164,6 +168,13 @@ if (THEME === "dark" || THEME === "light") {
 }
 const SPLIT_MODE = PARAMS.get("split");
 const SPLIT = SPLIT_MODE === "1" || SPLIT_MODE === "retry";
+/** `?view=detailed` opens the chat in its Detailed view. */
+const STARTS_DETAILED = PARAMS.get("view") === "detailed";
+/**
+ * `?replies=1` is a short conversation instead: the person replies to a long
+ * bot message, to a short one, and to one no longer in the chat.
+ */
+const REPLIES_MODE = PARAMS.get("replies") === "1";
 /** `?blockquote=1` appends a person bubble holding a plain markdown blockquote. */
 const WITH_BLOCKQUOTE = PARAMS.get("blockquote") === "1";
 /**
@@ -290,6 +301,90 @@ function middleSendBody(): string {
   const base = SEND_TEXT(MULTI_SEND_EXCHANGE, "b");
   if (TALL_CARD_REPEAT <= 1) return base;
   return Array.from({ length: TALL_CARD_REPEAT }, () => base).join(" ");
+}
+
+const LONG_TEXT = [
+  "The rollout plan for the new inbox is ready. Here is each step and what would make us stop.",
+  "",
+  "**Monday.** Open it to five teammates. Leave the old inbox available until everyone has tried both, and ask each of them for one thing that got slower.",
+  "",
+  "**Tuesday.** Read the replies. If any reply landed in a different conversation, stop here and turn the new inbox off for everyone.",
+  "",
+  "**Wednesday.** Open it to the support team. They work from phones in the morning, so check the phone layout with them before anything else.",
+  "",
+  "- Unread counts match on both devices",
+  "- A reply sent while offline arrives once",
+  "- Search finds a message from the old inbox",
+  "",
+  "**Thursday.** Open it to everyone, with the old inbox still one click away in Settings.",
+  "",
+  "**Friday.** Remove the old inbox if nobody went back to it for a full day. If somebody did, ask them why and move this step to the next week.",
+].join("\n");
+const SHORT_TEXT = "The invites went out at 9:40.";
+const GONE_TEXT = [
+  "Three people have not opened the new inbox yet: Mira, Jonas and Priya. Mira is on leave until Thursday, and the other two were only added this morning.",
+  "",
+  "I can remind Jonas and Priya now, or wait until tomorrow so it does not feel like pressure on their first day.",
+  "",
+  "If you want a reminder, it would say that the old inbox is still there and that switching back takes one click.",
+].join("\n");
+
+function saidRow(index: number, at: number, text: string): ChatMessage {
+  return { ...makeMessageAt(index, "user", at), content: text };
+}
+
+function repliedRow(
+  index: number,
+  at: number,
+  text: string,
+  quoted: { readonly text: string; readonly blockId: string },
+): ChatMessage {
+  return {
+    ...saidRow(index, at, text),
+    structuredContent: {
+      type: "doc",
+      content: [
+        courierReplyQuoteNode({
+          author: BOT_NAME,
+          text: quoted.text,
+          quoted: { kind: "block", blockId: quoted.blockId },
+        }),
+        { type: "paragraph", content: [{ type: "text", text }] },
+      ],
+    },
+  };
+}
+
+function repliesConversation(): ChatMessage[] {
+  const at = (index: number): number =>
+    new Date(2026, 11, 21, 9, 30).getTime() + index * 240_000;
+  const bot = (index: number, id: string, text: string): ChatMessage => ({
+    ...botRow(index, at(index), [bubbleSend(id, text, undefined)]),
+    completedAt: at(index) + 14_000,
+  });
+  return [
+    saidRow(0, at(0), "How do we open the new inbox to the team?"),
+    bot(1, "send-long", LONG_TEXT),
+    saidRow(2, at(2), "Good. Send the invites for Monday."),
+    bot(3, "send-short", SHORT_TEXT),
+    repliedRow(
+      4,
+      at(4),
+      "Move Wednesday to Thursday, the support team is away.",
+      { text: LONG_TEXT, blockId: "send-long" },
+    ),
+    bot(5, "send-ack-1", "Done. Wednesday and Thursday are swapped."),
+    repliedRow(6, at(6), "Thanks, I got mine.", {
+      text: SHORT_TEXT,
+      blockId: "send-short",
+    }),
+    bot(7, "send-ack-2", "Good to know it arrived."),
+    repliedRow(8, at(8), "Wait until tomorrow.", {
+      text: GONE_TEXT,
+      blockId: "send-not-in-this-chat",
+    }),
+    bot(9, "send-ack-3", "Will do. I will remind them tomorrow at 10."),
+  ];
 }
 
 function conversation(): ChatMessage[] {
@@ -472,13 +567,8 @@ function conversation(): ChatMessage[] {
   return rows;
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -499,15 +589,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({
@@ -526,16 +614,40 @@ SESSION.store.setState({
   },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-quote-jump",
   extra: {},
 });
 
-const FULL_CONVERSATION = conversation();
+const FULL_CONVERSATION = REPLIES_MODE ? repliesConversation() : conversation();
+
+/** What the tile provides around the list in each view. */
+function ViewScope(props: {
+  readonly courierSkin: boolean;
+  readonly messages: ReadonlyArray<ChatMessage>;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (!props.courierSkin) {
+    return (
+      <DetailedBotScope chatId={CHAT_ID}>{props.children}</DetailedBotScope>
+    );
+  }
+  return (
+    <CourierConversationScope
+      taskId={EPIC_ID}
+      chatId={CHAT_ID}
+      sessionHostId={HOST_ID}
+      messageInput
+      loaded
+      messages={props.messages}
+      transcriptWindow={null}
+    >
+      {props.children}
+    </CourierConversationScope>
+  );
+}
 
 function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
@@ -543,7 +655,8 @@ function Conversation(): ReactNode {
       ? FULL_CONVERSATION
       : FULL_CONVERSATION.slice(COLD_START_INDEX),
   );
-  const [courierSkin, setCourierSkin] = useState(true);
+  const [courierSkin, setCourierSkin] = useState(!STARTS_DETAILED);
+  const quoteView = botChatView(courierSkin);
   const [paneVisible, setPaneVisible] = useState(true);
   const [scrollRequest, setScrollRequest] =
     useState<ChatMessageScrollRequest | null>(null);
@@ -554,7 +667,7 @@ function Conversation(): ReactNode {
       readonly requestId: number;
       readonly messageId: string | null;
       readonly blockId: string | null;
-      readonly glide: true | undefined;
+      readonly glide: BotChatView | undefined;
     }>
   >([]);
   const [outcomes, setOutcomes] = useState<
@@ -602,9 +715,12 @@ function Conversation(): ReactNode {
   const quoteJumpAction = useCallback(
     (target: ChatTranscriptJumpTarget): void => {
       setJumps((before) => [...before, target]);
-      requestTileGlideJump(HOST_ID, CHAT_ID, INSTANCE_ID, target);
+      requestTileGlideJump(HOST_ID, CHAT_ID, INSTANCE_ID, {
+        target,
+        view: quoteView,
+      });
     },
-    [requestTileGlideJump],
+    [quoteView, requestTileGlideJump],
   );
   const requestJumpAction = useCallback(
     (target: ChatTranscriptJumpTarget): void => {
@@ -720,7 +836,8 @@ function Conversation(): ReactNode {
   ]);
 
   const quoteJump = useChatQuoteJumpValue({
-    enabled: courierSkin,
+    memberName: () => null,
+    enabled: true,
     jump: quoteJumpAction,
     messages,
     transcriptWindow: null,
@@ -757,7 +874,7 @@ function Conversation(): ReactNode {
     const { requestId } = parked;
     const held = heldRequestIdRef.current === requestId;
     if (held) heldRequestIdRef.current = null;
-    const glide = parked.glide === true && !held;
+    const glide = held ? undefined : parked.glide;
     // Handed on after the effect, as the tile's own landing is, rather than
     // set while the effect runs.
     queueMicrotask(() => {
@@ -768,7 +885,7 @@ function Conversation(): ReactNode {
           requestId,
           messageId: landing,
           blockId,
-          ...(glide ? { glide: true } : { glide: undefined }),
+          glide,
         },
       ]);
       setScrollRequest({
@@ -776,7 +893,7 @@ function Conversation(): ReactNode {
         messageId: landing,
         blockId,
         requestId,
-        ...(glide ? { glide: true } : {}),
+        ...(glide === undefined ? {} : { glide }),
       });
       consumeJump(HOST_ID, CHAT_ID, requestId);
     });
@@ -795,15 +912,7 @@ function Conversation(): ReactNode {
               data-active="true"
             >
               <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-                <CourierConversationScope
-                  taskId={EPIC_ID}
-                  chatId={CHAT_ID}
-                  sessionHostId={HOST_ID}
-                  messageInput
-                  loaded
-                  messages={messages}
-                  transcriptWindow={null}
-                >
+                <ViewScope courierSkin={courierSkin} messages={messages}>
                   <ChatMessages
                     key={courierSkin ? "courier" : "transcript"}
                     taskTitle={BOT_NAME}
@@ -839,7 +948,7 @@ function Conversation(): ReactNode {
                       <CourierReplyBar hostId={HOST_ID} chatId={CHAT_ID} />
                     </div>
                   ) : null}
-                </CourierConversationScope>
+                </ViewScope>
               </TileMinimapScope>
             </div>
           </ChatQuoteJumpContext>

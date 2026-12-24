@@ -689,24 +689,31 @@ describe("a chat recreated under another owner while the list was in flight", ()
     const issuedAt = handle.store.getState().chatRecordRefs.seq;
 
     // The list request has left; its snapshot will hold (OWNER_KEY, chat).
-    handle.store.getState().applyChatRecordRefDelta(
-      {
-        kind: "remove",
-        epicId: OPEN_TASK_ID,
-        chatId: CHAT_A_ID,
-        reason: "deleted",
-      },
+    handle.store.getState().applyChatRecordRefDeltas(
+      [
+        {
+          kind: "remove",
+          epicId: OPEN_TASK_ID,
+          chatId: CHAT_A_ID,
+          ownerUserId: OWNER_KEY,
+          originHostId: HOST_ID,
+          ownerEpoch: 0,
+          reason: "deleted",
+        },
+      ],
       signedInViewerId(),
     );
-    handle.store.getState().applyChatRecordRefDelta(
-      {
-        kind: "upsert",
-        epicId: OPEN_TASK_ID,
-        record: {
-          ...streamedChatRecord(CHAT_A_ID, SECOND_OWNER, "Fix the build"),
-          publicId: PUBLIC_A,
+    handle.store.getState().applyChatRecordRefDeltas(
+      [
+        {
+          kind: "upsert",
+          epicId: OPEN_TASK_ID,
+          record: {
+            ...streamedChatRecord(CHAT_A_ID, SECOND_OWNER, "Fix the build"),
+            publicId: PUBLIC_A,
+          },
         },
-      },
+      ],
       signedInViewerId(),
     );
     handle.store.getState().applyChatRecordRefs(

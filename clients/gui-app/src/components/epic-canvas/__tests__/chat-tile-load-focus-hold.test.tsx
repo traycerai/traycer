@@ -118,7 +118,6 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
 
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
@@ -137,7 +136,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
-import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -194,21 +197,20 @@ const EMPTY_BROWSER_SESSIONS_STATE: BrowserSessionsState = {
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_NODE.id);
-  chat.set("title", CHAT_NODE.name);
-  chat.set("parentId", null);
-  chat.set("createdAt", 0);
-  chat.set("updatedAt", 0);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(CHAT_NODE.id, chat);
-  epic.set("title", "Epic Chat Tile");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic Chat Tile",
+  artifactRecords: [],
+  chats: [
+    listedChatRecord({
+      chatId: CHAT_NODE.id,
+      title: CHAT_NODE.name,
+      parentChatId: null,
+      ownerUserId: "owner-1",
+      originHostId: HOST_ID,
+      docResident: true,
+    }),
+  ],
+};
 
 /**
  * Opens the chat stream and holds its first snapshot back, so the test
@@ -337,6 +339,9 @@ function deliverFirstSnapshot(input: {
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: "owner-1", canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -526,7 +531,7 @@ describe("<ChatTile /> first-snapshot focus hold", () => {
       },
     });
     useComposerDraftStore.setState({ drafts: {} });
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     streamCallbacks = null;
     installHeldStream();
   });

@@ -6,7 +6,10 @@ import {
   mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { NEEDS_PERMISSION_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  GithubToolsRefusal,
+  NEEDS_PERMISSION_MESSAGE,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import { toast } from "sonner";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import {
@@ -43,6 +46,11 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
+import { TASK_MOVING_CODE } from "@traycer/protocol/host/epic/task-move-cloud";
+import { queryClient } from "@/lib/query-client";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
+import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import {
   ConfigurationNotReadError,
   SettingsSaveSignInEndedError,
@@ -362,6 +370,10 @@ export function toastFromHostError(
   // saying "couldn't do X" for something they themselves cancelled is no
   // better.
   if (isSilentHostError(error)) return;
+  if (error.cause instanceof GithubToolsRefusal) {
+    toast.error(error.cause.message);
+    return;
+  }
   // Nothing went wrong on any computer, so there is nothing to report. Told
   // only on the page that pressed, while it is open to the account that did.
   if (error instanceof SettingsSaveSignInEndedError) {
@@ -383,6 +395,14 @@ export function toastFromHostError(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (error.code === "E_CHAT_KIND_UNSTATED") {
+    toast(CHAT_KIND_UNSTATED_FORK_MESSAGE);
+    return;
+  }
+  if (error.code === "E_CHAT_HISTORY_PENDING") {
+    toast(CHAT_HISTORY_PENDING_FORK_MESSAGE);
+    return;
+  }
   if (toastedProfileRefusal(error)) return;
   // Failed installs and hub failures carry diagnostic text and stay
   // reportable. Only the actionable states carry guidance for the person.
@@ -397,6 +417,7 @@ export function toastFromHostError(
     );
     return;
   }
+  rereadMovesOnMovingRefusal(error);
   const message = hostErrorToastMessage(error, fallback);
   emitHostFatalErrorNotification(error, message);
   const dedupeKey = hostErrorDedupeKey(error);
@@ -680,6 +701,14 @@ export function toastFromHostErrorWithDetail(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (error.code === "E_CHAT_KIND_UNSTATED") {
+    toast(CHAT_KIND_UNSTATED_FORK_MESSAGE);
+    return;
+  }
+  if (error.code === "E_CHAT_HISTORY_PENDING") {
+    toast(CHAT_HISTORY_PENDING_FORK_MESSAGE);
+    return;
+  }
   if (toastedProfileRefusal(error)) return;
   const message = hostErrorToastMessageWithDetail(error, fallback);
   emitHostFatalErrorNotification(error, message);
@@ -825,6 +854,13 @@ export function teamPlanRequiredToastMessage(message: string): string | null {
 }
 
 /**
+ * The host's `TaskNotOpenedError`, verbatim. It arrives as `RPC_ERROR`, so the
+ * sentence is what tells it from a failure.
+ */
+const TASK_NOT_OPENED_MESSAGE =
+  "Open this task in Traycer first, then try again.";
+
+/**
  * What an `E_HOST_UNSUPPORTED` rejection says: the active host predates the
  * method. Exported so a surface that renders the verdict inline (the
  * Providers card) says the same sentence as the toast.
@@ -865,6 +901,23 @@ const AGENT_BUSY_TURN_MESSAGE =
 const AGENT_NOT_LOCAL_MESSAGE =
   "This agent runs on another host. Archive it from that host instead.";
 
+/** A write refused because its task moves: the move is read again, so the task shows it. */
+function rereadMovesOnMovingRefusal(error: HostRpcError): void {
+  if (error.code !== TASK_MOVING_CODE) return;
+  void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
+}
+
+/**
+ * A write refused for the task's own state: a create while the task's chat
+ * file is still in its old format, any write while the task moves, or a rename
+ * of a task nobody has opened in the new version yet.
+ */
+function taskRefusalMessage(error: HostRpcError): string | null {
+  if (error.message === TASK_NOT_OPENED_MESSAGE) return error.message;
+  if (error.code === "TASK_UPDATING") return TASK_UPDATING_MESSAGE;
+  return error.code === TASK_MOVING_CODE ? TASK_MOVING_MESSAGE : null;
+}
+
 function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   const byReason = reasonedDoorRefusal(error);
   if (byReason !== null) return reasonedDoorRefusalMessage(byReason, fallback);
@@ -874,6 +927,8 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   }
   // The computer's text carries the profile id; the pin's words replace it.
   if (error.code === "removed-by-person") return REMOVED_PROFILE_PIN_TEXT;
+  const taskMessage = taskRefusalMessage(error);
+  if (taskMessage !== null) return taskMessage;
   // The host refused an account its environment holds, in its own words.
   if (error.code === "environment-managed") return error.message;
   // A save whose computer left the environment its page read: nothing was saved.
@@ -965,6 +1020,13 @@ function codeKeyedMessage(error: HostRpcError, fallback: string): string {
   return hostErrorToastForSimpleCode(error.code) ?? fallback;
 }
 
+const CHAT_KIND_UNSTATED_FORK_MESSAGE =
+  "This conversation is still being checked — try again in a moment.";
+const CHAT_HISTORY_PENDING_FORK_MESSAGE =
+  "This conversation's earlier history is still loading — try again in a moment.";
+const CHAT_HISTORY_UNAVAILABLE_FORK_MESSAGE =
+  "This conversation's earlier history couldn't be verified, so it can't be forked or cloned.";
+
 function hostErrorToastForSimpleCode(
   code: HostRpcError["code"],
 ): string | null {
@@ -976,6 +1038,15 @@ function hostErrorToastForSimpleCode(
   }
   if (code === "E_HOST_STORAGE_FULL") {
     return "The host computer is out of disk space. Free some space on it, then try again.";
+  }
+  if (code === "E_CHAT_KIND_UNSTATED") {
+    return CHAT_KIND_UNSTATED_FORK_MESSAGE;
+  }
+  if (code === "E_CHAT_HISTORY_PENDING") {
+    return CHAT_HISTORY_PENDING_FORK_MESSAGE;
+  }
+  if (code === "E_CHAT_HISTORY_UNAVAILABLE") {
+    return CHAT_HISTORY_UNAVAILABLE_FORK_MESSAGE;
   }
   return null;
 }

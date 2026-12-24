@@ -71,10 +71,14 @@ import type {
   ArtifactDocAckFrame,
   ArtifactDocFrame,
   ArtifactDocUpdateFrame,
+  ArtifactPlacedRefusedFrame,
+  ArtifactSessionRecordsFrame,
   ArtifactStreamCallbacks,
   ArtifactUnavailableFrame,
 } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
+  ArtifactPlacing,
+  ArtifactSessionRecordV18,
   ArtifactSubscribeSeedOffer,
   ArtifactSubscribeUnavailableCodeV12,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
@@ -82,9 +86,18 @@ import { artifactLaneId, type ArtifactLaneRequest } from "./lane-events";
 
 /** The subset of the body lane's stream client this adapter drives. */
 export interface ArtifactLaneStreamClient {
-  applyUpdate(docGuid: string, updateBytes: Uint8Array): void;
+  applyUpdate(
+    docGuid: string,
+    updateBytes: Uint8Array,
+    placed: ArtifactPlacing | null,
+  ): void;
   awareness(awarenessBytes: Uint8Array): void;
   needPublishedSeq?(docGuid: string, minPublishedSeq: number): boolean;
+  needSessionRecords?(
+    docGuid: string,
+    requestId: string,
+    sessions: readonly string[],
+  ): boolean;
   close(): void;
 }
 
@@ -155,7 +168,25 @@ export interface ArtifactLaneAdapter
    */
   openTransport(): void;
   needPublishedSeq(docGuid: string, minPublishedSeq: number): boolean;
+  /**
+   * What saved revisions hold of the documents in `sessions`, as the host says
+   * of the document `docGuid` it serves on this connection. No records when the
+   * host cannot be asked, does not answer within `waitMs`, or the document or
+   * the connection ends before it does: an answer never outlives either.
+   */
+  readSessionRecords(
+    question: SessionRecordsQuestion,
+  ): Promise<SessionRecordsAnswer>;
 }
+
+export interface SessionRecordsQuestion {
+  readonly docGuid: string;
+  readonly sessions: readonly string[];
+  readonly waitMs: number;
+}
+
+/** An entry this app cannot read is `null`. */
+export type SessionRecordsAnswer = readonly (ArtifactSessionRecordV18 | null)[];
 
 /**
  * The wire's closed reason code, in the seam's vocabulary.
@@ -214,7 +245,21 @@ export function createArtifactLaneAdapter(
    */
   let finished = false;
 
+  /** The questions this connection has still to answer, by request id. */
+  const recordQuestions = new Map<
+    string,
+    {
+      readonly docGuid: string;
+      readonly end: (answer: SessionRecordsAnswer) => void;
+    }
+  >();
+
+  function endRecordQuestions(): void {
+    for (const { end } of [...recordQuestions.values()]) end([]);
+  }
+
   function closeStreamClient(): void {
+    endRecordQuestions();
     if (client === null) return;
     const active = client;
     client = null;
@@ -235,6 +280,7 @@ export function createArtifactLaneAdapter(
     return {
       onDoc: (frame: ArtifactDocFrame, bytes: Uint8Array) => {
         if (!accepts(generation)) return;
+        endRecordQuestions();
         if (!ready) {
           ready = true;
           emit({
@@ -314,6 +360,7 @@ export function createArtifactLaneAdapter(
       onUnavailable: (frame: ArtifactUnavailableFrame) => {
         if (!accepts(generation)) return;
         ready = false;
+        endRecordQuestions();
         if (frame.terminal) finished = true;
         emit({
           kind: "doc-unavailable",
@@ -345,8 +392,25 @@ export function createArtifactLaneAdapter(
           state: frame.state,
         });
       },
+      onSessionRecords: (frame: ArtifactSessionRecordsFrame) => {
+        if (!accepts(generation)) return;
+        const question = recordQuestions.get(frame.requestId);
+        if (question?.docGuid === frame.docGuid) question.end(frame.records);
+      },
+      onPlacedRefused: (frame: ArtifactPlacedRefusedFrame) => {
+        if (!accepts(generation)) return;
+        endRecordQuestions();
+        emit({
+          kind: "doc-placed-refused",
+          authorityEpoch: frame.authorityEpoch,
+          docId: artifactId,
+          docGuid: frame.docGuid,
+          placedId: frame.placedId,
+        });
+      },
       onConnectionStatus: (status, reason, _retryCause, continuity) => {
         if (!accepts(generation)) return;
+        if (status !== "open") endRecordQuestions();
         if (status !== "open" && continuity !== "held") {
           // A body that is not connected is not being served, so the next
           // `doc` frame is a recovery transition and must re-announce
@@ -430,6 +494,28 @@ export function createArtifactLaneAdapter(
       );
     },
 
+    readSessionRecords({
+      docGuid,
+      sessions,
+      waitMs,
+    }): Promise<SessionRecordsAnswer> {
+      const requestId = crypto.randomUUID();
+      const sent =
+        !finished &&
+        client?.needSessionRecords?.(docGuid, requestId, sessions) === true;
+      if (!sent || host === null) return Promise.resolve([]);
+      const { promise, resolve } =
+        Promise.withResolvers<SessionRecordsAnswer>();
+      const end = (answer: SessionRecordsAnswer): void => {
+        recordQuestions.delete(requestId);
+        timer.cancel();
+        resolve(answer);
+      };
+      const timer = host.environment.scheduler.schedule(waitMs, () => end([]));
+      recordQuestions.set(requestId, { docGuid, end });
+      return promise;
+    },
+
     send(request: ArtifactLaneRequest): SendOutcome {
       if (finished) {
         return { kind: "dropped", reason: "lane-terminal" };
@@ -444,7 +530,7 @@ export function createArtifactLaneAdapter(
       }
       switch (request.kind) {
         case "apply-update":
-          active.applyUpdate(request.docGuid, request.update);
+          active.applyUpdate(request.docGuid, request.update, request.placed);
           break;
         case "awareness":
           active.awareness(request.frame);

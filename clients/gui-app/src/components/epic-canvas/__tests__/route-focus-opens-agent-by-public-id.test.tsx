@@ -58,7 +58,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -71,11 +71,9 @@ import {
   type EpicArtifactRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The route's focus sync with the question it waits on both real: a route that
@@ -232,15 +230,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => true,
 }));
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 function agentAnswer(taskId: string): ReferencedAgent {
   return {
@@ -421,7 +410,7 @@ function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
 }
 
 /** The record of the chat the host is converting from a terminal agent. */
-function convertingRecord(): ChatRecordSummaryV17 {
+function convertingRecord(): CompatibleChatRecordSummary {
   return {
     chatId: CHAT_ID,
     ownerUserId: "owner-key-1",
@@ -440,6 +429,7 @@ function convertingRecord(): ChatRecordSummaryV17 {
     docResident: false,
     evicted: false,
     pendingMove: true,
+    ownerEpoch: 0,
   };
 }
 
@@ -534,10 +524,7 @@ function mountWith(
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handleHostIds.set(handle, HOST_ID);
@@ -1529,7 +1516,7 @@ describe("a route that names an agent by its public id", () => {
 
   it("stays silent for a chat the task's open session lists converting: the open is refused before the canvas", async () => {
     newEmptyEpicSession(EPIC_ID, HOST_ID)
-      .store.getState()
+      .handle.store.getState()
       .applyChatRecords([convertingRecord()], null);
     onTestFinished(() => {
       __getOpenEpicRegistryForTests().disposeAll();

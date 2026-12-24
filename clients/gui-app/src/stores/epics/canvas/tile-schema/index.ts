@@ -22,8 +22,10 @@ import { gitDiffTileSchema } from "./git-diff-tile";
 import { snapshotDiffTileSchema } from "./snapshot-diff-tile";
 import { managedCommandOutputTileSchema } from "./managed-command-output-tile";
 import { commGraphTileSchema } from "./comm-graph-tile";
+import { dashboardTileSchema } from "./dashboard-tile";
 import { deletedArtifactsTileSchema } from "./deleted-artifacts-tile";
 import { publishedChatTileSchema } from "./published-chat-tile";
+import { agentConversationTileSchema } from "./agent-conversation-tile";
 import { prDetailTileSchema } from "./pr-detail-tile";
 import { prDiffTileSchema } from "./pr-diff-tile";
 import { simulatorTileSchema } from "./simulator-tile";
@@ -40,6 +42,31 @@ type TileSchemaRegistry = {
 };
 
 const TILE_SCHEMAS: TileSchemaRegistry = {
+  "chat-draft": {
+    isRecordBacked: false,
+    parse(value) {
+      if (!isRecord(value) || value.type !== "chat-draft") return null;
+      const { id, instanceId, hostId, name } = value;
+      if (
+        typeof id !== "string" ||
+        !id.startsWith("chat-draft:") ||
+        typeof instanceId !== "string" ||
+        !instanceId ||
+        typeof hostId !== "string" ||
+        !hostId ||
+        typeof name !== "string"
+      )
+        return null;
+      return { type: "chat-draft", id, instanceId, hostId, name };
+    },
+    serialize: ({ type, id, instanceId, hostId, name }) => ({
+      type,
+      id,
+      instanceId,
+      hostId,
+      name,
+    }),
+  },
   chat: recordBackedArtifactTileSchema,
   spec: recordBackedArtifactTileSchema,
   ticket: recordBackedArtifactTileSchema,
@@ -55,8 +82,10 @@ const TILE_SCHEMAS: TileSchemaRegistry = {
   "snapshot-diff": snapshotDiffTileSchema,
   "managed-command-output": managedCommandOutputTileSchema,
   "comm-graph": commGraphTileSchema,
+  dashboard: dashboardTileSchema,
   "deleted-artifacts": deletedArtifactsTileSchema,
   "published-chat": publishedChatTileSchema,
+  "agent-conversation": agentConversationTileSchema,
   "pr-detail": prDetailTileSchema,
   "pr-diff": prDiffTileSchema,
   simulator: simulatorTileSchema,

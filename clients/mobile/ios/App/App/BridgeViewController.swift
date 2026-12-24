@@ -33,6 +33,7 @@ class BridgeViewController: CAPBridgeViewController {
         artifactHandler.plugin = artifacts
         bridge?.registerPluginInstance(artifacts)
         bridge?.registerPluginInstance(AuthSessionPlugin())
+        bridge?.registerPluginInstance(ConnectorReturnStoragePlugin())
         bridge?.registerPluginInstance(VoiceAudioPlugin())
         bridge?.registerPluginInstance(DeviceDictationPlugin())
         bridge?.registerPluginInstance(AppBadgePlugin())
@@ -40,6 +41,7 @@ class BridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(PushBindingPlugin())
         bridge?.registerPluginInstance(TextCompositionPlugin())
         bridge?.registerPluginInstance(CrashContextPlugin())
+        bridge?.registerPluginInstance(TouchFeedbackPlugin())
         installSandboxGuards()
         installCanvasPage()
         forwardStatusBarTaps()

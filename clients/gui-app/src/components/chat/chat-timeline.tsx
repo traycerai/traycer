@@ -1,3 +1,10 @@
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
+import { CourierLine } from "@/components/courier/courier-line";
+import {
+  isLinesOnly,
+  leadingLineCount,
+} from "@/components/courier/courier-lines";
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
 import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
@@ -1189,8 +1196,10 @@ function chatTimelineKeyExtractor(item: TranscriptListRow): string {
  */
 function chatTimelineRowBottomPaddingClassName(
   part: TranscriptRowPart | null,
+  closeToNext: boolean,
 ): string {
   if (part !== null && part.index < part.count - 1) return "pb-0";
+  if (closeToNext) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
   return "pb-6 [--chat-row-pad-bottom:1.5rem]";
 }
 
@@ -1315,7 +1324,10 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.
-        chatTimelineRowBottomPaddingClassName(part),
+        chatTimelineRowBottomPaddingClassName(
+          part,
+          message.closeToNext === true,
+        ),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),
@@ -1336,9 +1348,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * The gaps around a row of a bot's conversation. Under every row is the
  * `gap-2` a turn has between items when it is drawn whole, a split turn's
- * inner boundary included; a bubble's actions take no room, and the float on
- * its bottom edge hangs into those 8px, inside its own row, which paints
- * nothing outside its box. A new run stands apart by
+ * inner boundary included; a bubble's actions take no room: the capsule on
+ * its top edge rises into the gap above it, which its row's paint clip
+ * reaches over (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
  * every row already drawn as it was. A phone's runs stand closer.
  */
@@ -1371,6 +1383,7 @@ function CourierNewDivider() {
   return (
     <div
       data-unread-divider
+      data-legend-list-anchor-skip=""
       className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-info-foreground before:h-px before:flex-1 before:bg-info-foreground/45 after:h-px after:flex-1 after:bg-info-foreground/45"
     >
       New
@@ -1418,6 +1431,16 @@ function CourierTimelineRow({
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
   const { actions } = share;
+  // The lines a turn opens with, above its first part's divider and face:
+  // they belong to no bubble. A turn of nothing but lines is only them.
+  const leading =
+    message.role === "assistant" && (part === null || part.index === 0)
+      ? message.segments.slice(0, leadingLineCount(message.segments))
+      : [];
+  // Messages bots or threads sent this chat: a line naming them, with no
+  // face, bubble or actions.
+  const received = message.role === "user" ? courierExchangeOf(message) : null;
+  const linesOnly = received !== null || isLinesOnly(message.segments);
   return (
     <div
       data-message-id={message.id}
@@ -1435,20 +1458,31 @@ function CourierTimelineRow({
       style={{ maxWidth: readingWidth.maxWidth }}
     >
       {day === undefined ? null : (
-        <span className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground">
+        <span
+          data-legend-list-anchor-skip=""
+          className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground"
+        >
           {day}
         </span>
       )}
+      {leading.map((segment) => (
+        <CourierLine key={segment.id} item={segment} />
+      ))}
+      {received === null ? null : (
+        <CourierBotExchangeLine exchange={received} />
+      )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
-      <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
-        <ChatMessage
-          message={message}
-          actions={actions}
-          backgroundToolBlockIds={share.backgroundToolBlockIds}
-          nextStepActions={share.nextStepActions}
-          part={part}
-        />
-      </CourierRowAuthor>
+      {linesOnly ? null : (
+        <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
+          <ChatMessage
+            message={message}
+            actions={actions}
+            backgroundToolBlockIds={share.backgroundToolBlockIds}
+            nextStepActions={share.nextStepActions}
+            part={part}
+          />
+        </CourierRowAuthor>
+      )}
       {cardRunTime === null ? null : (
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}

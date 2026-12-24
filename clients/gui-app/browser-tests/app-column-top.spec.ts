@@ -21,10 +21,7 @@ declare global {
       ) => void;
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
-      readonly setSwitcherSelection: (
-        selection: "all" | "pair" | "personal" | "team",
-      ) => void;
-      readonly setTeamLabel: (teamLabel: string) => Promise<void>;
+      readonly openNewTaskDraft: () => void;
     };
   }
 }
@@ -99,6 +96,22 @@ function appRegionOf(locator: Locator): Promise<string> {
   return locator.evaluate((node) =>
     getComputedStyle(node).getPropertyValue("-webkit-app-region"),
   );
+}
+
+/**
+ * The OS drag region a control sits in: its own, else the nearest ancestor's
+ * that is not `none`. The property is not inherited, so a control inside a
+ * `no-drag` group computes to `none` itself and is no-drag all the same.
+ */
+function effectiveAppRegionOf(locator: Locator): Promise<string> {
+  return locator.evaluate((node) => {
+    for (let at: Element | null = node; at !== null; at = at.parentElement) {
+      const region =
+        getComputedStyle(at).getPropertyValue("-webkit-app-region");
+      if (region !== "none") return region;
+    }
+    return "none";
+  });
 }
 
 // A window narrower than the phone header's breakpoint, in a browser with no
@@ -254,7 +267,7 @@ for (const { width, reserve } of ZOOMED_WINDOWS_CASES) {
 // With the tabs at a side, the open tasks are the task list's rows and the
 // header holds no tabs.
 for (const width of [1400, 1100, 900, 800, 768]) {
-  test(`with 12 open tasks at ${String(width)}px the window does not scroll sideways and the task list's section + takes the pointer`, async ({
+  test(`with 12 open tasks at ${String(width)}px the window does not scroll sideways and the task list's + takes the pointer`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
@@ -267,14 +280,157 @@ for (const width of [1400, 1100, 900, 800, 768]) {
     ).toHaveCount(12);
     await expectHeaderControlsInWindow(page, width);
     await expectTakesThePointer(
-      page
-        .getByTestId("side-tab-strip")
-        .getByRole("button", { name: /^New (task )?in / })
-        .first(),
+      page.getByTestId("side-tab-strip").getByTestId("task-list-new-task"),
     );
     expect(await page.evaluate(() => window.__appColumnTopErrors)).toEqual([]);
   });
 }
+
+// A grouping's headings push the rows under them down, and the list is no
+// longer at its end. The selected task, at the end of a scrolled list, must
+// still be whole inside the list once the heading is drawn.
+test("choosing Environment in a list scrolled to its end keeps the last, selected task whole in view under the new heading", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 400 });
+  await open(
+    page,
+    "placement=left&account=1&viewer=1&history=1&host=1&listing=1&team=0",
+  );
+  await page.evaluate(() => window.__appColumnTopProbe?.openTabs(12));
+  await expect(page.getByTestId("task-list-count")).toHaveText("12");
+  const list = page.getByTestId("header-tab-strip-scroll");
+  const last = page.getByTestId("tab-epic-fixture-tab-11");
+  // The fixture has no routes, so a click selects nothing: the selection is
+  // the tabs store's, as the router's would have made it.
+  await page.evaluate(
+    'import("/src/stores/tabs/store.ts").then((m) => { m.useTabsStore.setState({ activeItemId: m.useTabsStore.getState().items.at(-1)?.id ?? null }); })',
+  );
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  expect(await hangingOutside(last, list)).toEqual({ above: 0, below: 0 });
+
+  await page.getByTestId("task-list-view-options").click();
+  await page.getByRole("menuitemradio", { name: "Environment" }).click();
+  await expect(
+    page.getByTestId("task-list-section-header-personal"),
+  ).toBeVisible();
+
+  await expect
+    .poll(() => hangingOutside(last, list), { timeout: 3000 })
+    .toEqual({ above: 0, below: 0 });
+});
+
+/** How far `inner`'s box hangs past `outer`'s, above and below, as drawn. */
+async function hangingOutside(
+  inner: Locator,
+  outer: Locator,
+): Promise<{ readonly above: number; readonly below: number }> {
+  const innerBox = await boxOf(inner);
+  const outerBox = await boxOf(outer);
+  return {
+    above: Math.max(0, outerBox.y - innerBox.y),
+    below: Math.max(
+      0,
+      innerBox.y + innerBox.height - (outerBox.y + outerBox.height),
+    ),
+  };
+}
+
+/** Six tasks in two environments by two people, so every grouping splits the list. */
+async function openMixedTaskList(page: Page): Promise<void> {
+  await open(
+    page,
+    "placement=left&account=1&viewer=1&history=1&host=1&listing=mixed",
+  );
+  await page.evaluate(() => window.__appColumnTopProbe?.openTabs(6));
+  await expect(page.getByTestId("task-list-count")).toHaveText("6");
+}
+
+// The View options menu hands focus back to its icon as it closes. After a
+// pick made with the pointer that focus shows (Chromium counts a scripted
+// focus as keyboard focus), which opened the icon's label over the list until
+// focus moved on.
+
+/** The task list header's label delay, `SIDE_STRIP_TOP_LABEL_DELAY_MS`. */
+const LABEL_OPEN_DELAY_MS = 700;
+
+/**
+ * Moves the pointer off the icon and runs the clock past the label's open
+ * delay, so a label that is going to open has. The page's clock is the one the
+ * test installed before it opened.
+ */
+async function expectNoViewOptionsLabel(
+  page: Page,
+  viewOptions: Locator,
+): Promise<void> {
+  const surface = await boxOf(page.locator("main"));
+  await page.mouse.move(
+    surface.x + surface.width / 2,
+    surface.y + surface.height / 2,
+  );
+  await page.clock.runFor(LABEL_OPEN_DELAY_MS + 300);
+
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await expect(viewOptions).not.toBeFocused();
+}
+
+test("choosing Environment with the mouse leaves no View options label open once the pointer moves away", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openMixedTaskList(page);
+  const viewOptions = page.getByTestId("task-list-view-options");
+
+  await viewOptions.click();
+  await page.getByRole("menuitemradio", { name: "Environment" }).click();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(viewOptions).toHaveAttribute("data-grouped", "true");
+
+  await expectNoViewOptionsLabel(page, viewOptions);
+});
+
+// Radix picks an item on the release of a press that began on the icon.
+test("pressing on the View options icon and releasing over Environment leaves no label open either", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openMixedTaskList(page);
+  const viewOptions = page.getByTestId("task-list-view-options");
+
+  const icon = await boxOf(viewOptions);
+  await page.mouse.move(icon.x + icon.width / 2, icon.y + icon.height / 2);
+  await page.mouse.down();
+  const environment = page.getByRole("menuitemradio", { name: "Environment" });
+  await expect(environment).toBeVisible();
+  const item = await boxOf(environment);
+  await page.mouse.move(item.x + item.width / 2, item.y + item.height / 2, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(viewOptions).toHaveAttribute("data-grouped", "true");
+
+  await expectNoViewOptionsLabel(page, viewOptions);
+});
+
+test("Escape closes the View options menu opened with the mouse and hands focus back to its icon", async ({
+  page,
+}) => {
+  await openMixedTaskList(page);
+  const viewOptions = page.getByTestId("task-list-view-options");
+  const menu = page.getByRole("menu");
+
+  await viewOptions.click();
+  // Escape goes to the menu once it holds the focus, not before.
+  await expect(menu).toBeFocused();
+  await page.keyboard.press("Escape");
+
+  await expect(menu).toBeHidden();
+  await expect(viewOptions).toBeFocused();
+});
 
 // Windows and Linux keep their in-window menu in a zoomed window narrower than
 // the phone header's breakpoint: the title band above the task list holds it,
@@ -381,16 +537,11 @@ test("side tabs in a browser window start the content at the top, and nothing co
   expect(drags).toBe(0);
 });
 
-// The task list's controls: the environment switcher alone at the start, then
-// back, forward, the bell, History and "Hide the task list" last at the end,
-// in one row, the end group wrapping onto a row of its own when the list is
-// too narrow. The switcher is an icon like the bell's, with a count beside it
-// when some environments are ticked, and boxed only on the row the end group
-// wrapped away from. Under a macOS title band the band keeps its height and is never
-// narrower than 314px, where the icon (with a count) always fits beside the end
-// group with 24px left to drag by. A list of one section also has that
-// section's "+": where it does not fit beside the icon, it is alone in the row
-// below the band, at its end (the switcher is then "split" from it).
+// The task list's controls: back, forward, the bell, History and "Hide the
+// task list" last, at the end of one row; at the largest type size in the
+// narrowest list the arrows take a line of their own. Under a macOS title band
+// the band keeps its height and is never narrower than 314px, with 24px left
+// to drag by.
 //
 // Pictures: each case attaches the task list's top.
 // TASK_LIST_TOP_SHOTS_DIR=<dir> also writes them into <dir>.
@@ -437,12 +588,11 @@ async function setStripWidth(page: Page, widthPx: number): Promise<void> {
   );
 }
 
-/** The task list's six controls. */
+/** The task list's five controls. */
 function topControls(page: Page) {
   const block = page.getByTestId("side-strip-top-block");
   return {
     block,
-    switcher: block.getByTestId("task-list-environment-switcher"),
     back: block.getByTestId("history-nav-back"),
     forward: block.getByTestId("history-nav-forward"),
     bell: block.getByTestId("notifications-bell"),
@@ -451,9 +601,8 @@ function topControls(page: Page) {
   };
 }
 
-/** The six controls in screen order, as boxes. */
+/** The five controls in screen order, as boxes. */
 async function listControlBoxes(page: Page): Promise<{
-  readonly switcher: Box;
   readonly back: Box;
   readonly forward: Box;
   readonly bell: Box;
@@ -462,7 +611,6 @@ async function listControlBoxes(page: Page): Promise<{
 }> {
   const controls = topControls(page);
   for (const control of [
-    controls.switcher,
     controls.back,
     controls.forward,
     controls.bell,
@@ -472,7 +620,6 @@ async function listControlBoxes(page: Page): Promise<{
     await expect(control).toBeVisible();
   }
   return {
-    switcher: await boxOf(controls.switcher),
     back: await boxOf(controls.back),
     forward: await boxOf(controls.forward),
     bell: await boxOf(controls.bell),
@@ -492,48 +639,6 @@ function intersects(a: Box, b: Box): boolean {
     a.y < b.y + b.height &&
     b.y < a.y + a.height
   );
-}
-
-/**
- * What the switcher is on each of the next `frames` frames: "icon" in the title
- * band or the plain row, "split" when it is the band's icon and the lone
- * section's "+" is alone in the row below, "boxed" in the plain row's wrapped
- * first line, "below" when it is boxed in the row below the band, "both" when
- * it is in the band and the row below.
- */
-function topArrangements(page: Page, frames: number): Promise<string[]> {
-  return page.evaluate(async (count) => {
-    const seen: string[] = [];
-    for (let frame = 0; frame < count; frame += 1) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      const switcher = document.querySelector(
-        '[data-testid="task-list-environment-switcher"]',
-      );
-      const inBand = Boolean(
-        switcher?.closest('[data-testid="side-strip-title-row"]'),
-      );
-      const below = Boolean(
-        switcher?.closest(
-          '[data-testid="side-strip-list-controls-below-band"]',
-        ),
-      );
-      const plusBelow =
-        document.querySelector(
-          '[data-testid="side-strip-list-controls-below-band"] [data-testid="task-list-switcher-row-new"]',
-        ) !== null;
-      const form = switcher?.getAttribute("data-form") ?? "none";
-      if (inBand && below) seen.push("both");
-      else if (below) seen.push("below");
-      else if (inBand && form === "icon" && plusBelow) seen.push("split");
-      else seen.push(form);
-    }
-    return seen;
-  }, frames);
-}
-
-/** `count` frames of one arrangement. */
-function steady(count: number, arrangement: string): string[] {
-  return Array.from({ length: count }, () => arrangement);
 }
 
 /** Where the list is: under a macOS title band, in full screen, or with no band. */
@@ -572,42 +677,12 @@ async function openLayout(
   }
 }
 
-function openMacList(page: Page, query: string, tabs: number): Promise<void> {
-  return openLayout(page, "band", query, tabs);
-}
-
 function nextFrames(page: Page, count: number): Promise<void> {
   return page.evaluate(async (frames) => {
     for (let frame = 0; frame < frames; frame += 1) {
       await new Promise((resolve) => requestAnimationFrame(resolve));
     }
   }, count);
-}
-
-const SEVERAL_SECTIONS = "";
-const ONE_SECTION = "&host=1&listing=1&ticked=personal";
-const SOME_TICKED = "&host=1&listing=1&ticked=pair";
-
-/**
- * The lowest strip width, from `from` down to `floor`, at which the
- * arrangement is still `wide`: the strip is stepped down a pixel at a time
- * until it changes.
- */
-async function lowestWidthHolding(
-  page: Page,
-  wide: string,
-  from: number,
-  floor: number,
-): Promise<number> {
-  for (let width = from; width >= floor; width -= 1) {
-    await setStripWidth(page, width);
-    const seen = await topArrangements(page, 2);
-    if (seen[1] !== wide) {
-      if (width === from) throw new Error(`not ${wide} at ${String(from)}`);
-      return width + 1;
-    }
-  }
-  throw new Error(`still ${wide} at ${String(floor)}`);
 }
 
 interface TopCase {
@@ -740,63 +815,6 @@ for (const topCase of TOP_CASES) {
       ]);
     });
 
-    test("the switcher's group holds neither the bell nor History, which are in the end group or the band after it", async ({
-      page,
-    }) => {
-      await openTop(page, topCase);
-      const controls = topControls(page);
-      const start = controls.block.getByTestId(
-        "side-strip-list-controls-start",
-      );
-      await expect(
-        start.getByTestId("task-list-environment-switcher"),
-      ).toHaveCount(1);
-      await expect(start.getByTestId("notifications-bell")).toHaveCount(0);
-      await expect(start.getByTestId("history-button")).toHaveCount(0);
-
-      const boxes = await listControlBoxes(page);
-      if (topCase.band) {
-        // The switcher is in the row below the band, or in the band before
-        // the end group's controls.
-        const holder = await controls.switcher.evaluate((node) =>
-          node.closest(
-            '[data-testid="side-strip-list-controls-below-band"]',
-          ) !== null
-            ? "below"
-            : "band",
-        );
-        if (holder === "below") {
-          const row = controls.block.getByTestId(
-            "side-strip-list-controls-below-band",
-          );
-          await expect(row.getByTestId("notifications-bell")).toHaveCount(0);
-          await expect(row.getByTestId("history-button")).toHaveCount(0);
-          expect(boxes.switcher.y).toBeGreaterThanOrEqual(
-            boxes.toggle.y + boxes.toggle.height,
-          );
-        }
-        const band = controls.block.getByTestId(
-          "side-strip-title-band-controls",
-        );
-        await expect(band.getByTestId("notifications-bell")).toHaveCount(1);
-        await expect(band.getByTestId("history-button")).toHaveCount(1);
-      } else {
-        const end = controls.block.getByTestId("side-strip-list-controls-end");
-        await expect(end.getByTestId("notifications-bell")).toHaveCount(1);
-        await expect(end.getByTestId("history-button")).toHaveCount(1);
-        const sameRow = overlapVertically(boxes.switcher, boxes.toggle);
-        if (sameRow) {
-          expect(boxes.switcher.x + boxes.switcher.width).toBeLessThanOrEqual(
-            boxes.back.x,
-          );
-        } else {
-          expect(boxes.toggle.y).toBeGreaterThanOrEqual(
-            boxes.switcher.y + boxes.switcher.height,
-          );
-        }
-      }
-    });
-
     for (const count of [45, 100, 1000]) {
       test(`a bell badge of ${String(count)}${count >= 100 ? ` (prints 99+: the desktop bell caps above 99)` : ""} stays inside the window and touches no other control`, async ({
         page,
@@ -837,7 +855,6 @@ for (const topCase of TOP_CASES) {
           controls.toggle,
           controls.forward,
           controls.back,
-          controls.switcher,
         ]) {
           expect(intersects(box, await boxOf(other))).toBe(false);
         }
@@ -885,8 +902,8 @@ for (const topCase of TOP_CASES) {
           expect(box.y).toBeGreaterThanOrEqual(band.y);
           expect(box.y + box.height).toBeLessThanOrEqual(band.y + band.height);
         }
-        expect(await appRegionOf(controls.bell)).toBe("no-drag");
-        expect(await appRegionOf(controls.history)).toBe("no-drag");
+        expect(await effectiveAppRegionOf(controls.bell)).toBe("no-drag");
+        expect(await effectiveAppRegionOf(controls.history)).toBe("no-drag");
         expect(
           (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
         ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX);
@@ -959,370 +976,27 @@ test("the bell's mark stays clear of History beside it, a dot or a count", async
   }
 });
 
-test("at the narrowest width without a band the end group wraps onto its own row at the end, Hide the task list still last", async ({
+test("at the narrowest width without a band the controls share one row at its end, Hide the task list still last", async ({
   page,
 }, testInfo) => {
   await open(page, "placement=left&account=1&history=1");
   await setStripWidth(page, 192);
-  const { switcher, back, forward, bell, history, toggle } =
-    await listControlBoxes(page);
+  const { back, forward, bell, history, toggle } = await listControlBoxes(page);
   for (const box of [back, forward, bell, history]) {
     expect(overlapVertically(box, toggle)).toBe(true);
   }
-  await expect(topControls(page).switcher).toHaveAttribute(
-    "data-form",
-    "boxed",
-  );
-  expect(toggle.y).toBeGreaterThanOrEqual(switcher.y + switcher.height);
   expect(forward.x + forward.width).toBeLessThanOrEqual(bell.x);
   expect(history.x + history.width).toBeLessThanOrEqual(toggle.x);
-  // At the end: the toggle's right edge meets the row's.
-  const row = await boxOf(page.getByTestId("side-strip-list-controls"));
-  expect(Math.abs(row.x + row.width - (toggle.x + toggle.width))).toBeLessThan(
-    1,
+  // At the end: the toggle's right edge meets the row's content edge.
+  const rowLocator = page.getByTestId("side-strip-list-controls");
+  const row = await boxOf(rowLocator);
+  const inset = await rowLocator.evaluate(
+    (node) => Number.parseFloat(getComputedStyle(node).paddingRight) || 0,
   );
+  expect(
+    Math.abs(row.x + row.width - inset - (toggle.x + toggle.width)),
+  ).toBeLessThan(1);
   await pictureTop(page, testInfo, "task-list-top-narrow");
-});
-
-test("without a band at the default width, with several sections, the switcher is the icon and shares the first row with the end group", async ({
-  page,
-}) => {
-  await openLayout(page, "plain", SEVERAL_SECTIONS, 3);
-  const { switcher, back, toggle } = await listControlBoxes(page);
-  await expect(topControls(page).switcher).toHaveAttribute("data-form", "icon");
-  await expect(topControls(page).switcher).toHaveText("");
-  expect(overlapVertically(switcher, toggle)).toBe(true);
-  expect(switcher.x + switcher.width).toBeLessThanOrEqual(back.x);
-});
-
-test("the environment switcher's menu opens at the width of the controls' row", async ({
-  page,
-}) => {
-  await open(page, "placement=left&account=1&history=1");
-  const row = await boxOf(page.getByTestId("side-strip-list-controls"));
-  await page.getByTestId("task-list-environment-switcher").click();
-  const menu = page.getByRole("menu");
-  await expect(menu).toBeVisible();
-  // Measured once the menu has finished opening, which zooms it in.
-  await expect
-    .poll(async () => Math.abs((await boxOf(menu)).width - row.width))
-    .toBeLessThan(1);
-});
-
-test("at the title band's floor, with several sections, the band keeps its height, a drag area, the switcher as an icon, back, forward, the bell, History and the toggle, clear of the traffic lights", async ({
-  page,
-}, testInfo) => {
-  await openMacList(page, SEVERAL_SECTIONS, 3);
-  await setStripWidth(page, 192);
-  const bandLocator = page.getByTestId("side-strip-title-row");
-  const band = await boxOf(bandLocator);
-  expect(band.height).toBe(40);
-  expect(await appRegionOf(bandLocator)).toBe("drag");
-  const leadingInset = await bandLocator.evaluate(
-    (node) => Number.parseFloat(getComputedStyle(node).paddingLeft) || 0,
-  );
-  const { switcher, back, forward, bell, history, toggle } =
-    await listControlBoxes(page);
-  await expect(topControls(page).switcher).toHaveAttribute("data-form", "icon");
-  expect(await topArrangements(page, 4)).toEqual(steady(4, "icon"));
-  for (const box of [switcher, back, forward, bell, history, toggle]) {
-    expect(box.x).toBeGreaterThanOrEqual(band.x + leadingInset);
-    expect(box.x + box.width).toBeLessThanOrEqual(band.x + band.width);
-    expect(overlapVertically(box, band)).toBe(true);
-  }
-  expect(switcher.x + switcher.width).toBeLessThanOrEqual(back.x);
-  expect(forward.x + forward.width).toBeLessThanOrEqual(bell.x);
-  expect(history.x + history.width).toBeLessThanOrEqual(toggle.x);
-  // The gap between the controls is free to drag the window by.
-  expect(
-    (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
-  ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX);
-  await expect(
-    page.getByTestId("side-strip-list-controls-below-band"),
-  ).toHaveCount(0);
-  await pictureTop(page, testInfo, "task-list-top-title-band-narrow");
-});
-
-test("at the title band's floor, with one section, the switcher is the band's icon and the section's + is alone in the row below, at its end", async ({
-  page,
-}, testInfo) => {
-  await openMacList(page, ONE_SECTION, 3);
-  await setStripWidth(page, 192);
-  const band = await boxOf(page.getByTestId("side-strip-title-row"));
-  const { switcher, toggle } = await listControlBoxes(page);
-  expect(await topArrangements(page, 4)).toEqual(steady(4, "split"));
-  expect(overlapVertically(switcher, toggle)).toBe(true);
-  const plus = await boxOf(page.getByTestId("task-list-switcher-row-new"));
-  expect(plus.y).toBeGreaterThanOrEqual(band.y + band.height);
-  const row = await boxOf(
-    page.getByTestId("side-strip-list-controls-below-band"),
-  );
-  expect(plus.x).toBeGreaterThan(row.x + row.width / 2);
-  expect(plus.x + plus.width).toBeLessThanOrEqual(row.x + row.width + 0.5);
-  expect(
-    (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
-  ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX);
-  await pictureTop(page, testInfo, "task-list-top-title-band-split");
-});
-
-test("under a wide macOS title band the switcher is the icon in the band with room to drag, Hide the task list last", async ({
-  page,
-}, testInfo) => {
-  await openMacList(page, SEVERAL_SECTIONS, 3);
-  await setStripWidth(page, 400);
-  const band = await boxOf(page.getByTestId("side-strip-title-row"));
-  const { switcher, back, forward, bell, history, toggle } =
-    await listControlBoxes(page);
-  await expect(topControls(page).switcher).toHaveAttribute("data-form", "icon");
-  expect(await topArrangements(page, 2)).toEqual(steady(2, "icon"));
-  for (const box of [switcher, back, forward, bell, history, toggle]) {
-    expect(overlapVertically(box, band)).toBe(true);
-  }
-  // On screen: the switcher, the gap, then back, forward, bell, History, toggle.
-  const inOrder = [switcher, back, forward, bell, history, toggle];
-  for (let index = 1; index < inOrder.length; index += 1) {
-    expect(inOrder[index - 1].x + inOrder[index - 1].width).toBeLessThanOrEqual(
-      inOrder[index].x,
-    );
-  }
-  expect(
-    (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
-  ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX);
-  await expect(
-    page.getByTestId("side-strip-list-controls-below-band"),
-  ).toHaveCount(0);
-  await pictureTop(page, testInfo, "task-list-top-title-band-wide");
-});
-
-/** Marks a node with a property only that node has, so a copy would not. */
-async function tag(locator: Locator, name: string): Promise<void> {
-  await locator.evaluate((node, key) => {
-    Reflect.set(node, key, true);
-  }, name);
-}
-
-async function isTagged(locator: Locator, name: string): Promise<boolean> {
-  return locator.evaluate((node, key) => Reflect.get(node, key) === true, name);
-}
-
-// Each crossing: where the list is, the sections it has, a width where the
-// roomier arrangement is drawn, the width of the narrower one, and the two
-// arrangements either side. Where the title band cannot be narrower than 314px
-// the switcher is the band's icon and, with one section, the "+" leaves it for
-// the row below; with no band the icon gives way to the boxed switcher on the
-// first line of a wrapped row.
-const CROSSINGS = [
-  {
-    name: "the icon and the section's + split from it",
-    layout: "band",
-    query: ONE_SECTION,
-    from: 360,
-    narrowWidth: TITLE_BAND_MIN_STRIP_PX,
-    wide: "icon",
-    narrow: "split",
-  },
-  {
-    name: "the icon and the boxed switcher below it",
-    layout: "plain",
-    query: SEVERAL_SECTIONS,
-    from: 260,
-    narrowWidth: 192,
-    wide: "icon",
-    narrow: "boxed",
-  },
-] as const;
-
-for (const crossing of CROSSINGS) {
-  test(`at the width where the switcher changes between ${crossing.name}, a pixel either way gives one steady arrangement, resizing up or down`, async ({
-    page,
-  }) => {
-    await openLayout(page, crossing.layout, crossing.query, 3);
-    await setStripWidth(page, crossing.from);
-    expect(await topArrangements(page, 2)).toEqual(steady(2, crossing.wide));
-    const holds = await lowestWidthHolding(
-      page,
-      crossing.wide,
-      crossing.from,
-      crossing.narrowWidth,
-    );
-    expect(holds - 2).toBeGreaterThanOrEqual(crossing.narrowWidth);
-    // Moving to the roomier arrangement takes a couple of pixels more than
-    // staying in it, so the pixels at the crossing may be either, but each one
-    // holds one arrangement, however it is reached.
-    const steps: ReadonlyArray<readonly [number, readonly string[]]> = [
-      [holds + 3, [crossing.wide]],
-      [holds - 1, [crossing.narrow]],
-      [holds + 1, [crossing.wide, crossing.narrow]],
-      [holds - 1, [crossing.narrow]],
-      [holds - 2, [crossing.narrow]],
-      [holds + 3, [crossing.wide]],
-      [holds, [crossing.wide, crossing.narrow]],
-    ];
-    for (const [width, allowed] of steps) {
-      await setStripWidth(page, width);
-      const seen = await topArrangements(page, 8);
-      expect({ width, steady: new Set(seen).size }).toEqual({
-        width,
-        steady: 1,
-      });
-      expect({ width, allowed: allowed.includes(seen[0]) }).toEqual({
-        width,
-        allowed: true,
-      });
-    }
-  });
-}
-
-// Crossing a width changes the switcher's form, and with one section moves the
-// section's "+" to the row below the band, and back; the switcher, back,
-// forward, the bell, History and the toggle stay where they are: none of them
-// is created again, so the focus a control had and the open menu survive.
-test.describe("crossing the switcher's widths", () => {
-  for (const crossing of CROSSINGS) {
-    test(`between ${crossing.name} keeps each control as it was, a focused switcher focused${crossing.narrow === "split" ? ", and a focused +" : ""}`, async ({
-      page,
-    }) => {
-      await openLayout(page, crossing.layout, crossing.query, 3);
-      await setStripWidth(page, crossing.from);
-      expect(await topArrangements(page, 2)).toEqual(steady(2, crossing.wide));
-
-      const block = page.getByTestId("side-strip-top-block");
-      const kept: Record<string, Locator> = {
-        start: block.getByTestId("side-strip-list-controls-start"),
-        switcher: block.getByTestId("task-list-environment-switcher"),
-        back: block.getByTestId("history-nav-back"),
-        forward: block.getByTestId("history-nav-forward"),
-        bell: block.getByTestId("notifications-bell"),
-        history: block.getByTestId("history-button"),
-        toggle: block.getByRole("button", { name: "Hide the task list" }),
-      };
-      const plus = block
-        .getByTestId("task-list-switcher-row-new")
-        .getByRole("button");
-      if (crossing.narrow === "split") kept.plus = plus;
-      for (const [name, control] of Object.entries(kept)) {
-        await tag(control, `__kept_${name}`);
-      }
-      const expectKept = async (): Promise<void> => {
-        for (const [name, control] of Object.entries(kept)) {
-          expect({
-            name,
-            same: await isTagged(control, `__kept_${name}`),
-          }).toEqual({ name, same: true });
-        }
-      };
-
-      for (const focused of crossing.narrow === "split"
-        ? [kept.switcher, plus]
-        : [kept.switcher]) {
-        await focused.focus();
-        await expect(focused).toBeFocused();
-
-        await setStripWidth(page, crossing.narrowWidth);
-        expect(await topArrangements(page, 8)).toEqual(
-          steady(8, crossing.narrow),
-        );
-        await expectKept();
-        await expect(focused).toBeFocused();
-
-        await setStripWidth(page, crossing.from);
-        expect(await topArrangements(page, 8)).toEqual(
-          steady(8, crossing.wide),
-        );
-        await expectKept();
-        await expect(focused).toBeFocused();
-      }
-    });
-
-    test(`between ${crossing.name} leaves the environment filter's menu open`, async ({
-      page,
-    }) => {
-      await openLayout(page, crossing.layout, crossing.query, 3);
-      await setStripWidth(page, crossing.from);
-      const start = page
-        .getByTestId("side-strip-top-block")
-        .getByTestId("side-strip-list-controls-start");
-      await tag(start, "__kept_start");
-      await page.getByTestId("task-list-environment-switcher").click();
-      await expect(page.getByRole("menu")).toBeVisible();
-
-      await setStripWidth(page, crossing.narrowWidth);
-      expect(await topArrangements(page, 8)).toEqual(
-        steady(8, crossing.narrow),
-      );
-      await expect(page.getByRole("menu")).toBeVisible();
-      expect(await isTagged(start, "__kept_start")).toBe(true);
-
-      await setStripWidth(page, crossing.from);
-      expect(await topArrangements(page, 8)).toEqual(steady(8, crossing.wide));
-      await expect(page.getByRole("menu")).toBeVisible();
-      expect(await isTagged(start, "__kept_start")).toBe(true);
-    });
-  }
-});
-
-// With one section the "+" is the control that moves, and it must stay the
-// window's no-drag area wherever it is, and keep the keyboard focus across the
-// crossing, up or down, with no tooltip drawn by the move.
-test.describe("the lone section's + across the split crossing", () => {
-  // In full screen the strip's floor is 8px of inset and 232px at 16px.
-  const FULL_SCREEN_FLOOR_16_PX = 240;
-
-  const plusOf = (page: Page): Locator =>
-    page.getByTestId("task-list-switcher-row-new").getByRole("button");
-
-  test("is no-drag in the row below at the floor, and again after widening to 360 and back", async ({
-    page,
-  }) => {
-    await openLayout(page, "band", ONE_SECTION, 3);
-    await setStripWidth(page, TITLE_BAND_MIN_STRIP_PX);
-    expect(await topArrangements(page, 4)).toEqual(steady(4, "split"));
-    expect(await appRegionOf(plusOf(page))).toBe("no-drag");
-
-    await setStripWidth(page, 360);
-    expect(await topArrangements(page, 4)).toEqual(steady(4, "icon"));
-    expect(await appRegionOf(plusOf(page))).toBe("no-drag");
-
-    await setStripWidth(page, TITLE_BAND_MIN_STRIP_PX);
-    expect(await topArrangements(page, 4)).toEqual(steady(4, "split"));
-    expect(await appRegionOf(plusOf(page))).toBe("no-drag");
-  });
-
-  for (const direction of ["up", "down"] as const) {
-    test(`keeps its focus, with no tooltip shown, stepping a pixel ${direction} across the crossing in full screen at 16px`, async ({
-      page,
-    }) => {
-      await openLayout(page, "fullscreen", ONE_SECTION, 3);
-      await setRootFontSize(page, 16);
-      const holds = await lowestWidthHolding(
-        page,
-        "icon",
-        300,
-        FULL_SCREEN_FLOOR_16_PX,
-      );
-      // A couple of pixels past `holds` keep the icon however it is reached.
-      const from = direction === "up" ? holds - 1 : holds + 3;
-      const to = direction === "up" ? holds + 3 : holds - 1;
-      await setStripWidth(page, from);
-      const plus = plusOf(page);
-      await plus.focus();
-      await expect(plus).toBeFocused();
-
-      const step = direction === "up" ? 1 : -1;
-      for (let width = from + step; width !== to + step; width += step) {
-        await setStripWidth(page, width);
-      }
-      expect(await topArrangements(page, 8)).toEqual(
-        steady(8, direction === "up" ? "icon" : "split"),
-      );
-      await expect(plus).toBeFocused();
-      // The "+" shows its own tooltip while it holds the keyboard focus; the
-      // switcher's must not be drawn.
-      await expect(
-        page.getByRole("tooltip").filter({ hasText: /environment/i }),
-      ).toHaveCount(0);
-    });
-  }
 });
 
 /** Sets the root font size, as the interface size setting does, and waits two frames. */
@@ -1381,42 +1055,13 @@ for (const fontPx of [15, 16, 20]) {
   }
 }
 
-// The type sizes the interface allows run from 10 to 20px; 15 is the default.
-const TYPE_SIZES = [15, 16, 20] as const;
-
-// At the default width the switcher is the icon at every type size, under the
-// band and in full screen, whatever is ticked: with several sections or
-// some ticked it is the icon with a count; with one section the "+" is alone
-// in the row below.
-for (const layout of ["band", "fullscreen"] as const) {
-  for (const fontPx of TYPE_SIZES) {
-    for (const [name, query, expected, count] of [
-      ["several sections", SEVERAL_SECTIONS, "icon", ""],
-      ["2 ticked", SOME_TICKED, "icon", "2"],
-      ["one section", ONE_SECTION, "split", ""],
-    ] as const) {
-      test(`at its default width ${layout === "band" ? "under the title band" : "in full screen"} at a ${String(fontPx)}px root font, with ${name}, the switcher is ${expected === "icon" ? "the icon" : "the icon with the + alone below"}`, async ({
-        page,
-      }) => {
-        await openLayout(page, layout, query, 3);
-        await setRootFontSize(page, fontPx);
-        expect(await topArrangements(page, 8)).toEqual(steady(8, expected));
-        await expect(topControls(page).switcher).toHaveText(count);
-        expect(
-          (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
-        ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX - 0.5);
-      });
-    }
-  }
-}
-
 // In full screen the window's controls are hidden, so the strip's floor is the
 // row's own 0.5rem inset and the controls, not the traffic lights' inset.
 for (const fontPx of [16, 20] as const) {
   test(`in full screen at a ${String(fontPx)}px root font a stored 192 draws at least the floor, with 24px or more to drag by and no control past the strip's right edge`, async ({
     page,
   }) => {
-    await openLayout(page, "fullscreen", SEVERAL_SECTIONS, 3);
+    await openLayout(page, "fullscreen", "", 3);
     await setRootFontSize(page, fontPx);
     await setStripWidth(page, 192);
     const floor = 8 + Math.max(232, 12.875 * fontPx + 26);
@@ -1440,51 +1085,6 @@ for (const fontPx of [16, 20] as const) {
   });
 }
 
-// A type size change, or the window leaving full screen, changes the room each
-// control takes while the strip's width is held: the switcher then settles on
-// one arrangement and stays on it, never flipping between two.
-for (const [name, layout, query, width] of [
-  ["full screen, several sections", "fullscreen", SEVERAL_SECTIONS, 276],
-  ["full screen, one section", "fullscreen", ONE_SECTION, 276],
-  ["the plain row, one section", "plain", ONE_SECTION, 287],
-] as const) {
-  test(`changing the type size from 16px to 20px with the strip held at ${String(width)}px leaves the switcher on one arrangement, ${name}`, async ({
-    page,
-  }) => {
-    await openLayout(page, layout, query, 3);
-    await setRootFontSize(page, 16);
-    await setStripWidth(page, width);
-    await setRootFontSize(page, 20);
-    const seen = await topArrangements(page, 16);
-    expect({ seen: [...new Set(seen)].length }).toEqual({ seen: 1 });
-  });
-}
-
-// The icon's tooltip is for a hover or a focus that shows. Neither survives the
-// strip shrinking to the floor: no tooltip is drawn once the pointer has left,
-// or the focus has gone.
-test("a hovered then left, or focused then blurred, icon draws no tooltip after the strip shrinks to the floor", async ({
-  page,
-}) => {
-  await openMacList(page, SOME_TICKED, 3);
-  await setStripWidth(page, 370);
-  const switcher = topControls(page).switcher;
-
-  await switcher.hover();
-  await expect(page.getByRole("tooltip")).toHaveText("2 environments");
-  await page.mouse.move(900, 600, { steps: 10 });
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-
-  await switcher.focus();
-  await expect(page.getByRole("tooltip")).toHaveText("2 environments");
-  await switcher.blur();
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-
-  await setStripWidth(page, TITLE_BAND_MIN_STRIP_PX);
-  await nextFrames(page, 4);
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-});
-
 // With no band, at the largest interface size and the narrowest strip, the
 // five end controls may not fit one line: the arrows take one line and the
 // bell, History and toggle the line below, at the end, inside the strip.
@@ -1496,9 +1096,9 @@ for (const placement of ["left", "right"]) {
     await setRootFontSize(page, 20);
     await setStripWidth(page, 192);
     const strip = await boxOf(page.getByTestId("side-tab-strip"));
-    const { switcher, back, forward, bell, history, toggle } =
+    const { back, forward, bell, history, toggle } =
       await listControlBoxes(page);
-    for (const box of [switcher, back, forward, bell, history, toggle]) {
+    for (const box of [back, forward, bell, history, toggle]) {
       expect(box.x).toBeGreaterThanOrEqual(strip.x - 0.5);
       expect(box.x + box.width).toBeLessThanOrEqual(
         strip.x + strip.width + 0.5,
@@ -1524,14 +1124,10 @@ for (const placement of ["left", "right"]) {
 }
 
 // A count past 999 prints 99+, so the badge cannot reach Forward or History,
-// with no band and with the band holding the switcher.
+// with no band and with the band.
 for (const [name, query, width] of [
   ["no band", "placement=left&account=1&history=1", 240],
-  [
-    "the band holding the switcher",
-    "placement=left&wco=mac&account=1&history=1",
-    400,
-  ],
+  ["the band", "placement=left&wco=mac&account=1&history=1", 400],
 ] as const) {
   test(`a bell count of 1000 reads 99+ and meets neither Forward nor History, ${name}`, async ({
     page,
@@ -1595,97 +1191,3 @@ test.describe("task list top, dark theme", () => {
     );
   });
 });
-
-// Pictures of the switcher in the task list's top, in each theme, at the
-// default type size of 15px.
-for (const scheme of ["dark", "light"] as const) {
-  test.describe(`task list top, switcher pictures, ${scheme} theme`, () => {
-    test.use({ colorScheme: scheme });
-
-    test("pictures", async ({ page }, testInfo) => {
-      const picture = (name: string): Promise<void> =>
-        pictureTop(page, testInfo, `${name}-${scheme}`);
-      const select = (selection: "all" | "pair" | "personal" | "team") =>
-        page.evaluate((next) => {
-          window.__appColumnTopProbe?.setSwitcherSelection(next);
-        }, selection);
-      const teamQuery = "&host=1&listing=1";
-
-      await openLayout(page, "band", teamQuery, 3);
-      await setRootFontSize(page, 15);
-      await expect(page.locator("html")).toHaveClass(
-        scheme === "dark" ? /\bdark\b/ : /^(?!.*\bdark\b)/,
-      );
-      await picture("mac-default-all");
-      await setStripWidth(page, 400);
-      await picture("mac-wide-400-all");
-
-      await select("pair");
-      await setStripWidth(page, 240);
-      await picture("mac-default-some");
-
-      await select("personal");
-      await expect(
-        page
-          .getByTestId("side-strip-list-controls-below-band")
-          .getByTestId("task-list-switcher-row-new"),
-      ).toBeVisible();
-      await picture("mac-default-one-split");
-
-      // One team with a long name: the icon is all the row holds, and the name
-      // is in full in the tooltip.
-      const longName = "Platform Infrastructure and Reliability";
-      const switcher = topControls(page).switcher;
-      const expectNameInTooltip = async (): Promise<void> => {
-        await switcher.focus();
-        await expect(page.getByRole("tooltip")).toHaveText(longName);
-      };
-
-      await select("team");
-      await page.evaluate(
-        (label) => window.__appColumnTopProbe?.setTeamLabel(label),
-        longName,
-      );
-      await setStripWidth(page, 400);
-      await expect(switcher).toHaveAttribute("data-form", "icon");
-      const band = await boxOf(page.getByTestId("side-strip-title-row"));
-      const button = await boxOf(switcher);
-      expect(button.x + button.width).toBeLessThanOrEqual(
-        (await boxOf(topControls(page).back)).x,
-      );
-      expect(button.y).toBeGreaterThanOrEqual(band.y);
-      expect(button.y + button.height).toBeLessThanOrEqual(
-        band.y + band.height,
-      );
-      await expectNameInTooltip();
-      await picture("mac-wide-400-long-name");
-
-      await switcher.evaluate((node) => node.blur());
-      await expect(page.getByRole("tooltip")).toHaveCount(0);
-      await setStripWidth(page, 240);
-      await expect(switcher).toHaveAttribute("data-form", "icon");
-      await expectNameInTooltip();
-      await picture("mac-default-long-name");
-
-      await openLayout(page, "plain", teamQuery, 3);
-      await setRootFontSize(page, 15);
-      await select("all");
-      await setStripWidth(page, 240);
-      await picture("nomac-240-all");
-      await setStripWidth(page, 192);
-      await picture("nomac-192-wrapped");
-
-      await select("personal");
-      await setStripWidth(page, 240);
-      await picture("nomac-240-one");
-
-      await select("team");
-      await page.evaluate(
-        (label) => window.__appColumnTopProbe?.setTeamLabel(label),
-        longName,
-      );
-      await expectNameInTooltip();
-      await picture("nomac-240-long-name");
-    });
-  });
-}

@@ -1,4 +1,3 @@
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
@@ -53,6 +52,12 @@ import {
   SOCKET_KEEPALIVE_PING,
   SOCKET_KEEPALIVE_PONG,
 } from "@traycer/protocol/framework/ws-protocol";
+import {
+  ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
+  artifactSubscribeServerFrameSchemaV17,
+  type ArtifactPlacing,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
+import * as Y from "yjs";
 import {
   epicStatusSubscribeServerFrameSchemaV11,
   epicStatusSubscribeV13,
@@ -267,6 +272,7 @@ export interface CapturedPoolBodyLane {
   readonly updates: Array<{
     readonly docGuid: string;
     readonly update: Uint8Array;
+    readonly placed: ArtifactPlacing | null;
   }>;
   closed: boolean;
 }
@@ -275,14 +281,26 @@ export interface CapturedPoolTaskSession {
   status: EpicStatusStreamCallbacks | null;
   state: EpicStateStreamCallbacks | null;
   readonly bodyLanes: CapturedPoolBodyLane[];
+  /** What the app agreed with the server for `artifact.subscribe`. */
+  artifactMinor: number;
   statusClosed: boolean;
   stateClosed: boolean;
 }
 
 export interface PoolTaskTransportSpy {
   readonly sessions: CapturedPoolTaskSession[];
-  readonly legacyOpenEpicIds: string[];
   readonly workers: InProcessEpicRuntimeWorker[];
+  /**
+   * What each server says it took in, by the document it was made in. A server
+   * that has no entry here is one that keeps no record at all.
+   */
+  readonly sessionRecords: Map<string, Y.Snapshot>;
+  /** Runs once a server was asked for its records, before it answers. */
+  beforeRecordsAnswer: ((asked: CapturedPoolBodyLane) => void) | null;
+  /** Hands the app a server's answer on what it took in; at once by default. */
+  deliverSessionRecords: (deliver: () => void) => void;
+  /** Answers the migration screen's Retry; it rejects until a suite sets it. */
+  retryMigration: () => Promise<void>;
   waitForSession(index: number): Promise<CapturedPoolTaskSession>;
   waitForBodyLane(
     index: number,
@@ -341,8 +359,11 @@ export function installPoolTaskTransportSpy(
     `${String(index)}:${artifactId}`;
   const spy: PoolTaskTransportSpy = {
     sessions: [],
-    legacyOpenEpicIds: [],
     workers: [],
+    sessionRecords: new Map(),
+    beforeRecordsAnswer: null,
+    deliverSessionRecords: queueMicrotask,
+    retryMigration: () => absentLaneUnaries().retryMigration(),
     waitForSession: (index) => {
       const session = spy.sessions.at(index);
       if (session !== undefined) return Promise.resolve(session);
@@ -391,24 +412,16 @@ export function installPoolTaskTransportSpy(
     ["artifact.subscribe", initialManifest["artifact.subscribe"]],
     ["epic.status.subscribe", initialManifest["epic.status.subscribe"]],
   ]);
-  const streamClientFactory: EpicStreamClientFactory = (epicId) => {
-    spy.legacyOpenEpicIds.push(epicId);
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
   const laneSelection: Pick<
     EpicLaneSelectionSources,
     "support" | "subscribeSupport" | "unaries"
   > = {
     support: (method) => supportByMethod.get(method) ?? "unknown",
     subscribeSupport: () => () => undefined,
-    unaries: absentLaneUnaries(),
+    unaries: {
+      ...absentLaneUnaries(),
+      retryMigration: () => spy.retryMigration(),
+    },
   };
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const workerSession: { current: CapturedPoolTaskSession | null } = {
@@ -420,6 +433,7 @@ export function installPoolTaskTransportSpy(
         status: null,
         state: null,
         bodyLanes: [],
+        artifactMinor: ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
         statusClosed: false,
         stateClosed: false,
       };
@@ -471,8 +485,8 @@ export function installPoolTaskTransportSpy(
         }
         if (waiters.length === 0) bodyLaneWaiters.delete(key);
         const client: ArtifactLaneStreamClient = {
-          applyUpdate: (docGuid, update) => {
-            lane.updates.push({ docGuid, update });
+          applyUpdate: (docGuid, update, placed) => {
+            lane.updates.push({ docGuid, update, placed });
             const waiters = bodyUpdateWaiters.get(key) ?? [];
             for (const waiter of [...waiters]) {
               if (lane.updates.length < waiter.count) continue;
@@ -482,6 +496,40 @@ export function installPoolTaskTransportSpy(
             if (waiters.length === 0) bodyUpdateWaiters.delete(key);
           },
           awareness: () => undefined,
+          needSessionRecords: (docGuid, requestId, sessions) => {
+            if (
+              spy.sessionRecords.size === 0 ||
+              session.artifactMinor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
+            )
+              return false;
+            const frame = artifactSubscribeServerFrameSchemaV17.parse({
+              kind: "sessionRecords",
+              hasBinaryPayload: false,
+              authorityEpoch: lane.authorityEpoch,
+              artifactId: lane.artifactId,
+              docGuid,
+              requestId,
+              records: sessions.map((session) => {
+                const record = spy.sessionRecords.get(session);
+                return record === undefined
+                  ? { result: "none", docGuid: session }
+                  : {
+                      result: "record",
+                      docGuid: session,
+                      snapshotBase64: btoa(
+                        String.fromCharCode(...Y.encodeSnapshot(record)),
+                      ),
+                    };
+              }),
+            });
+            if (frame.kind !== "sessionRecords")
+              throw new Error("expected session records");
+            spy.deliverSessionRecords(() => {
+              spy.beforeRecordsAnswer?.(lane);
+              lane.callbacks.onSessionRecords(frame);
+            });
+            return true;
+          },
           close: () => {
             lane.closed = true;
           },
@@ -490,7 +538,6 @@ export function installPoolTaskTransportSpy(
       },
     };
     const factories: EpicRuntimeStreamFactories = {
-      streamClientFactory,
       laneSelection: workerLaneSelection,
     };
     const worker = createInProcessEpicRuntimeWorker(factories);

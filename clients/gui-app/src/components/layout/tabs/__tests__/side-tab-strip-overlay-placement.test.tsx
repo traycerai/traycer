@@ -57,9 +57,7 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -286,16 +284,10 @@ function resetSharedState(): void {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSideTabStripStore.setState({ widthPx: 240, collapsed: false });
-  // Tabs only, the view the task-row cases are written about; the shipped
-  // strip lists the agents too, and `setSideStripView` picks that one.
-  useLayoutStore.setState({
-    ...DEFAULT_LAYOUT_SNAPSHOT,
-    arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
-  });
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   useTitleBarDragStore.setState({ suppressors: new Set() });
   useNotificationsPopoverStore.getState().setOpen(false);
-  __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   window.localStorage.clear();
@@ -800,18 +792,6 @@ function restoreTitleMetrics(): void {
   }
 }
 
-function setSideStripView(view: "layered" | "activity"): void {
-  act(() => {
-    useLayoutStore.setState({
-      arrangement: {
-        ...DEFAULT_ARRANGEMENT,
-        tabStripPlacement: "left",
-        sideStripView: view,
-      },
-    });
-  });
-}
-
 /**
  * The phone shell's strip lists the open tabs rather than the task list, and
  * its rows' cards are the ones that follow the side strip view.
@@ -847,18 +827,7 @@ describe("<SideTabStrip /> an open tab's hover card in the phone shell, by view"
     resetSharedState();
   });
 
-  it("keeps the full card in the Layered view, its state line included, even for a title that fits", async () => {
-    setSideStripView("layered");
-    stubTaskTitleOverflow(false);
-    await dwellOnAlphaRow();
-
-    const card = screen.getByTestId("side-tab-hover-card");
-    expect(card.textContent).toContain("Alpha");
-    expect(within(card).getByTestId("side-tab-hover-card-state")).toBeTruthy();
-  });
-
-  it("shows only the full title in the Activity view, for a title the row cuts short", async () => {
-    setSideStripView("activity");
+  it("shows only the full title, for a title the row cuts short", async () => {
     stubTaskTitleOverflow(true);
     await dwellOnAlphaRow();
 
@@ -867,8 +836,7 @@ describe("<SideTabStrip /> an open tab's hover card in the phone shell, by view"
     expect(within(card).queryByTestId("side-tab-hover-card-state")).toBeNull();
   });
 
-  it("opens no card in the Activity view for a title that fits", async () => {
-    setSideStripView("activity");
+  it("opens no card for a title that fits", async () => {
     stubTaskTitleOverflow(false);
     await dwellOnAlphaRow();
 

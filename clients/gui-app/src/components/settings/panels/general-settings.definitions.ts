@@ -2,6 +2,7 @@ import { modLabel } from "@/lib/keybindings/platform";
 import {
   alwaysAvailable,
   isAgentFeedbackRowAvailable,
+  isDesktopAppUpdatesRowAvailable,
   isHostLifecycleRowAvailable,
   isPreventSleepRowAvailable,
   isVoiceInputRowAvailable,
@@ -24,6 +25,31 @@ export const GENERAL = defineSettingsSection("general", {
     description: "App behavior, agent activity, and local data controls.",
     keywords: ["preferences", "options", "misc"],
   },
+  desktopApp: {
+    kind: "group",
+    search: { anchor: "general-desktop-app" },
+    label: "Traycer Desktop",
+    description: null,
+    breadcrumb: null,
+    availableWhen: isDesktopAppUpdatesRowAvailable,
+    keywords: [
+      "version",
+      "update",
+      "updates",
+      "desktop",
+      "release",
+      "check for updates",
+    ],
+  },
+  desktopAppVersion: {
+    kind: "row",
+    group: "desktopApp",
+    search: { contributesTo: "desktopApp" },
+    label: "Traycer Desktop",
+    description: null,
+    availableWhen: isDesktopAppUpdatesRowAvailable,
+    keywords: [],
+  },
   chatComposer: {
     kind: "group",
     search: { anchor: "general-chat-composer" },
@@ -32,6 +58,25 @@ export const GENERAL = defineSettingsSection("general", {
     breadcrumb: null,
     availableWhen: alwaysAvailable,
     keywords: ["prompt", "input", "message box", "editor"],
+  },
+  defaultChatView: {
+    kind: "row",
+    group: "chatComposer",
+    search: { anchor: "general-default-chat-view" },
+    label: "Default chat view",
+    description:
+      "For bot chats and threads you haven't switched yourself, on this device.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "default view",
+      "detailed view",
+      "focused view",
+      "bot",
+      "thread",
+      "transcript",
+      "conversation",
+      "eye",
+    ],
   },
   mobileSwipeHistory: {
     kind: "row",
@@ -80,6 +125,17 @@ export const GENERAL = defineSettingsSection("general", {
       "shortcut",
     ],
   },
+  askBeforeEndingTurn: {
+    kind: "row",
+    group: "chatComposer",
+    search: { anchor: "general-ask-before-ending-turn" },
+    label: "Ask before ending a turn to send a message",
+    description:
+      "When off, a message that ends the current turn ends it without asking.",
+    availableWhen: alwaysAvailable,
+    keywords: ["steer", "interrupt", "end turn", "confirm", "don't ask again"],
+  },
+
   // One group for everything about running agents. Each of its rows used to
   // have a heading and a card of its own (Running agents, When you quit
   // Traycer, Worktrees, Experimental), which drew four borders around four

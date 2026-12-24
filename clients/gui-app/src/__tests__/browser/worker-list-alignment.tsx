@@ -7,9 +7,8 @@ import {
 } from "@/components/courier/courier-skin-context";
 import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 import type { CourierWorker } from "@/components/courier/courier-worker-lists";
-import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -33,8 +32,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * The real `CourierWorkingLine` over a working list of six workers (Claude,
  * Codex, a harness this app does not draw, and none) and a failed list of
- * four, with titles from two letters to exactly 120, and states from a short
- * line the host reports to one of about 150 characters, and waiting.
+ * four, with titles from two letters to exactly 120, and state words that
+ * stay "Working", "Waiting" or "Failed" regardless of host activity.
  *
  * - `list`: `working` or `failed`, the list that starts open;
  * - `theme`: `light` or `dark`;
@@ -45,14 +44,13 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * - `stops=all`: the working list is six workers that ALL have a Stop, each
  *   with a short one-line title and a short one-line state;
  * - `rows=11`: the working list is eleven workers whose titles run 20, 60 and
- *   120 characters in turn and whose states cycle through "Working" (no line
- *   from the host), "Running in the background" and a 60-character line;
+ *   120 characters in turn, with different host activity seeded in the store;
  * - `doing`: the bot's own step (a `CourierBotDoing`); `waiting=1` ends its
  *   turn so the line says it waits on its workers.
  */
 const QUERY = new URLSearchParams(window.location.search);
 
-// Exactly 120 characters, wide ones, so it is cut at every width.
+// Exactly 120 characters, wide ones: one line, cut wherever it runs out of room.
 const LONG_TITLE =
   "MIGRATE THE BILLING SERVICE TO THE NEW LEDGER SCHEMA AND BACKFILL EVERY HISTORICAL INVOICE BEFORE MONTH-END CLOSE MMMMMM";
 const DOING_SHORT = "Reading files";
@@ -195,31 +193,19 @@ const {
   doingById: DOING_BY_ID,
 } = fixtureLists();
 
-seedWorkingLine(DOING_SHORT);
-useAgentActivityStore.setState({
-  byHost: new Map([
-    [
-      HOST_ID,
-      {
-        servedBy: "local",
-        connectionStatus: "open",
-        cloudSyncStatus: null,
-        byEpic: new Map([
-          [
-            EPIC_ID,
-            {
-              ...EMPTY_EPIC_AGENT_ACTIVITY,
-              working: new Set(WORKING_IDS),
-              doing: new Map(DOING_BY_ID),
-            },
-          ],
-        ]),
-        stateFrameSeenThisEpoch: true,
-        settled: true,
-      },
-    ],
-  ]),
-});
+seedWorkingLine();
+__setHostAgentActivityStateForTests(
+  HOST_ID,
+  {
+    [EPIC_ID]: {
+      working: [...WORKING_IDS],
+      turn: [],
+      doing: Object.fromEntries(DOING_BY_ID),
+    },
+  },
+  "local",
+  null,
+);
 
 // The app's default text size unless the page is given another, written to
 // the root element as the app's text-size setting does.

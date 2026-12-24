@@ -1,13 +1,17 @@
-import { useRef, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import { ChevronDown, MessageSquareShare } from "lucide-react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import type { Recipient } from "@/components/task-bots/recipients";
+import {
+  recipientsInBotOrder,
+  type Recipient,
+} from "@/components/task-bots/recipients";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ButtonGroup } from "@/components/ui/button-group";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,7 +22,10 @@ import {
 
 interface SendToButtonProps {
   readonly epicId: string;
-  /** In the task panel's order (`taskRecipients`). */
+  /**
+   * In the task panel's order before Bots orders (`taskRecipients`); the list
+   * draws them in the person's order.
+   */
   readonly recipients: ReadonlyArray<Recipient>;
   /** Whom the main part names and sends to; `null` when none can receive. */
   readonly sendTo: Recipient | null;
@@ -60,6 +67,11 @@ interface SendToButtonProps {
 export function SendToButton(props: SendToButtonProps): ReactNode {
   const { sendTo, onNewBot } = props;
   const lastUsedChatId = useLastUsedChatId(props.epicId);
+  const order = useTaskBotOrder(props.epicId);
+  const listed = useMemo(
+    () => recipientsInBotOrder(props.recipients, order),
+    [order, props.recipients],
+  );
   const busy = props.disabled || props.pending;
   // A pick from the list takes the person to the chat it sent to, so the list
   // must not hand focus back to the arrow as it leaves; Escape and a click
@@ -154,7 +166,7 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
             // The rows scroll and the footer stays: a short pane shrinks the
             // list rather than pushing "New bot" out of view.
             <div className="max-h-[40vh] min-h-0 flex-1 overflow-y-auto">
-              {props.recipients.map((recipient) => (
+              {listed.map((recipient) => (
                 <RecipientItem
                   key={recipient.chatId}
                   recipient={recipient}

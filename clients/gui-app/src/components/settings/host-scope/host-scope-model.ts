@@ -106,8 +106,22 @@ export interface HostScopeOption {
  */
 export interface HostScopeSandbox {
   readonly state: HostSandboxState | null;
+  /**
+   * The registry's or directory entry's own state, which can see a pod wake
+   * before the list row does; `null` with neither. `state` is the list row's
+   * whenever the list's latest read stands.
+   */
+  readonly registryState: HostSandboxState | null;
   readonly frozen: boolean;
   readonly summary: SandboxSummary | null;
+  /**
+   * The state and frozen above came from the registry because the list's
+   * latest read failed: the summary is older than they are, so what it says
+   * of the lifecycle (a wait for capacity) is not current.
+   */
+  readonly lifecycleFromRegistry?: true;
+  /** No host row matched, so even the lifecycle comes from a cached list. */
+  readonly cachedListOnly?: true;
   /**
    * The registry, directory or control plane identifies this as a team
    * sandbox. Decides the card's team lines and whether a wake asks first.
@@ -163,6 +177,12 @@ export interface BuildHostScopeOptionsInput {
    * unknown rather than inventing "not burst".
    */
   readonly sandboxes: readonly SandboxSummary[] | null;
+  /**
+   * The list's latest read failed, so its rows are older than the registry's
+   * answer: the registry then speaks for a sandbox's state and frozen, and the
+   * rows keep only the facts the registry does not carry.
+   */
+  readonly sandboxListFailed: boolean;
   readonly nowMs: number;
 }
 
@@ -205,12 +225,19 @@ export function buildHostScopeOptions(
       updateState: item?.status.updateState ?? null,
       entry,
       item,
-      ...sandboxFactsOf(entry, item, sandboxes?.get(hostId) ?? null),
+      ...sandboxFactsOf(
+        entry,
+        item,
+        sandboxes?.get(hostId) ?? null,
+        input.sandboxListFailed,
+      ),
     };
   });
   const listed = new Set(hostIds);
   const unenrolled = (input.sandboxes ?? [])
-    .filter((summary) => !listed.has(summary.hostId))
+    .filter(
+      (summary) => !listed.has(summary.hostId) && summary.state !== "destroyed",
+    )
     .map((summary) => unenrolledSandboxOption(summary, input));
   return [...options, ...unenrolled].sort(compareHostOptions);
 }
@@ -268,8 +295,10 @@ function unenrolledSandboxOption(
     kind: "sandbox",
     sandbox: {
       state: summary.state,
+      registryState: null,
       frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
       summary,
+      ...(input.sandboxListFailed ? { cachedListOnly: true as const } : {}),
       ...sandboxOwnership(undefined, null, summary),
     },
   };
@@ -286,25 +315,30 @@ export function isUnenrolledSandboxOption(host: HostScopeOption): boolean {
 }
 
 /**
- * The registry kind and sandbox facts of one row. The registry row speaks
- * first (it is what `include=sandboxState` answered); a directory-only row
- * falls back to its entry's own copy of the same answer.
+ * The registry kind and sandbox facts of one row. The control plane's row is
+ * the record: while its list's latest read stands, it speaks for the row's
+ * state and frozen together, and the registry's answer (a projection of it,
+ * and the only one a failed list leaves current) stands in only when the list
+ * has no row or its latest read failed.
  */
 function scopeSandboxRow(
   known: Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null,
   summary: SandboxSummary | null,
-  principalKind: "user" | "team" | undefined,
-  entryFacts: RemoteHostSandboxFacts | null,
+  listFailed: boolean,
+  ownership: Pick<HostScopeSandbox, "ownerKind" | "teamOwned">,
 ): HostScopeSandbox {
-  const state = sandboxStateOf(known?.state ?? null, summary);
+  const record = listFailed ? null : summary;
+  const state = record === null ? (known?.state ?? null) : record.state;
+  const frozen = record === null ? (known?.frozen ?? false) : record.frozen;
   return {
     state,
-    frozen: isSandboxFrozenInEffect(
-      state,
-      known?.frozen ?? summary?.frozen ?? false,
-    ),
+    registryState: known?.state ?? null,
+    frozen: isSandboxFrozenInEffect(state, frozen),
     summary,
-    ...sandboxOwnership(principalKind, entryFacts, summary),
+    ...(listFailed && summary !== null
+      ? { lifecycleFromRegistry: true as const }
+      : {}),
+    ...ownership,
   };
 }
 
@@ -312,6 +346,7 @@ function sandboxFactsOf(
   entry: HostDirectoryEntry | null,
   item: HostListItem | null,
   summary: SandboxSummary | null,
+  listFailed: boolean,
 ): Pick<HostScopeOption, "kind" | "sandbox"> {
   const entryFacts =
     entry !== null && isRemoteHostDirectoryEntry(entry) ? entry.sandbox : null;
@@ -319,40 +354,44 @@ function sandboxFactsOf(
   if (kind !== "sandbox") {
     return { kind, sandbox: null };
   }
-  const listed = item === null ? null : listedSandboxFacts(item);
-  const known = listed ?? entryFacts;
+  const known = knownSandboxFacts(entry, item);
   return {
     kind,
     sandbox: scopeSandboxRow(
       known,
       summary,
-      item?.owner?.kind ?? entry?.owner?.kind,
-      entryFacts,
+      listFailed,
+      sandboxOwnership(
+        item?.owner?.kind ?? entry?.owner?.kind,
+        entryFacts,
+        summary,
+      ),
     ),
   };
 }
 
 /**
- * The row's sandbox state: the registry's word, or the control plane's row
- * while it is still on its way to the destination the registry already reads
- * (`transitDestinationOf`) or once it has left a `creating` the registry still
- * reads, or the row's when the registry has said nothing.
+ * The state of a row snapshot taken at one moment (the answer to a create)
+ * set against the directory entry's later word: the entry's word, or the
+ * snapshot's while it is still on its way to the destination the entry already
+ * reads (`transitDestinationOf`) or once it has left a `creating` the entry
+ * still reads, or the snapshot's when the entry has said nothing. The snapshot
+ * is older than the entry by construction, so this is not the list's rule.
  */
-export function sandboxStateOf(
-  knownState: HostSandboxState | null,
-  summary: SandboxSummary | null,
-): HostSandboxState | null {
-  if (summary === null) return knownState;
-  if (knownState === null || sandboxCapacityWait(summary) !== null)
-    return summary.state;
-  // A sandbox is created once, so a row past `creating` is newer than a
-  // registry still reading it and never moves the card backwards.
-  if (knownState === "creating" && summary.state !== "creating") {
-    return summary.state;
+export function sandboxStateOfSnapshotAgainstEntry(
+  entryState: HostSandboxState | null,
+  snapshot: SandboxSummary,
+): HostSandboxState {
+  if (entryState === null || sandboxCapacityWait(snapshot) !== null)
+    return snapshot.state;
+  // A sandbox is created once, so a row past `creating` is newer than an
+  // entry still reading it and never moves the card backwards.
+  if (entryState === "creating" && snapshot.state !== "creating") {
+    return snapshot.state;
   }
-  return transitDestinationOf(summary.state) === knownState
-    ? summary.state
-    : knownState;
+  return transitDestinationOf(snapshot.state) === entryState
+    ? snapshot.state
+    : entryState;
 }
 
 /**
@@ -401,6 +440,21 @@ function kindOfEntryFacts(
   facts: RemoteHostSandboxFacts | null,
 ): HostRegistryKind | null {
   return facts === null ? null : "sandbox";
+}
+
+/**
+ * The registry row's sandbox facts, else the directory entry's: what a host
+ * row's `registryState` reads; `null` with neither.
+ */
+export function knownSandboxFacts(
+  entry: HostDirectoryEntry | null,
+  item: HostListItem | null,
+): Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null {
+  const listed = item === null ? null : listedSandboxFacts(item);
+  if (listed !== null) return listed;
+  return entry !== null && isRemoteHostDirectoryEntry(entry)
+    ? entry.sandbox
+    : null;
 }
 
 /** The registry row's own sandbox facts, or `null` when it carried none. */

@@ -19,6 +19,12 @@ import { useScreencastSession } from "@/lib/browser-view/sessions/use-screencast
 import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { epicScope } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
+const openingPhone = vi.hoisted(() => ({ active: false }));
+vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
+  useMaybeBrowserSessionsContext: () =>
+    openingPhone.active ? { viewports: { "tab-1": { touch: true } } } : null,
+}));
+
 // `use-screencast-session.ts`'s `hostIsMac` derivation reads these two hooks
 // directly; the real `useHostDirectoryEntry` reaches `useHostDirectory()`,
 // which throws outside a `HostRuntimeProvider` this harness never mounts.
@@ -144,17 +150,11 @@ function viewportFrames(
   );
 }
 
-/**
- * Mounts the hook with a real DOM tile: `viewportRef`'s element is stubbed to
- * report a nonzero `clientWidth`/`clientHeight` (jsdom has no layout, so both
- * default to 0) via a callback ref that runs at commit - before any passive
- * effect, including the viewport bridge's - so the bridge's first-measurement
- * check sees real dimensions on the very first render.
- */
 function Harness(props: {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
 }): React.JSX.Element {
   const session = useScreencastSession({
+    captureArea: { width: 1272, height: 800 },
     client: props.client,
     scope: epicScope("epic-1"),
     hostId: "host-1",
@@ -183,21 +183,7 @@ function Harness(props: {
   return (
     <div ref={tileRef}>
       <span data-testid="lifecycle">{session.lifecycle}</span>
-      <div
-        ref={(el) => {
-          viewportRef.current = el;
-          if (el !== null) {
-            Object.defineProperty(el, "clientWidth", {
-              configurable: true,
-              value: 1272,
-            });
-            Object.defineProperty(el, "clientHeight", {
-              configurable: true,
-              value: 800,
-            });
-          }
-        }}
-      >
+      <div ref={viewportRef}>
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the video plane's paint surface, not media content. */}
         <video ref={videoRef} />
         <img
@@ -240,6 +226,103 @@ describe("useScreencastSession viewport bridge", () => {
     vi.useRealTimers();
   });
 
+  it.each(["async", "construction", "continued"] as const)(
+    "focused opening arm sends a fresh JPEG contact in order (%s)",
+    (phase) => {
+      openingPhone.active = true;
+      const initialMedia = window.matchMedia.bind(window);
+      const media = vi
+        .spyOn(window, "matchMedia")
+        .mockImplementation((query) => ({
+          ...initialMedia(query),
+          matches: query === "(pointer: coarse)",
+        }));
+      try {
+        const harness = createScreencastClientHarness("focused", {
+          major: 2,
+          minor: 9,
+        });
+        const initial =
+          phase === "construction"
+            ? createScreencastClientHarness("before", { major: 2, minor: 9 })
+            : harness;
+        const view = render(<Harness client={initial.client} />);
+        const video = view.container.querySelector("video");
+        if (!video) throw Error("no viewport");
+        video.tabIndex = -1;
+        act(() => video.focus());
+        expect(document.activeElement).toBe(video);
+        // A client already open at subscription synchronously reports its
+        // status during construction, before the stream ref is published.
+        act(() => harness.setStatus("open"));
+        if (phase === "construction")
+          view.rerender(<Harness client={harness.client} />);
+        const sent = harness.sentClientFrames;
+        const arms = sent.filter((f) => f.kind === "arm");
+        expect(arms).toHaveLength(1);
+        const epoch = arms[0]?.armEpoch;
+        if (typeof epoch !== "number") throw Error("no opening epoch");
+        if (phase === "continued") {
+          act(() => harness.setContinuityStatus("reconnecting", "held"));
+          act(() => harness.setContinuityStatus("open", "continued"));
+        }
+        act(() => {
+          harness.emitServerFrame({
+            kind: "started",
+            hasBinaryPayload: false,
+            frameWidth: 1272,
+            frameHeight: 800,
+            deviceScaleFactor: 1,
+          });
+          harness.emitJpegFrame(7);
+        });
+        const surface = view.getByAltText("surface");
+        surface.getBoundingClientRect = () => new DOMRect(0, 0, 1272, 800);
+        fireEvent.load(surface);
+        const overlay = view.getByTestId("overlay");
+        const point = {
+          pointerId: 9,
+          pointerType: "touch",
+          isPrimary: true,
+          clientX: 200,
+          clientY: 300,
+          button: 0,
+        };
+        const pointers = () => sent.filter((f) => f.kind === "pointer");
+        const down = {
+          type: "touchStart",
+          armEpoch: epoch,
+          seq: 0,
+          castSequence: 7,
+        };
+        const up = {
+          type: "touchEnd",
+          armEpoch: epoch,
+          seq: 1,
+          castSequence: 7,
+        };
+        fireEvent.pointerDown(overlay, { ...point, buttons: 1 });
+        expect(pointers()).toMatchObject(phase === "continued" ? [] : [down]);
+        fireEvent.pointerUp(overlay, { ...point, buttons: 0 });
+        expect(pointers()).toMatchObject(
+          phase === "continued" ? [] : [down, up],
+        );
+        act(() =>
+          harness.emitServerFrame({
+            kind: "armed",
+            hasBinaryPayload: false,
+            armEpoch: epoch,
+          }),
+        );
+        expect(pointers()).toMatchObject([down, up]);
+        expect(sent.filter((f) => f.kind === "arm")).toEqual(arms);
+      } finally {
+        media.mockRestore();
+        openingPhone.active = false;
+      }
+    },
+  );
+
   it("states the measured viewport as soon as the stream opens", () => {
     vi.useFakeTimers();
     const harnessA = createScreencastClientHarness("a", null);
@@ -256,9 +339,7 @@ describe("useScreencastSession viewport bridge", () => {
       harnessA.setStatus("open");
     });
 
-    // No `vi.advanceTimersByTime` call: the first measurement is not resize
-    // churn, so it must not wait out VIEWPORT_DEBOUNCE_MS (200ms) on top of the
-    // handshake it already waited for.
+    // The first measurement is available as soon as the handshake completes.
     expect(viewportFrames(harnessA.sentClientFrames)).toEqual([
       { ...MEASURED_VIEWPORT_FRAME },
     ]);
@@ -1081,6 +1162,26 @@ describe("useScreencastSession input the browser abandons", () => {
     );
   const POINT = { clientX: 200, clientY: 300, button: 0 } as const;
 
+  function paintJpeg(
+    harness: ScreencastClientHarness,
+    overlay: HTMLElement,
+  ): void {
+    act(() => {
+      harness.emitServerFrame({
+        kind: "started",
+        hasBinaryPayload: false,
+        frameWidth: 1272,
+        frameHeight: 800,
+        deviceScaleFactor: 1,
+      });
+      harness.emitJpegFrame(7);
+    });
+    const surface = overlay.parentElement?.querySelector("img");
+    if (!surface) throw new Error("expected the cast surface");
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 1272, 800);
+    fireEvent.load(surface);
+  }
+
   it.each([
     ["once the document hid under the first", true, false, ["down", "up"]],
     [
@@ -1093,6 +1194,7 @@ describe("useScreencastSession input the browser abandons", () => {
   ] as const)("takes a later finger %s", (_why, hides, isPrimary, taken) => {
     const { harness, overlay, grant } = openTile();
     grant();
+    paintJpeg(harness, overlay);
     const finger = { ...POINT, pointerType: "touch" };
     act(() => {
       fireEvent.pointerDown(overlay, {
@@ -1106,6 +1208,42 @@ describe("useScreencastSession input the browser abandons", () => {
       fireEvent.pointerUp(overlay, later);
     });
 
+    expect(pointers(harness)).toEqual(taken);
+    expect(
+      harness.sentClientFrames.filter((frame) => frame.kind === "pointer"),
+    ).toMatchObject(taken.map((type) => ({ type, castSequence: 7 })));
+  });
+
+  it.each([
+    ["after abandonment with a late lift", "up", ["down", "up"]],
+    ["after abandonment with a late cancel", "cancel", ["down", "up"]],
+    ["beside a still-held opening contact", null, []],
+  ] as const)("handles a non-primary finger %s", (_why, tail, taken) => {
+    const { harness, overlay, grant } = openTile();
+    grant();
+    const first = {
+      ...POINT,
+      pointerType: "touch",
+      pointerId: 2,
+      isPrimary: true,
+    };
+    fireEvent.pointerDown(overlay, first);
+    if (tail !== null) {
+      act(() => __setBrowserDocumentHiddenForTests(true));
+      act(() => __setBrowserDocumentHiddenForTests(false));
+    }
+    paintJpeg(harness, overlay);
+    expect(pointers(harness)).toEqual([]);
+
+    const later = { ...first, pointerId: 3, isPrimary: false };
+    act(() => {
+      fireEvent.pointerDown(overlay, later);
+      if (tail === "up") fireEvent.pointerUp(overlay, first);
+      if (tail === "cancel") fireEvent.pointerCancel(overlay, first);
+    });
+    expect(pointers(harness)).toEqual([]);
+    fireEvent.pointerUp(overlay, later);
+    if (tail === null) fireEvent.pointerUp(overlay, first);
     expect(pointers(harness)).toEqual(taken);
   });
 

@@ -91,8 +91,16 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
 /** The task's session, holding the hosted chat and another, both bots. */
 function warmTask(): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, [
-    chatProjection(INSTANCE_ID, { hostId: TEST_HOST_ID, chatKind: "bot" }),
-    chatProjection("another-chat", { hostId: TEST_HOST_ID, chatKind: "bot" }),
+    chatProjection(INSTANCE_ID, {
+      hostId: TEST_HOST_ID,
+      chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
+    }),
+    chatProjection("another-chat", {
+      hostId: TEST_HOST_ID,
+      chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
+    }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);

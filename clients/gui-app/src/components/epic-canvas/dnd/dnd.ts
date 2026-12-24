@@ -5,17 +5,25 @@ import type {
   EpicTerminalRef,
   GitDiffTileRef,
   ManagedCommandOutputTileRef,
+  PrDiffTileRef,
   SimulatorTileRef,
+  SnapshotDiffTileRef,
   WorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
 import {
   isBrowserSessionTileRef,
-  isGitDiffTileRef,
+  isDiffTileRef,
   isManagedCommandOutputTileRef,
+  isPrDiffTileRef,
   isSimulatorTileRef,
   isWorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  htmlArtifactVersionSelectionSchema,
+  type HtmlArtifactVersionSelection,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { resolveSplitDropPosition } from "@/components/epic-canvas/dnd/pane-drop-geometry";
@@ -26,6 +34,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import type { RailDragCarry } from "@/lib/layout/layout-arrangement";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { NodeFamily } from "@/lib/reparent-rules";
 
 /**
@@ -46,7 +55,7 @@ export const SIDEBAR_NODE_DND_TYPE = "sidebar-node";
 export const TERMINAL_TILE_DND_TYPE = "terminal-tile";
 export const BROWSER_TILE_DND_TYPE = "browser-tile";
 export const SIMULATOR_TILE_DND_TYPE = "simulator-tile";
-export const GIT_DIFF_TILE_DND_TYPE = "git-diff-tile";
+export const DIFF_TILE_DND_TYPE = "diff-tile";
 export const WORKSPACE_FILE_DND_TYPE = "workspace-file";
 export const WORKSPACE_FOLDER_DND_TYPE = "workspace-folder";
 export const CHAT_ARTIFACT_DND_TYPE = "chat-artifact";
@@ -55,13 +64,14 @@ export const MANAGED_COMMAND_OUTPUT_DND_TYPE = "managed-command-output";
 export const LEFT_PANEL_RAIL_ITEM_DND_TYPE = "left-panel-rail-item";
 export const COMPOSER_ATTACHMENT_DROP_TARGET_TYPE =
   "composer-attachment-drop-target";
+export const TASK_BOT_ORDER_DROP_TARGET_TYPE = "task-bot-order";
 export const EPIC_CANVAS_DND_SOURCE_TYPES = [
   ARTIFACT_TAB_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
   TERMINAL_TILE_DND_TYPE,
   BROWSER_TILE_DND_TYPE,
   SIMULATOR_TILE_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   WORKSPACE_FILE_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
   ACTIVE_AGENT_DND_TYPE,
@@ -109,9 +119,10 @@ export interface EpicCanvasSidebarNodeDragData {
    */
   readonly ownerUserId: string | null;
   /**
-   * A bot or thread row of the task panel: on a message box it becomes the
-   * chip the box's @-menu gives for that chat, and on the canvas it opens the
-   * tile a click on the row opens. `false` for an artifact row.
+   * A chat of the task, dragged from its task panel row or from its name
+   * anywhere else: on a message box it becomes the chip the box's @-menu gives
+   * for that chat, and on the canvas it opens the tile a click on it opens.
+   * `false` for an artifact row.
    */
   readonly chatRow: boolean;
   /**
@@ -120,6 +131,42 @@ export interface EpicCanvasSidebarNodeDragData {
    * box.
    */
   readonly mentionOnly: boolean;
+  /**
+   * Which task panel row was dragged, `null` for any other row. A `bot` row
+   * can also be dropped on a gap in its own Bots list to reorder it; a
+   * `teammate-bot` row can only be (see {@link isBotOrderOnlySource}).
+   */
+  readonly rowKind: TaskPanelDragRowKind | null;
+  /** The row's title, for the chip of a row this window holds no chat for. */
+  readonly title: string | null;
+  /** Where in the chat a click on the dragged name goes. */
+  readonly jump?: ChatNameJump;
+}
+
+/** The message a Sent or Received card is about, in the other chat. */
+export type ChatNameJump = Extract<
+  ChatTranscriptJumpTarget,
+  { readonly kind: "message" | "receipt" }
+>;
+
+export const TASK_PANEL_DRAG_ROW_KINDS = [
+  "bot",
+  "thread",
+  "teammate-bot",
+] as const;
+export type TaskPanelDragRowKind = (typeof TASK_PANEL_DRAG_ROW_KINDS)[number];
+
+/**
+ * A teammate's bot row in the Bots list: its only drop is a gap in that list,
+ * which reorders it in the person's own Bots order. It is never mentioned,
+ * opened on the canvas or put in a tab.
+ */
+export function isBotOrderOnlySource(
+  source: EpicCanvasDragSourceData | null,
+): boolean {
+  return (
+    source?.kind === SIDEBAR_NODE_DND_TYPE && source.rowKind === "teammate-bot"
+  );
 }
 
 export interface EpicCanvasTerminalTileDragData {
@@ -148,11 +195,12 @@ export interface EpicCanvasSimulatorTileDragData {
   readonly tile: SimulatorTileRef;
 }
 
-export interface EpicCanvasGitDiffTileDragData {
-  readonly kind: typeof GIT_DIFF_TILE_DND_TYPE;
+/** A changed file or a whole diff, carrying the tile a click on it opens. */
+export interface EpicCanvasDiffTileDragData {
+  readonly kind: typeof DIFF_TILE_DND_TYPE;
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly tile: GitDiffTileRef;
+  readonly tile: GitDiffTileRef | SnapshotDiffTileRef | PrDiffTileRef;
 }
 
 /**
@@ -174,6 +222,11 @@ export interface EpicCanvasWorkspaceFileDragData {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly ref: WorkspaceFileRef;
+  /** The line a link to the file names, which a drop scrolls to. */
+  readonly reveal?: {
+    readonly line: number;
+    readonly col: number | null;
+  };
 }
 
 /**
@@ -225,6 +278,13 @@ export interface EpicCanvasChatArtifactDragData {
     readonly type: EpicArtifactKind;
     readonly name: string;
     readonly hostId: string;
+    /**
+     * The HTML version the source has on show, `null` for Latest. A drop shows
+     * it, also in a tile already open on another one. Absent from a source that
+     * shows no version: its drop leaves an open tile on the one its reader
+     * picked.
+     */
+    readonly shownHtmlVersion?: HtmlArtifactVersionSelection | null;
   };
 }
 
@@ -252,7 +312,7 @@ export type EpicCanvasDragSourceData =
   | EpicCanvasTerminalTileDragData
   | EpicCanvasBrowserTileDragData
   | EpicCanvasSimulatorTileDragData
-  | EpicCanvasGitDiffTileDragData
+  | EpicCanvasDiffTileDragData
   | EpicCanvasWorkspaceFileDragData
   | EpicCanvasWorkspaceFolderDragData
   | EpicCanvasChatArtifactDragData
@@ -276,6 +336,60 @@ export interface ComposerAttachmentDropTargetData {
    */
   readonly swallows: (source: EpicCanvasDragSourceData) => boolean;
   readonly attach: (source: EpicCanvasDragSourceData) => void;
+}
+
+/**
+ * Where a bot row dropped on its Bots list lands: before the bot whose rank
+ * key is `before`, or at the end (`null`). The insertion line is drawn on the
+ * `lineEdge` of the row `lineRowKey`. For a thread, "inside" highlights
+ * the parent row itself and never changes the bot order.
+ */
+export interface TaskBotOrderDrop {
+  readonly before: string | null;
+  readonly lineRowKey: string;
+  readonly lineEdge: "top" | "bottom" | "inside";
+}
+
+/**
+ * A task's Bots list as the target of a bot row dragged to reorder it. Like a
+ * message box, the list owns what a drop does, so its data carries the calls
+ * the root context makes, read again at every pointer move and at release.
+ */
+export interface TaskBotOrderDropTargetData {
+  readonly kind: typeof TASK_BOT_ORDER_DROP_TARGET_TYPE;
+  readonly viewTabId: string;
+  readonly epicId: string;
+  /**
+   * The mounted list: one task's list can be drawn twice in a view tab, and
+   * only the one under the pointer draws the line.
+   */
+  readonly listId: string;
+  /** Whether the list takes this drag as a reorder now. */
+  readonly accepts: (source: EpicCanvasDragSourceData) => boolean;
+  /**
+   * The part of the screen the list's rows are seen in, `null` when it is
+   * not laid out: a point outside it is not over the list.
+   */
+  readonly viewport: () => RectLike | null;
+  /**
+   * Where a release at `point` would land, `null` where it moves nothing:
+   * the place the line is drawn at.
+   */
+  readonly preview: (
+    source: EpicCanvasDragSourceData,
+    point: PointLike,
+  ) => TaskBotOrderDrop | null;
+  /**
+   * Releases the drag at `point`. It saves only the place the line was
+   * showing (`displayed`), and only if a fresh look at `point` lands there.
+   */
+  readonly drop: (
+    source: EpicCanvasDragSourceData,
+    displayed: TaskBotOrderDrop | null,
+    point: PointLike | null,
+  ) => void;
+  /** The drag left the list, or ended. */
+  readonly leave: () => void;
 }
 
 /**
@@ -416,6 +530,12 @@ export type EpicCanvasDropPreview =
       readonly panelId: RailPanelId;
       readonly position: Exclude<LeftPanelRailDropPosition, "combine">;
     }
+  | ({
+      /** A bot row over a gap in its own Bots list (`listId`). */
+      readonly kind: typeof TASK_BOT_ORDER_DROP_TARGET_TYPE;
+      readonly viewTabId: string;
+      readonly listId: string;
+    } & TaskBotOrderDrop)
   | null;
 
 /** One section of the sidebar body, measured, for a reorder inside it. */
@@ -527,8 +647,8 @@ export function getSimulatorTileDragId(
   return `simulator-tile:${JSON.stringify([hostId, instanceKey])}`;
 }
 
-export function getGitDiffTileDragId(tileId: string): string {
-  return `git-diff-tile:${tileId}`;
+export function getDiffTileDragId(key: string): string {
+  return `diff-tile:${key}`;
 }
 
 export function getManagedCommandOutputDragId(commandId: string): string {
@@ -677,16 +797,31 @@ function readSidebarNodeSource(
     ownerUserId: isNonEmptyString(value.ownerUserId) ? value.ownerUserId : null,
     chatRow: value.chatRow === true,
     mentionOnly: value.mentionOnly === true,
+    rowKind: readTaskPanelDragRowKind(value.rowKind),
+    title: typeof value.title === "string" ? value.title : null,
+    jump: readChatNameJump(value.jump),
   };
 }
 
-function readGitDiffTileSource(
+function readChatNameJump(value: unknown): ChatNameJump | undefined {
+  if (!isRecord(value)) return undefined;
+  const { kind, messageId } = value;
+  if (kind !== "message" && kind !== "receipt") return undefined;
+  return isNonEmptyString(messageId) ? { kind, messageId } : undefined;
+}
+
+function readTaskPanelDragRowKind(value: unknown): TaskPanelDragRowKind | null {
+  return TASK_PANEL_DRAG_ROW_KINDS.find((kind) => kind === value) ?? null;
+}
+
+function readDiffTileSource(
   value: Record<string, unknown>,
 ): EpicCanvasDragSourceData | null {
   const scope = readCanvasSourceScope(value);
   const ref = parseTileRef(value.tile);
-  if (scope === null || ref === null || !isGitDiffTileRef(ref)) return null;
-  return { kind: GIT_DIFF_TILE_DND_TYPE, ...scope, tile: ref };
+  if (scope === null || ref === null) return null;
+  if (!isDiffTileRef(ref) && !isPrDiffTileRef(ref)) return null;
+  return { kind: DIFF_TILE_DND_TYPE, ...scope, tile: ref };
 }
 
 function readTerminalTileSource(
@@ -735,7 +870,22 @@ function readWorkspaceFileSource(
   const scope = readCanvasSourceScope(value);
   const ref = parseTileRef(value.ref);
   if (scope === null || ref === null || !isWorkspaceFileRef(ref)) return null;
-  return { kind: WORKSPACE_FILE_DND_TYPE, ...scope, ref };
+  return {
+    kind: WORKSPACE_FILE_DND_TYPE,
+    ...scope,
+    ref,
+    reveal: readFileReveal(value.reveal),
+  };
+}
+
+function readFileReveal(
+  value: unknown,
+): EpicCanvasWorkspaceFileDragData["reveal"] {
+  if (!isRecord(value) || typeof value.line !== "number") return undefined;
+  return {
+    line: value.line,
+    col: typeof value.col === "number" ? value.col : null,
+  };
 }
 
 function readWorkspaceFolderSource(
@@ -762,6 +912,10 @@ function readWorkspaceFolderSource(
   };
 }
 
+const shownHtmlVersionSchema = lazySchema(() =>
+  htmlArtifactVersionSelectionSchema.nullish(),
+);
+
 function readChatArtifactSource(
   value: Record<string, unknown>,
 ): EpicCanvasDragSourceData | null {
@@ -777,6 +931,10 @@ function readChatArtifactSource(
   ) {
     return null;
   }
+  const shownHtmlVersion = shownHtmlVersionSchema.safeParse(
+    artifact.shownHtmlVersion,
+  );
+  if (!shownHtmlVersion.success) return null;
   return {
     kind: CHAT_ARTIFACT_DND_TYPE,
     ...scope,
@@ -785,6 +943,7 @@ function readChatArtifactSource(
       type: artifact.type,
       name: artifact.name,
       hostId: artifact.hostId,
+      shownHtmlVersion: shownHtmlVersion.data,
     },
   };
 }
@@ -840,8 +999,7 @@ export function readEpicCanvasDragSourceData(
   if (value.kind === BROWSER_TILE_DND_TYPE) return readBrowserTileSource(value);
   if (value.kind === SIMULATOR_TILE_DND_TYPE)
     return readSimulatorTileSource(value);
-  if (value.kind === GIT_DIFF_TILE_DND_TYPE)
-    return readGitDiffTileSource(value);
+  if (value.kind === DIFF_TILE_DND_TYPE) return readDiffTileSource(value);
   if (value.kind === WORKSPACE_FILE_DND_TYPE)
     return readWorkspaceFileSource(value);
   if (value.kind === WORKSPACE_FOLDER_DND_TYPE)
@@ -873,6 +1031,29 @@ export function readComposerAttachmentDropTargetData(
   value: unknown,
 ): ComposerAttachmentDropTargetData | null {
   return isComposerAttachmentDropTargetData(value) ? value : null;
+}
+
+function isTaskBotOrderDropTargetData(
+  value: unknown,
+): value is TaskBotOrderDropTargetData {
+  if (!isRecord(value)) return false;
+  return (
+    value.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    isNonEmptyString(value.viewTabId) &&
+    isNonEmptyString(value.epicId) &&
+    isNonEmptyString(value.listId) &&
+    typeof value.accepts === "function" &&
+    typeof value.viewport === "function" &&
+    typeof value.preview === "function" &&
+    typeof value.drop === "function" &&
+    typeof value.leave === "function"
+  );
+}
+
+export function readTaskBotOrderDropTargetData(
+  value: unknown,
+): TaskBotOrderDropTargetData | null {
+  return isTaskBotOrderDropTargetData(value) ? value : null;
 }
 
 export function readEpicCanvasDropTargetData(

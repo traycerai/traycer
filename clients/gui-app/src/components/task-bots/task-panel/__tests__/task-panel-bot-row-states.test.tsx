@@ -30,6 +30,12 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -228,6 +234,8 @@ afterEach(() => {
   queryClient.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+  useInitialChatHandoffStore.getState().resetForTests();
+  useAuthStore.setState(useAuthStore.getInitialState());
   act(() => {
     useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   });
@@ -319,7 +327,7 @@ describe("a bot's resting words", () => {
     expect(activityWord(row)).toMatch(/^Idle · \S+/);
   });
 
-  it("says Replied with its time for a bot that moved since the person saw it, only at rest", () => {
+  it("does not mistake local activity for an unread reply", () => {
     act(() => {
       useThreadReadStore.setState({
         byChatId: {
@@ -328,7 +336,7 @@ describe("a bot's resting words", () => {
       });
     });
     const resting = renderRow({});
-    expect(activityWord(resting)).toMatch(/^Replied · \S+/);
+    expect(activityWord(resting)).toMatch(/^Idle · \S+/);
     cleanup();
 
     const working = renderRow({ activity: "working" });
@@ -349,7 +357,7 @@ describe("a bot's resting words", () => {
     });
     const row = renderRow({ needsYou: "approval", failed: true });
 
-    expect(activityWord(row)).toMatch(/^Replied · \S+/);
+    expect(activityWord(row)).toMatch(/^Idle · \S+/);
     expect(within(row).getByTestId("bot-needs-you-label")).toBeTruthy();
     expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
   });
@@ -520,5 +528,73 @@ describe("a bot's row as something to press", () => {
     expect(
       renderHook(() => useWorkerListOpen(EPIC_ID, BOT_ID)).result.current,
     ).toBeNull();
+  });
+
+  it("drops the opening Working override once the live chat session has recorded message delivery", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: OWNER_ID,
+        userName: "Owner",
+        email: "owner@example.com",
+      },
+      contextMetadata: { userId: OWNER_ID, username: "Owner" },
+    });
+    registerInitialChatHandoff({
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      epicId: EPIC_ID,
+      chatId: BOT_ID,
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Hi" }] },
+        ],
+      },
+      settings: {
+        ultracode: false,
+        harnessId: "codex",
+        model: "codex-test",
+        permissionMode: "supervised",
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "epic",
+        profileId: null,
+      },
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "msg-opening",
+      clientActionId: "cai-opening",
+      createdAt: 1,
+    });
+    const session = holdChatSession({
+      epicId: EPIC_ID,
+      chatId: BOT_ID,
+      hostId: HOST_ID,
+      connectionStatus: "open",
+      pendingApprovals: [],
+      accessVerdict: { kind: "allowed" },
+    });
+
+    const row = renderRow({ activity: "idle" });
+    expect(onlyDrawn(row, "bot-activity-word").textContent).toBe("Working");
+
+    act(() => {
+      session.store.setState({
+        messageDelivery: {
+          messageId: "msg-opening",
+          revision: 1,
+          state: {
+            phase: "started",
+            turnId: "turn-1",
+            assistantMessageId: "asst-1",
+          },
+          worktreeIntent: null,
+        },
+      });
+    });
+
+    expect(onlyDrawn(row, "bot-activity-word").textContent).toBe("Idle");
   });
 });

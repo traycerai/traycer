@@ -9,6 +9,7 @@ import {
 import type { CSSProperties } from "react";
 import { Tag } from "lucide-react";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
+import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   useOrganization,
@@ -28,6 +29,17 @@ export function OrganizationDot({ color }: { readonly color: string | null }) {
         } as CSSProperties
       }
     />
+  );
+}
+/** A label as a small chip: its colour dot and its name. */
+export function OrganizationLabelChip(props: {
+  readonly label: LabelDefinition;
+}) {
+  return (
+    <span className="flex min-w-0 shrink items-center gap-1 rounded border border-border px-1.5 py-0.5 text-ui-xs text-muted-foreground">
+      <OrganizationDot color={props.label.color} />
+      <span className="truncate">{props.label.name}</span>
+    </span>
   );
 }
 export function OrganizationDetails(props: {
@@ -126,13 +138,10 @@ export function OrganizationMetadata(props: {
         }}
       >
         {visible.map((label) => (
-          <span
+          <OrganizationLabelChip
             key={`${label.ownerId}:${label.labelId}`}
-            className="flex min-w-0 shrink items-center gap-1 rounded border border-border px-1.5 py-0.5 text-ui-xs text-muted-foreground"
-          >
-            <OrganizationDot color={label.color} />
-            <span className="truncate">{label.name}</span>
-          </span>
+            label={label}
+          />
         ))}
         {overflow > 0 ? (
           <span className="shrink-0 text-ui-xs text-muted-foreground">
@@ -159,10 +168,42 @@ export function OrganizationSyncNote(props: {
   }
   // Group delivery has only a collection-wide scope; it cannot identify work
   // affecting this task, so do not present it as this task's pending change.
+  return (
+    <SyncNote
+      waiting={(view) =>
+        view.pending.some((pending) => scopes.has(pending.scope))
+      }
+      signIn={false}
+    />
+  );
+}
+
+/**
+ * The same note for a task's Bots order, drawn where the Bots list asks for
+ * it: while the computer keeps retrying the person's last reorder, or waits
+ * for them to sign in to send it (`status`), which the order's own wait says
+ * whatever the rest of the organization's does.
+ */
+export function BotOrderSyncNote(props: {
+  readonly status: "retrying" | "authentication-required";
+}) {
+  return (
+    <SyncNote
+      waiting={() => true}
+      signIn={props.status === "authentication-required"}
+    />
+  );
+}
+
+function SyncNote(props: {
+  readonly waiting: (view: OrganizationView) => boolean;
+  /** Whether the edit waits for sign-in, whatever the view's flag says. */
+  readonly signIn: boolean;
+}) {
+  const { waiting, signIn } = props;
   const note = useOrganizationView((view) => {
-    if (!view?.pending.some((pending) => scopes.has(pending.scope)))
-      return null;
-    return view.authenticationRequired
+    if (view === undefined || !waiting(view)) return null;
+    return signIn || view.authenticationRequired
       ? "Sign in to sync your changes"
       : "Waiting to sync";
   }, Object.is);

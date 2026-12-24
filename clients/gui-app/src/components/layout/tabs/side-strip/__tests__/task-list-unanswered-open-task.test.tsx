@@ -28,6 +28,7 @@ const LIST_HOST = "host-list";
 const OTHER_HOST = "host-b";
 const USER_ID = "user-test";
 const TASK_ID = "task-open";
+const OPEN_TASKS = [TASK_ID];
 
 const listPage = vi.hoisted(
   (): { tasks: unknown[]; hostId: string | null } => ({
@@ -113,24 +114,19 @@ function sectionKeysOfOpenTask(
     facts: facts.byId,
     localHostById: facts.localHostById,
     introDrafts: [],
+    newTaskTeamId: null,
     activeItemId: null,
     environments,
-    tickedIds: new Set(environments.map((environment) => environment.id)),
     viewerId: USER_ID,
   });
   const model = groupTaskList({
     rows,
     environments,
     viewerId: USER_ID,
-    tickedIds: new Set(environments.map((environment) => environment.id)),
-    openTaskId: TASK_ID,
+    groupBy: "kind",
   });
-  return model.sections
-    .filter((section) =>
-      [...section.factories, ...section.tasks].some(
-        (row) => row.id === TASK_ID,
-      ),
-    )
+  return model.environmentSections
+    .filter((section) => section.rows.some((row) => row.id === TASK_ID))
     .map((section) => section.key);
 }
 
@@ -171,10 +167,10 @@ describe("an open task whose serving computer has not answered about it", () => 
     ]);
   });
 
-  it("is not on a computer when the cloud listing keeps it in the cloud", () => {
+  it("is Shared when the cloud listing carries no canonical Personal owner", () => {
     listPage.tasks = [listedTask(TASK_ID, "cloud")];
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
-      PERSONAL_SECTION,
+      "shared",
     ]);
   });
 
@@ -186,9 +182,9 @@ describe("an open task whose serving computer has not answered about it", () => 
   });
 
   it("is not on a computer when its serving computer answered that it is not kept only there", () => {
-    useHostLocalTasksStore
-      .getState()
-      .report(USER_ID, OTHER_HOST, { [TASK_ID]: { row: null, local: false } });
+    useHostLocalTasksStore.getState().report(USER_ID, OTHER_HOST, {
+      [TASK_ID]: { row: null, local: false, ownerAnswered: true },
+    });
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
       PERSONAL_SECTION,
     ]);
@@ -208,5 +204,19 @@ describe("an open task whose serving computer has not answered about it", () => 
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
       PERSONAL_SECTION,
     ]);
+  });
+
+  it("keeps what the listing last said of a task kept only on the list's computer for that computer alone", () => {
+    listPage.tasks = [listedTask(TASK_ID, "local")];
+    const { result, rerender } = renderHook(
+      ({ serving }) => useOpenTaskFacts(OPEN_TASKS, serving),
+      { initialProps: { serving: new Map([[TASK_ID, LIST_HOST]]) } },
+    );
+    listPage.tasks = [];
+    rerender({ serving: new Map([[TASK_ID, LIST_HOST]]) });
+    expect(result.current.byId.get(TASK_ID)?.localHostId).toBe(LIST_HOST);
+
+    rerender({ serving: new Map([[TASK_ID, OTHER_HOST]]) });
+    expect(result.current.byId.has(TASK_ID)).toBe(false);
   });
 });

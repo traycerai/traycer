@@ -17,13 +17,13 @@ export interface ParkedSweepReview {
  * What a Sweep session owes across the dialog's lifetime - the part that must
  * NOT live in component state, because the flow never holds the user.
  *
- * A person clicks Remove and may close the dialog, or leave the surface it is
- * mounted on, before the proof settles. The proof continues (it is a plain
- * promise chain, nothing cancels it), and when it lands it needs somewhere to
- * put its answer that outlives the component: `proving` says a click is still
- * being answered for this session, `parked` holds a review that needs the
- * person's consent, and `open` says whether a dialog is on screen to receive
- * it - if not, the proof toasts instead. Keyed by the dialog's own session key
+ * The dialog closes as soon as a sweep is agreed to, before the proof settles.
+ * The proof continues (it is a plain promise chain, nothing cancels it), and
+ * when it lands it needs somewhere to put its answer that outlives the
+ * component: `proving` holds the worktrees a session is still checking,
+ * `parked` holds a review that needs the person's consent, and `open` says
+ * whether a dialog is on screen to receive it - if not, the proof toasts
+ * instead. Keyed by the dialog's own session key
  * (`host + Task set`), so a review proven on host A can never paint over a
  * dialog pointed at host B.
  *
@@ -41,10 +41,14 @@ interface SweepSessionState {
   readonly reviewTarget: SweepReviewTarget | null;
   readonly openReview: (target: SweepReviewTarget) => void;
   readonly closeReview: () => void;
-  readonly proving: ReadonlySet<string>;
+  /** The worktree paths each session is checking before it removes them. */
+  readonly proving: ReadonlyMap<string, ReadonlySet<string>>;
   readonly parked: ReadonlyMap<string, ParkedSweepReview>;
   readonly open: ReadonlySet<string>;
-  readonly beginProving: (sessionKey: string) => void;
+  readonly beginProving: (
+    sessionKey: string,
+    worktreePaths: ReadonlySet<string>,
+  ) => void;
   readonly endProving: (sessionKey: string) => void;
   readonly park: (sessionKey: string, review: ParkedSweepReview) => void;
   /** Removes and returns the parked review, or `null` when there is none. */
@@ -74,13 +78,19 @@ export const useSweepSessionStore = create<SweepSessionState>((set, get) => ({
   reviewTarget: null,
   openReview: (target) => set({ reviewTarget: target }),
   closeReview: () => set({ reviewTarget: null }),
-  proving: new Set(),
+  proving: new Map(),
   parked: new Map(),
   open: new Set(),
-  beginProving: (sessionKey) =>
-    set((state) => ({ proving: withKey(state.proving, sessionKey) })),
+  beginProving: (sessionKey, worktreePaths) =>
+    set((state) => ({
+      proving: new Map(state.proving).set(sessionKey, worktreePaths),
+    })),
   endProving: (sessionKey) =>
-    set((state) => ({ proving: withoutKey(state.proving, sessionKey) })),
+    set((state) => {
+      const proving = new Map(state.proving);
+      proving.delete(sessionKey);
+      return { proving };
+    }),
   park: (sessionKey, review) =>
     set((state) => {
       const parked = new Map(state.parked);
@@ -106,7 +116,7 @@ export const useSweepSessionStore = create<SweepSessionState>((set, get) => ({
   reset: () =>
     set({
       reviewTarget: null,
-      proving: new Set(),
+      proving: new Map(),
       parked: new Map(),
       open: new Set(),
     }),

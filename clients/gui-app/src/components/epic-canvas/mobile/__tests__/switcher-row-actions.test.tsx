@@ -18,17 +18,24 @@ import {
   within,
   waitFor,
 } from "@testing-library/react";
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicArtifactRecord } from "@traycer/protocol/host/epic/state-subscribe";
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import {
   EpicSessionContext,
   handleHostIds,
   __getOpenEpicRegistryForTests,
 } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneServedSession,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenStoreForTestOptions,
@@ -158,80 +165,34 @@ const VIEWER_ID = "viewer-switcher-row-actions";
 const NODE_ID = "agent-shared";
 const HOST_B = "host-B";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Switcher row actions",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: VIEWER_ID,
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 function newSession(
   writeCommand: OpenStoreForTestOptions["writeCommand"],
-): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
-  const handle = openStoreForTest({
+  artifactRecords: readonly EpicArtifactRecord[],
+): LaneServedSession {
+  const driver = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Switcher row actions",
+        permissionRole: "editor",
+      }),
+    ),
+  });
+  const opened = openStoreForTest({
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: driver.factories,
     writeCommand,
   });
-  if (captured.value === null) throw new Error("stream factory not invoked");
-  const seed = new Y.Doc();
-  seed.getMap("epic").set("chats", new Y.Map<unknown>());
-  if (writeCommand !== null)
-    captured.value.onConnectionStatus("open", null, false, null);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
-  return handle;
-}
-
-function seedArtifactRecord(id: string): void {
-  const entry = new Y.Map<unknown>();
-  entry.set("id", id);
-  entry.set("kind", "spec");
-  entry.set("title", "Artifact One");
-  entry.set("parentId", null);
-  entry.set("createdAt", 1);
-  entry.set("updatedAt", 2);
-  const artifacts = new Y.Map<unknown>();
-  artifacts.set(id, entry);
-  handle.doc.transact(() => {
-    handle.doc.getMap("epic").set("artifacts", artifacts);
-  });
+  driver.serve(
+    laneTask({
+      title: "Switcher row actions",
+      permissionRole: "editor",
+      artifactRecords,
+    }),
+  );
+  return { handle: opened, lanes: driver };
 }
 
 function ownedChat(hostId: string): ChatProjection {
@@ -253,6 +214,7 @@ function ownedChat(hostId: string): ChatProjection {
 }
 
 let handle: OpenedStoreForTest;
+let lanes: LaneSessionDriver;
 let tabId: string;
 let queryClient: QueryClient;
 
@@ -262,7 +224,7 @@ beforeEach(() => {
   });
   const registry = __getOpenEpicRegistryForTests();
   registry.disposeAll();
-  handle = newSession(null);
+  ({ handle, lanes } = newSession(null, []));
   registry.acquireMounted(EPIC_ID, () => handle);
   // The row's owning host - `agent-shared` is bound to host-B in the record
   // plane, which is what `useEpicNodeHostId` (real, under test) resolves.
@@ -304,6 +266,7 @@ describe("SwitcherRowActions chat delete", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -334,6 +297,7 @@ describe("SwitcherRowActions chat controls when the owner's computer cannot take
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -447,6 +411,13 @@ describe("SwitcherRowActions chat controls when the owner's computer cannot take
 });
 
 const ARTIFACT_NODE_ID = "artifact-1";
+const BUSY_RENAME_SPEC = {
+  id: ARTIFACT_NODE_ID,
+  kind: "spec",
+  title: "Artifact One",
+  parentId: null,
+  revision: 1,
+} as const;
 
 function artifactProjection(
   overrides: Partial<ArtifactProjection> &
@@ -485,6 +456,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -557,6 +529,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -589,6 +562,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -617,6 +591,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -638,6 +613,7 @@ describe("artifact export", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -656,7 +632,10 @@ describe("artifact export", () => {
 
   it("keeps the artifact menu without a role, with export enabled and Rename disabled", () => {
     // A stored viewer seat is retired and decodes to no role at all.
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
 
     render(
       <SwitcherRowActions
@@ -665,6 +644,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -697,6 +677,7 @@ describe("artifact export", () => {
           kind="artifact"
           nodeId={ARTIFACT_NODE_ID}
           name="Artifact One"
+          pressHandle={null}
         />,
         { wrapper: Wrapper },
       );
@@ -720,9 +701,11 @@ describe("artifact rename while the field becomes busy", () => {
   beforeEach(async () => {
     __getOpenEpicRegistryForTests().disposeAll();
     handle.dispose();
-    handle = newSession(() => Promise.resolve({ hostId: "test-host" }));
+    ({ handle, lanes } = newSession(
+      () => Promise.resolve({ hostId: "test-host" }),
+      [laneArtifactRecord(BUSY_RENAME_SPEC)],
+    ));
     __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
-    seedArtifactRecord(ARTIFACT_NODE_ID);
     await handle.flush();
   });
 
@@ -734,6 +717,7 @@ describe("artifact rename while the field becomes busy", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -774,15 +758,16 @@ describe("artifact rename while the field becomes busy", () => {
     ).toHaveProperty("disabled", true);
     expect(renameArtifactMutate).not.toHaveBeenCalled();
 
-    const rawArtifacts: unknown = handle.doc.getMap("epic").get("artifacts");
-    if (!(rawArtifacts instanceof Y.Map))
-      throw new Error("expected artifact map");
-    const rawEntry: unknown = rawArtifacts.get(ARTIFACT_NODE_ID);
-    if (!(rawEntry instanceof Y.Map)) throw new Error("expected artifact row");
     await act(async () => {
-      handle.doc.transact(() => {
-        rawEntry.set("title", "Busy title");
-        rawEntry.set("updatedAt", 4);
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        artifactUpserts: [
+          laneArtifactRecord({
+            ...BUSY_RENAME_SPEC,
+            title: "Busy title",
+            revision: 2,
+          }),
+        ],
       });
       await handle.flush();
     });
@@ -865,6 +850,7 @@ describe("delete disclosure", () => {
         kind={kind}
         nodeId={nodeId}
         name="Row"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -1076,6 +1062,7 @@ it("submits the switcher delete witness for a pool parent with a moved child", a
             kind="artifact"
             nodeId={ARTIFACT_NODE_ID}
             name="Original artifact title"
+            pressHandle={null}
           />
         </EpicSessionContext.Provider>
       </QueryClientProvider>,

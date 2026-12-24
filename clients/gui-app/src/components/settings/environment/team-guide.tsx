@@ -1,19 +1,32 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { EnvironmentConfigurationGuideGetResponseV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { AgentSelectionGuideEditorSurface } from "@/components/agent-selection-guide-editor-surface";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import {
+  useHostMethodSupport,
+  useHostSupportsMethod,
+} from "@/hooks/host/use-host-supports-method";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import {
   useConfigurationGuideQuery,
   useConfigurationGuideMutations,
-  useConfigurationGuideWritable,
+  useGuideWriteAndRead,
+  type GuideWrite,
+  type GuideTarget,
 } from "@/hooks/environment/team/use-guide-query";
+import { useConfigurationReadClient } from "@/hooks/environment/team/use-configuration-read-client";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import {
   useCanEditConfiguration,
-  useConfigurationSource,
+  useConfigurationEnvironmentId,
   useConfigurationIsPersonal,
 } from "./configuration-source";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
@@ -27,57 +40,211 @@ import { TeamViewingHostPicker } from "./team-viewing-host-picker";
 import { ConfigurationReadFailed } from "./team-read-failed";
 
 export function TeamGuide(): ReactNode {
+  const { holder, take } = useWriteSlot<GuideAction>();
+  const [edits, setEdits] = useState<ReadonlyMap<string, GuideEdit>>(
+    () => new Map(),
+  );
+  const writeAndRead = useGuideWriteAndRead();
+  const update = (key: string, edit: GuideEdit): void =>
+    setEdits((previous) => new Map(previous).set(key, edit));
   const scope = useTeamViewingHost();
-  const query = useConfigurationGuideQuery();
+  const viewerId = useCloudChatViewerId();
+  const environmentId = useConfigurationEnvironmentId();
+  const run = (key: string, action: GuideAction, write: GuideWrite): void => {
+    if (environmentId === null) return;
+    const release = take(action);
+    if (release === null) return;
+    const edit = edits.get(key) ?? emptyEdit;
+    const failed =
+      action === "save"
+        ? "Couldn't save the guide."
+        : "Couldn't reset the guide.";
+    void writeAndRead(key, environmentId, write)
+      .then(({ answer, guide }) => {
+        const issue =
+          answer === null
+            ? { kind: "refused" as const, line: failed }
+            : typedWriteIssue(answer, failed);
+        const reset = answer?.outcome === "reset";
+        update(key, {
+          draft:
+            reset || edit.draft?.value === guideVersion(guide)?.text
+              ? null
+              : edit.draft,
+          issue,
+          resetCount: reset ? edit.resetCount + 1 : edit.resetCount,
+        });
+      })
+      .finally(release);
+  };
+  const name = useConfigurationName();
+  const [picking, setPicking] = useState(false);
+  // Traycer cloud answers for the guide; in a build without it, the picked host.
+  const client = useConfigurationReadClient();
+  const hostId = client.getActiveHostId();
+  const fromCloud = hostId === POOL_HOST_ID;
+  const supported = useHostMethodSupport(
+    hostId,
+    "environment.configuration.guide.get",
+  );
+  const needsHost = (
+    <TeamContentNeedsHost
+      content="guide"
+      teamName={name}
+      onPickHost={() => setPicking(true)}
+    />
+  );
+  return (
+    <section className="flex h-full min-h-0 flex-col gap-3 p-5">
+      {fromCloud ? null : (
+        <TeamViewingHostPicker
+          open={picking}
+          onOpenChange={setPicking}
+          configurationName={name}
+        />
+      )}
+      {(!fromCloud && scope.client === null) ||
+      environmentId === null ||
+      supported === false ? (
+        needsHost
+      ) : (
+        <GuideOnHost
+          key={JSON.stringify([viewerId, environmentId, hostId])}
+          target={{ client, environmentId, viewerId }}
+          page={{ edits, holder, update, run }}
+          needsHost={needsHost}
+        />
+      )}
+    </section>
+  );
+}
+
+type GuideVersion = {
+  readonly text: string;
+  readonly revision: string;
+};
+
+type GuideDraft = {
+  readonly base: GuideVersion;
+  readonly value: string;
+};
+
+function guideVersion(
+  data: EnvironmentConfigurationGuideGetResponseV11 | undefined,
+): GuideVersion | null {
+  if (data?.outcome === "ok") return data;
+  if (data?.outcome === "unset") return { text: "", revision: data.revision };
+  return null;
+}
+
+type GuideEdit = {
+  readonly draft: GuideDraft | null;
+  readonly issue: ConfigurationWriteIssue;
+  readonly resetCount: number;
+};
+
+type GuideAction = "save" | "reset";
+type GuidePage = {
+  readonly edits: ReadonlyMap<string, GuideEdit>;
+  readonly holder: GuideAction | null;
+  readonly update: (key: string, edit: GuideEdit) => void;
+  readonly run: (key: string, action: GuideAction, write: GuideWrite) => void;
+};
+
+const emptyEdit: GuideEdit = { draft: null, issue: null, resetCount: 0 };
+
+function GuideFeedback({
+  issue,
+}: {
+  readonly issue: ConfigurationWriteIssue;
+}): ReactNode {
+  return issue?.kind === "conflict" ? (
+    <p role="status" className="text-ui-xs text-warning-foreground">
+      The guide changed since you started editing
+    </p>
+  ) : (
+    <ConfigurationWriteFeedback issue={issue} />
+  );
+}
+
+function GuideOnHost({
+  target,
+  needsHost,
+  page,
+}: {
+  readonly target: GuideTarget;
+  readonly needsHost: ReactNode;
+  readonly page: GuidePage;
+}): ReactNode {
+  const query = useConfigurationGuideQuery(target);
   const read = useBoundedRead(query);
   const canEdit = useCanEditConfiguration();
-  const name = useConfigurationName();
-  const writable = useConfigurationGuideWritable(
+  const writable = useHostSupportsMethod(
+    target.client.getActiveHostId(),
     "environment.configuration.guide.set",
   );
-  const [picking, setPicking] = useState(false);
-  const [writing, setWriting] = useState(false);
-  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
-  const data = query.data;
+  const data = environmentReadData(query);
+  const current = guideVersion(data);
+  const key = query.entryHash;
+  const edit = page.edits.get(key) ?? emptyEdit;
+  // A retry or reconnect may be the first read to confirm a saved draft.
+  // Retire it before a later peer revision can expose its old base again.
+  useEffect(() => {
+    if (
+      page.holder === null &&
+      data?.outcome === "ok" &&
+      edit.draft?.value === data.text
+    )
+      page.update(key, { ...edit, draft: null, issue: null });
+  }, [data, edit, key, page]);
+  const setDraft = (draft: GuideDraft | null): void => {
+    if (page.holder === null) page.update(key, { ...edit, draft, issue: null });
+  };
+  if (data?.outcome === "not_served") return needsHost;
+  const failure = read.failed ? (
+    <ConfigurationReadFailed page="selection guide" onRetry={read.retry} />
+  ) : null;
+  const feedback = <GuideFeedback issue={edit.issue} />;
+  if (current === null)
+    return (
+      <>
+        {feedback}
+        {failure ?? <SettingsPageLoading>Loading agents…</SettingsPageLoading>}
+      </>
+    );
   const editable = canEdit && writable;
-  let body: ReactNode = <MutedAgentSpinner />;
-  // A build with no server pool reads the guide from the picked host, which
-  // answers `not_served` when it does not run this configuration.
-  if (data?.outcome === "not_served")
+  let body: ReactNode;
+  if (data?.outcome === "unset" && (!editable || edit.draft === null)) {
     body = (
-      <TeamContentNeedsHost
-        content="guide"
-        teamName={name}
-        onPickHost={() => setPicking(true)}
+      <TeamGuideUnset
+        onWrite={
+          editable && page.holder === null
+            ? () =>
+                setDraft({
+                  base: current,
+                  value: "",
+                })
+            : null
+        }
       />
     );
-  else if (read.failed && query.data === undefined)
+  } else if (editable) {
     body = (
-      <ConfigurationReadFailed page="selection guide" onRetry={read.retry} />
-    );
-  else if (data?.outcome === "unset")
-    body =
-      writing && editable ? (
-        <TeamGuideEditor
-          key={`unset:${data.revision}`}
-          text=""
-          revision={data.revision}
-          onIssue={setIssue}
-        />
-      ) : (
-        <TeamGuideUnset onWrite={editable ? () => setWriting(true) : null} />
-      );
-  else if (data?.outcome === "ok") {
-    body = editable ? (
       <TeamGuideEditor
-        key={`${scope.viewingHost?.hostId}:${data.revision}`}
-        text={data.text}
-        revision={data.revision}
-        onIssue={setIssue}
+        key={edit.resetCount}
+        target={target}
+        version={current}
+        draft={edit.draft}
+        conflict={edit.issue?.kind === "conflict"}
+        holder={page.holder}
+        onWrite={(action, write) => page.run(key, action, write)}
+        onDraft={setDraft}
       />
-    ) : (
+    );
+  } else {
+    body = (
       <MarkdownEditPreview
-        value={data.text}
+        value={current.text}
         onChange={() => {}}
         readOnly
         placeholder={undefined}
@@ -88,20 +255,16 @@ export function TeamGuide(): ReactNode {
     );
   }
   return (
-    <section className="flex h-full min-h-0 flex-col gap-3 p-5">
-      <TeamViewingHostPicker
-        open={picking}
-        onOpenChange={setPicking}
-        configurationName={name}
-      />
-      <ConfigurationWriteFeedback issue={issue} />
+    <>
+      {feedback}
+      {failure}
       {body}
-    </section>
+    </>
   );
 }
 
 /**
- * A configuration whose room holds no guide yet: its agents get the default
+ * A configuration without a saved guide: its agents get the default
  * until someone saves one. `onWrite` is null for a reader who cannot edit.
  */
 function TeamGuideUnset(props: {
@@ -128,60 +291,95 @@ function TeamGuideUnset(props: {
   );
 }
 
+function canSaveGuide(draft: GuideDraft | null, showWinner: boolean): boolean {
+  return draft !== null && !showWinner;
+}
+
 function TeamGuideEditor(props: {
-  readonly text: string;
-  readonly revision: string;
-  /** A save's or a reset's answer: a lost compare-and-set, or not saved. */
-  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+  readonly target: GuideTarget;
+  readonly version: GuideVersion;
+  readonly draft: GuideDraft | null;
+  readonly conflict: boolean;
+  readonly holder: GuideAction | null;
+  readonly onWrite: (action: GuideAction, write: GuideWrite) => void;
+  readonly onDraft: (draft: GuideDraft | null) => void;
 }): ReactNode {
-  const source = useConfigurationSource();
+  const { target, version, holder } = props;
   const personal = useConfigurationIsPersonal();
   const teamName = useConfigurationName();
-  const { set, reset } = useConfigurationGuideMutations();
-  const canReset = useConfigurationGuideWritable(
+  const { set, reset } = useConfigurationGuideMutations(target);
+  const canReset = useHostSupportsMethod(
+    target.client.getActiveHostId(),
     "environment.configuration.guide.reset",
   );
-  const [value, setValue] = useState(props.text);
+  const draft = props.draft?.value === version.text ? null : props.draft;
+  const showWinner = props.conflict && draft !== null;
+  const base = draft?.base ?? version;
+  const value = showWinner ? version.text : (draft?.value ?? version.text);
+  const busy = holder !== null;
+  const setValue = (text: string): void => {
+    if (!busy && !showWinner)
+      props.onDraft(text === base.text ? null : { base, value: text });
+  };
   const [confirm, setConfirm] = useState(false);
   const showResetConfirmation = confirm && canReset;
   const save = (): void => {
-    if (source.kind !== "pool") return;
-    set.mutate(
-      {
-        environmentId: source.environmentId,
-        text: value,
-        revision: props.revision,
-      },
-      {
-        onSuccess: (result) =>
-          props.onIssue(typedWriteIssue(result, "Couldn't save the guide.")),
-      },
+    if (draft === null || showWinner) return;
+    props.onWrite("save", (signal) =>
+      set.mutateAsync({
+        text: draft.value,
+        revision: draft.base.revision,
+        signal,
+      }),
     );
   };
   return (
     <>
+      {showWinner ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-ui-sm">Showing the current guide</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => props.onDraft({ base: version, value: draft.value })}
+          >
+            Restore my draft
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => props.onDraft(null)}
+          >
+            Use current guide
+          </Button>
+        </div>
+      ) : null}
       <AgentSelectionGuideEditorSurface
         titleId="team-guide-heading"
         value={value}
         onValueChange={setValue}
         onBlur={null}
-        disabled={set.isPending || reset.isPending}
+        disabled={busy || showWinner}
         placeholder={undefined}
         ariaLabel="Agent selection guide"
         testId="team-guide-input"
         editorClassName="flex-1"
         className="h-full"
-        revertDisabled={!canReset || set.isPending || reset.isPending}
+        revertDisabled={!canReset || busy}
         onRevert={() => setConfirm(true)}
         revertTestId="team-guide-revert"
         status={
           <Button
             type="button"
             size="sm"
-            disabled={value === props.text || set.isPending || reset.isPending}
+            disabled={busy || !canSaveGuide(draft, showWinner)}
             onClick={save}
           >
-            Save{set.isPending ? <MutedAgentSpinner /> : null}
+            Save{busy ? <MutedAgentSpinner /> : null}
           </Button>
         }
       />
@@ -196,21 +394,12 @@ function TeamGuideEditor(props: {
         }
         cascadeSummary={null}
         actionLabel="Reset to default"
-        isPending={reset.isPending}
+        isPending={holder === "reset"}
         blockedReason={null}
         onConfirm={() => {
-          if (source.kind === "pool" && canReset)
-            reset.mutate(
-              { environmentId: source.environmentId },
-              {
-                onSuccess: (result) => {
-                  setConfirm(false);
-                  props.onIssue(
-                    typedWriteIssue(result, "Couldn't reset the guide."),
-                  );
-                },
-              },
-            );
+          if (!canReset || busy) return;
+          setConfirm(false);
+          props.onWrite("reset", (signal) => reset.mutateAsync(signal));
         }}
       />
     </>

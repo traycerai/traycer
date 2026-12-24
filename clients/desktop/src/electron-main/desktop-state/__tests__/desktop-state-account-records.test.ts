@@ -628,7 +628,7 @@ function serviceHoldingSettingsReread(
 }
 
 function expectAccountPicksAbsent(loaded: DesktopStateAccountRecords): void {
-  expect(accountRoutes).toHaveLength(7);
+  expect(accountRoutes).toHaveLength(8);
   for (const route of accountRoutes) {
     expect(valueOf(loaded, route.key)).toBeNull();
   }
@@ -2540,7 +2540,7 @@ async function importStaging(
 }
 
 describe("worktree staging records", () => {
-  it("keeps A's selected computer, worktree, and draft through A→B→A and retires B while Desktop is open", async () => {
+  it("keeps A's selected computer, worktree, and draft through A→B→A and keeps retired B's draft for B while Desktop is open", async () => {
     const dir = requireDirectory();
     const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
     const { fs, service } = harness;
@@ -2889,7 +2889,7 @@ describe("worktree staging records", () => {
       );
       await windowsStore.flush();
       const retiredWindows = await readFile(windowsPath, "utf8");
-      expect(retiredWindows).not.toContain(draftBId);
+      expect(retiredWindows).toContain(draftBId);
       expect(retiredWindows).toContain(draftId);
 
       const reopenedWindowsStore = new DesktopStateStore({
@@ -2940,11 +2940,12 @@ describe("worktree staging records", () => {
           ),
         ).toBe(true);
         expect(reopenedWindows.get(windowId)).toMatchObject({
-          landingDrafts: [],
-          activeLandingDraftId: null,
+          landingDrafts: [{ id: draftBId }],
+          activeLandingDraftId: draftBId,
+          activeRoute: `/draft/${draftBId}`,
         });
-        expect(reopenedWindows.get(windowId).activeRoute).not.toBe(
-          `/draft/${draftId}`,
+        expect(JSON.stringify(reopenedWindows.get(windowId))).not.toContain(
+          draftId,
         );
       } finally {
         stopReopenedAccounts();

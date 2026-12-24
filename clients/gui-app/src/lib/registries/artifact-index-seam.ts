@@ -26,17 +26,13 @@ import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memo
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 
-type TaskArtifactMode = Pick<
-  OpenEpicState,
-  "artifactRecordMode" | "installedArm"
->;
+type TaskArtifactMode = Pick<OpenEpicState, "artifactRecordMode">;
 
 export function projectionHasArtifactRecords(
   state: TaskArtifactMode | null,
 ): boolean {
   return (
     !TASK_STATE_SELECTION_SUPPORTED ||
-    state?.installedArm === "legacy" ||
     state?.artifactRecordMode?.pair === "state1"
   );
 }

@@ -30,12 +30,8 @@ export interface FetchResolveArtifactByPathArgs {
  * `useHostQuery`. The host-scoped key (`{ epicId, filePath }`) dedupes repeat
  * clicks on the same link and serves the cached id within the stale window.
  *
- * Resolves to `{ artifactId, kind }` for an artifact-shaped path, or `null` when
- * the host reports the path is not an artifact / not yet minted (the caller -
- * a later ticket - degrades that to opening the raw file as a preview). Unwraps
- * the wire `{ artifact }` envelope so callers get the bare ref. The underlying
- * `HostClient.request` rejects on a transport error; callers await and fall
- * back on rejection.
+ * Only a successful `{ artifact: null }` reports a miss. Keep rejections
+ * distinct so callers cannot mistake a denied or failed read for absence.
  */
 export async function fetchResolveArtifactByPath(
   args: FetchResolveArtifactByPathArgs,

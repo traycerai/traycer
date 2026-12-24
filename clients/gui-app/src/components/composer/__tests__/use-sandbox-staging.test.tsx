@@ -2,7 +2,15 @@ import { usePoolSandboxDefault } from "@/components/composer/use-pool-sandbox-de
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   useEffect,
   Profiler,
@@ -45,7 +53,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
@@ -108,6 +116,17 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { swapTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
+import {
+  composerSurfaceKey,
+  landingDraftOwnSurfaceKey,
+} from "@/stores/host/surface-host-selection-store";
+import {
+  harness as stagedRunHarness,
+  PERSONAL_NEW,
+  WINDOW_SURFACE_KEY,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
@@ -117,7 +136,7 @@ const mocks = vi.hoisted(() => ({
   catalogue: null as SandboxCatalogue | null,
   catalogueError: false,
   catalogueRefetch: vi.fn(),
-  registeredStatuses: new Map<string, EnvironmentStatusResponseV13 | null>(),
+  registeredStatuses: new Map<string, EnvironmentStatusResponseV14 | null>(),
   defaults: {} as Record<string, SandboxConfigurationDefaults>,
   costs: null as UserSandboxCost | null,
   openSettings: vi.fn<(opts: { readonly section: string | null }) => void>(),
@@ -165,7 +184,10 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => mocks.registeredStatuses,
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: mocks.registeredStatuses,
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
@@ -342,6 +364,7 @@ function sandboxHost(
     kind: "sandbox",
     item,
     sandbox: {
+      registryState: sandbox.state,
       frozen: false,
       summary: sandboxSummaryFixture({ id: `sbx-${hostId}`, hostId }),
       ownerKind: item === null ? "user" : "unknown",
@@ -1625,6 +1648,7 @@ describe("useSandboxStaging New rows", () => {
     const actions: SandboxSetupLineActions = {
       onKeepWaiting: () => undefined,
       onCancel: null,
+      onWaitCancelled: null,
       onChooseAnotherHost: null,
       chooseAnotherHostLabel: "Use This computer",
       onRetryCreation: () => undefined,
@@ -1645,6 +1669,7 @@ describe("useSandboxStaging New rows", () => {
       sandboxStoppable: false,
       sandboxResting: false,
       sandboxWakeRefusalMessage: null,
+      terminalOnly: false,
     };
     const onChooseAnotherHost = vi.fn();
     const chooseAnotherHostLabel = staging().chooseAnotherHostLabel;
@@ -1668,7 +1693,7 @@ describe("useSandboxStaging New rows", () => {
 
     const setupLine = screen.getByTestId("sandbox-setup-line-detail");
     expect(
-      within(setupLine).queryByText("Compute is charged while it is awake."),
+      within(setupLine).queryByText("You pay while it is awake."),
     ).toBeNull();
     expect(screen.queryByTestId("consequences-add-credits")).toBeNull();
     expect(screen.getByTestId("consequences-price").textContent).toBe(
@@ -2141,6 +2166,154 @@ describe("a returned sandbox on the open landing draft", () => {
   });
 });
 
+describe("a draft with a saved terminal request, over a pool suggestion", () => {
+  const DRAFT = "draft-saved-terminal";
+  const WINDOW = composerSurfaceKey("pool-saved-terminal");
+
+  function SuggestedThenRestored(props: {
+    readonly draftId: string | null;
+    readonly hasDraft: boolean;
+    readonly active: boolean;
+  }): null {
+    const ownKey =
+      props.draftId === null ? null : landingDraftOwnSurfaceKey(props.draftId);
+    const surfaceKey = useStagedSandboxStore((state) =>
+      ownKey !== null && state.bySurface[ownKey] !== undefined
+        ? ownKey
+        : WINDOW,
+    );
+    const unavailable = usePoolComputerUnavailable(null);
+    useLandingReturnedSandbox(surfaceKey, props.draftId, props.active);
+    usePoolSandboxDefault({
+      hosts: [LAPTOP],
+      surfaceKey,
+      landingDraftId: props.draftId,
+      active: props.active,
+      pinnedHostId: null,
+      unavailable,
+      hasDraft: props.hasDraft,
+    });
+    return null;
+  }
+
+  it.each([false, true])(
+    "stages the saved request in the suggestion's place (hasDraft %s), and Open terminal sends its key",
+    async (hasDraft) => {
+      const ownKey = landingDraftOwnSurfaceKey(DRAFT);
+      const locks = installFakeWebLocks();
+      const drafts = useLandingDraftStore.getState();
+      onTestFinished(() => {
+        locks.releaseAll();
+        locks.restore();
+        useLandingDraftStore.setState({
+          drafts: drafts.drafts,
+          activeDraftId: drafts.activeDraftId,
+        });
+        useStagedSandboxStore.getState().clear(WINDOW);
+        useStagedSandboxStore.getState().clear(ownKey);
+      });
+      const saved = {
+        target: { ...PERSONAL_NEW, name: "saved-terminal" },
+        clientRequestId: "key-saved-terminal",
+        userId: "u1",
+      };
+      expect(await swapTerminalRequest("u1", DRAFT, null, saved)).toBe(true);
+      drafts.createDraftWithId(DRAFT, null);
+      mountTestSelectionAuthority({
+        hosts: [],
+        accountId: "u1",
+      }).publishRegistry([]);
+      mocks.defaults.personal = TEAM_DEFAULTS;
+      const view = render(
+        <SuggestedThenRestored draftId={null} hasDraft={false} active />,
+      );
+      expect(readStagedSandbox(WINDOW)).toMatchObject({
+        clientRequestId: null,
+        target: { kind: "new" },
+      });
+      expect(readStagedSandbox(WINDOW)?.target.name).not.toBe("saved-terminal");
+
+      view.rerender(
+        <SuggestedThenRestored draftId={DRAFT} hasDraft={hasDraft} active />,
+      );
+
+      const surfaceKey = readStagedSandbox(ownKey) !== null ? ownKey : WINDOW;
+      expect(readStagedSandbox(surfaceKey)).toMatchObject({
+        clientRequestId: saved.clientRequestId,
+        target: { kind: "new", name: "saved-terminal" },
+      });
+      const { auth, deps } = stagedRunHarness(
+        {
+          createSandbox: () => ({
+            kind: "network-error",
+            detail: "reply lost",
+          }),
+        },
+        true,
+        1_000_000,
+      );
+      const runs: Promise<void>[] = [];
+      openLandingStagedTerminal(
+        surfaceKey,
+        WINDOW_SURFACE_KEY,
+        (key, fresh, request) => {
+          runs.push(
+            runStagedSandbox(key, fresh, request, { ...deps, userId: "u1" }),
+          );
+        },
+      );
+      await Promise.all(runs);
+      expect(auth.requests.map((request) => request.clientRequestId)).toEqual([
+        saved.clientRequestId,
+      ]);
+    },
+  );
+
+  it("re-reads and stages a retained draft's saved request when it flips active", async () => {
+    const ownKey = landingDraftOwnSurfaceKey(DRAFT);
+    const locks = installFakeWebLocks();
+    const drafts = useLandingDraftStore.getState();
+    onTestFinished(() => {
+      locks.releaseAll();
+      locks.restore();
+      useLandingDraftStore.setState({
+        drafts: drafts.drafts,
+        activeDraftId: drafts.activeDraftId,
+      });
+      useStagedSandboxStore.getState().clear(WINDOW);
+      useStagedSandboxStore.getState().clear(ownKey);
+    });
+    drafts.createDraftWithId(DRAFT, null);
+    mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "u1",
+    }).publishRegistry([]);
+    mocks.defaults.personal = TEAM_DEFAULTS;
+
+    // Mounted retained (inactive) before any request is saved for the draft.
+    const view = render(
+      <SuggestedThenRestored draftId={DRAFT} hasDraft active={false} />,
+    );
+    expect(readStagedSandbox(WINDOW)).toBeNull();
+    expect(readStagedSandbox(ownKey)).toBeNull();
+
+    const saved = {
+      target: { ...PERSONAL_NEW, name: "saved-retained-terminal" },
+      clientRequestId: "key-saved-retained",
+      userId: "u1",
+    };
+    expect(await swapTerminalRequest("u1", DRAFT, null, saved)).toBe(true);
+
+    // Flipping active re-reads storage and stages the saved request.
+    view.rerender(<SuggestedThenRestored draftId={DRAFT} hasDraft active />);
+    const surfaceKey = readStagedSandbox(ownKey) !== null ? ownKey : WINDOW;
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      clientRequestId: saved.clientRequestId,
+      target: { kind: "new", name: "saved-retained-terminal" },
+    });
+  });
+});
+
 describe("useSandboxStaging host picks", () => {
   it("stages a suspended sandbox of the person's to resume, with no create", () => {
     const { composer } = mount([LAPTOP, SUSPENDED]);
@@ -2367,7 +2540,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     return null;
   }
 
-  it("lists the agent sandbox created for the task, with who created it and when it goes", () => {
+  it("lists the agent sandbox created for the task, with who created it and what idling does", () => {
     const mine = agentSandbox("box-agent26", "epic-1", "awake", {
       burst: true,
       agentId: "agent-26",
@@ -2378,9 +2551,153 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
       "box-agent26",
     ]);
     expect(staging().composer.subLinesFor("box-agent26")).toEqual([
-      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · destroys itself after 30 idle min",
+      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · suspends after 30 idle min",
     ]);
   });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        id: "sbx-box-build",
+        hostId: "box-build",
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+        idleMinutes: 30,
+        createdByTaskId: "epic-1",
+        createdByAgentId: "agent-26",
+      });
+      const ordinary = {
+        ...build,
+        id: "sbx-box-ordinary",
+        hostId: "box-ordinary",
+        setupBuild: false,
+      };
+      render(
+        <InTask
+          hosts={[
+            LAPTOP,
+            sandboxHost("box-build", { state: "failed", summary: build }, null),
+            sandboxHost(
+              "box-ordinary",
+              { state: "failed", summary: ordinary },
+              null,
+            ),
+          ]}
+        />,
+      );
+      expect(staging().composer.subLinesFor("box-build").join(" ")).toContain(
+        "removed when the setup build ends",
+      );
+      expect(
+        staging().composer.subLinesFor("box-ordinary").join(" "),
+      ).toContain("destroys itself after 30 idle min");
+    },
+  );
+
+  it("says a setup build's agent sandbox is removed when the build ends", () => {
+    const build = sandboxHost(
+      "box-build",
+      {
+        state: "awake",
+        summary: sandboxSummaryFixture({
+          state: "awake",
+          id: "sbx-box-build",
+          hostId: "box-build",
+          burst: true,
+          setupBuild: true,
+          idleMinutes: 30,
+          createdByTaskId: "epic-1",
+          createdByAgentId: "agent-26",
+        }),
+      },
+      null,
+    );
+    render(<InTask hosts={[LAPTOP, build]} />);
+
+    expect(staging().composer.subLinesFor("box-build")).toEqual([
+      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · removed when the setup build ends",
+    ]);
+  });
+
+  it.each([
+    {
+      cached: "awake",
+      resolved: { state: "failed", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "destroys itself after 30 idle min",
+    },
+    {
+      cached: "failed",
+      resolved: { state: "awake", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "suspends after 30 idle min",
+    },
+    {
+      cached: "awake",
+      resolved: { state: "suspended", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "suspended",
+      resolved: { state: "awake", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "suspends after 30 idle min",
+    },
+    {
+      cached: "awake",
+      resolved: { state: null, lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "awake",
+      resolved: { state: "awake", cachedListOnly: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "suspended",
+      resolved: { state: "failed", lifecycleFromRegistry: true },
+      setupBuild: true,
+      idle: "removed when the setup build ends",
+    },
+    {
+      cached: "suspended",
+      resolved: { state: null, lifecycleFromRegistry: true },
+      setupBuild: true,
+      idle: "removed when the setup build ends",
+    },
+  ] as const)(
+    "uses the resolved idle rule for cached $cached, resolved $resolved.state, setup build $setupBuild",
+    ({ cached, resolved, setupBuild, idle }) => {
+      const hostId = "box-agent26";
+      const summary = sandboxSummaryFixture({
+        state: cached,
+        id: `sbx-${hostId}`,
+        hostId,
+        burst: true,
+        setupBuild,
+        idleMinutes: 30,
+        createdByTaskId: "epic-1",
+        createdByAgentId: "agent-26",
+      });
+      const host = {
+        ...sandboxHost(hostId, { ...resolved, summary }, null),
+        registered: "lifecycleFromRegistry" in resolved,
+      };
+      render(<InTask hosts={[LAPTOP, host]} />);
+
+      const created =
+        "Agent sandbox · created by Create Sandbox e2e-sbx-agent26";
+      expect(staging().composer.subLinesFor(hostId)).toEqual([
+        idle === null ? created : `${created} · ${idle}`,
+      ]);
+    },
+  );
 
   it.each(["suspended", "stopped"] as const)(
     "says nothing about idle destruction of a %s agent sandbox",

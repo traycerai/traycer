@@ -17,7 +17,6 @@ import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import { displayTitle } from "@/lib/display-title";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
@@ -71,7 +70,7 @@ export function ArchiveBotDialog(props: {
   const { working } = useEpicAgentActivity(epicId);
   const threads: ReadonlyArray<GroupEntry> = group.threads.map((thread) => ({
     ...thread,
-    name: threadDisplayTitle(thread.title, null),
+    name: displayTitle(thread.title, "thread"),
     isAgent: false,
   }));
   const agents: ReadonlyArray<GroupEntry> = group.agents.map((agent) => ({

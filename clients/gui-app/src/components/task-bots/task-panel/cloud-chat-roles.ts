@@ -25,13 +25,10 @@ import {
  * failing that, a parent among its owner's rows is a chat of the list, which
  * is one whole answer. A row with no label whose parent is neither has no
  * role: it is not guessed into a pane, and every list that shows cloud rows
- * shows it as a plain chat. Nor does any row with no label from a list that
- * states no kinds (`statesKinds`), where a labelled chat would read as one
- * with none.
+ * shows it as a plain chat.
  */
 export function cloudChatRoles(input: {
   readonly rows: ReadonlyArray<CloudChatSummaryV13>;
-  readonly statesKinds: boolean;
   /**
    * What the open task's record list states the row's parent is, for a chat
    * it holds under the same owner; `null` for one it does not hold.
@@ -67,7 +64,6 @@ export function cloudChatRoles(input: {
   const roles = new Map<string, TaskChatRole>();
   for (const chat of input.rows) {
     const unlabelled = isUnlabelledCloudChat(chat);
-    if (!input.statesKinds && unlabelled) continue;
     const census = censusFor(chat);
     const parentKind = cloudRowParentKind(chat, census, input.heldParentKind);
     if (

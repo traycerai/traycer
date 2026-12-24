@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
@@ -6,6 +7,8 @@ import type {
   HostSandboxResourcesResponse,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
+import { HistoricalSandboxDetails } from "@/components/usage-analytics/historical-sandbox-details";
+import { historicalSelection } from "@/components/usage-analytics/historical-sandbox-target";
 import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
 import {
   Select,
@@ -50,18 +53,23 @@ export function SandboxUsageSummary(
   );
 }
 
+const NO_ROWS: readonly SandboxSummary[] = [];
+
 // Account Usage and tasks without navigation both resolve names from the list.
 function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
   const list = useSandboxList();
+  const data = list.data;
+  const rows = useMemo(
+    () =>
+      data === undefined || data === null ? undefined : listedSandboxRows(data),
+    [data],
+  );
   const confirmedEmptyList =
-    list.isSuccess &&
-    !list.isFetching &&
-    !list.isStale &&
-    list.data?.sandboxes.length === 0;
+    list.isSuccess && !list.isFetching && !list.isStale && rows?.length === 0;
   return (
     <SandboxUsageSummaryContent
       {...props}
-      sandboxRows={list.data?.sandboxes ?? []}
+      sandboxRows={rows ?? NO_ROWS}
       confirmedEmptyList={confirmedEmptyList}
     />
   );
@@ -465,6 +473,7 @@ export function SandboxResourcesSummary(props: {
   const active = validSelection ? selected : "all";
   const query = validSelection ? one : all;
   if (resourceNotOffered(all.data, query.data)) return null;
+  const historical = historicalSelection(active, roster);
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -488,6 +497,20 @@ export function SandboxResourcesSummary(props: {
           </Select>
         </div>
       </div>
+      {historical ? (
+        <HistoricalSandboxDetails
+          key={JSON.stringify([
+            active,
+            props.owner,
+            props.windowDays,
+            props.timezone,
+          ])}
+          roster={all}
+          sandboxId={historical.sandboxId}
+          label={historical.label}
+          owner={props.owner}
+        />
+      ) : null}
       <ResourceCharts
         data={query.data ?? null}
         loading={query.isPending}

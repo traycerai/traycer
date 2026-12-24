@@ -1,8 +1,6 @@
 /**
  * Payload schemas for provider-native MCP / plugins / skills settings.
- * These ride released carriers (`providers.list`, `providers.setEnabled`,
- * `providers.startLogin` / `awaitLogin` / `cancelLogin`) as additive fields —
- * this module does NOT define RPC contracts.
+ * The registry defines the RPCs that carry these payloads.
  *
  * Content is computed host-side from the contract registry (ticket R04) — no
  * probing at `providers.list` time. Enums encode every verification-gate
@@ -39,7 +37,7 @@ export const providerNativeScopeTupleBaseSchema = lazySchema(() =>
 
 /**
  * Shared scope/workspaceRoot invariant used by every nested native context
- * (list query, mutation, auth action/poll/cancel). Wire rule:
+ * (list query, mutation, auth action/poll). Wire rule:
  * - `scope: "project"` → non-empty `workspaceRoot`
  * - `scope: "global"` → `workspaceRoot: null`
  */
@@ -1018,7 +1016,8 @@ export type ProviderSkillSourceBadge = z.infer<
   typeof providerSkillSourceBadgeSchema
 >;
 
-export const providerSkillSchema = lazySchema(() =>
+/** Skill rows through list@10.21 and in all mutation responses. */
+const providerSkillSchemaV1021Preimage = lazySchema(() =>
   z.object({
     name: z.string(),
     description: z.string().nullable(),
@@ -1034,6 +1033,16 @@ export const providerSkillSchema = lazySchema(() =>
      * Omitted means this is not a conflict row.
      */
     conflict: z.boolean().optional(),
+  }),
+);
+/** Opaque identity supplied by a host that can verify the listed folder. */
+export const providerSkillRemovalIdSchema = lazySchema(() =>
+  z.string().regex(/^[0-9a-f]{64}$/),
+);
+
+export const providerSkillSchema = lazySchema(() =>
+  providerSkillSchemaV1021Preimage.extend({
+    removalId: providerSkillRemovalIdSchema.optional(),
   }),
 );
 export type ProviderSkill = z.infer<typeof providerSkillSchema>;
@@ -1374,7 +1383,7 @@ const nativeListSuccessResultSchema = lazySchema(() =>
     z.object({
       ok: z.literal(true),
       kind: z.literal("skills"),
-      skills: z.array(providerSkillSchema),
+      skills: z.array(providerSkillSchemaV1021Preimage),
     }),
     z.object({
       ok: z.literal(true),
@@ -1394,8 +1403,8 @@ export const nativeListResultSchema = lazySchema(() =>
 );
 export type NativeListResult = z.infer<typeof nativeListResultSchema>;
 
-const nativeListSuccessResultSchemaV1016 = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+function nativeListResultWithReadOnly<Skill extends z.ZodType>(skill: Skill) {
+  const success = z.discriminatedUnion("kind", [
     z.object({
       ok: z.literal(true),
       kind: z.literal("mcp"),
@@ -1411,7 +1420,7 @@ const nativeListSuccessResultSchemaV1016 = lazySchema(() =>
     z.object({
       ok: z.literal(true),
       kind: z.literal("skills"),
-      skills: z.array(providerSkillSchema),
+      skills: z.array(skill),
       /**
        * True when the selected account's runtime offers read-only skill listing
        * (e.g. Antigravity's legacy `agy_acp_server` runtime).
@@ -1428,16 +1437,19 @@ const nativeListSuccessResultSchemaV1016 = lazySchema(() =>
       kind: z.literal("pluginIcon"),
       icon: providerPluginIconSchema,
     }),
-  ]),
-);
+  ]);
+  return z.union([success, providerNativeErrorResultSchema]);
+}
 
 export const nativeListResultSchemaV1016 = lazySchema(() =>
-  z.union([
-    nativeListSuccessResultSchemaV1016,
-    providerNativeErrorResultSchema,
-  ]),
+  nativeListResultWithReadOnly(providerSkillSchemaV1021Preimage),
 );
 export type NativeListResultV1016 = z.infer<typeof nativeListResultSchemaV1016>;
+
+export const nativeListResultSchemaV1022 = lazySchema(() =>
+  nativeListResultWithReadOnly(providerSkillSchema),
+);
+export type NativeListResultV1022 = z.infer<typeof nativeListResultSchemaV1022>;
 
 /** MCP result published on list@10.1 and 10.2, before origin and coverage. */
 export const nativeListResultSchemaV101Preimage = lazySchema(() =>
@@ -1457,7 +1469,7 @@ export const nativeListResultSchemaV101Preimage = lazySchema(() =>
       z.object({
         ok: z.literal(true),
         kind: z.literal("skills"),
-        skills: z.array(providerSkillSchema),
+        skills: z.array(providerSkillSchemaV1021Preimage),
       }),
       z.object({
         ok: z.literal(true),
@@ -1491,7 +1503,7 @@ export const nativeListResultSchemaBeforeMcpRemedies = lazySchema(() =>
       z.object({
         ok: z.literal(true),
         kind: z.literal("skills"),
-        skills: z.array(providerSkillSchema),
+        skills: z.array(providerSkillSchemaV1021Preimage),
       }),
       z.object({
         ok: z.literal(true),
@@ -1740,7 +1752,7 @@ const nativeMutationSuccessResultSchema = lazySchema(() =>
     z.object({
       ok: z.literal(true),
       kind: z.literal("skills"),
-      skills: z.array(providerSkillSchema),
+      skills: z.array(providerSkillSchemaV1021Preimage),
     }),
     z.object({
       ok: z.literal(true),
@@ -1841,7 +1853,7 @@ export const nativeMutationResultSchemaV11Preimage = lazySchema(() =>
       z.object({
         ok: z.literal(true),
         kind: z.literal("skills"),
-        skills: z.array(providerSkillSchema),
+        skills: z.array(providerSkillSchemaV1021Preimage),
       }),
       z.object({
         ok: z.literal(true),
@@ -1870,7 +1882,7 @@ export const nativeMutationResultSchemaV10Preimage = lazySchema(() =>
       z.object({
         ok: z.literal(true),
         kind: z.literal("skills"),
-        skills: z.array(providerSkillSchema),
+        skills: z.array(providerSkillSchemaV1021Preimage),
       }),
       z.object({
         ok: z.literal(true),
@@ -1882,10 +1894,10 @@ export const nativeMutationResultSchemaV10Preimage = lazySchema(() =>
   ]),
 );
 
-// ── Carrier payloads: MCP auth (startLogin / awaitLogin / cancelLogin) ─────
+// ── Carrier payloads: MCP auth (mcpAuth / awaitMcpAuth) ─────
 
 /**
- * Full MCP auth action set. Rides `providers.startLogin@1.1` as `mcpAuth`.
+ * Full MCP auth action set. Sent by `providers.mcpAuth`.
  * Server context uses `workspaceRoot` (same scope-tuple field as list/mutate).
  * Scope/workspaceRoot invariant via shared refinement.
  */
@@ -1929,7 +1941,7 @@ export const nativeAuthActionSchema = lazySchema(() =>
 export type NativeAuthAction = z.infer<typeof nativeAuthActionSchema>;
 
 /**
- * Bounded status-poll context for `providers.awaitLogin@2.1` with mcpAuth.
+ * Bounded status-poll context for `providers.awaitMcpAuth`.
  * Never a long poll — host pending-auth registry (R02) owns concurrency;
  * this schema only supports repeated bounded polls returning a status.
  */
@@ -1943,22 +1955,6 @@ export const nativeAuthPollContextSchema = lazySchema(() =>
   ),
 );
 export type NativeAuthPollContext = z.infer<typeof nativeAuthPollContextSchema>;
-
-/**
- * Cancel context for `providers.cancelLogin@1.1` with mcpAuth.
- */
-export const nativeAuthCancelContextSchema = lazySchema(() =>
-  withProviderNativeScopeInvariant(
-    z.object({
-      scope: providerNativeScopeSchema,
-      workspaceRoot: z.string().nullable(),
-      serverName: z.string().min(1),
-    }),
-  ),
-);
-export type NativeAuthCancelContext = z.infer<
-  typeof nativeAuthCancelContextSchema
->;
 
 /**
  * Login (and forceReauth) result variants:
@@ -2239,7 +2235,12 @@ const modelProviderEntryBaseSchema = lazySchema(() =>
  * `refineProviderNativeScope` above: a state nothing downstream can act on
  * should be unrepresentable, not just unasserted.
  */
-export const modelProviderEntrySchema = lazySchema(() =>
+export const modelProviderOriginSchema = lazySchema(() =>
+  z.enum(["traycer_cloud", "local_native"]),
+);
+export type ModelProviderOrigin = z.infer<typeof modelProviderOriginSchema>;
+
+export const modelProviderEntrySchemaV10 = lazySchema(() =>
   modelProviderEntryBaseSchema.superRefine((entry, ctx) => {
     if (entry.configDeclaredCustom && entry.custom === null) {
       ctx.addIssue({
@@ -2257,6 +2258,31 @@ export const modelProviderEntrySchema = lazySchema(() =>
       });
     }
   }),
+);
+export type ModelProviderEntryV10 = z.infer<typeof modelProviderEntrySchemaV10>;
+
+export const modelProviderEntrySchema = lazySchema(() =>
+  modelProviderEntryBaseSchema
+    .extend({
+      origin: modelProviderOriginSchema.optional(),
+    })
+    .superRefine((entry, ctx) => {
+      if (entry.configDeclaredCustom && entry.custom === null) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["custom"],
+          message:
+            "configDeclaredCustom: true requires the declared custom values",
+        });
+      }
+      if (!entry.configDeclaredCustom && entry.custom !== null) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["custom"],
+          message: "custom values require configDeclaredCustom: true",
+        });
+      }
+    }),
 );
 export type ModelProviderEntry = z.infer<typeof modelProviderEntrySchema>;
 
@@ -2369,6 +2395,23 @@ export const modelProviderListErrorResultSchema = lazySchema(() =>
 );
 export type ModelProviderListErrorResult = z.infer<
   typeof modelProviderListErrorResultSchema
+>;
+
+const modelProvidersListSuccessResultSchemaV10 = lazySchema(() =>
+  z.object({
+    ok: z.literal(true),
+    providers: z.array(modelProviderEntrySchemaV10),
+  }),
+);
+
+export const modelProvidersListResultSchemaV10 = lazySchema(() =>
+  z.union([
+    modelProvidersListSuccessResultSchemaV10,
+    modelProviderListErrorResultSchema,
+  ]),
+);
+export type ModelProvidersListResultV10 = z.infer<
+  typeof modelProvidersListResultSchemaV10
 >;
 
 const modelProvidersListSuccessResultSchema = lazySchema(() =>

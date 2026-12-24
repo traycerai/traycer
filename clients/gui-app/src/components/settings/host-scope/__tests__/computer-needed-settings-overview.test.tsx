@@ -30,7 +30,12 @@ vi.mock(
       >();
     const { hostScopeFixture } =
       await import("@/components/settings/host-scope/host-scope-fixture");
-    return { ...actual, useHostScope: () => hostScopeFixture(harness.scope) };
+    return {
+      ...actual,
+      useHostScope: () => hostScopeFixture(harness.scope),
+      // The Overview's upgrade card counts the window's hosts.
+      useHostScopeFor: () => hostScopeFixture(harness.scope),
+    };
   },
 );
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
@@ -42,6 +47,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const directory = {
     knownHostIds: () => [],
     getLocalEntry: () => null,
+    getLocalHostId: () => null,
     refresh: () => Promise.resolve(),
     findById: (hostId: string) =>
       harness.entry?.hostId === hostId ? harness.entry : null,
@@ -54,6 +60,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
     resolveHostById: () => null,
     getRequestContext: () => null,
     getRequestContextUserId: () => null,
+    onChange: () => () => undefined,
   };
   const binding = { auth, directory, hostClient, hostId: null };
   return {
@@ -251,6 +258,7 @@ describe("Hosts ▸ Overview while Traycer cloud serves and no computer is reach
         kind: "sandbox",
         sandbox: {
           state: "stopped",
+          registryState: "stopped",
           frozen: false,
           summary: null,
           teamOwned: false,

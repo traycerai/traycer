@@ -10,8 +10,7 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatQueuedItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatOldHistory,
-  ChatRecordSummaryV110,
-  ChatRecordSummaryV17,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { TurnCheckpointManifest } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import {
@@ -24,6 +23,8 @@ import {
   chatHarness,
   emitChatSnapshot,
   EPIC_ID,
+  QUEUED_CONTENT,
+  queuedPromptItem,
   renderChatTile,
 } from "./chat-tile-queue-edit-harness";
 
@@ -66,8 +67,7 @@ export function publishBot(
 ): void {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected live epic handle");
-  const record: ChatRecordSummaryV17 &
-    Pick<ChatRecordSummaryV110, "chatKind" | "oldHistory"> = {
+  const record: CompatibleChatRecordSummary = {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: "owner-1",
     originHostId: laneHostId(),
@@ -86,6 +86,7 @@ export function publishBot(
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     chatKind: "bot",
     ...(oldHistory === undefined ? {} : { oldHistory }),
   };
@@ -212,6 +213,9 @@ export async function openTile(
   oldHistory: ChatOldHistory | undefined,
   options: { readonly newMessage: boolean; readonly render: () => void },
 ): Promise<void> {
+  if (oldHistory === undefined || oldHistory.state === "unavailable") {
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
+  }
   options.render();
   await waitFor(() => {
     expect(
@@ -232,7 +236,7 @@ export async function openTile(
 /** The menu trigger of the person's first message, or `null` while it offers none. */
 export function messageMenuTrigger(messageId: string): HTMLElement | null {
   const row = document.querySelector<HTMLElement>(
-    `[data-message-id="${messageId}"]`,
+    `[data-message-id="${messageId}"][data-row-key]`,
   );
   return row === null
     ? null
@@ -267,3 +271,30 @@ export const FOLDED_AT_NEW_MESSAGE: ChatOldHistory = {
   messageId: NEW_MESSAGE_ID,
   at: CUT_AT,
 };
+
+const HER_ITEM_ID = "her";
+/** Her message, queued while an old turn is still running, then the fold at it. */
+export const HER_MESSAGE_ID = `message-${HER_ITEM_ID}`;
+
+const FOLDED_AT_HER_MESSAGE: ChatOldHistory = {
+  version: 1,
+  state: "folded",
+  messageId: HER_MESSAGE_ID,
+  at: CUT_AT,
+};
+
+/** Her row in the transcript: the turn rail's tick for it carries the id too. */
+export function herRow(): string {
+  return `[data-testid="chat-messages-scroll"] [data-message-id="${HER_MESSAGE_ID}"]`;
+}
+
+/** The host queues her message and, accepting it, folds the old conversation at it. */
+export function hostQueuesAndFolds(): void {
+  // A later revision of the chat's record: the host's fold after its accept.
+  publishBot(FOLDED_AT_HER_MESSAGE, 3);
+  act(() => {
+    emitChatSnapshot(chatHarness.callbacks(), "owner", [
+      { ...queuedPromptItem(HER_ITEM_ID, QUEUED_CONTENT), createdAt: 9_000 },
+    ]);
+  });
+}

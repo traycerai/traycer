@@ -37,6 +37,7 @@ import {
   type StagingOperation,
   type StagingStateOutcome,
 } from "@/stores/worktree/worktree-intent-staging-persisted";
+import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-key";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 
 type RunOperation = Extract<
@@ -411,7 +412,8 @@ function applySurfacePinOperation(
     }
     case "pin-prune": {
       const kept = Object.entries(selections).filter(
-        ([, hostId]) => hostId !== operation.hostId,
+        ([surfaceKey, hostId]) =>
+          hostId !== operation.hostId || isWindowComposerSurfaceKey(surfaceKey),
       );
       if (kept.length === Object.keys(selections).length) return state;
       return { ...state, selections: Object.fromEntries(kept) };

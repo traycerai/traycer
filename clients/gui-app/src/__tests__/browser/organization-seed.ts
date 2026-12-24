@@ -35,17 +35,54 @@ export function seedTaskLabelColors(
   ref: TabRef,
   colors: ReadonlyArray<string>,
 ): void {
-  const labels = colors.map((color, index): TaskLabel => ({
+  putTaskLabels(
+    ref,
+    colors.map((color, index) => ({
+      name: `Label ${String(index).padStart(2, "0")}`,
+      color,
+    })),
+  );
+}
+
+/** The colours `seedTaskLabelNames` gives its labels, in turn. */
+const NAMED_LABEL_COLORS = ["#8ab4f8", "#f28b82", "#81c995", "#fdd663"];
+
+/**
+ * Puts one custom label of each of `names` on the task `ref` opens, owned by
+ * the account the fixtures sign in as and coloured in turn: labels a person
+ * reads by name, as a row's card lists them.
+ */
+export function seedTaskLabelNames(
+  ref: TabRef,
+  names: ReadonlyArray<string>,
+): void {
+  putTaskLabels(
+    ref,
+    names.map((name, index) => ({
+      name,
+      color: NAMED_LABEL_COLORS[index % NAMED_LABEL_COLORS.length] ?? null,
+    })),
+  );
+}
+
+function putTaskLabels(
+  ref: TabRef,
+  labels: ReadonlyArray<{
+    readonly name: string;
+    readonly color: string | null;
+  }>,
+): void {
+  const taskLabels = labels.map((label, index): TaskLabel => ({
     ownerId: FIXTURE_ORGANIZATION_OWNER_ID,
     labelId: `${ref.id}-label-${String(index)}`,
     assignmentId: `${ref.id}-assignment-${String(index)}`,
     kind: "custom",
     systemKey: null,
-    name: `Label ${String(index).padStart(2, "0")}`,
-    color,
+    name: label.name,
+    color: label.color,
     version: "1",
   }));
   useSeededTaskLabels.setState((state) => ({
-    byTaskId: { ...state.byTaskId, [ref.id]: labels },
+    byTaskId: { ...state.byTaskId, [ref.id]: taskLabels },
   }));
 }

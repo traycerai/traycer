@@ -9,9 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   resetArtifactAttachmentHostSupport,
-  resetEpicImageFetcherArmAbort,
+  resetEpicImageFetcherIdentity,
   useAttachmentBlobSrc,
-  useEpicAttachmentBytesPresence,
   type AttachmentBlobSrcState,
 } from "@/lib/attachments/use-attachment-blob-src";
 import {
@@ -36,7 +35,6 @@ import {
 const mocks = vi.hoisted(() => ({
   hasOpenEpic: true,
   snapshotLoaded: false,
-  hasAttachmentBytes: vi.fn((hash: string) => hash === "present-hash"),
   // One object for the file: the image fetcher is memoized on its identity.
   lanesHandle: {
     epicId: "epic-1",
@@ -44,7 +42,6 @@ const mocks = vi.hoisted(() => ({
       getState: () => ({
         installedArm: "lanes",
         snapshotLoaded: mocks.snapshotLoaded,
-        hasAttachmentBytes: mocks.hasAttachmentBytes,
       }),
       subscribe: () => () => undefined,
     },
@@ -55,42 +52,9 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => (mocks.hasOpenEpic ? mocks.lanesHandle : null),
 }));
 
-// What a lane-arm replica holds for an artifact image: nothing.
-vi.mock("@/lib/epic-replica-reads", () => ({
-  readHeldEpicAttachmentBytes: () => Promise.resolve(null),
-}));
-
 afterEach(() => {
   mocks.hasOpenEpic = true;
   mocks.snapshotLoaded = false;
-  mocks.hasAttachmentBytes.mockClear();
-});
-
-describe("useEpicAttachmentBytesPresence", () => {
-  it("returns no predicate when the restored editor has no open task", () => {
-    mocks.hasOpenEpic = false;
-    expect(
-      renderHook(() => useEpicAttachmentBytesPresence()).result.current,
-    ).toBeNull();
-  });
-
-  it("returns no predicate until the root snapshot is loaded", () => {
-    const { result, rerender } = renderHook(() =>
-      useEpicAttachmentBytesPresence(),
-    );
-
-    expect(result.current).toBeNull();
-
-    mocks.snapshotLoaded = true;
-    rerender();
-
-    const hasAttachmentBytes = result.current;
-    if (hasAttachmentBytes === null) {
-      throw new Error("expected attachment presence after snapshot readiness");
-    }
-    expect(hasAttachmentBytes("present-hash")).toBe(true);
-    expect(hasAttachmentBytes("missing-hash")).toBe(false);
-  });
 });
 
 function renderArtifactImage(
@@ -131,7 +95,7 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
     cleanup();
     useAuthStore.getState().setSignedOut();
     imageBlobCache.clear();
-    resetEpicImageFetcherArmAbort();
+    resetEpicImageFetcherIdentity();
     vi.useRealTimers();
     if (originalCreate === undefined) {
       Reflect.deleteProperty(URL, "createObjectURL");

@@ -1,7 +1,5 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
@@ -18,6 +16,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A THREAD'S CHIP UNDER A BUBBLE, in real Chrome.
@@ -34,22 +33,15 @@ const OWNER_ID = "thread-chip-owner";
 // a stable width ("9:29 AM") regardless of wall-clock hour or host timezone.
 const NOW = new Date(2026, 0, 15, 9, 30, 0).getTime();
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-thread-chip",
   extra: {},
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -70,15 +62,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -153,7 +143,6 @@ export function ChipFixture(): ReactNode {
               canCreateThread: true,
             }}
             anchorId={ANCHOR_ID}
-            anchorText="Check the rollout plan"
             align="start"
           />
         </div>

@@ -1,3 +1,4 @@
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type {
   BrowserReopenTabHere,
@@ -8,6 +9,7 @@ import type {
 import { BrowserTileComputerName } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { logBrowserOpenSpan } from "@/lib/browser-view/sessions/browser-open-perf";
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -29,7 +31,6 @@ import {
 import { offersContinueHere } from "./browser-native-elsewhere";
 import {
   BrowserPeekTile,
-  type BrowserCrashRecoveryChange,
   type BrowserPeekCompleteMeaning,
   type BrowserPeekNode,
 } from "./browser-peek-tile";
@@ -53,6 +54,10 @@ import {
   useBrowserPeekFrameOwner,
   useLastBrowserPeekFrame,
 } from "@/lib/browser-view/sessions/peek-frame-cache";
+import {
+  takePersonTileOpening,
+  usePersonOpenedTile,
+} from "@/lib/browser-view/tiles/person-tile-opening";
 import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   hostLabelAtSentenceStart,
@@ -97,6 +102,7 @@ export interface BrowserTabTileProps {
         url: string,
         disposition: "foreground" | "background",
         provenance: NestedFocusProvenance,
+        select: BrowserLinkSelection,
       ) => void)
     | null;
   /**
@@ -180,8 +186,7 @@ export function PendingBrowserTabTile(props: {
 }
 
 interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
-  readonly recoveryActive: boolean;
-  readonly onCrashRecoveryChange: (change: BrowserCrashRecoveryChange) => void;
+  readonly notice: ReactNode;
   readonly hostUnreachable: boolean;
   readonly hostLabel: string;
   readonly frameGeneration: number;
@@ -204,7 +209,6 @@ interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
    * reconnecting" on a client that has no native tabs to reconnect.
    */
   readonly canMaterializeElectron: boolean;
-  readonly supportsNativeBrowserShape: boolean;
   /**
    * THIS renderer's desktop window id, or `null` off Electron - the string the
    * host echoes as `BrowserTabInfo.boundWindowId` for the route holding a
@@ -401,15 +405,7 @@ function streamsTab(
   session: BrowserSessionInfo,
   tab: BrowserSessionInfo["tabs"][number],
 ): boolean {
-  if (props.recoveryActive) return true;
-  // Older desktops need the native surface or its missing-binding actions.
-  // Even an explicit Reopen cannot make a legacy peer handle crash Retry.
-  if (
-    tab.status === "crashed" &&
-    session.runtime.kind === "electron" &&
-    props.canMaterializeElectron
-  )
-    return props.supportsNativeBrowserShape;
+  if (tab.status === "crashed") return true;
   if (props.remoteWakeStatus === "placed") return false;
   if (session.runtime.kind !== "electron" || !props.canMaterializeElectron) {
     return true;
@@ -426,6 +422,44 @@ function streamsTab(
   );
 }
 
+/**
+ * What a person's opening of this tile still has to do. `"move"`: its browser
+ * is live headless on the host, which moves it here for a `moveTab`, whether
+ * this tab is awake in it or not. `"wait"`: the tab is not known, or its
+ * browser is not placed, yet. `"done"`: it is native, crashed, or this client
+ * cannot take it.
+ */
+function personOpeningStep(args: {
+  readonly sessions: BrowserSessionsState;
+  readonly session: BrowserSessionInfo | undefined;
+  readonly tab: BrowserSessionInfo["tabs"][number] | undefined;
+}): "move" | "wait" | "done" {
+  const { sessions, session, tab } = args;
+  if (!sessions.inventoryReady) return "wait";
+  if (
+    !sessions.canMaterializeElectron ||
+    sessions.remoteDesktopAcceptance !== null
+  ) {
+    return "done";
+  }
+  if (session === undefined || tab === undefined) return "wait";
+  if (session.runtime.kind === "electron" || tab.status === "crashed") {
+    return "done";
+  }
+  return session.runtime.kind === "headless" ? "move" : "wait";
+}
+
+/**
+ * A person's opening the host has not answered yet. It stands in for the tab's
+ * own attach only until then: the host may answer without moving the browser,
+ * and the tab must still ask for this window when it next goes to sleep.
+ */
+interface TabMoveUnderWay {
+  readonly tabId: string;
+  /** An attach became due meanwhile. A refused move sends it. */
+  attachDue: boolean;
+}
+
 interface StreamedTabPresentation {
   readonly identity: string;
   readonly frameGeneration: number;
@@ -440,7 +474,6 @@ function isPendingPlacement(
 ): boolean {
   return (
     tab.status !== "crashed" &&
-    !props.recoveryActive &&
     (props.remoteWakeStatus === "pending" ||
       (props.remoteDesktopPlacementPending &&
         session.runtime.kind === "dormant"))
@@ -506,11 +539,10 @@ function renderStreamedTab(
 ) {
   return (
     <BrowserPeekTile
+      notice={props.notice}
       scope={browserTileScope(props.placement)}
       node={stream.node}
       visible={props.visible}
-      recoveryActive={props.recoveryActive}
-      onCrashRecoveryChange={props.onCrashRecoveryChange}
       hostUnreachable={held}
       onConvertToPip={props.onConvertToPip}
       onRequestNewTab={props.onRequestNewTab}
@@ -694,8 +726,7 @@ const BROWSER_TAB_REBIND_DEADLINE_MS = 10_000;
  * dormant tab takes, which asks the host to attach the tab again and publish a
  * fresh binding.
  *
- * Only the initial wait owns a timer here. A legacy crash stays on this
- * surface during Reopen, so use the parent's wake deadline for that attempt.
+ * Only the initial wait owns a timer here. Reopen uses the parent's wake deadline.
  */
 function BrowserTabRebindWait(props: {
   readonly onWake: () => void;
@@ -890,10 +921,11 @@ function BrowserRuntimeDemotionNote(props: {
   return (
     <div
       role="status"
+      data-viewport-controls
       data-testid="browser-runtime-demotion-note"
       // muted-fill-ok: this banner carries its own border-b border-border,
       // so a muted collapse loses the wash and not the band underneath it.
-      className="flex items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-ui-xs text-muted-foreground"
+      className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-ui-xs text-muted-foreground"
     >
       <span className="min-w-0 flex-1">
         Continuing streamed from {props.hostLabel}
@@ -1291,59 +1323,6 @@ function useRemoteDormantSessionWake(args: {
   };
 }
 
-function isReadyNativeTab(
-  sessions: BrowserSessionsState,
-  session: BrowserSessionInfo | undefined,
-  tab: BrowserSessionInfo["tabs"][number] | undefined,
-  binding: ElectronTabBinding | null,
-): boolean {
-  return (
-    sessions.inventoryReady &&
-    sessions.lifecycle === "live" &&
-    sessions.canMaterializeElectron &&
-    session?.runtime.kind === "electron" &&
-    tab?.status === "ready" &&
-    binding !== null
-  );
-}
-
-function useCrashRecovery(
-  node: BrowserTileNode,
-  frameGeneration: number,
-  readyNativeTab: boolean,
-): {
-  readonly active: boolean;
-  readonly onChange: (change: BrowserCrashRecoveryChange) => void;
-} {
-  const recoveryIdentity = JSON.stringify([
-    browserPeekFrameKey(node),
-    frameGeneration,
-  ]);
-  const [recovery, setRecovery] = useState<{
-    readonly identity: string;
-    readonly phase: "pending" | "failed";
-  } | null>(null);
-  // Inventory can precede the acknowledgement. After a refusal, a live
-  // local binding may arrive later, but its absence must never cause attach.
-  const active =
-    recovery?.identity === recoveryIdentity &&
-    (recovery.phase === "pending" || !readyNativeTab);
-  if (recovery !== null && !active) setRecovery(null);
-  return {
-    active,
-    onChange: (change) => {
-      if (change === "pending") {
-        setRecovery({ identity: recoveryIdentity, phase: change });
-        return;
-      }
-      setRecovery((current) => {
-        if (current?.identity !== recoveryIdentity) return current;
-        return change === "failed" ? { ...current, phase: change } : null;
-      });
-    },
-  };
-}
-
 export function BrowserTabTile(props: BrowserTabTileProps) {
   const frameGeneration = useBrowserPeekFrameGeneration();
   useBrowserPeekFrameOwner(browserPeekFrameKey(props.node), frameGeneration);
@@ -1361,12 +1340,6 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     props.node.tabId,
     props.node.hostId,
   );
-  const { active: recoveryActive, onChange: onCrashRecoveryChange } =
-    useCrashRecovery(
-      props.node,
-      frameGeneration,
-      isReadyNativeTab(sessions, session, tab, binding),
-    );
   const demotionNote = useRuntimeDemotionNote(
     session?.runtime.kind ?? null,
     session?.runtime.revision ?? null,
@@ -1467,27 +1440,63 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
       session,
       tab,
       tabId: props.node.tabId,
-      visible: props.visible && !recoveryActive,
+      visible: props.visible,
       hostReachable: reachability.status !== "unreachable",
       binding,
       wakeActive,
       wakeExpired,
     });
   const attachRequestedTabIdRef = useRef<string | null>(null);
-  const shouldRequestAttach =
-    !recoveryActive &&
-    shouldRequestTabAttach({
-      canMaterializeElectron: sessions.canMaterializeElectron,
-      inventoryReady: sessions.inventoryReady,
-      visible: props.visible,
-      session,
-      tab,
-      binding,
-      desktopWindowId,
-      remoteDesktopAcceptance: sessions.remoteDesktopAcceptance,
-      hostReachable: reachability.status !== "unreachable",
-      suppressRemoteTabAttach,
-    });
+  const moveUnderWayRef = useRef<TabMoveUnderWay | null>(null);
+  const shouldRequestAttach = shouldRequestTabAttach({
+    canMaterializeElectron: sessions.canMaterializeElectron,
+    inventoryReady: sessions.inventoryReady,
+    visible: props.visible,
+    session,
+    tab,
+    binding,
+    desktopWindowId,
+    remoteDesktopAcceptance: sessions.remoteDesktopAcceptance,
+    hostReachable: reachability.status !== "unreachable",
+    suppressRemoteTabAttach,
+  });
+  const openedByPerson = usePersonOpenedTile(props.node.instanceId);
+  const openingStep = personOpeningStep({ sessions, session, tab });
+  // Before the attach below, which only wakes a dormant tab where its browser
+  // is: the page would load there first and again on this desktop.
+  useLayoutEffect(() => {
+    if (!openedByPerson || !props.visible || openingStep === "wait") return;
+    const current = takePersonTileOpening(props.node.instanceId);
+    if (!current || openingStep !== "move") return;
+    const move: TabMoveUnderWay = { tabId: props.node.tabId, attachDue: false };
+    moveUnderWayRef.current = move;
+    void sendMoveTab().then(
+      () => {
+        if (moveUnderWayRef.current === move) moveUnderWayRef.current = null;
+      },
+      () => {
+        if (moveUnderWayRef.current !== move) return;
+        moveUnderWayRef.current = null;
+        if (!move.attachDue) return;
+        attachRequestedTabIdRef.current = move.tabId;
+        sendAttachTab();
+      },
+    );
+  }, [
+    openedByPerson,
+    openingStep,
+    props.node.instanceId,
+    props.node.tabId,
+    props.visible,
+    sendAttachTab,
+    sendMoveTab,
+  ]);
+  useLayoutEffect(
+    () => () => {
+      moveUnderWayRef.current = null;
+    },
+    [],
+  );
   // A LAYOUT effect, and that one word is the whole ordering guarantee.
   //
   // On the activation this effect exists for - a dormant tab, in the window
@@ -1508,15 +1517,20 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
   // streams (`browser.sessions` and `browser.screencast`), so this buys ISSUE
   // order, not host-side arrival order; the host is what closes the remainder.
   useLayoutEffect(() => {
+    const move = moveUnderWayRef.current;
     if (!shouldRequestAttach) {
       attachRequestedTabIdRef.current = null;
+      if (move !== null) move.attachDue = false;
       return;
     }
     if (attachRequestedTabIdRef.current === props.node.tabId) return;
+    if (move?.tabId === props.node.tabId) {
+      move.attachDue = true;
+      return;
+    }
     attachRequestedTabIdRef.current = props.node.tabId;
     sendAttachTab();
   }, [props.node.tabId, sendAttachTab, shouldRequestAttach]);
-
   const onRequestClose = props.onRequestClose;
   useEffect(() => {
     if (session !== undefined && tab !== undefined) return;
@@ -1546,53 +1560,45 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     props.node,
   ]);
 
+  // The notice occupies preview space, leaving the reported pane intact.
+  const notice =
+    demotionNote.visible &&
+    !onRemoteDesktop(
+      desktopWindowId,
+      sessions.canMaterializeElectron,
+      sessions.remoteDesktopAcceptance,
+    ) ? (
+      <BrowserRuntimeDemotionNote
+        hostLabel={reachability.hostLabel}
+        onDismiss={demotionNote.dismiss}
+      />
+    ) : null;
   return (
-    <div className="flex h-full w-full min-h-0 flex-col">
-      {/* A desktop on another machine shows where the tab went in the tile
-          itself (ruled 7 Dec), so the note is for every other client. */}
-      {demotionNote.visible &&
-      !onRemoteDesktop(
-        desktopWindowId,
-        sessions.canMaterializeElectron,
-        sessions.remoteDesktopAcceptance,
-      ) ? (
-        <BrowserRuntimeDemotionNote
-          hostLabel={reachability.hostLabel}
-          onDismiss={demotionNote.dismiss}
-        />
-      ) : null}
-      <div className="min-h-0 flex-1">
-        <BrowserTabTileSurface
-          {...props}
-          session={session}
-          tab={tab}
-          binding={binding}
-          inventoryReady={sessions.inventoryReady}
-          unsupportedReason={
-            sessions.lifecycle === "unsupported"
-              ? browserSessionsRefusal(sessions)
-              : null
-          }
-          hostUnreachable={reachability.status === "unreachable"}
-          hostLabel={reachability.hostLabel}
-          frameGeneration={frameGeneration}
-          recoveryActive={recoveryActive}
-          onCrashRecoveryChange={onCrashRecoveryChange}
-          canMaterializeElectron={sessions.canMaterializeElectron}
-          supportsNativeBrowserShape={
-            sessions.supportsNativeBrowserShape === true
-          }
-          desktopWindowId={desktopWindowId}
-          remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}
-          reopenTabHere={sessions.reopenTabHere}
-          wakeRequested={wakeActive}
-          wakeExpired={wakeExpired}
-          onRequestWake={requestWake}
-          onShowHere={sendMoveTab}
-          remoteDesktopPlacementPending={sessions.remoteDesktopPlacementPending}
-          remoteWakeStatus={remoteWakeStatus}
-        />
-      </div>
-    </div>
+    <BrowserTabTileSurface
+      {...props}
+      notice={notice}
+      session={session}
+      tab={tab}
+      binding={binding}
+      inventoryReady={sessions.inventoryReady}
+      unsupportedReason={
+        sessions.lifecycle === "unsupported"
+          ? browserSessionsRefusal(sessions)
+          : null
+      }
+      hostUnreachable={reachability.status === "unreachable"}
+      hostLabel={reachability.hostLabel}
+      frameGeneration={frameGeneration}
+      canMaterializeElectron={sessions.canMaterializeElectron}
+      desktopWindowId={desktopWindowId}
+      remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}
+      reopenTabHere={sessions.reopenTabHere}
+      wakeRequested={wakeActive}
+      wakeExpired={wakeExpired}
+      onRequestWake={requestWake}
+      onShowHere={sendMoveTab}
+      remoteDesktopPlacementPending={sessions.remoteDesktopPlacementPending}
+      remoteWakeStatus={remoteWakeStatus}
+    />
   );
 }

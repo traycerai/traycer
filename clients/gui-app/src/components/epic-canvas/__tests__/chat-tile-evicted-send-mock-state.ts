@@ -9,7 +9,7 @@ import {
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { ListCloudChatsResponse } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -26,6 +26,16 @@ export const environmentListTestState: {
   data: undefined,
 };
 
+/**
+ * Run in the layout phase of every commit of a component that reads the
+ * environment list, which the chat tile's session view does just above its
+ * send effect. A layout effect runs before that commit's passive effects, so a
+ * case acts here to land between a render and its effect without any timing.
+ */
+export const layoutPhaseProbe: { current: (() => void) | null } = {
+  current: null,
+};
+
 export const originSignInTestState = {
   userId: "owner-1",
   generation: 0,
@@ -33,7 +43,7 @@ export const originSignInTestState = {
 };
 
 export const cloudChatListTestState: {
-  data: ListCloudChatsResponse | undefined;
+  data: ListCloudChatsResponseV13 | undefined;
   requestCount: number;
 } = { data: undefined, requestCount: 0 };
 

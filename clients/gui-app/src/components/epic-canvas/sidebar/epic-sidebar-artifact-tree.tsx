@@ -849,6 +849,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
           canFocusRow={canFocusArtifactTreeRow}
           revealActive
           arrange={arrangeArtifactTree}
+          regionRef={null}
         />
       </EpicViewTabContext>
     );
@@ -1518,6 +1519,7 @@ function ArtifactNodeShellContent(
     onStartRename,
     onPerformDelete,
   };
+  const touch = useArtifactTreeSurface()?.revealRowControls ?? false;
 
   return (
     <div
@@ -1542,6 +1544,7 @@ function ArtifactNodeShellContent(
             </ContextMenuContent>
           ) : null
         }
+        pressOpensMenu={touch}
       >
         {isRenaming ? (
           <ArtifactRenameRow
@@ -1600,6 +1603,7 @@ function ArtifactNodeShellContent(
             nodeId={nodeId}
             nodeName={nodeName}
             menuInput={menuInput}
+            drawn={!touch}
           />
         ) : null}
       </SidebarReparentRowDropWrapper>
@@ -1783,6 +1787,8 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
             ownerUserId: null,
             chatRow: false,
             mentionOnly: false,
+            rowKind: null,
+            title: null,
           },
     [activeHostId, epicId, nodeId, viewTabId],
   );
@@ -2013,20 +2019,22 @@ function ArtifactMoreMenu(props: {
   readonly nodeId: string;
   readonly nodeName: string;
   readonly menuInput: ArtifactRowMenuInput;
+  readonly drawn: boolean;
 }) {
   const { nodeId, nodeName, menuInput } = props;
-  const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
   return (
     <SidebarRowMoreMenuFrame
       nodeId={nodeId}
       label={`Artifact actions for ${nodeName}`}
-      size={rowControlSize(revealed)}
-      className={cn(
-        "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
-        revealed
-          ? "opacity-100"
-          : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
-      )}
+      drawn={
+        props.drawn
+          ? {
+              size: rowControlSize(false),
+              className:
+                "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
+            }
+          : null
+      }
     >
       <ArtifactRowMenuItems input={menuInput} surface="dropdown" />
     </SidebarRowMoreMenuFrame>

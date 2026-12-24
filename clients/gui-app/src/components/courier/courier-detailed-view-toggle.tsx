@@ -24,10 +24,10 @@ import { useArrangementValue } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import {
   setCourierDetailedView,
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   setUnwrittenBotDetailedView,
   useCourierDetailedView,
-  useNewBotsDetailedView,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { useTileFindStore } from "@/stores/tile-find";
 
@@ -78,7 +78,7 @@ export function CourierViewEyeScope(props: {
  * it does not fit above the dock (a short pane with a list open in the dock)
  * it is not drawn. `hidden` while a subagent's conversation is open in the
  * chat's place: it is not a chat of its own. In a bot nothing has been
- * written in, the pick is also the view the bots made after it start in.
+ * written in, the pick is also this device's default view.
  */
 export function CourierFloatingEye(props: {
   readonly hidden: boolean;
@@ -304,12 +304,13 @@ function floatingEyeSpot(input: {
 
 /**
  * The same eye in the New task composer's footer row, before any bot exists:
- * it picks the view the task's first bot, and every bot made after it, starts
- * in on this device. A chat that already exists keeps its own view.
+ * it picks this device's default view, which the task's first bot opens in, as
+ * does every bot chat and thread the person has not switched. Settings shows
+ * the same default.
  */
-export function NewBotsDetailedViewToggle(): ReactNode {
-  const detailed = useNewBotsDetailedView();
-  return <ViewEye detailed={detailed} onSwitch={setNewBotsDetailedView} />;
+export function DefaultViewToggle(): ReactNode {
+  const detailed = useDefaultDetailedView();
+  return <ViewEye detailed={detailed} onSwitch={setDefaultDetailedView} />;
 }
 
 /**

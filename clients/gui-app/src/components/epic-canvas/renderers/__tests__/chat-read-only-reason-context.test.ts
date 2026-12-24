@@ -1,132 +1,186 @@
 import { describe, expect, it } from "vitest";
-import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
-import type { ChatPersonWriteAnswer } from "@/stores/chats/chat-session-store";
+import type {
+  ChatAccessRefusalCode,
+  ChatAccessUnavailableReason,
+  ChatAccessVerdict,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import {
-  answersAsAgent,
-  chatReadOnlyReason,
-  chatReadOnlyReasonAnswered,
+  closedInputForTask,
+  closedInputFromAccessVerdict,
+  type ClosedInputDecision,
 } from "../chat-read-only-reason-context";
 
-/**
- * What the tile reads of its chat's own host's answer to a person's write,
- * over the task's view of the chat. Pure: the tile's drawing of each reason is
- * `chat-tile-person-write-answer.test.tsx`'s.
- */
-
-const POWERS: readonly ChatPowers[] = [
-  "full",
-  "unknown",
-  "older",
-  "unchecked",
-  "updating",
-  "set-aside",
-];
-
-const VIEW = {
-  live: true,
-  mayAct: true,
+const VIEW_ON_LANE = {
   hostId: "host-a",
   onLaneHost: true,
 } as const;
 
-function answer(
-  code: string | null,
-  chatKind: ChatPersonWriteAnswer["chatKind"],
-): ChatPersonWriteAnswer {
-  return {
-    chatKind,
-    refusal: code === null ? null : { code, reason: "stated by the host" },
-  };
-}
+const VIEW_OFF_LANE = {
+  hostId: "host-a",
+  onLaneHost: false,
+} as const;
 
-describe("a chat whose host has not answered", () => {
-  it.each(POWERS)("reads as the task's view does, for powers %s", (powers) => {
-    for (const live of [true, false]) {
-      for (const mayAct of [true, false]) {
-        for (const onLaneHost of [true, false]) {
-          const view = { ...VIEW, live, mayAct, onLaneHost };
+const OPEN_INPUT: ClosedInputDecision = {
+  closed: false,
+  agent: false,
+  reason: null,
+};
 
-          expect(chatReadOnlyReasonAnswered(powers, null, view)).toEqual(
-            chatReadOnlyReason(powers, view),
-          );
-        }
-      }
-    }
+describe("closedInputFromAccessVerdict", () => {
+  it.each<{
+    readonly label: string;
+    readonly verdict: ChatAccessVerdict;
+  }>([
+    { label: "allowed", verdict: { kind: "allowed" } },
+    { label: "pending", verdict: { kind: "pending" } },
+    { label: "inapplicable", verdict: { kind: "inapplicable" } },
+  ])("leaves the composer input slot open for $label", ({ verdict }) => {
+    expect(closedInputFromAccessVerdict(verdict, VIEW_ON_LANE)).toEqual(
+      OPEN_INPUT,
+    );
+    expect(closedInputFromAccessVerdict(verdict, VIEW_OFF_LANE)).toEqual(
+      OPEN_INPUT,
+    );
   });
-});
 
-describe("a chat the task's host set aside", () => {
-  it("draws no reason of its own: its card is drawn elsewhere, whatever its host says", () => {
-    const expected = chatReadOnlyReason("set-aside", VIEW);
-    expect(expected).toBeNull();
-
-    for (const stated of [
-      answer(null, "bot"),
-      answer("CHAT_NOT_CHECKED", null),
-      answer("CHAT_BEING_UPDATED", null),
-      answer("SOMETHING_NEW", null),
-    ]) {
-      expect(chatReadOnlyReasonAnswered("set-aside", stated, VIEW)).toBe(
-        expected,
+  it.each<{
+    readonly code: ChatAccessRefusalCode;
+    readonly expectedOnLane: ClosedInputDecision;
+    readonly expectedOffLane: ClosedInputDecision;
+  }>([
+    {
+      code: "not-owner",
+      expectedOnLane: OPEN_INPUT,
+      expectedOffLane: OPEN_INPUT,
+    },
+    {
+      code: "task-denied",
+      expectedOnLane: OPEN_INPUT,
+      expectedOffLane: OPEN_INPUT,
+    },
+    {
+      code: "not-live-owner",
+      expectedOnLane: OPEN_INPUT,
+      expectedOffLane: OPEN_INPUT,
+    },
+    {
+      code: "read-only-pool",
+      expectedOnLane: OPEN_INPUT,
+      expectedOffLane: OPEN_INPUT,
+    },
+    {
+      code: "agent",
+      expectedOnLane: { closed: true, agent: true, reason: null },
+      expectedOffLane: { closed: true, agent: true, reason: null },
+    },
+    {
+      code: "updating",
+      expectedOnLane: { closed: true, agent: false, reason: "updating" },
+      expectedOffLane: { closed: true, agent: false, reason: "updating" },
+    },
+    {
+      code: "unchecked-unreachable",
+      expectedOnLane: { closed: true, agent: false, reason: "unchecked" },
+      expectedOffLane: {
+        closed: true,
+        agent: false,
+        reason: "unchecked-elsewhere",
+      },
+    },
+    {
+      code: "unchecked-no-evidence",
+      expectedOnLane: {
+        closed: true,
+        agent: false,
+        reason: "unchecked-elsewhere",
+      },
+      expectedOffLane: {
+        closed: true,
+        agent: false,
+        reason: "unchecked-elsewhere",
+      },
+    },
+    {
+      code: "unchecked-team",
+      expectedOnLane: {
+        closed: true,
+        agent: false,
+        reason: "unchecked-elsewhere",
+      },
+      expectedOffLane: {
+        closed: true,
+        agent: false,
+        reason: "unchecked-elsewhere",
+      },
+    },
+    {
+      code: "set-aside",
+      expectedOnLane: { closed: true, agent: false, reason: "set-aside" },
+      expectedOffLane: { closed: true, agent: false, reason: "set-aside" },
+    },
+    {
+      code: "conflict",
+      expectedOnLane: { closed: true, agent: false, reason: "conflict" },
+      expectedOffLane: { closed: true, agent: false, reason: "conflict" },
+    },
+  ])(
+    "maps refused($code) both on and off the lane host",
+    ({ code, expectedOnLane, expectedOffLane }) => {
+      const verdict: ChatAccessVerdict = { kind: "refused", code };
+      expect(closedInputFromAccessVerdict(verdict, VIEW_ON_LANE)).toEqual(
+        expectedOnLane,
       );
-    }
+      expect(closedInputFromAccessVerdict(verdict, VIEW_OFF_LANE)).toEqual(
+        expectedOffLane,
+      );
+    },
+  );
+
+  it.each<{
+    readonly reason: ChatAccessUnavailableReason;
+    readonly expected: ClosedInputDecision;
+  }>([
+    {
+      reason: "older-host",
+      expected: { closed: true, agent: false, reason: { hostId: "host-a" } },
+    },
+    {
+      reason: "task-role-unconfirmed",
+      expected: { closed: true, agent: false, reason: "access-unconfirmed" },
+    },
+    {
+      reason: "host-plane-unknown",
+      expected: { closed: true, agent: false, reason: "access-unconfirmed" },
+    },
+    {
+      reason: "read-error",
+      expected: { closed: true, agent: false, reason: "access-unavailable" },
+    },
+    {
+      reason: "missing-chat-facts",
+      expected: { closed: true, agent: false, reason: "access-unavailable" },
+    },
+  ])("maps unavailable($reason)", ({ reason, expected }) => {
+    const verdict: ChatAccessVerdict = { kind: "unavailable", reason };
+    expect(closedInputFromAccessVerdict(verdict, VIEW_ON_LANE)).toEqual(
+      expected,
+    );
+    expect(closedInputFromAccessVerdict(verdict, VIEW_OFF_LANE)).toEqual(
+      expected,
+    );
   });
 });
 
-describe("a chat whose host answers", () => {
-  it("opens it on a null refusal, whatever the task's view says of it", () => {
-    for (const powers of POWERS.filter((value) => value !== "set-aside")) {
-      expect(
-        chatReadOnlyReasonAnswered(powers, answer(null, "bot"), VIEW),
-      ).toBeNull();
-    }
-  });
-
-  it("is being updated on CHAT_BEING_UPDATED", () => {
-    expect(
-      chatReadOnlyReasonAnswered(
-        "full",
-        answer("CHAT_BEING_UPDATED", null),
-        VIEW,
-      ),
-    ).toBe("updating");
-  });
-
-  it("is not checked on CHAT_NOT_CHECKED: on the task's own host, and elsewhere off it", () => {
-    const stated = answer("CHAT_NOT_CHECKED", null);
-
-    expect(chatReadOnlyReasonAnswered("full", stated, VIEW)).toBe("unchecked");
-    expect(
-      chatReadOnlyReasonAnswered("full", stated, {
-        ...VIEW,
-        onLaneHost: false,
-      }),
-    ).toBe("unchecked-elsewhere");
-  });
-
-  it("reads a code it cannot name as unknown, never as open", () => {
-    const stated = answer("SOMETHING_NEW", null);
-
-    expect(chatReadOnlyReasonAnswered("full", stated, VIEW)).toBe("unknown");
-    expect(
-      chatReadOnlyReasonAnswered("full", stated, {
-        ...VIEW,
-        onLaneHost: false,
-      }),
-    ).toBe("unknown-elsewhere");
-  });
-
-  it("leaves an agent's answer to the agent rule: no reason of its own", () => {
-    expect(
-      chatReadOnlyReasonAnswered(
-        "full",
-        answer("AGENT_CHAT_READ_ONLY", null),
-        VIEW,
-      ),
-    ).toBeNull();
-    expect(answersAsAgent(answer("AGENT_CHAT_READ_ONLY", null))).toBe(true);
-    expect(answersAsAgent(answer(null, "agent"))).toBe(true);
-    expect(answersAsAgent(answer(null, "bot"))).toBe(false);
-    expect(answersAsAgent(null)).toBe(false);
+describe("closedInputForTask", () => {
+  it("closes an allowed chat with the task-moving reason while its task moves, and opens it once the move ends", () => {
+    const allowed: ChatAccessVerdict = { kind: "allowed" };
+    expect(closedInputForTask(true, allowed, VIEW_ON_LANE)).toEqual({
+      closed: true,
+      agent: false,
+      reason: "task-moving",
+    });
+    expect(closedInputForTask(false, allowed, VIEW_ON_LANE)).toEqual(
+      OPEN_INPUT,
+    );
   });
 });

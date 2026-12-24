@@ -5,15 +5,9 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactById } from "@/lib/epic-selectors";
-import {
-  useCallback,
-  useState,
-  type ReactElement,
-  type RefObject,
-} from "react";
+import { useCallback, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { FileDown, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { FileDown, Pencil, Trash2 } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -34,7 +28,6 @@ import {
   type SwitcherRowKind,
 } from "@/components/epic-canvas/mobile/use-switcher-rename";
 import { useEpicPermissionRole, useEpicNodeHostId } from "@/lib/epic-selectors";
-import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   describeTreeDeleteDisclosure,
@@ -70,6 +63,11 @@ import {
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
 import { useTerminalKillFor } from "@/hooks/terminal/use-terminal-kill-for-mutation";
+import {
+  SwitcherRowMenuGate,
+  type SwitcherRowMenu,
+} from "@/components/epic-canvas/mobile/switcher-row-menu-gate";
+import type { SwitcherRowMenuHandle } from "@/components/epic-canvas/mobile/switcher-row-menu-press";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -89,6 +87,11 @@ interface SwitcherRowActionsProps {
   /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
+  /**
+   * Set where the row's own long press opens the menu (`SwitcherRowMenuPress`):
+   * the row opens it through this, and no "…" is drawn. `null` draws the "…".
+   */
+  readonly pressHandle: Ref<SwitcherRowMenuHandle> | null;
 }
 
 const RENAME_TITLE: Record<SwitcherRowKind, string> = {
@@ -314,8 +317,8 @@ function SwitcherRowMenuItems(props: SwitcherRowMenuItemsProps) {
  * The per-row "…" actions for the switcher's flat lists: Rename + Delete for
  * agents/artifacts (delete confirmed), Rename + Close for PTY terminals (Close
  * is immediate, matching desktop parity), and Export ahead of those on an
- * artifact row - the phone has no hover or right-click, so this menu is the
- * only way to reach the desktop sidebar's export items. Reuses the exact
+ * artifact row - this menu is the phone's only way to reach the desktop
+ * sidebar's export items. Reuses the exact
  * desktop mutation hooks and the shared row-menu item renderer. Export is a
  * read, so an artifact row keeps its menu for a viewer with Rename and Delete
  * disabled, as the desktop row does; every other kind is editor-gated (a
@@ -329,89 +332,43 @@ export function SwitcherRowActions(props: SwitcherRowActionsProps) {
   // dialog opened as an editor is gone for good once access is lost, rather
   // than staying submittable or reappearing on its own if access comes back.
   return (
-    <SwitcherRowActionsGate
+    <SwitcherRowMenuGate
       key={canMutate ? "editor" : "viewer"}
-      {...props}
-      canMutate={canMutate}
-    />
-  );
-}
-
-/**
- * The "…" alone until it is pressed. The body behind it is a menu root, two
- * dialogs and every mutation hook a row might need, and a list draws one of
- * these per row: on a task with a thousand artifacts that is what the switcher
- * spent most of its seconds mounting. The sidebar's first-use mount hook opens
- * the body on the press itself and replays a keyboard open on the mounted
- * trigger, so the first press behaves as the trigger would have, focus on the
- * first item included.
- */
-function SwitcherRowActionsGate(
-  props: SwitcherRowActionsProps & { readonly canMutate: boolean },
-) {
-  const {
-    mounted,
-    open,
-    setOpen,
-    triggerIdProps,
-    triggerRef,
-    onPointerDown,
-    onKeyDown,
-    onClick,
-  } = useSidebarRowDropdownMount(false);
-  const trigger = (
-    <Button
-      type="button"
-      variant="muted"
-      size="icon-sm"
-      ref={triggerRef}
-      {...triggerIdProps}
-      aria-label={`Actions for ${props.name}`}
-      aria-haspopup="menu"
-      aria-expanded={open}
-      data-state={open ? "open" : "closed"}
-      data-slot="dropdown-menu-trigger"
-      data-testid={`switcher-more-${props.nodeId}`}
-      className="shrink-0"
-      onPointerDown={onPointerDown}
-      onKeyDown={onKeyDown}
-      onClick={onClick}
+      nodeId={props.nodeId}
+      name={props.name}
+      pressHandle={props.pressHandle}
     >
-      <MoreHorizontal className="size-4" />
-    </Button>
-  );
-  if (!mounted) return trigger;
-  const bodyProps = {
-    ...props,
-    trigger,
-    triggerRef,
-    open,
-    onOpenChange: setOpen,
-  };
-  if (props.kind !== "artifact") {
-    return <SwitcherRowActionsBody {...bodyProps} exportArtifacts={null} />;
-  }
-  return (
-    <ArtifactRowExport epicId={props.epicId} artifactId={props.nodeId}>
-      {(exportArtifacts) => (
-        <SwitcherRowActionsBody
-          {...bodyProps}
-          exportArtifacts={exportArtifacts}
-        />
-      )}
-    </ArtifactRowExport>
+      {(menu) =>
+        props.kind !== "artifact" ? (
+          <SwitcherRowActionsBody
+            {...props}
+            {...menu}
+            canMutate={canMutate}
+            exportArtifacts={null}
+          />
+        ) : (
+          <ArtifactRowExport epicId={props.epicId} artifactId={props.nodeId}>
+            {(exportArtifacts) => (
+              <SwitcherRowActionsBody
+                {...props}
+                {...menu}
+                canMutate={canMutate}
+                exportArtifacts={exportArtifacts}
+              />
+            )}
+          </ArtifactRowExport>
+        )
+      }
+    </SwitcherRowMenuGate>
   );
 }
 
 function SwitcherRowActionsBody(
-  props: SwitcherRowActionsProps & {
-    readonly canMutate: boolean;
-    readonly trigger: ReactElement;
-    readonly triggerRef: RefObject<HTMLButtonElement | null>;
-    readonly open: boolean;
-    readonly onOpenChange: (open: boolean) => void;
-    readonly exportArtifacts: ArtifactRowExportAction | null;
-  },
+  props: SwitcherRowActionsProps &
+    SwitcherRowMenu & {
+      readonly canMutate: boolean;
+      readonly exportArtifacts: ArtifactRowExportAction | null;
+    },
 ) {
   const { epicId, tabId, kind, nodeId, name, canMutate, trigger, open } = props;
   const [renameOpen, setRenameOpen] = useState(false);

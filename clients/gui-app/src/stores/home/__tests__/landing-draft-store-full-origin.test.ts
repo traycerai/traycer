@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { landingDraftKey } from "@/lib/persist/keys";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 /** jsdom's localStorage quota, in UTF-16 code units (keys and values). */
 const QUOTA = 5_000_000;
 const FILLER_KEY = "unrelated-origin-data";
+const BROWSER_OWNER = "full-origin-test-owner";
 
 function text(value: string): JsonContent {
   return {
@@ -22,9 +24,15 @@ function storedUnits(): number {
   return units;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   window.localStorage.clear();
   vi.resetModules();
+  const auth = await import("@/stores/auth/auth-store");
+  auth.useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+    contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+  });
 });
 
 afterEach(() => {
@@ -52,7 +60,7 @@ describe("the landing draft store on a full origin", () => {
       supersedes: null,
       publication: null,
     }));
-    const persistKey = seed.LANDING_DRAFT_PERSIST_KEY;
+    const persistKey = landingDraftKey(BROWSER_OWNER);
     const payload = JSON.stringify({
       state: {
         drafts: rows,
@@ -74,6 +82,12 @@ describe("the landing draft store on a full origin", () => {
       window.localStorage.setItem(persistKey, `${payload}${" ".repeat(50)}`),
     ).toThrow();
     vi.resetModules();
+    const coldAuth = await import("@/stores/auth/auth-store");
+    coldAuth.useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+      contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+    });
 
     const cold = await import("@/stores/home/landing-draft-store");
 

@@ -78,14 +78,14 @@ import {
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
   hostNotificationsSubscribeServerFrameSchemaV111,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
   simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
-import { artifactSubscribeServerFrameSchemaV17 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeServerFrameSchemaV19 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -559,6 +559,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // A case that times out under fake timers never reaches its own restore.
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   const home = testHome.path;
@@ -1546,6 +1548,21 @@ describe("callHostRpc", () => {
       wire: "CHAT_NOT_CHECKED" as const,
       message: "We couldn't finish checking this chat. It's read-only for now.",
     },
+    {
+      wire: "CHAT_KIND_CONFLICT" as const,
+      message:
+        "This chat's kind conflicts with the cloud record. It's read-only until resolved.",
+    },
+    {
+      wire: "CHAT_ACCESS_UNAVAILABLE" as const,
+      message:
+        "We couldn't verify access to this chat right now. It's read-only for now.",
+    },
+    {
+      wire: "TASK_MOVING" as const,
+      message:
+        "This task is moving. You can change it again when the move is done.",
+    },
   ])(
     "maps the host's $wire refusal of a person's message to E_CHAT_READ_ONLY with its sentence",
     async ({ wire, message }) => {
@@ -2111,27 +2128,13 @@ describe("the pre-work gate's budget", () => {
   const BUDGET_MS = 300;
 
   /**
-   * A held token that ran out, a mint refused with 401, and the gate's adopting
-   * read of the store held past the call's budget. The hold is a test seam for
-   * ordering, not a production wait: in production the adopting read takes no
-   * lock (`adoptStoredSignIn` -> `read()`, two lock-free file reads), so it
-   * lands at once. What the call does must not depend on when it lands.
+   * One call for `agent.list` on host `d1` with a `BUDGET_MS` budget, settled
+   * with its error, if any. Its request, once written, is answered with no
+   * agents.
    */
-  async function callWithTheGateReadHeldPastTheBudget(held: boolean): Promise<{
-    readonly error: unknown;
-    readonly requestsBeforeTheReadLanded: number;
-  }> {
-    let readReached = (): void => undefined;
-    const gateRead = new Promise<void>((resolve) => {
-      readReached = resolve;
-    });
-    let release = (): void => undefined;
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    if (held) readHold.current = { reached: readReached, release: released };
+  function callWithTheBudget(): Promise<{ readonly error: unknown }> {
     requestMock.mockResolvedValue({ agents: [] });
-    const settled = callHostRpcAtResolvedEndpoint(
+    return callHostRpcAtResolvedEndpoint(
       METHOD,
       { epicId: "e", senderAgentId: "agent-1", scope: "user" },
       { hostId: "d1", websocketUrl: "ws://127.0.0.1:9/rpc" },
@@ -2152,6 +2155,29 @@ describe("the pre-work gate's budget", () => {
       (): { readonly error: unknown } => ({ error: null }),
       (error: unknown): { readonly error: unknown } => ({ error }),
     );
+  }
+
+  /**
+   * A held token that ran out, a mint refused with 401, and the gate's adopting
+   * read of the store held past the call's budget. The hold is a test seam for
+   * ordering, not a production wait: in production the adopting read takes no
+   * lock (`adoptStoredSignIn` -> `read()`, two lock-free file reads), so it
+   * lands at once. What the call does must not depend on when it lands.
+   */
+  async function callWithTheGateReadHeldPastTheBudget(held: boolean): Promise<{
+    readonly error: unknown;
+    readonly requestsBeforeTheReadLanded: number;
+  }> {
+    let readReached = (): void => undefined;
+    const gateRead = new Promise<void>((resolve) => {
+      readReached = resolve;
+    });
+    let release = (): void => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    if (held) readHold.current = { reached: readReached, release: released };
+    const settled = callWithTheBudget();
     try {
       let callEnded = false;
       void settled.then(() => {
@@ -2249,13 +2275,21 @@ describe("the pre-work gate's budget", () => {
       rejection: null,
       diskPressure: "clear",
     });
+    // The mint is answered within the call's budget, which is what this case
+    // names. With the budget's timer faked it never fires, so a slow machine
+    // cannot pass the budget first: the call would then go with the held token
+    // and the abandoned mint's verdict would ask the gate.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const outcome = await callWithTheBudget();
 
-    const outcome = await callWithTheGateReadHeldPastTheBudget(false);
-
-    expect(outcome.error).toBeNull();
-    expect(gateHooks.refusalEnding.calls).toBe(0);
-    expect(requestMock).toHaveBeenCalledTimes(1);
-    expect(blockedCallsLogged()).toBe(0);
+      expect(outcome.error).toBeNull();
+      expect(gateHooks.refusalEnding.calls).toBe(0);
+      expect(requestMock).toHaveBeenCalledTimes(1);
+      expect(blockedCallsLogged()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("goes with what is held, ends with no blocked-call ending and logs none, when a host refusal arrives after the clock passed the budget and the budget timer has not fired", async () => {
@@ -2816,12 +2850,12 @@ describe("canonical stream frame pairing (simulator streams)", () => {
 });
 
 describe("canonical stream frame pairing (artifact stream)", () => {
-  it("artifactSubscribeServerFrameSchemaV17 is the canonical serverFrameSchema for artifact.subscribe", () => {
+  it("artifactSubscribeServerFrameSchemaV19 is the canonical serverFrameSchema for artifact.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
-    ).toBe(artifactSubscribeServerFrameSchemaV17);
+    ).toBe(artifactSubscribeServerFrameSchemaV19);
   });
 });
 
@@ -2834,11 +2868,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV112 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV113 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV112);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV113);
   });
 });

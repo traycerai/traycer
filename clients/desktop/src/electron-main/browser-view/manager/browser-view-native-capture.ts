@@ -1,3 +1,8 @@
+import {
+  CONNECTOR_GUEST_REFUSAL,
+  guestVisibleUrl,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../../config";
 import type {
   BrowserDialogAnsweredBy,
   NativeCaptureParams,
@@ -7,10 +12,15 @@ import {
   CdpScreencastSource,
   type NativeCaptureDrawSignal,
 } from "../capture/cdp-screencast-source";
+import {
+  DesktopVideoHelperHost,
+  type DesktopVideoHelperRuntime,
+} from "../capture/desktop-video-helper-host";
 import type {
   NativeCaptureNavigationEvent,
   NativeCaptureSource,
   NativeCaptureSourceSink,
+  NativeCaptureTouchGestureSink,
 } from "../capture/native-capture-source";
 import {
   NativeDialogRelay,
@@ -32,7 +42,36 @@ import {
  */
 const INTERACTION_MIN_INTERVAL_MS = 500;
 
+// Remote viewers see the guest pixels, not the desktop's toast. This is
+// presentation only: the page shares the DOM and can hide the notice.
+// Keep both the lifetime and single-instance check in their own world.
+const REFUSAL_WORLD_ID = 1_012;
+const REFUSAL_INTERVAL_MS = 4_000;
+const REFUSAL_SCRIPT = `(() => {
+  const active = Symbol.for("traycer.connectorRefusal");
+  if (globalThis[active] || !document.documentElement) return;
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({mode:"closed"});
+  host.style.cssText = "all:initial!important;pointer-events:none!important;position:fixed!important;inset:1em 0 auto!important;z-index:2147483647!important;display:flex!important;justify-content:center!important";
+  const message = document.createElement("div");
+  message.setAttribute("role","status");
+  message.style.cssText = "max-width:90%;box-sizing:border-box;padding:.65em 1em;border-radius:.6em;background:#222;color:white;font:500 16px system-ui;text-align:center;pointer-events:none";
+  shadow.append(message);
+  document.documentElement.append(host);
+  message.textContent = ${JSON.stringify(CONNECTOR_GUEST_REFUSAL)};
+  globalThis[active] = true;
+  setTimeout(() => {
+    host.remove();
+    globalThis[active] = false;
+  }, 3500);
+})()`;
+
 export type BrowserViewTakeoverTrigger = "pointer" | "keyboard" | "wheel";
+
+export type BrowserViewDesktopInput =
+  | BrowserViewTakeoverTrigger
+  | "press"
+  | "release";
 
 export interface BrowserViewNativeTakeover {
   readonly key: BrowserViewNativeTabCapability;
@@ -73,6 +112,25 @@ export interface BrowserViewNativeCaptureOptions {
     held: boolean,
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
+  readonly pageZoom?: (entry: BrowserViewEntry) => number;
+  /** The page's own size while its box is not simply that size zoomed. */
+  readonly landedSize: (entry: BrowserViewEntry) => {
+    readonly width: number;
+    readonly height: number;
+  } | null;
+  readonly isRescaling: (entry: BrowserViewEntry) => boolean;
+  /**
+   * `issuedAt` is the input reset count the hold's finger-down was issued
+   * under. `refusal` is read as the press is sent.
+   */
+  readonly triggerLongPressContextMenu?: (
+    entry: BrowserViewEntry,
+    clientX: number,
+    clientY: number,
+    issuedAt: number,
+    refusal: () => string | null,
+  ) => Promise<void>;
+  readonly videoHelperRuntime?: DesktopVideoHelperRuntime | null;
   readonly now: () => number;
 }
 
@@ -104,6 +162,7 @@ export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
+  private readonly videoHelpers: DesktopVideoHelperHost;
   private readonly fieldObservers = new WeakMap<
     BrowserViewEntry,
     BrowserFieldObserver
@@ -120,6 +179,7 @@ export class BrowserViewNativeCapture {
     NavigationState
   >();
   private readonly relays = new WeakMap<BrowserViewEntry, NativeDialogRelay>();
+  private readonly nextRefusalAt = new WeakMap<BrowserViewEntry, number>();
   private readonly dialogListeners = new Set<
     (event: BrowserViewNativeDialogEvent) => void
   >();
@@ -132,6 +192,10 @@ export class BrowserViewNativeCapture {
 
   constructor(options: BrowserViewNativeCaptureOptions) {
     this.options = options;
+    this.videoHelpers = new DesktopVideoHelperHost({
+      holdDrawn: (entry) => this.options.drawing.hold(entry),
+      runtime: options.videoHelperRuntime ?? null,
+    });
   }
 
   onDialog(
@@ -169,8 +233,16 @@ export class BrowserViewNativeCapture {
       holdDrawn: () => this.options.drawing.hold(entry),
       drawSignal: this.options.drawSignal,
       devicePixelRatio: () => this.options.devicePixelRatio(entry),
+      invalidate: () => {
+        if (!entry.webContents.isDestroyed()) entry.webContents.invalidate();
+      },
       pageZoom: () =>
-        entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
+        entry.webContents.isDestroyed()
+          ? 1
+          : (this.options.pageZoom?.(entry) ??
+            entry.webContents.getZoomFactor()),
+      landedSize: () => this.options.landedSize(entry),
+      isRescaling: () => this.options.isRescaling(entry),
       dialogsUnrelayed: () => {
         const relay = this.relays.get(entry);
         return relay?.isEngaged !== true || !relay.ownsOpenDialogs;
@@ -205,13 +277,64 @@ export class BrowserViewNativeCapture {
     let started = false;
     let stopped = false;
     let fieldSubscription: BrowserFieldSubscription | null = null;
+    let releaseTouchZoom: (() => void) | null = null;
+    let releaseTouchGestures: (() => void) | null = null;
+    const helperOwner = Symbol("native-capture-video-helper-owner");
     return {
+      videoHelper: {
+        open: (helperId, url, callbacks) =>
+          stopped
+            ? Promise.reject(new Error("Capture source is stopped."))
+            : this.videoHelpers.openHelper({
+                helperId,
+                owner: helperOwner,
+                entry,
+                url,
+                callbacks,
+              }),
+        sendCdp: (helperId, method, params) =>
+          this.videoHelpers.sendCdp(helperId, helperOwner, method, params),
+        repaint: (helperId) => this.videoHelpers.repaint(helperId, helperOwner),
+        close: (helperId) =>
+          this.videoHelpers.closeForOwner(helperId, helperOwner),
+      },
+      enableTouchGestures: (sink: NativeCaptureTouchGestureSink) => {
+        if (stopped || releaseTouchZoom !== null) return;
+        const debugSession = this.options.debugSessions.ensure(entry);
+        if (this.options.triggerLongPressContextMenu !== undefined) {
+          const trigger = this.options.triggerLongPressContextMenu;
+          debugSession.setLongPressContextMenuDispatcher(
+            (clientX, clientY, issuedAt, refusal) =>
+              trigger(entry, clientX, clientY, issuedAt, refusal),
+          );
+        }
+        releaseTouchZoom = debugSession.subscribeTouchZoom({
+          pageScale: (pageScaleFactor, ended) => {
+            this.observeGuestScroll(entry, ended ? "end" : "update");
+            const navGen = source.documentGeneration();
+            if (navGen !== null) sink.pageScale(navGen, pageScaleFactor);
+          },
+          tapSettled: () => {
+            const navGen = source.documentGeneration();
+            if (navGen !== null) sink.tapSettled(navGen);
+          },
+        });
+        releaseTouchGestures = debugSession.subscribeTouchGestures({
+          touchGesture: (report) => {
+            const navGen = source.documentGeneration();
+            if (navGen !== null) sink.touchGesture(navGen, report);
+          },
+          touchGlide: (active) => {
+            const navGen = source.documentGeneration();
+            if (navGen !== null) sink.touchGlide(navGen, active);
+          },
+        });
+      },
       enableTextFocus: (report, ready) => source.enableTextFocus(report, ready),
       enableTextField: (report, ready) => {
         fieldSubscription ??= this.fieldObserverFor(entry).subscribe(
           report,
           ready,
-          () => source.fieldReaderFailed(),
         );
       },
       setTextFieldObservation: (enabled, observationGeneration) =>
@@ -229,14 +352,44 @@ export class BrowserViewNativeCapture {
       stop: () => {
         if (stopped) return;
         stopped = true;
+        releaseTouchZoom?.();
+        releaseTouchZoom = null;
+        releaseTouchGestures?.();
+        releaseTouchGestures = null;
+        this.videoHelpers.closeAllForOwner(helperOwner);
         fieldSubscription?.release();
         fieldSubscription = null;
         source.stop();
         if (started) this.captureEnded(entry, source);
       },
       settledNavigationGeneration: () => source.settledNavigationGeneration(),
+      documentGeneration: () => source.documentGeneration(),
       newestViewGeneration: () => source.newestViewGeneration(),
     };
+  }
+
+  showConnectorRefusal(entry: BrowserViewEntry): void {
+    if (
+      !this.captures.has(entry) ||
+      this.relays.get(entry)?.hasOpenDialog === true
+    )
+      return;
+    // The previous document can disappear without answering. Pace repeated
+    // popup refusals independently of the renderer's promise.
+    const now = performance.now();
+    if (now < (this.nextRefusalAt.get(entry) ?? 0)) return;
+    this.nextRefusalAt.set(entry, now + REFUSAL_INTERVAL_MS);
+    try {
+      void entry.webContents
+        .executeJavaScriptInIsolatedWorld(
+          REFUSAL_WORLD_ID,
+          [{ code: REFUSAL_SCRIPT }],
+          false,
+        )
+        .catch(() => {});
+    } catch {
+      // A renderer swap can invalidate the target synchronously.
+    }
   }
 
   setDialogOwner(
@@ -272,33 +425,49 @@ export class BrowserViewNativeCapture {
     }
   }
 
+  /** The guest's box changed scale under an unchanged page layout. */
+  observeRescaled(entry: BrowserViewEntry): void {
+    for (const source of this.captures.get(entry) ?? []) source.rescaled();
+  }
+
+  /** The guest lost the layout its newest frames show. */
+  observeLayoutLost(entry: BrowserViewEntry): void {
+    for (const source of this.captures.get(entry) ?? []) source.layoutLost();
+  }
+
   /** The person at this desktop gave the guest input. */
   observeDesktopInput(
     entry: BrowserViewEntry,
-    trigger: BrowserViewTakeoverTrigger,
+    trigger: BrowserViewDesktopInput,
   ): void {
     const state = this.inputFor(entry);
     const now = this.options.now();
     const paced = (at: number | null): boolean =>
       at !== null && now - at < INTERACTION_MIN_INTERVAL_MS;
-    if (!paced(state.lastInteractionAt)) {
+    // Take control immediately, but resizing before release can move
+    // the link the person pressed out from under the pointer.
+    if (trigger !== "press" && !paced(state.lastInteractionAt)) {
       state.lastInteractionAt = now;
       for (const listener of Array.from(this.interactionListeners)) {
         listener(entry);
       }
     }
     // Paced on its own: input before any capture ran took nothing over.
-    if (!this.captures.has(entry) || paced(state.lastTakeoverAt)) {
+    if (
+      trigger === "release" ||
+      !this.captures.has(entry) ||
+      paced(state.lastTakeoverAt)
+    ) {
       return;
     }
     state.lastTakeoverAt = now;
     const key = captureKey(entry);
     for (const listener of Array.from(this.takeoverListeners)) {
-      listener({ key, trigger });
+      listener({ key, trigger: trigger === "press" ? "pointer" : trigger });
     }
   }
 
-  /** The guest's top frame started, committed or stopped loading. */
+  /** What the guest's top frame does on its way to another document. */
   observeNavigation(
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -306,19 +475,33 @@ export class BrowserViewNativeCapture {
     const field = this.fieldObservers.get(entry);
     const state = this.navigationFor(entry);
     const hadOutstanding = state.outstanding > 0;
-    if (event === "start") field?.navigationStarted();
+    if (event === "start") {
+      field?.navigationStarted();
+      entry.debugSession?.notifyTouchNavigationStarted();
+    }
     if (event === "start") state.outstanding += 1;
+    if (event === "ready") state.outstanding = Math.min(state.outstanding, 1);
     if (event === "commit") {
       state.outstanding = Math.max(0, state.outstanding - 1);
       state.committedAtMs = performance.now();
+      // The old page took touches until now.
+      entry.debugSession?.notifyTouchNavigationStarted();
+      entry.debugSession?.notifyDocumentCommitted();
     }
     if (event === "stop") state.outstanding = 0;
     if (
       (event === "commit" && state.outstanding === 0) ||
       (event === "stop" && hadOutstanding)
-    )
+    ) {
       field?.navigationSettled();
+      entry.debugSession?.notifyTouchNavigationSettled();
+    }
     for (const listener of Array.from(state.listeners)) listener(event);
+  }
+
+  /** A navigation of the guest's top frame has yet to commit, fail or stop. */
+  isPageChanging(entry: BrowserViewEntry): boolean {
+    return (this.navigations.get(entry)?.outstanding ?? 0) > 0;
   }
 
   /** A guest's dialogs are the relay's from its first document on. */
@@ -328,6 +511,7 @@ export class BrowserViewNativeCapture {
 
   /** The guest is gone. */
   forget(entry: BrowserViewEntry): void {
+    this.videoHelpers.closeAllForEntry(entry);
     this.inputs.delete(entry);
     this.navigations.delete(entry);
     this.captures.delete(entry);
@@ -365,9 +549,7 @@ export class BrowserViewNativeCapture {
     const observer = new BrowserFieldObserver(session);
     if ((this.navigations.get(entry)?.outstanding ?? 0) > 0)
       observer.navigationStarted();
-    session.setFieldEditHandler((operation, ensureAllowed) =>
-      observer.apply(operation, ensureAllowed),
-    );
+    session.setFieldEditHandler(observer.apply.bind(observer));
     this.fieldObservers.set(entry, observer);
     return observer;
   }
@@ -424,10 +606,14 @@ export class BrowserViewNativeCapture {
           this.options.dialogInputHeldChanged(entry, held);
         },
       },
-      () => entry.currentUrl,
+      () => guestVisibleUrl(entry.currentUrl, config),
     );
     this.relays.set(entry, relay);
     return relay;
+  }
+
+  dispose(): void {
+    this.videoHelpers.dispose();
   }
 
   private emitDialog(event: BrowserViewNativeDialogEvent): void {

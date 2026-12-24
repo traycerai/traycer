@@ -21,26 +21,17 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 export const TASK_EPIC_ID = "epic-index-lane";
-
-const noStreamClient: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const openedProjections: OpenedStoreForTest[] = [];
 
@@ -81,7 +72,7 @@ export function InIndexLaneTask(props: {
     const opened = openStoreForTest({
       epicId: TASK_EPIC_ID,
       userId: null,
-      factories: { streamClientFactory: noStreamClient, laneSelection: null },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     openedProjections.push(opened);

@@ -25,6 +25,19 @@ describe("parsePerWindowStatePatch", () => {
     });
   });
 
+  it("does not pass a renderer-supplied destination seed through", () => {
+    expect(
+      parsePerWindowStatePatch({
+        seedFrom: "source-window",
+        landingAdmissionId: 12,
+        epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+      }),
+    ).toEqual({
+      landingAdmissionId: 12,
+      epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+    });
+  });
+
   it("repairs malformed negotiated fields without throwing", () => {
     expect(
       parsePerWindowStatePatch({

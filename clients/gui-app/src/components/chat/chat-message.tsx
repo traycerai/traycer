@@ -15,6 +15,7 @@ import { chatFindSegmentUnitId } from "./chat-find";
 import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
 import { UserMessageBody } from "./chat-message-user-body";
+import { useHeldSend } from "./waiting-send-context";
 import {
   userRowStatusLabel,
   useStatusWaitingFor,
@@ -271,11 +272,16 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
   );
 }
 
+function senderStatusLabel(sender: string, status: string | null): string {
+  return status === null ? sender : `${sender} - ${status}`;
+}
+
 function ChatMessageImpl(props: ChatMessageProps) {
   const { actions, message } = props;
   // A bot's conversation draws the person's messages with no sender line.
   const courierSkin = useCourierSkin();
   const waitingFor = useStatusWaitingFor();
+  const held = useHeldSend(message.id);
   // Another person's message in a bot's group chat sits on the left.
   const otherPerson = useCourierOtherPerson();
   // The list withholds these rows (`withholdUnpaintedRows`); this is the same
@@ -293,8 +299,10 @@ function ChatMessageImpl(props: ChatMessageProps) {
 
   const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
-  const status = userRowStatusLabel(message, userActions, waitingFor);
-  const label = status === null ? senderLabel : `${senderLabel} - ${status}`;
+  const status = held
+    ? "Held"
+    : userRowStatusLabel(message, userActions, waitingFor);
+  const label = senderStatusLabel(senderLabel, status);
   // A row the model does not have yet leads with its status instead of a
   // time: stamping it would read as a send time it does not have. The other
   // two labels ("Streaming", "Completed") are applied under a
@@ -345,7 +353,8 @@ function ChatMessageImpl(props: ChatMessageProps) {
           "Sent · waiting for" the bot, or to "Setting up" - is announced; the
           visible status above is not a live region, as its stamp would
           announce every tick. In a bot's conversation the bubble shows only
-          its time, a thin bar and "Waiting": the full status is read here. */}
+          its time, a thin bar and the waiting bar: the full status is read
+          here. */}
       <span className="sr-only" role="status">
         {status ?? ""}
       </span>

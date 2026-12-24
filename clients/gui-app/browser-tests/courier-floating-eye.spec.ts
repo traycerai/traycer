@@ -70,8 +70,11 @@ async function openScrollingChat(
   await expect(page.locator(EYE)).toBeVisible();
   if (options.detailed) {
     await page.evaluate(() => window.__eyeProbe?.chooseView(true));
-    await expect(page.locator(EYE)).toHaveAttribute("aria-pressed", "true");
   }
+  await expect(page.locator(EYE)).toHaveAttribute(
+    "aria-pressed",
+    String(options.detailed),
+  );
   await nextFrames(page, 6);
 }
 

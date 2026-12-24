@@ -26,6 +26,7 @@ import type {
   BrowserViewPrimaryJarGate,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
+import { isViewerWheel } from "../browser-view/debug/viewer-wheel";
 import { remainingInputTime } from "../browser-view/manager/browser-input-turn";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
 import type {
@@ -98,6 +99,7 @@ export interface BrowserSessionsTabPort {
   applyElectronTabViewport(
     input: BrowserViewElectronViewport,
   ): Promise<BrowserViewportGeometry>;
+  isElectronTabTouchConfirmed?(input: BrowserViewNativeTabCapability): boolean;
   onNativeTabStatusChange(
     listener: (change: BrowserViewNativeTabStatusChange) => void,
   ): () => void;
@@ -987,8 +989,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const command = request.command;
     const ingressGeneration = connectionGeneration;
     // Check at send time: the guest can navigate or scroll while input waits.
-    // Touch stays with its document as the view moves during a gesture; the
-    // host decides whether a moved tap ends or is cancelled.
+    // Chromium keeps each finger on its original target while the view
+    // moves. The document check applies to the entire gesture.
     const refusal = (): string | null => {
       if (
         !isCurrentConnection(ingressGeneration) ||
@@ -1001,10 +1003,20 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       const changed =
         coordinator === null
           ? "document"
-          : coordinator.changedSince(binding.tabId, command.frameDocument);
+          : coordinator.changedSince(
+              binding.tabId,
+              command.frameDocument,
+              command.kind === "cdpDispatchTouchEvent" ||
+                isViewerWheel(command),
+            );
       if (changed === "document")
         return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
-      if (command.kind === "cdpDispatchTouchEvent") return null;
+      if (
+        command.kind === "cdpDispatchTouchEvent" ||
+        command.kind === "cdpTouchSelectionHandle" ||
+        command.kind === "cdpTouchMenuAction"
+      )
+        return null;
       return changed === "view" ? NATIVE_POINTER_VIEW_CHANGED_MESSAGE : null;
     };
     remainingInputTime(refusal);
@@ -1060,7 +1072,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         };
       }
       try {
-        const applied = await options.tabs.applyElectronTabViewport({
+        const viewportInput = {
           hostId: options.hostId,
           sessionId: frame.sessionId,
           tabId: frame.tabId,
@@ -1071,8 +1083,15 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           geometry: frame.geometry,
           touch: frame.touch,
           remoteHolder: frame.remoteHolder,
-        });
-        return { ok: true, applied };
+          phoneDensity: frame.phoneDensity,
+        };
+        const applied =
+          await options.tabs.applyElectronTabViewport(viewportInput);
+        const touch =
+          frame.touch &&
+          (options.tabs.isElectronTabTouchConfirmed?.(viewportInput) ??
+            frame.touch);
+        return { ok: true, applied, touch };
       } catch (error) {
         return {
           ok: false,

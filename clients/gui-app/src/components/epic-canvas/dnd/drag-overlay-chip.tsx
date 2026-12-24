@@ -20,7 +20,9 @@ import {
   Globe,
   Lock,
   Smartphone,
+  LayoutDashboard,
   Trash2,
+  ArrowLeftRight,
 } from "lucide-react";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { LEFT_PANEL_RAIL_TILE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
@@ -60,6 +62,7 @@ import {
   isBrowserSessionTileRef,
   isCommGraphTileRef,
   isDeletedArtifactsTileRef,
+  isAgentConversationTileRef,
   isPublishedChatTileRef,
   isDiffTileRef,
   isGitDiffTileRef,
@@ -323,10 +326,29 @@ function EpicCanvasNodeDragOverlay(props: {
       </m.div>
     );
   }
-  if (isDeletedArtifactsTileRef(props.node)) {
+  if (props.node.type === "chat-draft") {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
-        <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />
+        {props.node.name}
+      </m.div>
+    );
+  }
+  if (isAgentConversationTileRef(props.node)) {
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate font-medium">{props.node.name}</span>
+      </m.div>
+    );
+  }
+  if (
+    props.node.type === "dashboard" ||
+    isDeletedArtifactsTileRef(props.node)
+  ) {
+    const Icon = props.node.type === "dashboard" ? LayoutDashboard : Trash2;
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );

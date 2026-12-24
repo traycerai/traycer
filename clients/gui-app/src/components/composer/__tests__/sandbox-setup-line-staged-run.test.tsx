@@ -15,6 +15,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { SANDBOX_RATE_LIMIT_FIXTURE } from "@traycer/protocol/host/__tests__/sandbox-rate-limit-fixture";
 import { sandboxSummarySchema } from "@traycer/protocol/host/sandbox-control";
 import type {
@@ -34,7 +35,19 @@ import {
   type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  composerSurfaceKey,
+  tabSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  readTerminalRequest,
+  swapTerminalRequest,
+} from "@/lib/sandboxes/pending-stage-storage";
+import { openLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   SandboxSetupLine,
@@ -49,6 +62,7 @@ import {
   row,
   SANDBOX_ID,
   type ScriptedDirectory,
+  WINDOW_SURFACE_KEY,
 } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 /**
@@ -74,6 +88,7 @@ afterEach(cleanup);
 const ACTIONS: SandboxSetupLineActions = {
   onKeepWaiting: () => undefined,
   onCancel: () => undefined,
+  onWaitCancelled: null,
   onChooseAnotherHost: null,
   chooseAnotherHostLabel: "Use This computer",
   onRetryCreation: () => undefined,
@@ -96,6 +111,7 @@ const FACTS: SandboxSetupLineFacts = {
   sandboxStoppable: false,
   sandboxResting: false,
   sandboxWakeRefusalMessage: null,
+  terminalOnly: false,
 };
 
 function RenderedSetupLine(props: { readonly surfaceKey: string }) {
@@ -151,7 +167,9 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
         }),
         lists: [
           listOf(queuedSummary),
-          listOf(row({ state: "awake", guestConfigured: true })),
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
         ],
       },
       true,
@@ -390,4 +408,131 @@ describe("SandboxSetupLine after a real runStagedSandbox settles on a failure", 
 
     expect(readLine(stage).buttons).toContain("Retry");
   });
+});
+
+describe("a terminal press declined because another request is saved", () => {
+  it.each(["task", "draft"] as const)(
+    "%s: says it couldn't start, keeps its key, and a repeat sends that key once the other request is retired",
+    async (kind) => {
+      const previousAuth = useAuthStore.getState();
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-a", username: "A" },
+      });
+      onTestFinished(() =>
+        useAuthStore.setState({
+          status: previousAuth.status,
+          profile: previousAuth.profile,
+          contextMetadata: previousAuth.contextMetadata,
+        }),
+      );
+      const locks = installFakeWebLocks();
+      onTestFinished(() => {
+        locks.releaseAll();
+        locks.restore();
+      });
+      const draftId = "draft-declined-press";
+      const task = kind === "task";
+      const key = task
+        ? tabSurfaceKey("new-terminal", "tab-declined-press")
+        : composerSurfaceKey("declined-press");
+      const anchor = task ? key : draftId;
+      if (!task) {
+        const previousDrafts = useLandingDraftStore.getState();
+        previousDrafts.createDraftWithId(draftId, null);
+        onTestFinished(() => {
+          useLandingDraftStore.setState({
+            drafts: previousDrafts.drafts,
+            activeDraftId: previousDrafts.activeDraftId,
+          });
+        });
+      }
+      const target = { ...PERSONAL_NEW, name: `${kind}-terminal` };
+      const built = baseHarness(
+        {
+          createSandbox: () => ({
+            kind: "network-error",
+            detail: "reply lost",
+          }),
+        },
+        true,
+        1_000_000,
+      );
+      directory = built.directory;
+      const deps = { ...built.deps, userId: "user-a" };
+      const press = async (): Promise<void> => {
+        if (task) {
+          useStagedSandboxStore.getState().report(key, { sendTaken: true });
+          await runStagedSandbox(
+            key,
+            false,
+            { taskId: "task-declined-press", resume: false },
+            deps,
+          );
+          return;
+        }
+        let run = Promise.resolve();
+        const ask = openLandingStagedTerminal(
+          key,
+          WINDOW_SURFACE_KEY,
+          (surface, fresh, request) => {
+            run = runStagedSandbox(surface, fresh, request, deps);
+          },
+        );
+        expect(ask.kind).toBe("taken");
+        await run;
+      };
+
+      // This stage's press ran and its answer was lost: it holds key K.
+      useStagedSandboxStore.getState().stage(key, target);
+      await press();
+      const held = readTerminalRequest("user-a", anchor);
+      const heldKey = built.auth.requests[0]?.clientRequestId;
+      if (held === null || !heldKey) throw new Error("expected a held key");
+      expect(held.clientRequestId).toBe(heldKey);
+
+      // Another window replaced the saved request with its own.
+      const other = {
+        target: { ...target, name: "other-window" },
+        clientRequestId: "key-of-the-other-window",
+        userId: "user-a",
+      };
+      expect(await swapTerminalRequest("user-a", anchor, held, other)).toBe(
+        true,
+      );
+      await press();
+
+      expect(built.auth.requests).toHaveLength(1);
+      expect(readStagedSandbox(key)).toMatchObject({
+        phase: "staged",
+        clientRequestId: heldKey,
+        failure: {
+          kind: "refused",
+          message: `Couldn't start ${target.name}`,
+          freshCreateKey: false,
+        },
+      });
+      const { container } = render(
+        <QueryClientProvider client={built.deps.queryClient}>
+          <RenderedSetupLine surfaceKey={key} />
+        </QueryClientProvider>,
+      );
+      const line = container.querySelector('[data-refusal="refused"]');
+      expect(line?.textContent).toContain(`Couldn't start ${target.name}`);
+      expect(screen.queryByText(/SBX-/)).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /Copy support reference/ }),
+      ).toBeNull();
+
+      // The other window's handoff retires its request; pressing again goes through.
+      expect(await swapTerminalRequest("user-a", anchor, other, null)).toBe(
+        true,
+      );
+      await press();
+
+      expect(
+        built.auth.requests.map((request) => request.clientRequestId),
+      ).toEqual([heldKey, heldKey]);
+    },
+  );
 });

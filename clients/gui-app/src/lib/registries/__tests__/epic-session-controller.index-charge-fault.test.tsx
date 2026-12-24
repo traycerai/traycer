@@ -21,13 +21,12 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
   defaultTestEpicSessionEnvironment,
-  deliverTestLegacyEpicSnapshot,
+  serveTestLaneEpicTask,
   fakeArtifactIndexLaneSource,
   installTestEpicSessionEnvironment,
-  installTestLegacyEpicStreamFactory,
+  installTestLaneEpicSessions,
   openTestEpicTab,
   setTestArtifactIndexLane,
-  type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
@@ -35,6 +34,7 @@ import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   ensureProcessMemoryRuntime,
   resetProcessMemoryRuntimeForTests,
@@ -95,8 +95,8 @@ describe("a runtime worker that faults before it registered its books", () => {
       readyComputers: ["host-a"],
       pool: "disabled",
     });
-    const streams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
     const spawn = getEpicRuntimeWorkerFactoryOverride();
     if (spawn === null) throw new Error("expected an installed worker factory");
     // The worker runs but none of its frames reach main, as before its module
@@ -119,7 +119,7 @@ describe("a runtime worker that faults before it registered its books", () => {
     controller.attachSurface(EPIC_ID, TAB_ID);
     await waitFor(() => expect(streams).toHaveLength(1));
     act(() => {
-      deliverTestLegacyEpicSnapshot(streams[0], "room-a");
+      serveTestLaneEpicTask(streams[0]);
     });
     await waitFor(() =>
       expect(

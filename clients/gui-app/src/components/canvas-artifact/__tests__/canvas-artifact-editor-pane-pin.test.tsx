@@ -40,7 +40,7 @@ import {
 import { CanvasArtifactEditor } from "../canvas-artifact-editor";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
-import type { CanvasLayoutStore } from "../canvas-layout-store";
+import type { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
 import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
 
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
@@ -66,20 +66,18 @@ const artifact = {
 } as const;
 const projections = {
   available: true,
-  layout: null as CanvasLayoutStore | null,
+  layout: null as RecordsCanvasLayoutStore | null,
 };
 vi.mock("@/lib/epic-selectors", async (original) => ({
   ...(await original<typeof import("@/lib/epic-selectors")>()),
   useArtifactById: () => (projections.available ? artifact : null),
-  useEpicArtifactBodyLease: () => undefined,
-  useEpicArtifactBodyAwareness: () => null,
 }));
 vi.mock("../use-canvas-layout", async (original) => ({
   ...(await original<typeof import("../use-canvas-layout")>()),
-  useCanvasLayout: () => projections.layout,
-}));
-vi.mock("@/hooks/host/use-host-records-hub", () => ({
-  useHostRecordsHubQuery: () => ({ data: { recordsHub: false } }),
+  useRecordsCanvasLayout: () =>
+    projections.layout === null
+      ? null
+      : { store: projections.layout, failure: null },
 }));
 vi.mock("@/providers/use-runner-host", async (original) => ({
   ...(await original<typeof import("@/providers/use-runner-host")>()),
@@ -145,7 +143,6 @@ function EditorInProvider() {
         notes: {},
         order: [],
       })}
-      awareness={null}
       user={{ name: "Ada", color: "#112233" }}
       sourceForBoard={() => null}
       boardFiles={null}
@@ -190,6 +187,8 @@ afterEach(() => {
   useAnchoredDraftStore.setState({ byEpicId: {} });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  projections.available = true;
+  projections.layout = null;
 });
 
 function pane(): HTMLElement {

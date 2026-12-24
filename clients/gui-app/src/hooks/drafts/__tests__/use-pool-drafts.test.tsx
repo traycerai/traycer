@@ -650,10 +650,13 @@ describe("pool drafts hooks", () => {
     ).not.toBe(cloudDraft.draftId);
   });
 
-  it("clears the targeted clean chat mirror when another dirty chat holds its id", async () => {
+  it.each([
+    "target-chat",
+    "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+  ])("clears only the clean mirror at %s on pool delete", async (chatId) => {
     withPool(true);
     const { poolRequest, answers } = installSurface(null);
-    const address = { epicId: "epic-1", chatId: "target-chat" };
+    const address = { epicId: "epic-1", chatId };
     const firstHolderAddress = { epicId: "epic-1", chatId: "first-holder" };
     const cloudDraft = composerDocument("shared-chat-draft", 1, address);
     if (cloudDraft.kind !== "chat-composer")

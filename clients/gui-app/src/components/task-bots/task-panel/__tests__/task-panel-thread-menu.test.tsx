@@ -32,9 +32,11 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { PARENT_BOT_PRIVATE_TOOLTIP } from "@/lib/chats/chat-sharing-ux";
 import {
   setCloudChats,
+  setCloudSharingDefault,
   setRunningChats,
 } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
@@ -133,9 +135,17 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     onChange: () => () => undefined,
   }),
 }));
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => {
+  const client = {
+    getActiveHostId: () => "host-a",
+    onChange: () => () => undefined,
+  };
+  return { useEpicSessionHostClient: () => client };
+});
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -158,10 +168,16 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   }) => options.select({ location: { pathname: "/epics" } }),
 }));
 
+const pointer = vi.hoisted(() => ({ coarse: false }));
+vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-coarse-pointer")>()),
+  useCoarsePointer: () => pointer.coarse,
+}));
 const sends = vi.hoisted(() => ({
   archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
   archiveMany: vi.fn(),
   rename: vi.fn(),
+  placement: vi.fn(),
   deleteChat: vi.fn(),
   visibility: vi.fn(),
 }));
@@ -180,6 +196,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
     mutateAsync: sends.archiveMany,
     isPending: false,
   }),
+  useThreadPlacement: () => ({ mutate: sends.placement, isPending: false }),
   useEpicRenameChat: () => ({ mutateAsync: sends.rename, isPending: false }),
   useEpicDeleteChat: () => ({
     mutateAsync: sends.deleteChat,
@@ -242,7 +259,7 @@ function bot(
 function published(
   chatId: string,
   visibility: "task" | "private",
-): CloudChatSummary {
+): CloudChatSummaryV16 {
   return {
     identity: { taskId: EPIC_ID, chatId, ownerUserId: ME },
     ownerHostId: "host-b",
@@ -322,7 +339,7 @@ function setAside(chatIds: ReadonlyArray<string>): void {
           outcome: "done",
           reason: null,
           kindlessAreUpdating: false,
-          exemptChatIds: [],
+          chatCreateReadiness: "ready",
           uncheckedChatIds: [],
           setAsideChatIds: chatIds.map((chatId) => ({
             ownerUserId: ME,
@@ -418,6 +435,7 @@ function showArchived(on: boolean): void {
 }
 
 const MANAGE_METHODS = {
+  "epic.reparentChat": { major: 1, minor: 1 },
   "epic.setChatArchived": { major: 1, minor: 1 },
   "epic.deleteChat": { major: 1, minor: 2 },
   "epic.renameChat": { major: 1, minor: 1 },
@@ -449,6 +467,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  pointer.coarse = false;
   cleanup();
   resetPrimaryFocusCoordinatorForTests();
   coolAllEpics();
@@ -498,12 +517,171 @@ function entryId(kind: MenuKind, entry: string, chatId: string): string {
     : `epic-sidebar-context-${entry}-${chatId}`;
 }
 
-const THREAD_MENU = ["Rename", "Archive", "Share with task", "Delete"];
+const THREAD_MENU = [
+  "Rename",
+  "Archive",
+  "Share with task",
+  "Move thread…",
+  "Make bot…",
+  "Delete",
+];
+
+it("keeps thread moves off hosts that only accept generic parent changes", async () => {
+  recordNegotiatedHostManifest(HOST, {
+    ...MANAGE_METHODS,
+    "epic.reparentChat": { major: 1, minor: 0 },
+  });
+  renderTab("bots", false);
+  await openMore(LIVE);
+  expect(entryLabels()).toEqual([
+    "Rename",
+    "Archive",
+    "Share with task",
+    "Delete",
+  ]);
+});
+
+it("hides promotion if the host reconnects without branch support", async () => {
+  renderTab("bots", false);
+  await openMore(LIVE);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Make bot…" }));
+  await screen.findByRole("dialog");
+  act(() => {
+    recordNegotiatedHostManifest(HOST, {
+      ...MANAGE_METHODS,
+      "epic.reparentChat": { major: 1, minor: 0 },
+    });
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sends.placement).not.toHaveBeenCalled();
+});
+
+it("on touch, excludes descendants and moves to a thread of another bot", async () => {
+  pointer.coarse = true;
+  warmTaskWith([
+    thread("child", "Child", { originThreadId: LIVE }),
+    bot("other", "Engineering", {}),
+    thread("past", "Past", { threadOf: "other", archivedAt: 1 }),
+    thread("target", "Payments", { threadOf: "other", originThreadId: "past" }),
+  ]);
+  renderTab("bots", true);
+  openContext(LIVE);
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Move thread…" }),
+  );
+  const picker = await screen.findByRole("combobox", {
+    name: "Move thread to",
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(within(picker).queryByRole("option", { name: /Child/ })).toBeNull();
+  expect(within(picker).queryByRole("option", { name: /Past/ })).toBeNull();
+  expect(
+    within(picker).getByRole("option", { name: "Bot · Engineering" }),
+  ).not.toBeNull();
+  setAside(["other"]);
+  expect(
+    within(picker).queryByRole("option", { name: "Engineering / Payments" }),
+  ).toBeNull();
+  expect(
+    within(picker).queryByRole("option", { name: "Bot · Engineering" }),
+  ).toBeNull();
+  setAside([]);
+  await userEvent.selectOptions(
+    picker,
+    within(picker).getByRole("option", { name: "Engineering / Payments" }),
+  );
+  expect(sends.placement).toHaveBeenCalledWith(
+    {
+      epicId: EPIC_ID,
+      chatId: LIVE,
+      hostId: HOST,
+      newParentId: "target",
+      threadAction: "move",
+    },
+    expect.anything(),
+  );
+});
+
+it("focuses the inline destination picker when moving by keyboard", async () => {
+  warmTaskWith([bot("other", "Engineering", {})]);
+  renderTab("bots", false);
+  const user = userEvent.setup();
+  screen.getByTestId(`epic-sidebar-more-${LIVE}`).focus();
+  await user.keyboard("{Enter}");
+  const move = await screen.findByRole("menuitem", { name: "Move thread…" });
+  move.focus();
+  await user.keyboard("{Enter}");
+  const picker = await screen.findByRole("combobox", {
+    name: "Move thread to",
+  });
+  expect(document.activeElement).toBe(picker);
+
+  await user.tab();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(
+    screen.getByTestId(`epic-sidebar-more-${LIVE}`),
+  );
+  expect(screen.queryByRole("combobox", { name: "Move thread to" })).toBeNull();
+  expect(sends.placement).not.toHaveBeenCalled();
+});
+
+it("moves an archived desktop row inline because it cannot drag", async () => {
+  showArchived(true);
+  renderTab("bots", false);
+  await openMore("t-old");
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Move thread…" }),
+  );
+  const picker = await screen.findByRole("combobox", {
+    name: "Move thread to",
+  });
+  expect(
+    within(picker).queryByRole("option", { name: /Retired bot/ }),
+  ).toBeNull();
+  await userEvent.selectOptions(picker, LIVE);
+  expect(sends.placement).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chatId: "t-old",
+      newParentId: LIVE,
+      threadAction: "move",
+    }),
+    expect.anything(),
+  );
+});
+
+it("dismisses promotion when edit permission is lost", async () => {
+  renderTab("bots", false);
+  await openMore(LIVE);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Make bot…" }));
+  await screen.findByRole("dialog");
+  setRole(null);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sends.placement).not.toHaveBeenCalled();
+});
+
+it("requires confirmation before promoting a thread on its own host", async () => {
+  renderTab("bots", false);
+  await openMore(LIVE);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("menuitem", { name: "Make bot…" }));
+  expect(sends.placement).not.toHaveBeenCalled();
+  await user.click(await screen.findByRole("button", { name: "Make bot" }));
+  expect(sends.placement).toHaveBeenCalledWith(
+    {
+      epicId: EPIC_ID,
+      chatId: LIVE,
+      hostId: HOST,
+      newParentId: null,
+      threadAction: "promote",
+    },
+    expect.anything(),
+  );
+});
 
 describe.each<MenuKind>(["more", "context"])(
   "an own thread in the Bots tab, from its %s menu",
   (kind) => {
-    it("lists Rename, Archive, Share with task and Delete, in that order, and no New child agent or Copy ID", async () => {
+    it("lists the thread management actions in order", async () => {
       renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
@@ -519,6 +697,8 @@ describe.each<MenuKind>(["more", "context"])(
         "Rename",
         "Archive",
         "Make private",
+        "Move thread…",
+        "Make bot…",
         "Delete",
       ]);
     });
@@ -705,6 +885,119 @@ describe.each<MenuKind>(["more", "context"])(
   },
 );
 
+describe("a thread's Share with task under a private bot", () => {
+  function privateBotCloudRows(
+    thread: Partial<CloudChatSummaryV16>,
+    botRow: Partial<CloudChatSummaryV16>,
+    stateDefault: boolean,
+  ): void {
+    setCloudChats([
+      {
+        ...published(BOT, "private"),
+        chatKind: "bot",
+        ownVisibility: "private",
+        ...botRow,
+      },
+      {
+        ...published(LIVE, "private"),
+        chatKind: "thread",
+        threadOf: BOT,
+        ownVisibility: "task",
+        ...thread,
+      },
+    ]);
+    if (stateDefault) setCloudSharingDefault("task");
+  }
+
+  function recordHierarchyManifest(): void {
+    resetNegotiatedManifests();
+    recordNegotiatedHostManifest(HOST, {
+      ...MANAGE_METHODS,
+      "epic.listCloudChats": { major: 1, minor: 6 },
+      [SET_CLOUD_CHAT_VISIBILITY_METHOD]: { major: 1, minor: 2 },
+    });
+  }
+
+  it.each<MenuKind>(["more", "context"])(
+    "is disabled with the bot-private tooltip, and sends nothing, from its %s menu",
+    async (kind) => {
+      recordHierarchyManifest();
+      privateBotCloudRows({}, {}, true);
+      renderTab("bots", false);
+      await OPENERS[kind](LIVE);
+
+      const share = await screen.findByTestId(
+        entryId(kind, "share-item", LIVE).replace(
+          "context-share-item",
+          "context-share",
+        ),
+      );
+      expect(share.textContent).toContain("Share with task");
+      expect(isDisabled(share)).toBe(true);
+      expect(share.textContent).toContain(PARENT_BOT_PRIVATE_TOOLTIP);
+      await userEvent.setup().click(share);
+      expect(sends.visibility).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps today's behaviour on a list that states no sharing default", async () => {
+    recordHierarchyManifest();
+    privateBotCloudRows({}, {}, false);
+    renderTab("bots", false);
+    await OPENERS.more(LIVE);
+
+    const share = await screen.findByTestId(
+      entryId("more", "share-item", LIVE),
+    );
+    expect(isDisabled(share)).toBe(false);
+  });
+
+  it("stays enabled when the bot is shared", async () => {
+    recordHierarchyManifest();
+    privateBotCloudRows(
+      {},
+      { visibility: "task", ownVisibility: "task" },
+      true,
+    );
+    renderTab("bots", false);
+    await OPENERS.more(LIVE);
+
+    const share = await screen.findByTestId(
+      entryId("more", "share-item", LIVE),
+    );
+    expect(isDisabled(share)).toBe(false);
+  });
+
+  it.each([
+    {
+      why: "the bot row states no ownVisibility",
+      record: true,
+      botRow: { ownVisibility: undefined },
+    },
+    {
+      why: "the host is below the hierarchy versions",
+      record: false,
+      botRow: {},
+    },
+  ])("keeps today's behaviour when $why", async ({ record, botRow }) => {
+    if (record) recordHierarchyManifest();
+    privateBotCloudRows({}, botRow, true);
+    renderTab("bots", false);
+    await OPENERS.more(LIVE);
+
+    const share = await screen.findByTestId(
+      entryId("more", "share-item", LIVE),
+    );
+    expect(isDisabled(share)).toBe(false);
+    await userEvent.setup().click(share);
+    expect(sends.visibility).toHaveBeenCalledWith({
+      taskId: EPIC_ID,
+      chatId: LIVE,
+      visibility: "task",
+    });
+  });
+});
+
 describe("the thread's menu on a phone", () => {
   it("shows the more button without hover", () => {
     renderTab("bots", true);
@@ -805,6 +1098,8 @@ describe("Show archived in the Bots tab", () => {
       "Rename",
       "Unarchive",
       "Share with task",
+      "Move thread…",
+      "Make bot…",
       "Delete",
     ]);
     await userEvent
@@ -975,7 +1270,10 @@ describe("Show archived in the Bots tab", () => {
       "menu.itemSelect",
       () => {
         selected = true;
-        handle.store.setState({ permissionRole: null });
+        handle.store.setState({
+          permissionRole: null,
+          confirmedPermissionRole: null,
+        });
       },
       { once: true },
     );
@@ -1229,6 +1527,8 @@ describe("Show archived lists every archived thread, titled or not", () => {
         "Rename",
         "Unarchive",
         "Share with task",
+        "Move thread…",
+        "Make bot…",
         "Delete",
       ]);
 
@@ -1273,6 +1573,8 @@ describe("Show archived lists every archived thread, titled or not", () => {
       "Rename",
       "Unarchive",
       "Share with task",
+      "Move thread…",
+      "Make bot…",
       "Delete",
     ]);
     expect(

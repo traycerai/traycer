@@ -51,6 +51,26 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     hostId: null,
   }),
 }));
+vi.mock("@/hooks/epic/use-epic-list-pinned-query", () => ({
+  useEpicListPinned: () => ({ data: undefined }),
+  useEpicListPinnedPeerId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
+  useEpicReorderPinned: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-set-pinned-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
+    >()),
+    useEpicSetPinned: () => ({ mutate: vi.fn() }),
+  }),
+);
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => ({ getActiveHostId: () => null }),
+}));
 
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =
@@ -60,8 +80,10 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 
 vi.mock("../use-task-list-environments", async () => {
   const { taskListEnvironments } = await import("../task-list-grouping");
+  const environments = taskListEnvironments([], []);
   return {
-    useTaskListEnvironments: () => taskListEnvironments([], []),
+    useTaskListEnvironments: () => environments,
+    useTaskListEnvironmentsRead: () => ({ environments, answered: true }),
   };
 });
 
@@ -98,8 +120,10 @@ const UNCHECKED_RESULT: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
-  uncheckedChatIds: [{ chatId: CHAT_ID, ownerUserId: "owner-b" }],
+  chatCreateReadiness: "ready",
+  uncheckedChatIds: [
+    { chatId: CHAT_ID, ownerUserId: "owner-b", reason: "no-evidence" },
+  ],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
 };

@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
@@ -15,6 +15,7 @@ import {
 } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
+  keepsPersonalLocalRow,
   type FirsthandHost,
   type HostsRunningConfiguration,
 } from "@/components/settings/environment/hosts-running-configuration-model";
@@ -31,6 +32,8 @@ import {
 const PERSONAL_TARGET = { kind: "personal" } as const;
 
 interface LiveConfigurationMembership extends HostsRunningConfiguration {
+  /** Personal lists this computer, but its first status still gates membership. */
+  readonly unreadListedHostId: string | null;
   readonly isMemberAtDispatch: (hostId: string) => boolean;
 }
 
@@ -49,9 +52,10 @@ function firsthandHost(host: HostScopeOption): FirsthandHost {
  * decides membership: a computer the cloud calls offline still runs the
  * configuration. For Personal, a host with a Local row is left out, by its
  * own status, by what it last reported, or because it never reported; this
- * computer is named only once its own status has answered; and a computer
- * that runs Personal by its own status is added when the list does not name
- * it (`hostsRunningConfiguration`).
+ * computer is named only once its own status has answered, or has no route
+ * to answer on (`awaitsOwnStatus`); and a computer that runs Personal by its
+ * own status is added when the list does not name it
+ * (`hostsRunningConfiguration`).
  *
  * Every surface that names or counts these hosts reads this: Personal's
  * dropdown row, Getting started, the move sheet's reach line.
@@ -132,17 +136,24 @@ export function useHostsRunningConfigurationRead(
   // it may still hold a Local row.
   const unreadHostIds = new Set(
     computers.computers
-      .filter(
-        (host) =>
-          host.isLocalMachine &&
-          (computers.statuses.get(host.hostId) ?? null) === null,
+      .filter((host) =>
+        awaitsOwnStatus(
+          host,
+          (computers.statuses.get(host.hostId) ?? null) !== null,
+        ),
       )
       .map((host) => host.hostId),
   );
   const data = environmentReadData(list);
+  const unreadListedHostId = unreadPersonalListedHostId({
+    personal: personalTarget,
+    data,
+    unreadHostIds,
+    localHostIds,
+  });
   const runningByStatus = computers.participants.map(firsthandHost);
   const firsthand = scope.hosts.map(firsthandHost);
-  const modelForRows = (rows: EnvironmentHostListResponseV12["hosts"]) =>
+  const modelForRows = (rows: EnvironmentHostSummaries["hosts"]) =>
     hostsRunningConfiguration({
       rows,
       personal: personalTarget,
@@ -183,8 +194,7 @@ export function useHostsRunningConfigurationRead(
         ? undefined
         : queryClient
             .getQueryCache()
-            .get<EnvironmentHostListResponseV12, HostRpcError>(listEntryHash)
-            ?.state;
+            .get<EnvironmentHostSummaries, HostRpcError>(listEntryHash)?.state;
     if (
       latest !== undefined &&
       environmentReadData({ data: true, error: latest.error }) === undefined
@@ -204,8 +214,8 @@ export function useHostsRunningConfigurationRead(
     membership: {
       hosts: model.hosts,
       isMemberAtDispatch,
+      unreadListedHostId,
       thisComputerUnread: unreadHostIds.size > 0,
-      collisions: model.collisions,
       state,
       readFailed: list.isError && !list.isFetching,
       retry,
@@ -213,6 +223,39 @@ export function useHostsRunningConfigurationRead(
     listEntryHash,
     ...listRefusals(list, listEntryHash),
   };
+}
+
+/**
+ * This computer's own status is still to come. With no route to its host
+ * there is nothing to ask, so it is not waited for: the list decides, as it
+ * does for every other computer that is away. A read that failed is still
+ * waited for, since the page offers to try it again.
+ */
+function awaitsOwnStatus(host: HostScopeOption, answered: boolean): boolean {
+  return host.isLocalMachine && !answered && host.connectable;
+}
+
+/** Personal lists this computer while its first status still gates membership. */
+function unreadPersonalListedHostId(input: {
+  readonly personal: boolean;
+  readonly data: EnvironmentHostSummaries | undefined;
+  readonly unreadHostIds: ReadonlySet<string>;
+  readonly localHostIds: ReadonlySet<string>;
+}): string | null {
+  if (
+    !input.personal ||
+    input.unreadHostIds.size === 0 ||
+    input.data === undefined
+  )
+    return null;
+  return (
+    input.data.hosts.find(
+      (row) =>
+        input.unreadHostIds.has(row.hostId) &&
+        !input.localHostIds.has(row.hostId) &&
+        !keepsPersonalLocalRow(row),
+    )?.hostId ?? null
+  );
 }
 
 /** Personal may have included a computer on the strength of its own status. */
@@ -227,7 +270,7 @@ function personalComputerStillIncluded(
   const status = client.getQueryData(key) ?? null;
   const version = readNegotiatedMethodVersion(hostId, "environment.status");
   if (
-    (host.isLocalMachine && status === null) ||
+    awaitsOwnStatus(host, status !== null) ||
     localPickerRow(host, status, version) !== null
   )
     return false;

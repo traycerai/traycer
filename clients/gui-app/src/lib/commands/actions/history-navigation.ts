@@ -18,6 +18,7 @@ import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   getEpicSessionHandleHostId,
@@ -30,6 +31,15 @@ import {
   cloudChatViewerIdSnapshot,
   readCloudKnownChatIds,
 } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  buildRelocatedChatNode,
+  evictMovedChatNotVisibleSessions,
+  resolveCurrentChatOwnerHostId,
+} from "@/lib/chats/chat-tab-ownership";
+import {
+  clearMovedChatStreamFailures,
+  recordChatMovedOwner,
+} from "@/lib/chats/chat-live-move-state";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 /**
@@ -317,6 +327,60 @@ function cloudKnownPredicate(
  *    - accepted: the stale restore that can follow is loop-safe (route sync
  *    closes it and canonicalizes once its session loads).
  */
+function resolveRestoredTileNode(
+  epicId: string,
+  tabId: string,
+  preserved: ClosedTilePayload,
+): ClosedTilePayload["node"] {
+  if (preserved.node.type !== "chat") return preserved.node;
+  const movedHostId = resolveCurrentChatOwnerHostId({
+    queryClient,
+    epicId,
+    chatId: preserved.node.id,
+    staleHostId: preserved.node.hostId,
+    ownerUserId: preserved.node.ownerUserId,
+  });
+  if (movedHostId === null) return preserved.node;
+  recordChatMovedOwner(epicId, preserved.node.id, movedHostId);
+  evictMovedChatNotVisibleSessions(epicId, preserved.node.id, movedHostId);
+  clearMovedChatStreamFailures({
+    epicId,
+    chatId: preserved.node.id,
+    originHostId: preserved.node.hostId,
+    excludeHostId: movedHostId,
+  });
+  // Never resurrect a closed tab bound to a stale host or mutate hostId on
+  // its old instanceId: discard the stale payload and restore (or focus) a
+  // fresh instance bound to the bot's current owning host.
+  useEpicCanvasStore
+    .getState()
+    .discardClosedTilePayload(tabId, preserved.node.instanceId);
+  return buildRelocatedChatNode(preserved.node, movedHostId, undefined);
+}
+
+/**
+ * Shows `node` in place of the closed tile. A moved bot may already be open on
+ * its new computer: go to that tab rather than adding a second one for it.
+ */
+function showRestoredTile(
+  tabId: string,
+  preferredPaneId: string | null,
+  closedNode: ClosedTilePayload["node"],
+  node: ClosedTilePayload["node"],
+): void {
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.canvasByTabId[tabId];
+  const openTab =
+    node === closedNode || canvas === undefined
+      ? null
+      : findPaneTabForRef(canvas, node);
+  if (openTab !== null) {
+    state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
+    return;
+  }
+  state.restoreClosedTilePreview(tabId, preferredPaneId, node);
+}
+
 function reopenClosedTilePreview(href: string): void {
   const epicTab = parseEpicTabHref(href);
   if (epicTab === null) {
@@ -375,10 +439,11 @@ function reopenClosedTilePreview(href: string): void {
     findPaneById(canvas.root, nestedTarget.paneId) !== null
       ? nestedTarget.paneId
       : null;
-  state.restoreClosedTilePreview(
+  showRestoredTile(
     epicTab.tabId,
     preferredPaneId,
     preserved.node,
+    resolveRestoredTileNode(epicTab.epicId, epicTab.tabId, preserved),
   );
 }
 

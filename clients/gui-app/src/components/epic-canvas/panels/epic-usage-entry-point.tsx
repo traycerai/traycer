@@ -1,3 +1,5 @@
+import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
   useEffect,
   useLayoutEffect,
@@ -5,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { LineChart } from "lucide-react";
+import { LayoutDashboard, LineChart } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
@@ -18,6 +20,7 @@ import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dial
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   clearSandboxUsage,
+  registerOpenUsageMenuDialog,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
@@ -48,6 +51,9 @@ function EpicUsageRequestDialogBody(props: {
   const sessionClient = useHostClientForHostId(sessionHostId);
   // The overview a person goes back to from a sandbox's usage.
   const [overview, setOverview] = useState(false);
+  const hasOpenMenuDialog = useSandboxUsageNavigation(
+    (state) => (state.openMenuDialogCounts[props.epicId] ?? 0) > 0,
+  );
   const request = useSandboxUsageNavigation((state) => state.request);
   const viewerId = useAuthStore((state) =>
     state.status === "signed-in"
@@ -55,19 +61,20 @@ function EpicUsageRequestDialogBody(props: {
       : null,
   );
   const matchingRequest = request?.epicId === props.epicId ? request : null;
-  const requestRef = useRef(matchingRequest);
+  const requestRef = useRef(hasOpenMenuDialog ? null : matchingRequest);
   useLayoutEffect(() => {
-    requestRef.current = matchingRequest;
-  }, [matchingRequest]);
+    requestRef.current = hasOpenMenuDialog ? null : matchingRequest;
+  }, [hasOpenMenuDialog, matchingRequest]);
   useEffect(() => {
     if (
+      !hasOpenMenuDialog &&
       matchingRequest !== null &&
       (viewerId === null || matchingRequest.viewerId !== viewerId)
     ) {
       if (useSandboxUsageNavigation.getState().request === matchingRequest)
         clearSandboxUsage();
     }
-  }, [matchingRequest, viewerId]);
+  }, [hasOpenMenuDialog, matchingRequest, viewerId]);
   useEffect(
     () => () => {
       const current = requestRef.current;
@@ -84,7 +91,8 @@ function EpicUsageRequestDialogBody(props: {
       ? matchingRequest.sandboxId
       : null;
 
-  if (!overview && selectedSandboxId === null) return null;
+  if (hasOpenMenuDialog || (!overview && selectedSandboxId === null))
+    return null;
 
   return (
     <EpicUsageDialog
@@ -165,24 +173,65 @@ function EpicUsageMenuDialogBody(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const target = useEpicUsageTarget();
-  // A sandbox picked in this dialog is a request the task's one request
-  // dialog (`EpicUsageRequestDialog`) opens on, with its way back to the
-  // overview: this one closes rather than stay under it.
-  const requested = useSandboxUsageNavigation(
-    (state) => state.request?.epicId === props.epicId,
+  const active = props.open && target !== null;
+  const request = useSandboxUsageNavigation((state) => state.request);
+  const viewerId = useAuthStore((state) =>
+    state.status === "signed-in"
+      ? (state.contextMetadata?.userId ?? null)
+      : null,
   );
-  const { open, onOpenChange } = props;
+  const matchingRequest = request?.epicId === props.epicId ? request : null;
+  const selectedSandboxId =
+    viewerId !== null && matchingRequest?.viewerId === viewerId
+      ? matchingRequest.sandboxId
+      : null;
+  const ownedRequestRef = useRef(active ? matchingRequest : null);
+  useLayoutEffect(() => {
+    ownedRequestRef.current = active ? matchingRequest : null;
+  }, [active, matchingRequest]);
+  // While this dialog is open it owns any sandbox request for this task,
+  // keeping the same dialog instance (and its window, metric and grouping)
+  // while `EpicUsageRequestDialog` stays silent.
+  useLayoutEffect(() => {
+    if (!active) return;
+    const unregister = registerOpenUsageMenuDialog(props.epicId);
+    return () => {
+      const current = ownedRequestRef.current;
+      if (
+        current !== null &&
+        useSandboxUsageNavigation.getState().request === current
+      )
+        clearSandboxUsage();
+      unregister();
+    };
+  }, [active, props.epicId]);
   useEffect(() => {
-    if (open && requested) onOpenChange(false);
-  }, [onOpenChange, open, requested]);
+    if (
+      active &&
+      matchingRequest !== null &&
+      (viewerId === null || matchingRequest.viewerId !== viewerId)
+    ) {
+      if (useSandboxUsageNavigation.getState().request === matchingRequest)
+        clearSandboxUsage();
+    }
+  }, [active, matchingRequest, viewerId]);
   if (target === null) return null;
+  const clearOwnRequest = (): void => {
+    if (useSandboxUsageNavigation.getState().request?.epicId === props.epicId)
+      clearSandboxUsage();
+  };
   return (
     <EpicUsageDialog
       epicId={props.epicId}
       client={target.client}
       open={props.open}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={(next) => {
+        if (!next) clearOwnRequest();
+        props.onOpenChange(next);
+      }}
       chatTitles={null}
+      selectedSandboxId={selectedSandboxId}
+      onSandboxOverview={clearOwnRequest}
     />
   );
 }
@@ -235,4 +284,58 @@ function useEpicUsageTarget(): EpicUsageTarget | null {
   const client = useHostClientForHostId(hostId);
   const supported = useUsageSummarySupported(hostId);
   return hostId === null || !supported ? null : { client };
+}
+
+export function TaskDashboardAction(props: {
+  readonly surface: "menu" | "card";
+  readonly onSelect: () => void;
+}): ReactNode {
+  const hostId = useEpicSessionHostId();
+  const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
+  if (hostId === null || !supported) return null;
+  if (props.surface === "menu")
+    return (
+      <DropdownMenuItem
+        data-testid="task-dashboard-menu-item"
+        onSelect={props.onSelect}
+      >
+        <LayoutDashboard />
+        Dashboard
+      </DropdownMenuItem>
+    );
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-haspopup="dialog"
+      data-testid="task-dashboard-labelled-button"
+      onClick={props.onSelect}
+    >
+      <LayoutDashboard data-icon="inline-start" />
+      Dashboard
+    </Button>
+  );
+}
+
+export function TaskDashboardMenuDialog(props: {
+  readonly viewTabId: string;
+  readonly epicId: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  const hostId = useEpicSessionHostId();
+  const client = useHostClientForHostId(hostId);
+  const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
+  if (hostId === null || !supported) return null;
+  return (
+    <StatusRowChromeBoundary label="task dashboard">
+      <TaskDashboardDialog
+        hostId={hostId}
+        key={hostId}
+        client={client}
+        {...props}
+      />
+    </StatusRowChromeBoundary>
+  );
 }

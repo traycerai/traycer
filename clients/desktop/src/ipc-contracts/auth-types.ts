@@ -5,6 +5,10 @@
  * the preload boundary rule) rather than reaching into the shared package,
  * mirroring how `host-management-types.ts` re-exports the host contract.
  */
+export type {
+  ConnectorReturnDelivery,
+  ConnectorReturnStore,
+} from "@traycer-clients/shared/platform/connector-return";
 export type { AuthTokenRefreshResult } from "@traycer-clients/shared/platform/runner-host";
 
 // Credentials-file token-store payloads (tech plan §3) crossing the preload

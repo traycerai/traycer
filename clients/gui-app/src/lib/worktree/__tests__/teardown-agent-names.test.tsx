@@ -4,10 +4,7 @@ import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-bu
 import { TeardownForceDeleteDialog } from "@/components/worktree/teardown-force-delete-dialog";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import {
-  INERT_ARTIFACT_RECORDS,
-  INERT_ROOT_STATE_PORT,
-} from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   chatListRow,
   mountEpicSession,
@@ -80,7 +77,6 @@ function seedOpenEpicWithChatTitle(title: string): {
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
     ...INERT_ARTIFACT_RECORDS,
   };
   __getOpenEpicRegistryForTests().acquire("epic-1", () => handle);

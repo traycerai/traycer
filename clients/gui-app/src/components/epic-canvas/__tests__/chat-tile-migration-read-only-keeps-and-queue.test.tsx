@@ -3,7 +3,6 @@ import {
   giveReason,
   openTile,
   phone,
-  publishRecord,
   REASONS,
   resetMigrationReadOnlyTile,
 } from "./chat-tile-migration-read-only-test-support";
@@ -31,9 +30,8 @@ import {
 } from "./chat-tile-queue-edit-harness";
 import {
   AGENT_NOTICE,
+  emitHostVerdict,
   liveHandle,
-  NAMED,
-  setResult,
   UNCHECKED_NOTICE,
 } from "./chat-tile-migration-reason-harness";
 
@@ -111,8 +109,8 @@ describe("what a chat with a reason keeps", () => {
     async (_name, result, notice) => {
       hostState.turnRunning = true;
       await openTile();
-      giveReason(result);
       emitPendingQuestion("Which path should we take?");
+      giveReason(result);
 
       const card = await screen.findByTestId("interview-card");
       expect(screen.getByText(notice)).not.toBeNull();
@@ -140,8 +138,7 @@ describe("what a chat with a reason keeps", () => {
       hostState.turnRunning = true;
       await openTile();
       giveReason(result);
-      publishRecord("bot", 3);
-      setResult({});
+      emitHostVerdict({ kind: "bot" }, { kind: "allowed" });
       await waitFor(() => {
         expect(screen.queryByText(notice)).toBeNull();
       });
@@ -164,7 +161,7 @@ describe("what a chat with a reason keeps", () => {
     },
   );
 
-  it("keeps Try again and Report above a question drawn in full on a chat not checked", async () => {
+  it("keeps Try again and Report above a question drawn in full on an unreachable chat", async () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     hostState.turnRunning = true;
@@ -179,9 +176,8 @@ describe("what a chat with a reason keeps", () => {
     act(() => {
       handle.store.setState({ retryChatMigration: retry });
     });
-    giveReason({ uncheckedChatIds: NAMED });
-
     emitPendingQuestion("Which path should we take?");
+    giveReason("unchecked-unreachable");
 
     await screen.findByTestId("interview-card");
     expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
@@ -218,7 +214,7 @@ describe("what a chat with a reason keeps", () => {
 
       expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["stop"]);
 
-      publishRecord("agent", 3);
+      emitHostVerdict({ kind: "agent" }, { kind: "refused", code: "agent" });
 
       await waitFor(() => {
         expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();

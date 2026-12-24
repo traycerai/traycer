@@ -3,7 +3,10 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import { listHarnessModelsResponseSchema } from "@traycer/protocol/host/agent/shared";
-import { createEpicResponseSchemaV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  createEpicResponseSchemaV17,
+  isEpicCreateIntentChatCommitted,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import {
   AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
@@ -13,8 +16,10 @@ import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version"
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import { defaultProfileForSignedOutTerminal } from "../../../shared/providers/provider-ambient-auth";
 import { providerIdFromHarnessOrProviderName } from "../../../shared/providers/provider-harness-ids";
+import { isAdmittingAnswer } from "../../../shared/host-transport/host-door-state";
 import {
   HostMethodVersionUnsatisfiedError,
+  HostRpcError,
   HostTransportFailureError,
   mayHaveReachedHost,
   type RequestOfMethod,
@@ -29,13 +34,19 @@ import {
   hostRpcToCliError,
   hostRpcWroteNoRequest,
   invalidHostResponseError,
+  isManagedDoorRefusal,
   isRequestVersionProjectionError,
   parseCanonicalHostResponse,
   parseUserInput,
   PLAIN_DISPATCH,
   resolveEndpoint,
+  resolveManagedEndpoint,
   type HostRpcDispatch,
 } from "../internal/host-rpc";
+import {
+  isManagedSignIn,
+  readManagedActor,
+} from "../internal/managed-host-auth";
 import { CREDENTIALS_LOCK_WAIT_MS } from "../store/credentials-store";
 import { cliTaskCreateKeysDir } from "../store/paths";
 import {
@@ -58,6 +69,7 @@ import {
 import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   localTaskPlacement,
+  managedLocalTaskPlacement,
   openTaskPlacement,
   readTaskCloud,
   readTaskHosts,
@@ -77,7 +89,10 @@ import {
 /**
  * Starts a task as the signed-in person. Without an explicit destination it
  * uses this machine's host and the personal account. With a destination, the
- * selected host determines task ownership and first-message billing.
+ * selected host determines task ownership and first-message billing. On a
+ * machine whose sign-in is managed (a sandbox), a Task on this machine is
+ * started as the account its host acts for: the owner of a person's sandbox,
+ * the environment of a team's.
  *
  * The host owns title generation and the first turn. Exit 0 means the host
  * accepted the task, first agent and initial message.
@@ -149,6 +164,7 @@ interface TaskIds {
  */
 type CreateOutcome =
   | { readonly kind: "created" }
+  | { readonly kind: "created-opening-failed"; readonly error: CliError }
   | { readonly kind: "not-created"; readonly error: unknown }
   | { readonly kind: "unknown"; readonly error: unknown };
 
@@ -166,22 +182,10 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       );
     }
     const input = parseTaskCreateInput(opts);
-    const auth = await resolveHostAuth("required");
-    if (auth === null) {
-      throw cliError({
-        code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
-        message:
-          "traycer: not signed in - run `traycer login` to authenticate.",
-        details: null,
-        exitCode: 1,
-      });
-    }
     const host = opts.host;
     // A local invocation resolves its endpoint before reading the replay record.
-    const local =
-      host === null && !opts.sandbox
-        ? localTaskPlacement(await resolveEndpoint(), auth, null, auth.userId)
-        : null;
+    const caller = await resolveTaskCaller(host === null && !opts.sandbox);
+    const local = caller.local;
     const readNamed = async (cloud: TaskCloud) => {
       if (host === null) return null;
       return selectTaskHost(await readTaskHosts(cloud), host);
@@ -203,7 +207,8 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
 
     if (opts.idempotencyKey === null && !opts.sandbox) {
       const ids = mintIds();
-      const cloud = host === null ? null : await readTaskCloud(auth);
+      const cloud =
+        host === null ? null : await readTaskCloud(personAuth(caller));
       const named = cloud === null ? null : await readNamed(cloud);
       const target = await openPlacement(cloud, named);
       try {
@@ -212,7 +217,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           opts.profile !== null,
           target,
         );
-        const outcome = await sendCreate(input, settings, ids, auth, target);
+        const outcome = await sendCreate(input, settings, ids, caller, target);
         if (outcome.kind !== "created") throw failureFor(outcome, ids, "");
         return created(
           ids,
@@ -256,7 +261,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       opts.idempotencyKey ?? `sandbox:${fingerprintFor(host, undefined)}`;
     const recordPath = taskCreateKeyRecordPath(
       cliTaskCreateKeysDir(config.environment),
-      auth.userId,
+      caller.userId,
       key,
     );
     return withTaskCreateKeyLock(
@@ -331,7 +336,8 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           ) {
             // Older records contain only a hash of the resolved host.
             replayHostId =
-              (await readNamed(await readTaskCloud(auth)))?.hostId ?? null;
+              (await readNamed(await readTaskCloud(personAuth(caller))))
+                ?.hostId ?? null;
           }
           assertFingerprint(existing.record, replayHostId);
           return created(
@@ -357,7 +363,9 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         }
 
         const cloud =
-          host === null && !opts.sandbox ? null : await readTaskCloud(auth);
+          host === null && !opts.sandbox
+            ? null
+            : await readTaskCloud(personAuth(caller));
         const named = cloud === null ? null : await readNamed(cloud);
         const namedSandbox =
           named?.kind === "sandbox" ? named.displayName : null;
@@ -472,7 +480,13 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             ).catch(() => undefined);
             throw error;
           }
-          const outcome = await sendCreate(input, settings, ids, auth, target);
+          const outcome = await sendCreate(
+            input,
+            settings,
+            ids,
+            caller,
+            target,
+          );
           if (outcome.kind === "not-created") {
             if (sandboxRecord === null) await clearTaskCreateKey(recordPath);
             else await writeTaskCreateKey(recordPath, sandboxRecord);
@@ -486,6 +500,25 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             throw failureFor(outcome, ids, ` ${advice}`);
           }
           const sandboxName = sandboxRecord?.plan.name ?? namedSandbox;
+          if (outcome.kind === "created-opening-failed") {
+            if (implicitKey) {
+              await clearTaskCreateKey(recordPath).catch(() => undefined);
+            } else {
+              await writeTaskCreateKey(recordPath, {
+                taskId: ids.taskId,
+                agentId: ids.agentId,
+                state: "done",
+                ...(named === null || host === null
+                  ? {}
+                  : { destination: { selector: host, hostId: named.hostId } }),
+                ...(sandboxName === null ? {} : { sandboxName }),
+                ...(defaultModel === null ? {} : { defaultModel }),
+                ...fingerprint,
+                writtenAt: Date.now(),
+              }).catch(() => undefined);
+            }
+            throw failureFor(outcome, ids, "");
+          }
           try {
             if (implicitKey) {
               await clearTaskCreateKey(recordPath);
@@ -544,6 +577,55 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       },
     );
   };
+}
+
+/**
+ * Who starts the Task: the person signed in with `traycer login`, or, for a
+ * Task on a machine whose sign-in is managed, the account its managed door
+ * confirms. `local` is this machine's placement when the Task stays here.
+ */
+interface TaskCaller {
+  readonly userId: string;
+  readonly managedTeam: boolean;
+  readonly auth: HostAuth | null;
+  readonly local: TaskPlacement | null;
+}
+
+async function resolveTaskCaller(localTask: boolean): Promise<TaskCaller> {
+  // Another computer or a new sandbox is chosen and paid for by a person:
+  // there `resolveHostAuth` refuses a managed sign-in.
+  if (localTask && isManagedSignIn()) {
+    const endpoint = await resolveManagedEndpoint();
+    const actor = await readManagedActor(endpoint, null);
+    return {
+      userId: actor.userId,
+      managedTeam: actor.kind === "team",
+      auth: null,
+      local: managedLocalTaskPlacement(endpoint, actor.userId),
+    };
+  }
+  const auth = await resolveHostAuth("required");
+  if (auth === null) {
+    throw cliError({
+      code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+      message: "traycer: not signed in - run `traycer login` to authenticate.",
+      details: null,
+      exitCode: 1,
+    });
+  }
+  return {
+    userId: auth.userId,
+    managedTeam: false,
+    auth,
+    local: localTask
+      ? localTaskPlacement(await resolveEndpoint(), auth, null, auth.userId)
+      : null,
+  };
+}
+
+function personAuth(caller: TaskCaller): HostAuth {
+  if (caller.auth === null) throw new Error("Missing personal sign-in");
+  return caller.auth;
 }
 
 // A rail, not a boundary: an agent that holds this shell also holds the
@@ -745,7 +827,7 @@ async function sendCreate(
   input: TaskCreateInput,
   settings: RequestSettings,
   ids: TaskIds,
-  auth: HostAuth,
+  caller: TaskCaller,
   target: TaskPlacement,
 ): Promise<CreateOutcome> {
   const now = Date.now();
@@ -778,7 +860,7 @@ async function sendCreate(
         messageId: randomUUID(),
         clientActionId: randomUUID(),
         content: plainTextPromptContent(input.message),
-        sender: { type: "user", userId: auth.userId },
+        sender: { type: "user", userId: caller.userId },
         settings,
         accountContext:
           target.teamId === null
@@ -816,28 +898,130 @@ async function sendCreate(
   try {
     response = await target.request("epic.create", request, dispatch);
   } catch (error) {
-    return requestFrameNeverWritten(error)
+    return creationRuledOut(error, caller.managedTeam)
       ? { kind: "not-created", error: hostRpcToCliError(error) }
       : { kind: "unknown", error: hostRpcToCliError(error) };
   }
   try {
     const parsed = parseCanonicalHostResponse(
       "epic.create",
-      createEpicResponseSchemaV12,
+      createEpicResponseSchemaV17,
       response,
     );
-    if (parsed.refusal === undefined) return { kind: "created" };
-    // Both refusal kinds are decided before the host's commit point, so
-    // nothing was seeded. The host's message and remedy name the fix.
-    return {
-      kind: "not-created",
-      error: cliError({
+    if (parsed.refusal !== undefined) {
+      const { kind, message, remedy } = parsed.refusal;
+      // A mismatch means a different request already holds these ids, so a
+      // Task may exist under them. Every other pre-intent refusal made nothing.
+      const mismatch = kind === "mismatch";
+      const error = cliError({
         code: CLI_ERROR_CODES.HOST_BUSY,
-        message: `traycer: the host did not create the Task. ${parsed.refusal.message} ${parsed.refusal.remedy}`,
-        details: { refusal: parsed.refusal.kind },
+        message: `traycer: ${mismatch ? "the host holds a different request under these ids." : "the host did not create the Task."} ${message} ${remedy}`,
+        details: { refusal: kind },
         exitCode: 1,
-      }),
-    };
+      });
+      return mismatch
+        ? { kind: "unknown", error }
+        : { kind: "not-created", error };
+    }
+    if (parsed.intent !== undefined) {
+      const { step } = parsed.intent;
+      switch (step.kind) {
+        case "delivered":
+          return { kind: "created" };
+        case "chat-committed":
+          if (step.retry === null) {
+            return { kind: "created" };
+          }
+          return {
+            kind: "created-opening-failed",
+            error: cliError({
+              code: CLI_ERROR_CODES.HOST_BUSY,
+              message: `traycer: the Task was created, and its opening message is waiting to be sent. ${step.retry.message}`,
+              details: { step: step.kind, retryReason: step.retry.reason },
+              exitCode: 1,
+            }),
+          };
+        case "task-refused": {
+          const detail =
+            step.remedy === null
+              ? step.message
+              : `${step.message} ${step.remedy}`;
+          return {
+            kind: "not-created",
+            error: cliError({
+              code: CLI_ERROR_CODES.HOST_BUSY,
+              message: `traycer: the host did not create the Task. ${detail}`,
+              details: { step: step.kind, code: step.code },
+              exitCode: 1,
+            }),
+          };
+        }
+        case "abandoned":
+          return {
+            kind: "not-created",
+            error: cliError({
+              code: CLI_ERROR_CODES.HOST_BUSY,
+              message: `traycer: the host did not create the Task. ${step.message}`,
+              details: { step: step.kind, reason: step.reason },
+              exitCode: 1,
+            }),
+          };
+        case "awaiting-sign-in": {
+          if (isEpicCreateIntentChatCommitted(step)) {
+            return {
+              kind: "created-opening-failed",
+              error: cliError({
+                code: CLI_ERROR_CODES.HOST_BUSY,
+                message:
+                  "traycer: the Task was created, and its opening message is waiting for sign-in. Sign back in with the original account to finish sending it.",
+                details: { step: step.kind },
+                exitCode: 1,
+              }),
+            };
+          }
+          return {
+            kind: "unknown",
+            error: cliError({
+              code: CLI_ERROR_CODES.HOST_BUSY,
+              message:
+                "traycer: the host accepted the Task request and is waiting to finish it. Sign back in with the original account and retry with the same key.",
+              details: { step: step.kind },
+              exitCode: 1,
+            }),
+          };
+        }
+        case "creating-task":
+        case "committing-chat": {
+          const detail =
+            step.retry?.message ??
+            "Retry with the same key once the service is ready.";
+          return {
+            kind: "unknown",
+            error: cliError({
+              code: CLI_ERROR_CODES.HOST_BUSY,
+              message: `traycer: the host accepted the Task request and is waiting to finish it. ${detail}`,
+              details: { step: step.kind },
+              exitCode: 1,
+            }),
+          };
+        }
+        case "stopped":
+        case "refused":
+        case "preparation-failed": {
+          const detail = step.kind === "stopped" ? step.message : step.reason;
+          return {
+            kind: "created-opening-failed",
+            error: cliError({
+              code: CLI_ERROR_CODES.HOST_BUSY,
+              message: `traycer: the Task was created, and its opening message was not sent. ${detail}`,
+              details: { step: step.kind },
+              exitCode: 1,
+            }),
+          };
+        }
+      }
+    }
+    return { kind: "created" };
   } catch (error) {
     // An answer this CLI cannot read came from a host that may have
     // committed the create.
@@ -846,16 +1030,24 @@ async function sendCreate(
 }
 
 /**
- * True only for a failure that proves the request frame was never written,
- * read off the transport's own statements. A host error response, a lost
- * answer, or a retry episode whose earlier attempt went out are not on this
- * list: the host commits a create before it answers, and can still fail
- * after that (a response that fails validation, a downgrade), so each of
- * those may have made the Task.
+ * A create can commit before its response fails. Only a failure before
+ * dispatch or a refusal known to precede creation can release the key.
  */
-function requestFrameNeverWritten(error: unknown): boolean {
+function creationRuledOut(error: unknown, managedTeam: boolean): boolean {
   if (hostRpcWroteNoRequest(error)) return true;
   if (error instanceof RetryEpisodeOutcomeUnknownError) return false;
+  // Refused at a managed door's method gate, before any handler ran.
+  if (isManagedDoorRefusal(error)) return true;
+  // For a managed team, epic.create checks the write seat before entering
+  // the create core. Only the direct answer to this send proves that denial.
+  if (
+    managedTeam &&
+    error instanceof HostRpcError &&
+    error.method === "epic.create" &&
+    error.code === "E_ROLE_FORBIDDEN"
+  ) {
+    return isAdmittingAnswer(error) && !mayHaveReachedHost(error);
+  }
   // Refused against this connection's manifest, before the request frame.
   if (error instanceof HostMethodVersionUnsatisfiedError) return true;
   if (error instanceof HostTransportFailureError) {
@@ -871,6 +1063,25 @@ function failureFor(
   keyNote: string,
 ): unknown {
   if (outcome.kind === "not-created") return outcome.error;
+  if (outcome.kind === "created-opening-failed") {
+    const note = `Task ${ids.taskId} (first agent ${ids.agentId}) was created.`;
+    const existingDetails =
+      outcome.error.details !== null &&
+      typeof outcome.error.details === "object" &&
+      !Array.isArray(outcome.error.details)
+        ? outcome.error.details
+        : {};
+    return cliError({
+      code: outcome.error.code,
+      message: `${outcome.error.message} ${note}`,
+      details: {
+        ...existingDetails,
+        taskId: ids.taskId,
+        agentId: ids.agentId,
+      },
+      exitCode: outcome.error.exitCode,
+    });
+  }
   const note = `Task ${ids.taskId} (first agent ${ids.agentId}) may have been created.${keyNote}`;
   if (outcome.error instanceof CliError) {
     return cliError({

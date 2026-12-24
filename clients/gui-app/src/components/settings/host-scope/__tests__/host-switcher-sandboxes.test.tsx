@@ -55,6 +55,7 @@ function listed(
 ): HostScopeSandbox {
   return {
     state,
+    registryState: state,
     frozen,
     summary: sandboxSummaryFixture({
       id: `sbx-${hostId}`,
@@ -103,6 +104,7 @@ const UNKNOWN_BURST = sandboxOption({
   connectable: true,
   sandbox: {
     state: "awake",
+    registryState: "awake",
     frozen: false,
     summary: null,
     ownerKind: "unknown",
@@ -116,6 +118,7 @@ const POD_AWAKE = sandboxOption({
   connectable: true,
   sandbox: {
     state: "awake",
+    registryState: "awake",
     frozen: false,
     summary: sandboxSummaryFixture({
       id: "sbx-pod-awake",
@@ -132,6 +135,7 @@ const POD_RELEASED = sandboxOption({
   connectable: false,
   sandbox: {
     state: "released",
+    registryState: "released",
     frozen: false,
     summary: sandboxSummaryFixture({
       id: "sbx-pod-released",
@@ -189,6 +193,10 @@ function renderSwitcher(input: {
 function row(hostId: string): HTMLElement {
   return screen.getByTestId(`settings-host-switcher-option-${hostId}`);
 }
+
+vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
+  useRefreshHostDirectoryOnOpen: () => undefined,
+}));
 
 describe("<HostSwitcher /> sandbox choices", () => {
   it("shows permitted personal and sandbox rows in one flat list, and never an unconfirmed or burst sandbox", () => {
@@ -455,6 +463,7 @@ describe("<HostSwitcher /> a sandbox no host row stands for", () => {
           environmentId: "env_1",
         }),
       ],
+      sandboxListFailed: false,
       nowMs: 0,
     });
     return [PERSONAL, ...built];

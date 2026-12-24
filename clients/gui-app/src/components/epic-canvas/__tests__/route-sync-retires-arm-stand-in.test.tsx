@@ -13,11 +13,8 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   installHostConnectionRegistrySource,
@@ -31,7 +28,12 @@ import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { selectUnfoldedCloudChats } from "@/lib/chats/unified-chat-list";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -86,6 +88,7 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     retireSeededOpenerPane: () => undefined,
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
+    canvasByTabId: {},
   };
   const emptyCanvas = {
     root: null,
@@ -162,58 +165,24 @@ vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
   }),
 }));
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: CREATOR,
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 function newSession(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: CREATOR,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
+  lanes.serve(laneTask({ title: "Epic", permissionRole: "editor" }));
   return handle;
 }
 
@@ -411,7 +380,7 @@ describe("route sync and the environment arm's copy of a just-created chat", () 
       },
       leases: null,
     });
-    const environmentRow: ChatRecordSummaryV17 = {
+    const environmentRow: CompatibleChatRecordSummary = {
       chatId: CHAT_ID,
       ownerUserId: ENV,
       originHostId: TEAM_HOST,
@@ -429,6 +398,7 @@ describe("route sync and the environment arm's copy of a just-created chat", () 
       docResident: false,
       evicted: false,
       pendingMove: false,
+      ownerEpoch: 0,
     };
     handle.store.getState().applyChatRecords([environmentRow], null);
 

@@ -54,7 +54,10 @@ import {
 import * as settingsSaveMapping from "@traycer/protocol/host/environment/settings-save-mapping";
 import { useProvidersDeleteEnvOverride } from "@/hooks/providers/use-providers-delete-env-override-mutation";
 import { useProvidersSetEnvOverride } from "@/hooks/providers/use-providers-set-env-override-mutation";
+import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
 import { useProvidersUsePackVersion } from "@/hooks/providers/use-providers-use-pack-version-mutation";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { SettingsSaveEditorProvider } from "@/providers/settings-save-editor-provider";
 import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-profile-mutation";
 import { useRemoveProviderProfileForClient } from "@/hooks/providers/use-remove-provider-profile-mutation";
 import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
@@ -1265,6 +1268,91 @@ describe("on a computer running Personal", () => {
     expect(harness.saveRequests).toEqual([]);
   });
 
+  describe("a Claude Code variable stored under both key forms", () => {
+    const CLAUDE_KEY = "claude:ANTHROPIC_API_KEY";
+    const OLD_CLAUDE_KEY = "claude-code:ANTHROPIC_API_KEY";
+    const CLAUDE_TARGET = {
+      providerId: "claude-code",
+      key: "ANTHROPIC_API_KEY",
+    } as const;
+
+    function claudeHarness(rows: readonly AuthnItemRow[]): SaveHarness {
+      const harness = makeSaveHarness({ ownerKind: "user", rows });
+      harness.state.serviceKeepsWrites = true;
+      harness.state.listedProviders = [providerMutationState("claude-code")];
+      return harness;
+    }
+
+    function storedRow(
+      key: string,
+      value: string,
+      revision: number,
+    ): AuthnItemRow {
+      return itemRow(
+        { kind: "env_override", key },
+        "macos",
+        { value },
+        revision,
+      );
+    }
+
+    it("edits an old-form row at its stored key and revision", async () => {
+      const harness = claudeHarness([storedRow(OLD_CLAUDE_KEY, "old", 5)]);
+      const { result } = renderHook(
+        () =>
+          useProvidersSetEnvOverride(
+            () => "new-value",
+            () => undefined,
+          ),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "env_override");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          ...CLAUDE_TARGET,
+          executableWriteGrant: null,
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "PUT",
+          body: {
+            key: OLD_CLAUDE_KEY,
+            os: "macos",
+            value: { value: "new-value" },
+            revision: 5,
+            upload: null,
+          },
+        },
+      ]);
+    });
+
+    it("sends one delete for the winning row when both forms exist at the same OS", async () => {
+      const harness = claudeHarness([
+        storedRow(CLAUDE_KEY, "shadowed", 2),
+        storedRow(OLD_CLAUDE_KEY, "winner", 7),
+      ]);
+      const { result } = renderHook(() => useProvidersDeleteEnvOverride(), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "env_override");
+
+      await act(async () => {
+        await result.current.mutateAsync(CLAUDE_TARGET);
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "DELETE",
+          body: { key: OLD_CLAUDE_KEY, os: "macos", revision: 7, upload: null },
+        },
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+  });
+
   it("keeps an account's rename on a computer too old to name its item", async () => {
     const harness = makeSaveHarness({
       ownerKind: "user",
@@ -1420,6 +1508,211 @@ describe("on a computer running Personal", () => {
       expect(answer).toEqual({ result: expected });
     },
   );
+
+  it("follows providers.usePackVersion and providers.setPackPolicy to pack_policy on a team pool page under one shared editor", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      rowsByKind: {
+        pack_policy: [
+          itemRow(
+            { kind: "pack_policy", key: "pack-a" },
+            null,
+            { pinnedVersion: "1.2.0", autoDownload: true },
+            3,
+          ),
+        ],
+      },
+    });
+    harness.state.serviceKeepsWrites = true;
+    harness.state.listedProviders = [
+      {
+        ...providerMutationState(PROVIDER_ID),
+        packId: "pack-a",
+        managedVersions: {
+          autoDownload: false,
+          pinnedVersion: "1.3.0",
+          updateAvailable: null,
+          sharedWithProviders: [],
+          totalSizeBytes: null,
+          available: [],
+        },
+      },
+    ];
+    const teamWrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId: ENVIRONMENT_ID,
+          roomId: "room-team",
+          providerHandle: null,
+          effectiveRole: "editor",
+        }}
+      >
+        <harness.wrapper>
+          <SettingsSaveEditorProvider>{children}</SettingsSaveEditorProvider>
+        </harness.wrapper>
+      </ConfigurationSourceContext.Provider>
+    );
+    const { result } = renderHook(
+      () => ({
+        usePack: useProvidersUsePackVersion(null),
+        setPolicy: useProvidersSetPackPolicy(),
+      }),
+      { wrapper: teamWrapper },
+    );
+    await waitFor(() => {
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/hosts?include=binding"),
+        ),
+      ).toBe(true);
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/items?kind=pack_policy"),
+        ),
+      ).toBe(true);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+
+    let pinAnswer: unknown = null;
+    await act(async () => {
+      pinAnswer = await result.current.usePack.mutateAsync({
+        packId: "pack-a",
+        version: "1.3.0",
+        policy: { pinnedVersion: "1.3.0", autoDownload: true },
+      });
+    });
+    expect(pinAnswer).toEqual({ result: { ok: true, pinnedVersion: "1.3.0" } });
+
+    await act(async () => {
+      await result.current.setPolicy.mutateAsync({
+        packId: "pack-a",
+        autoDownload: false,
+        policy: { pinnedVersion: "1.3.0", autoDownload: false },
+      });
+    });
+
+    const packPutRequests = harness.authnRequests.filter(
+      (request) =>
+        request.method === "PUT" && request.url.includes("/items/pack_policy"),
+    );
+    expect(packPutRequests).toHaveLength(2);
+    const writes = itemWrites(harness);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.body).toMatchObject({
+      key: "pack-a",
+      value: { pinnedVersion: "1.3.0", autoDownload: true },
+      revision: 3,
+    });
+    expect(writes[1]?.body).toMatchObject({
+      key: "pack-a",
+      value: { pinnedVersion: "1.3.0", autoDownload: false },
+      revision: 4,
+    });
+    expect(harness.saveRequests).toEqual([]);
+  });
+
+  it("refuses a pack_policy save on a team pool page when authn no longer lists the viewed host", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      hostListed: false,
+    });
+    const teamWrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId: ENVIRONMENT_ID,
+          roomId: "room-team",
+          providerHandle: null,
+          effectiveRole: "editor",
+        }}
+      >
+        <harness.wrapper>{children}</harness.wrapper>
+      </ConfigurationSourceContext.Provider>
+    );
+    const { result } = renderHook(() => useProvidersUsePackVersion(null), {
+      wrapper: teamWrapper,
+    });
+    await waitFor(() => {
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/hosts?include=binding"),
+        ),
+      ).toBe(true);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+
+    await expect(
+      result.current.mutateAsync({
+        packId: "pack-a",
+        version: "1.3.0",
+        policy: { pinnedVersion: "1.3.0", autoDownload: true },
+      }),
+    ).rejects.toMatchObject({ code: "host-left-environment" });
+    expect(itemWrites(harness)).toEqual([]);
+    expect(harness.saveRequests).toEqual([]);
+  });
+
+  it("refuses a pack_policy save on a team pool page instead of sending directly to the host when authn read fails", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      failHosts: true,
+    });
+    const teamWrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId: ENVIRONMENT_ID,
+          roomId: "room-team",
+          providerHandle: null,
+          effectiveRole: "editor",
+        }}
+      >
+        <harness.wrapper>{children}</harness.wrapper>
+      </ConfigurationSourceContext.Provider>
+    );
+    const { result } = renderHook(() => useProvidersUsePackVersion(null), {
+      wrapper: teamWrapper,
+    });
+
+    await expect(
+      result.current.mutateAsync({
+        packId: "pack-a",
+        version: "1.3.0",
+        policy: { pinnedVersion: "1.3.0", autoDownload: true },
+      }),
+    ).rejects.toMatchObject({ code: "RPC_ERROR" });
+    expect(itemWrites(harness)).toEqual([]);
+    expect(harness.saveRequests).toEqual([]);
+  });
+
+  it("does not prefetch authn pack_policy items for a read-only team viewer", async () => {
+    const harness = makeSaveHarness({ ownerKind: "organization" });
+    const viewerWrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId: ENVIRONMENT_ID,
+          roomId: "room-team",
+          providerHandle: null,
+          effectiveRole: "viewer",
+        }}
+      >
+        <harness.wrapper>{children}</harness.wrapper>
+      </ConfigurationSourceContext.Provider>
+    );
+    renderHook(() => useProvidersUsePackVersion(null), {
+      wrapper: viewerWrapper,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(harness.authnRequests).toEqual([]);
+  });
 
   describe("by the item the computer names", () => {
     const NAMED_PROFILE_KEY = "claude:named-profile";

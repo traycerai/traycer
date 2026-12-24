@@ -3,7 +3,14 @@ import {
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { occupyComposerDraft } from "@/lib/persist/draft-take-source";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { v4 as uuidv4 } from "uuid";
@@ -23,7 +30,11 @@ import {
   type SteerRestartRefusal,
 } from "@/stores/chats/chat-session-store";
 import { queueItemsInFlight } from "@/stores/chats/queue-edit-custody";
-import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
+import {
+  decideSteerSettings,
+  type AgentSwitch,
+} from "@/lib/chats/decide-steer-settings";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
   EMPTY_COMPOSER_DRAFT,
@@ -80,6 +91,7 @@ interface WaitingSendQuestion {
   readonly kind: "restart" | "send_now" | "explain";
   readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
   readonly changed: ReadonlyArray<string>;
+  readonly agentSwitch: AgentSwitch | null;
   /** The host's own reason the item was held, when it named one. */
   readonly heldReason: string | null;
   /** The refusal a `restart` answers, taken from the store once answered. */
@@ -173,6 +185,23 @@ function chatCanActOnWaitingSends(state: ChatSessionState): boolean {
 }
 
 /**
+ * What a host's refusal that names other settings says differs: the labels
+ * and agent switch of `settings` against the running turn, or none.
+ */
+function refusedSettingsAsked(
+  activeTurn: ChatActiveTurn | null,
+  settings: ChatRunSettings | null,
+  reasons: ReadonlyArray<ChatQueueSteerRestartReason>,
+): Pick<WaitingSendQuestion, "changed" | "agentSwitch"> {
+  const decision = reasons.includes("settings")
+    ? decideSteerSettings(activeTurn, settings)
+    : null;
+  return decision?.kind === "interrupt_restart"
+    ? { changed: decision.changed, agentSwitch: decision.agentSwitch }
+    : { changed: [], agentSwitch: null };
+}
+
+/**
  * What the question about a waiting message offers, whether or not it can be
  * answered now: ending the turn (`restart`: other settings, a harness that
  * cannot steer, or the host's refusal), or an unconfirmed steer (`send_now`).
@@ -181,11 +210,15 @@ function waitingSendStep(
   activeTurn: ChatActiveTurn,
   item: OpenChatQueuedPromptItem,
   refusal: SteerRestartRefusal | null,
-): Pick<WaitingSendQuestion, "reasons" | "changed"> & {
+): Pick<WaitingSendQuestion, "reasons" | "changed" | "agentSwitch"> & {
   readonly kind: "restart" | "send_now";
 } {
   if (refusal !== null) {
-    return { kind: "restart", reasons: refusal.reasons, changed: [] };
+    return {
+      kind: "restart",
+      reasons: refusal.reasons,
+      ...refusedSettingsAsked(activeTurn, item.settings, refusal.reasons),
+    };
   }
   const decision = decideSteerSettings(activeTurn, item.settings);
   if (decision.kind === "interrupt_restart") {
@@ -193,12 +226,18 @@ function waitingSendStep(
       kind: "restart",
       reasons: SETTINGS_RESTART_REASONS,
       changed: decision.changed,
+      agentSwitch: decision.agentSwitch,
     };
   }
   if (!activeTurn.sameTurnSteeringSupported) {
-    return { kind: "restart", reasons: ["harness"], changed: [] };
+    return {
+      kind: "restart",
+      reasons: ["harness"],
+      changed: [],
+      agentSwitch: null,
+    };
   }
-  return { kind: "send_now", reasons: [], changed: [] };
+  return { kind: "send_now", reasons: [], changed: [], agentSwitch: null };
 }
 
 /**
@@ -423,6 +462,7 @@ export interface ChatQueueActionsResult {
     readonly open: boolean;
     readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
     readonly changed: ReadonlyArray<string>;
+    readonly agentSwitch: AgentSwitch | null;
     /** How a waiting message's question differs, or `null` for none. */
     readonly waiting: WaitingDialogMode | null;
     readonly onOpenChange: (open: boolean) => void;
@@ -473,6 +513,7 @@ export function useChatQueueActions(
     readonly queueItemId: string;
     readonly newSettings: ChatRunSettings | null;
     readonly changed: ReadonlyArray<string>;
+    readonly agentSwitch: AgentSwitch | null;
   } | null>(null);
   // A steer this tile sent unconfirmed - the row's Steer button, or a queue
   // edit's Cmd/Ctrl+Enter - that a host on `chat.subscribe@1.40` refused
@@ -530,6 +571,7 @@ export function useChatQueueActions(
     readonly newSettings: ChatRunSettings | null;
     readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
     readonly changed: ReadonlyArray<string>;
+    readonly agentSwitch: AgentSwitch | null;
     readonly refusedTurnId: string | null;
     readonly editSettings: ChatRunSettings | null;
   } | null = useMemo(() => {
@@ -542,15 +584,24 @@ export function useChatQueueActions(
       };
     }
     if (ownRefusal === null) return null;
+    const state = handle.store.getState();
+    const item = state.queue.items.find(
+      (candidate) => candidate.queueItemId === ownRefusal.queueItemId,
+    );
     return {
       queueItemId: ownRefusal.queueItemId,
       newSettings: ownRefusal.newSettings,
       reasons: ownRefusal.reasons,
-      changed: [],
+      ...refusedSettingsAsked(
+        state.activeTurn,
+        ownRefusal.newSettings ??
+          (item?.kind === "prompt" ? item.settings : null),
+        ownRefusal.reasons,
+      ),
       refusedTurnId: ownRefusal.turnId,
       editSettings: ownRefusal.editSettings,
     };
-  }, [ownRefusal, pendingSteerRestart]);
+  }, [handle.store, ownRefusal, pendingSteerRestart]);
   const queuedEditRestoreDraftRef = useRef<QueuedEditDraftSnapshot | null>(
     null,
   );
@@ -815,26 +866,40 @@ export function useChatQueueActions(
     [chatActions],
   );
 
+  // The turn each of this tile's Send now presses was made against, by its
+  // action: only a refusal naming that turn is confirmed without asking.
+  const sendNowPressTurns = useRef(new Map<string, string>());
+
   const steerQueuedItemNow = useCallback(
     (item: OpenChatQueuedItem): void => {
       // Read the live turn at call time instead of closing over `state.activeTurn`
       // (the store assigns a fresh object every snapshot, so depending on it would
       // re-create this callback every streamed token → lowerQueue → composerModel
       // churn -> composer re-render).
-      if (handle.store.getState().queuedSteerRestartConfirmationSupported()) {
-        chatActions.queueSteerNow(item.queueItemId, nextStepSettings, false, {
-          initiatorId: tileInstanceId,
-          editSettings: null,
-        });
+      const state = handle.store.getState();
+      if (state.queuedSteerRestartConfirmationSupported()) {
+        const actionId = chatActions.queueSteerNow(
+          item.queueItemId,
+          nextStepSettings,
+          false,
+          { initiatorId: tileInstanceId, editSettings: null },
+        );
+        const turnId = state.activeTurn?.turnId;
+        if (actionId !== null && turnId !== undefined) {
+          // A press made against an earlier turn can no longer be confirmed.
+          for (const [pressId, pressTurnId] of sendNowPressTurns.current) {
+            if (pressTurnId !== turnId) {
+              sendNowPressTurns.current.delete(pressId);
+            }
+          }
+          sendNowPressTurns.current.set(actionId, turnId);
+        }
         return;
       }
-      const decision = decideSteerSettings(
-        handle.store.getState().activeTurn,
-        nextStepSettings,
-      );
-      if (decision.kind === "silent_inject") {
-        // No turn-start-baked setting changed: fold into the running turn at the
-        // next safe point. Pass the settings explicitly so the host's mode
+      const decision = decideSteerSettings(state.activeTurn, nextStepSettings);
+      if (decision.kind !== "interrupt_restart") {
+        // No turn-start-baked setting changed, or only ones the running turn
+        // switches to: fold into the running turn at the next safe point. Pass the settings explicitly so the host's mode
         // decision can't race a lagging restamp of this item.
         //
         // They match WHAT THE COMPOSER WOULD SEND, not necessarily the running
@@ -854,15 +919,67 @@ export function useChatQueueActions(
         });
         return;
       }
-      // A change the running turn can't absorb: confirm ending the turn first.
+      // A change the running turn can't absorb: confirm ending the turn first,
+      // unless the person asked not to be asked.
+      if (!useSettingsStore.getState().askBeforeEndingTurn) {
+        chatActions.queueSteerNow(
+          item.queueItemId,
+          decision.newSettings,
+          true,
+          {
+            initiatorId: tileInstanceId,
+            editSettings: null,
+          },
+        );
+        return;
+      }
       setPendingSteerRestart({
         queueItemId: item.queueItemId,
         newSettings: decision.newSettings,
         changed: decision.changed,
+        agentSwitch: decision.agentSwitch,
       });
     },
     [chatActions, nextStepSettings, handle.store, tileInstanceId],
   );
+
+  // With asking turned off, the host's refusal of a Send now is confirmed
+  // before it paints, while the turn it names is the one the press was made
+  // against and still runs. Anything else asks.
+  useLayoutEffect(() => {
+    if (ownRefusal === null) return;
+    const pressTurnId = sendNowPressTurns.current.get(
+      ownRefusal.clientActionId,
+    );
+    if (pressTurnId === undefined) return;
+    sendNowPressTurns.current.delete(ownRefusal.clientActionId);
+    const state = handle.store.getState();
+    if (
+      useSettingsStore.getState().askBeforeEndingTurn ||
+      ownRefusal.turnId !== pressTurnId ||
+      state.activeTurn?.turnId !== pressTurnId ||
+      personWriteRefusal() !== null
+    ) {
+      return;
+    }
+    const actionId = chatActions.queueSteerNow(
+      ownRefusal.queueItemId,
+      ownRefusal.newSettings,
+      true,
+      { initiatorId: tileInstanceId, editSettings: ownRefusal.editSettings },
+    );
+    if (actionId === null) return;
+    state.takeSteerRestartRefusal(ownRefusal.clientActionId, {
+      clientActionId: actionId,
+      intent: "steer",
+    });
+  }, [
+    chatActions,
+    handle.store,
+    ownRefusal,
+    personWriteRefusal,
+    tileInstanceId,
+  ]);
 
   const [waitingQuestion, setWaitingQuestion] =
     useState<WaitingSendQuestion | null>(null);
@@ -882,6 +999,46 @@ export function useChatQueueActions(
     },
     [handle.store, waitingInitiatorId],
   );
+  const sendWaitingAnswer = useCallback(
+    (question: WaitingSendQuestion): void => {
+      const state = handle.store.getState();
+      if (
+        question.kind === "explain" ||
+        !waitingQuestionHolds(state, question) ||
+        !canActOnWaitingItem(state, question.queueItemId)
+      ) {
+        return;
+      }
+      const refusal = personWriteRefusal();
+      if (refusal !== null) {
+        toast(refusal);
+        return;
+      }
+      // Its own settings (`null`: unchanged). A restart is confirmed: the
+      // person was just told the turn ends, or asked not to be told. Sending
+      // now is not: the host steers it in, or refuses before it would end the
+      // turn.
+      const actionId = chatActions.queueSteerNow(
+        question.queueItemId,
+        null,
+        question.kind === "restart",
+        { initiatorId: waitingInitiatorId, editSettings: null },
+      );
+      if (actionId === null) return;
+      if (question.refusal !== null) {
+        state.takeSteerRestartRefusal(question.refusal.clientActionId, null);
+        sentNow.current.delete(question.refusal.clientActionId);
+      }
+      if (question.kind === "send_now") {
+        sentNow.current.set(actionId, {
+          queueItemId: question.queueItemId,
+          turnId: question.turnId,
+          itemUpdatedAt: question.itemUpdatedAt,
+        });
+      }
+    },
+    [chatActions, handle.store, personWriteRefusal, waitingInitiatorId],
+  );
   const explainWaitingSend = useCallback(
     (queueItemId: string): void => {
       const state = handle.store.getState();
@@ -897,11 +1054,22 @@ export function useChatQueueActions(
         state.takeSteerRestartRefusal(refusal.clientActionId, null);
         sentNow.current.delete(refusal.clientActionId);
       }
-      setWaitingQuestion(
-        waitingSendQuestion(state, queueItemId, refusals.current),
+      const question = waitingSendQuestion(
+        state,
+        queueItemId,
+        refusals.current,
       );
+      // Asked against the turn running at this tap, which it is bound to.
+      if (
+        question?.kind === "restart" &&
+        !useSettingsStore.getState().askBeforeEndingTurn
+      ) {
+        sendWaitingAnswer(question);
+        return;
+      }
+      setWaitingQuestion(question);
     },
-    [handle.store, waitingInitiatorId],
+    [handle.store, sendWaitingAnswer, waitingInitiatorId],
   );
   const waitingOfferTokens = useStore(
     handle.store,
@@ -931,50 +1099,8 @@ export function useChatQueueActions(
   const answerWaitingQuestion = useCallback((): void => {
     if (waitingQuestion === null) return;
     setWaitingQuestion(null);
-    const state = handle.store.getState();
-    if (
-      waitingQuestion.kind === "explain" ||
-      !waitingQuestionHolds(state, waitingQuestion) ||
-      !canActOnWaitingItem(state, waitingQuestion.queueItemId)
-    ) {
-      return;
-    }
-    const refusal = personWriteRefusal();
-    if (refusal !== null) {
-      toast(refusal);
-      return;
-    }
-    // Its own settings (`null`: unchanged). A restart is confirmed: the person
-    // was just told the turn ends. Sending now is not: the host steers it in,
-    // or refuses before it would end the turn.
-    const actionId = chatActions.queueSteerNow(
-      waitingQuestion.queueItemId,
-      null,
-      waitingQuestion.kind === "restart",
-      { initiatorId: waitingInitiatorId, editSettings: null },
-    );
-    if (actionId === null) return;
-    if (waitingQuestion.refusal !== null) {
-      state.takeSteerRestartRefusal(
-        waitingQuestion.refusal.clientActionId,
-        null,
-      );
-      sentNow.current.delete(waitingQuestion.refusal.clientActionId);
-    }
-    if (waitingQuestion.kind === "send_now") {
-      sentNow.current.set(actionId, {
-        queueItemId: waitingQuestion.queueItemId,
-        turnId: waitingQuestion.turnId,
-        itemUpdatedAt: waitingQuestion.itemUpdatedAt,
-      });
-    }
-  }, [
-    chatActions,
-    handle.store,
-    personWriteRefusal,
-    waitingInitiatorId,
-    waitingQuestion,
-  ]);
+    sendWaitingAnswer(waitingQuestion);
+  }, [sendWaitingAnswer, waitingQuestion]);
 
   // Answering the dialog settles whichever question it showed: the local
   // settings one, or the host's refusal, which leaves the store with it. A
@@ -1127,6 +1253,7 @@ export function useChatQueueActions(
             open: true,
             reasons: waitingQuestion.reasons,
             changed: waitingQuestion.changed,
+            agentSwitch: waitingQuestion.agentSwitch,
             waiting: waitingDialogMode(
               waitingQuestion,
               handle.store.getState().queuedSteerRestartConfirmationSupported(),
@@ -1144,6 +1271,7 @@ export function useChatQueueActions(
             open: steerRestartPrompt !== null,
             reasons: steerRestartPrompt?.reasons ?? [],
             changed: steerRestartPrompt?.changed ?? [],
+            agentSwitch: steerRestartPrompt?.agentSwitch ?? null,
             waiting: null,
             onOpenChange: handleSteerRestartOpenChange,
             onRestart: confirmSteerRestart,

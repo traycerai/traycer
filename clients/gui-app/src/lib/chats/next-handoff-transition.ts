@@ -19,8 +19,11 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
  *
  *   pending → waitingProjection → waitingChat
  *      └── (driver may be terminated by markFailed at any of the above)
+ *   pending / waitingProjection + message in messages[] or delivery view names
+ *      it (not importedPending) → "consume" (no send; direct proof the host
+ *      holds it)
  *   waitingChat (here) → tile mounts → "send"
- *   waitingChat + delivery view names the message → "consume" (no send)
+ *   waitingChat + message in messages[] or delivery view names it → "consume" (no send)
  *   "send" → markSending → driver returns "noop" until the host acks
  *   "sending" + acceptedAction("send") → "consume"
  *   "sending" + message in messages[] → "consume"
@@ -77,6 +80,13 @@ export interface HandoffTransitionContext {
    * once it is withdrawn, and a second restorer either way.
    */
   readonly deliveryMessageId: string | null;
+  /**
+   * Whether final `consume()` already ran for this opening while desktop
+   * deletion failed or conflicted. Once settled, the opening is eligible only
+   * for cleanup and must never fall back to `send` if `deliveryMessageId`
+   * clears before storage deletion finishes.
+   */
+  readonly openingSettled: boolean;
 }
 
 /**
@@ -103,12 +113,29 @@ export function nextHandoffTransition(
     return { kind: "noop" };
   }
 
+  if (handoff.opening !== undefined) return hostOpeningStep(handoff, ctx);
+
+  if (ctx.openingSettled) {
+    return {
+      kind: "consume",
+      clientActionId:
+        handoff.status === "sending" ? handoff.clientActionId : null,
+    };
+  }
+
+  if (canConsumeBeforeWaitingChat(handoff, ctx)) {
+    return { kind: "consume", clientActionId: null };
+  }
+
   if (handoff.status === "waitingChat") {
     if (!ctx.snapshotLoaded) {
       return { kind: "noop" };
     }
     // Nothing was sent, so there is no action to acknowledge.
-    if (deliveryViewNamesHandoff(handoff, ctx)) {
+    if (
+      messageInTranscript(handoff, ctx) ||
+      deliveryViewNamesHandoff(handoff, ctx)
+    ) {
       return { kind: "consume", clientActionId: null };
     }
     if (!ctx.canAct) {
@@ -122,6 +149,33 @@ export function nextHandoffTransition(
   }
 
   return { kind: "noop" };
+}
+
+function hostOpeningStep(
+  handoff: InitialChatHandoff,
+  ctx: HandoffTransitionContext,
+): HandoffStep {
+  // A receipt only identifies the chat. Only the host can dispatch the opening.
+  return handoff.opening?.committed &&
+    ctx.snapshotLoaded &&
+    ctx.canAct &&
+    (handoff.opening.intent?.kind === "delivered" ||
+      deliveryViewNamesHandoff(handoff, ctx))
+    ? { kind: "consume", clientActionId: null }
+    : { kind: "noop" };
+}
+
+function canConsumeBeforeWaitingChat(
+  handoff: InitialChatHandoff,
+  ctx: HandoffTransitionContext,
+): boolean {
+  return (
+    (handoff.status === "pending" || handoff.status === "waitingProjection") &&
+    handoff.importedPending !== true &&
+    ctx.snapshotLoaded &&
+    (messageInTranscript(handoff, ctx) ||
+      deliveryViewNamesHandoff(handoff, ctx))
+  );
 }
 
 function failedSendStep(
@@ -157,15 +211,25 @@ function sendingStep(
     }
   }
   if (
-    ctx.messages.some(
-      (message) =>
-        message.role === "user" && message.messageId === handoff.messageId,
-    ) ||
+    messageInTranscript(handoff, ctx) ||
     deliveryViewNamesHandoff(handoff, ctx)
   ) {
     return { kind: "consume", clientActionId: handoff.clientActionId };
   }
   return { kind: "noop" };
+}
+
+function messageInTranscript(
+  handoff: InitialChatHandoff,
+  ctx: HandoffTransitionContext,
+): boolean {
+  return (
+    handoff.messageId !== null &&
+    ctx.messages.some(
+      (message) =>
+        message.role === "user" && message.messageId === handoff.messageId,
+    )
+  );
 }
 
 function deliveryViewNamesHandoff(

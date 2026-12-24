@@ -128,13 +128,13 @@ describe("the rules hint", () => {
     ];
   };
   const hint = (): HTMLElement | null =>
-    screen.queryByTestId("a2a-review-queue-rules-hint");
+    screen.queryByText("Team settings → Message review");
 
-  it("shows with this build's gate, a verified session and an admin role in the team", async () => {
+  it("points a verified team admin to Message review", async () => {
     team("admin");
     await openDesk(rowsOf("r1"));
 
-    expect(hint()?.textContent).toBe("Team settings → Permissions → Rules");
+    expect(hint()).not.toBeNull();
   });
 
   it.each([
@@ -146,21 +146,10 @@ describe("the rules hint", () => {
         environmentListFailed.current = true;
       },
     ],
-    [
-      "the build gate is off",
-      (): void => {
-        team("admin");
-        vi.stubEnv("DEV", false);
-      },
-    ],
   ])("is hidden when %s", async (_name, arrange) => {
     arrange();
-    try {
-      await openDesk(rowsOf("r1"));
-      expect(hint()).toBeNull();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    await openDesk(rowsOf("r1"));
+    expect(hint()).toBeNull();
   });
 });
 

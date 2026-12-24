@@ -1,60 +1,28 @@
-/**
- * The lane-probe refusal, seen from the PROJECTION rather than from the socket
- * counts.
- *
- * `lane-adapter-probe.test.ts` already pins what a method-incompatible close on
- * the probe's `epic.status.subscribe` does to the ARMS (legacy installs, the
- * probe's stream is retired). This suite asks the other half of the same event:
- * what the user sees while that happens, because the same `reportStatus`
- * callback that answers the probe ALSO routes the fatal close into the control
- * replica as a `transport-status` event with `ownsControlCycle: true` - and
- * `applyTransportStatus` turns a fatal close into `snapshotFetchError`, which
- * the UI renders as "Host update needed" with a Retry button.
- *
- * The question this suite answers is whether that error survives the legacy
- * arm's own open + root snapshot, or whether `noteSnapshotLanded` clears it.
- *
- * Nothing here is a fixture shortcut: the runtime is the real
- * `createEpicReplicaRuntime`, support is forever-unknown (the relay shape, so
- * the probe is the only thing that can decide), and every projection the
- * delivery commits is recorded in order.
- */
-import { afterEach, describe, expect, it } from "vitest";
-import * as Y from "yjs";
-import { NO_CLOUD_SYNC_DURABILITY } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type {
-  ArtifactStreamClientFactory,
-  EpicStateStreamClientFactory,
-  EpicStatusStreamClientFactory,
-} from "@traycer-clients/shared/epic-lanes";
-import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { EpicAdapterArm } from "../runtime/epic-adapter-selection";
+import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import {
-  createEpicReplicaRuntime,
-  type EpicLaneSelectionSources,
-  type EpicReplicaRuntime,
-} from "../runtime/epic-replica-runtime";
-import type { EpicStreamClientFactory } from "../runtime/legacy-epic-stream-adapter";
-import type { EpicRuntimeProjection } from "../runtime/epic-runtime-projection";
-import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
-import { createRendererRuntimeEnvironment } from "../runtime/runtime-environment";
-import { createRecordingAccountingPort } from "../runtime/__tests__/accounting-port-fixture";
-import { createBatchingDelivery } from "../runtime/projection-delivery";
-import { DOC_IS_THE_ONLY_RECORD_SOURCE } from "../projection-helpers";
+  createLaneSessionDriver,
+  LIVE_TASK,
+  laneStatusSnapshot,
+  laneStateSnapshot,
+  laneTask,
+} from "../test-support/lane-session-fixture";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
+import {
+  openStoreForTest,
+  openStoreForTestAtHost,
+} from "../test-support/open-store-for-test";
+import {
+  completeHandshake,
+  makeStubSocketFactory,
+  makeStubSocketStreamClientAtEndpoint,
+  type StubStreamWebSocket,
+} from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { resetStreamMethodSupportMemo } from "@traycer-clients/shared/host-transport/stream-method-support-registry";
+import { buildProxiedStreamFactories } from "../runtime/worker/epic-runtime-composition";
 
-/**
- * The close an OLD host (or the client's own open-ack mirror check) produces
- * for a lane method it does not serve: a fatal `INCOMPATIBLE`, naming the
- * method and carrying upgrade guidance - the exact payload the "Host update
- * needed" empty state renders.
- */
-// A shipped 1.2.0 host has no `epic.status.subscribe` at all, so the probe's
-// handshake dies on the host-missing-method arm with host-side guidance.
 const INCOMPATIBLE_STATUS_CLOSE: StreamCloseReason = {
   kind: "fatalError",
   signInVerdict: null,
@@ -73,364 +41,464 @@ const INCOMPATIBLE_STATUS_CLOSE: StreamCloseReason = {
   },
 };
 
-interface StatusRig {
-  readonly factory: EpicStatusStreamClientFactory;
-  openCount(): number;
-  refuseAsIncompatible(): void;
-}
-
-function createStatusRig(): StatusRig {
-  let opens = 0;
-  let live: EpicStatusStreamCallbacks | null = null;
-  const factory: EpicStatusStreamClientFactory = (_epicId, callbacks) => {
-    opens += 1;
-    live = callbacks;
-    return { close: () => undefined };
-  };
-  return {
-    factory,
-    openCount: () => opens,
-    refuseAsIncompatible(): void {
-      if (live === null) throw new Error("no status client was constructed");
-      live.onConnectionStatus("closed", INCOMPATIBLE_STATUS_CLOSE, null, null);
-    },
-  };
-}
-
-interface LegacyRig {
-  readonly factory: EpicStreamClientFactory;
-  openCount(): number;
-  /** The `@1` socket reaching `open` - the arm's own control cycle boundary. */
-  open(): void;
-  /** The root snapshot `@1` answers a subscribe with. */
-  deliverRootSnapshot(): void;
-  /**
-   * Ordinary traffic on a still-healthy `@1` socket - the proof that the
-   * session behind the error banner is alive and simply has no further
-   * snapshot to send.
-   */
-  deliverOrdinaryTraffic(): void;
-}
-
-function legacySnapshotMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "2.0.0",
-    roomId: "room-legacy",
-    epicLight: null,
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-function createLegacyRig(): LegacyRig {
-  let opens = 0;
-  let live: EpicStreamCallbacks | null = null;
-  const factory: EpicStreamClientFactory = (_epicId, callbacks) => {
-    opens += 1;
-    live = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
-  function requireLive(): EpicStreamCallbacks {
-    if (live === null) throw new Error("no legacy client was constructed");
-    return live;
-  }
-  return {
-    factory,
-    openCount: () => opens,
-    // `false`: this fixture drives the LEGACY adapter, whose peer cannot
-    // report durability - the same value `legacy-epic-stream-adapter` forwards
-    // for a pre-durability `epic.subscribe` schema.
-    open: () => requireLive().onConnectionStatus("open", null, false, null),
-    deliverRootSnapshot(): void {
-      const source = new Y.Doc();
-      source.getMap("epic").set("title", "Legacy fallback epic");
-      const update = Y.encodeStateAsUpdate(source);
-      source.destroy();
-      requireLive().onSnapshot(legacySnapshotMeta(), update);
-    },
-    deliverOrdinaryTraffic(): void {
-      const source = new Y.Doc();
-      source.getMap("epic").set("title", "Edited after the re-probe");
-      const update = Y.encodeStateAsUpdate(source);
-      source.destroy();
-      requireLive().onUpdate(update);
-      requireLive().onCloudSyncStatus("connected", NO_CLOUD_SYNC_DURABILITY);
-    },
-  };
-}
-
-const NO_BODIES: ArtifactStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  close: () => undefined,
-});
-
-const NO_STATE_LANE: EpicStateStreamClientFactory = () => ({
-  close: () => undefined,
-});
-
-/**
- * The four keys this suite reads, pulled out of every committed patch.
- *
- * `snapshotFetchError` is flattened to its message - the whole point of the
- * banner is what it SAYS, and a structural compare would drown that in the
- * code/guidance fields the snapshot already proves are carried through.
- */
-interface ControlReading {
-  readonly snapshotFetchError: string | null;
-  readonly connectionStatus: StreamConnectionStatus | undefined;
-  readonly hostTransportStatus: StreamConnectionStatus | undefined;
-  readonly installedArm: EpicAdapterArm | null | undefined;
-}
-
-interface Rig {
-  readonly runtime: EpicReplicaRuntime;
-  readonly status: StatusRig;
-  readonly legacy: LegacyRig;
-  /**
-   * The reconnect edge, as the relay delivers it: support is still `"unknown"`
-   * for every method - a relay has nothing to report - but the negotiated
-   * manifest was rewritten by the re-handshake, so the listener fires. This is
-   * what makes `applySelection` re-probe (see `lane-adapter-probe.test.ts`'s
-   * (b2)/(b3)); nothing here can resolve support by hand.
-   */
-  notifySupport(): void;
-  /** How many write commands actually reached the (fake) host. */
-  sentCommandCount(): number;
-  /** Every patch the delivery committed, in commit order. */
-  readonly patches: ReadonlyArray<Partial<EpicRuntimeProjection>>;
-  /** The folded projection: the last value committed for each key. */
-  reading(): ControlReading;
-  /** Only the patches that touched one of the four keys, as readings. */
-  timeline(): ReadonlyArray<Partial<ControlReading>>;
-}
-
-let nextEpicSequence = 0;
-
-function buildRig(): Rig {
-  nextEpicSequence += 1;
-  const status = createStatusRig();
-  const legacy = createLegacyRig();
-  const patches: Array<Partial<EpicRuntimeProjection>> = [];
-  let folded: Partial<EpicRuntimeProjection> = {};
-  const supportListeners = new Set<() => void>();
-  let sentCommands = 0;
-  let nextCommandId = 0;
-  const laneSelection: EpicLaneSelectionSources = {
-    // The relay shape: forever unknown. The probe is the only thing that can
-    // decide the arm here, and there is deliberately no way to resolve support
-    // by hand - only the listener can fire.
-    support: () => "unknown",
-    subscribeSupport: (listener) => {
-      supportListeners.add(listener);
-      return () => {
-        supportListeners.delete(listener);
-      };
-    },
-    stateStreamClientFactory: NO_STATE_LANE,
-    statusStreamClientFactory: status.factory,
-    artifactStreamClientFactory: NO_BODIES,
+function openTask(
+  support: (method: string) => "supported" | "unsupported" | "unknown",
+) {
+  const lanes = createLaneSessionDriver({
     unaries: absentLaneUnaries(),
-  };
-  const runtime = createEpicReplicaRuntime({
-    epicId: `epic-probe-refusal-${nextEpicSequence}`,
-    environment: createRendererRuntimeEnvironment(),
-    streamClientFactory: legacy.factory,
-    delivery: createBatchingDelivery((patch) => {
-      patches.push(patch);
-      folded = { ...folded, ...patch };
-    }),
-    accounting: createRecordingAccountingPort(),
-    getCurrentUserId: () => null,
-    getDocArm: () => DOC_IS_THE_ONLY_RECORD_SOURCE,
-    onAuthError: null,
-    commandIdFactory: {
-      next: () => `probe-refusal-command-${(nextCommandId += 1)}`,
+    onLanesOpened: null,
+  });
+  const handle = openStoreForTest({
+    epicId: "epic-probe-refusal",
+    userId: "owner",
+    factories: { laneSelection: { ...lanes.factories.laneSelection, support } },
+    writeCommand: null,
+  });
+  onTestFinished(() => handle.dispose());
+  return { handle, lanes };
+}
+
+describe("required Epic lane refusal", () => {
+  it.each(["live-failure", "snapshot-failure"] as const)(
+    "keeps ERASURE on the Prepare screen and resumes with upload after %s",
+    async (delivery) => {
+      const retryMigration = vi.fn(() => Promise.resolve());
+      const lanes = createLaneSessionDriver({
+        unaries: { ...absentLaneUnaries(), retryMigration },
+        onLanesOpened: null,
+      });
+      const handle = openStoreForTest({
+        epicId: `epic-erasure-${delivery}`,
+        userId: "owner",
+        factories: lanes.factories,
+        writeCommand: null,
+      });
+      onTestFinished(() => handle.dispose());
+      const authorityEpoch = "migration-hold";
+      const status = lanes.statusCallbacks();
+      status.onConnectionStatus("open", null, null, null);
+      status.onSnapshot(
+        {
+          ...laneStatusSnapshot({
+            authorityEpoch,
+            permissionRole: null,
+            deletion: { state: "unknown" },
+            chatMigrationGeneration: null,
+          }),
+          migration:
+            delivery === "snapshot-failure"
+              ? { state: "failed", reason: "ERASURE" }
+              : {
+                  state: "running",
+                  progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+                },
+        },
+        true,
+      );
+      if (delivery === "live-failure")
+        status.onTransition(
+          {
+            kind: "migrationFailed",
+            authorityEpoch,
+            hasBinaryPayload: false,
+            reason: "ERASURE",
+          },
+          true,
+        );
+      await handle.flush();
+      expect(handle.store.getState().migration).toMatchObject({
+        status: "running",
+        phase: "prepare",
+      });
+      expect(handle.store.getState().migration.failureCode).toBeUndefined();
+      handle.store.getState().retryMigration();
+      expect(retryMigration).not.toHaveBeenCalled();
+
+      status.onTransition(
+        {
+          kind: "migrationProgress",
+          authorityEpoch,
+          hasBinaryPayload: false,
+          phase: "upload",
+          chunksDone: 1,
+          chunksTotal: 2,
+        },
+        true,
+      );
+      await handle.flush();
+      expect(handle.store.getState().migration).toMatchObject({
+        status: "running",
+        phase: "upload",
+        chunksDone: 1,
+        chunksTotal: 2,
+      });
+      expect(retryMigration).not.toHaveBeenCalled();
     },
-    writeCommandSender: {
-      currentHostId: () => "probe-refusal-test-host",
-      send: (_commandId: string, _intent: EpicWriteCommandIntent) => {
-        sentCommands += 1;
-        return Promise.resolve({
-          hostId: "probe-refusal-test-host",
-          lane: null,
-        });
+  );
+
+  it("keeps migration Retry available while the known refusal still applies", async () => {
+    let missingArtifact = false;
+    const { handle, lanes } = openTask((name) =>
+      missingArtifact && name === "artifact.subscribe"
+        ? "unsupported"
+        : "supported",
+    );
+    const task = laneTask({ permissionRole: "editor" });
+    lanes.serve(task);
+    const status = lanes.statusCallbacks();
+    status.onSnapshot(
+      {
+        ...laneStatusSnapshot({
+          authorityEpoch: task.authorityEpoch,
+          permissionRole: task.permissionRole,
+          deletion: LIVE_TASK,
+          chatMigrationGeneration: null,
+        }),
+        migration: { state: "running", progress: null },
       },
-    },
-    laneSelection,
+      true,
+    );
+    await handle.flush();
+    expect(handle.store.getState().migration.status).toBe("running");
+
+    missingArtifact = true;
+    status.onConnectionStatus("closed", INCOMPATIBLE_STATUS_CLOSE, null, null);
+    await handle.flush();
+    expect(handle.store.getState().migration.status).toBe("error");
+
+    handle.store.getState().retryMigration();
+    await handle.flush();
+    expect(handle.store.getState().migration.status).toBe("error");
+    const probe = lanes.statusCallbacks();
+    expect(probe).not.toBe(status);
+    probe.onConnectionStatus("open", null, null, null);
+    await handle.flush();
+    expect(handle.store.getState().migration.status).toBe("error");
+    expect(handle.store.getState().snapshotFetchError?.code).toBe(
+      "INCOMPATIBLE",
+    );
   });
-  const readOf = (patch: Partial<EpicRuntimeProjection>): ControlReading => ({
-    snapshotFetchError: patch.snapshotFetchError?.message ?? null,
-    connectionStatus: patch.connectionStatus,
-    hostTransportStatus: patch.hostTransportStatus,
-    installedArm: patch.installedArm,
-  });
-  return {
-    runtime,
-    status,
-    legacy,
-    notifySupport: () => {
-      for (const listener of [...supportListeners]) listener();
+
+  it.each(["open", "reconnecting"] as const)(
+    "retries a failed pre-open migration with records %s and no lead",
+    async (recordsStatus) => {
+      const retryMigration = vi.fn(() => Promise.resolve());
+      const lanes = createLaneSessionDriver({
+        unaries: { ...absentLaneUnaries(), retryMigration },
+        onLanesOpened: null,
+      });
+      const handle = openStoreForTest({
+        epicId: "epic-pre-open-migration-retry",
+        userId: "owner",
+        factories: lanes.factories,
+        writeCommand: null,
+      });
+      onTestFinished(() => handle.dispose());
+      const initialStatus = lanes.statusCallbacks();
+      initialStatus.onConnectionStatus(
+        "closed",
+        INCOMPATIBLE_STATUS_CLOSE,
+        null,
+        null,
+      );
+      await handle.flush();
+      handle.requestFreshSnapshot();
+      await handle.flush();
+
+      const status = lanes.statusCallbacks();
+      const records = lanes.stateCallbacks();
+      expect(status).not.toBe(initialStatus);
+      status.onConnectionStatus("open", null, null, null);
+      records.onConnectionStatus(recordsStatus, null, null, null);
+      status.onSnapshot(
+        {
+          ...laneStatusSnapshot({
+            authorityEpoch: "pre-open-migration",
+            permissionRole: null,
+            deletion: { state: "unknown" },
+            chatMigrationGeneration: null,
+          }),
+          migration:
+            recordsStatus === "open"
+              ? { state: "running", progress: null }
+              : { state: "failed", reason: "Upload failed" },
+        },
+        true,
+      );
+      if (recordsStatus === "open")
+        status.onTransition(
+          {
+            kind: "migrationFailed",
+            authorityEpoch: "pre-open-migration",
+            hasBinaryPayload: false,
+            reason: "Upload failed",
+          },
+          true,
+        );
+      await handle.flush();
+      expect(handle.store.getState()).toMatchObject({
+        migration: { status: "error" },
+        controlTransportStatus: "open",
+        recordsTransportStatus: recordsStatus,
+        snapshotLoaded: false,
+        permissionRole: null,
+      });
+
+      handle.store.getState().retryMigration();
+      handle.store.getState().retryMigration();
+      handle.requestFreshSnapshot();
+      await handle.flush();
+
+      expect(retryMigration).toHaveBeenCalledOnce();
+      expect(lanes.statusCallbacks()).toBe(status);
+      expect(lanes.stateCallbacks()).toBe(records);
+      expect(handle.store.getState()).toMatchObject({
+        migration: { status: "running" },
+        snapshotLoaded: false,
+        permissionRole: null,
+      });
+      await expect(
+        handle.store.getState().enqueueWriteCommand({
+          kind: "update-epic-title",
+          title: "No authorization yet",
+          updatedAt: 2000,
+        }),
+      ).resolves.toBeNull();
     },
-    sentCommandCount: () => sentCommands,
-    patches,
-    reading: () => readOf(folded),
-    timeline: () => {
-      const rows: Array<Partial<ControlReading>> = [];
-      for (const patch of patches) {
-        const reading = readOf(patch);
-        const row: Partial<ControlReading> = {
-          // Only the keys this patch actually carried, so the recorded
-          // sequence shows which frame moved what rather than restating the
-          // whole projection four times.
-          ...("snapshotFetchError" in patch
-            ? { snapshotFetchError: reading.snapshotFetchError }
-            : {}),
-          ...("connectionStatus" in patch
-            ? { connectionStatus: reading.connectionStatus }
-            : {}),
-          ...("hostTransportStatus" in patch
-            ? { hostTransportStatus: reading.hostTransportStatus }
-            : {}),
-          ...("installedArm" in patch
-            ? { installedArm: reading.installedArm }
-            : {}),
-        };
-        if (Object.keys(row).length > 0) rows.push(row);
+  );
+
+  it.each(["new endpoint", "same endpoint after upgrade"] as const)(
+    "finds restored lane support on manual Retry with no live sockets (%s)",
+    async (mode) => {
+      vi.useFakeTimers();
+      resetStreamMethodSupportMemo();
+      onTestFinished(() => {
+        resetStreamMethodSupportMemo();
+        vi.useRealTimers();
+      });
+      const { factory, sockets } = makeStubSocketFactory();
+      const urls: string[] = [];
+      let endpoint = { ...mockLocalHostEntry, version: "1.0.0" };
+      const client = makeStubSocketStreamClientAtEndpoint(
+        {
+          create(url, priority) {
+            urls.push(url);
+            return factory.create(url, priority);
+          },
+        },
+        () => endpoint,
+      );
+      onTestFinished(() => client.close("task refusal test finished"));
+      const factories = buildProxiedStreamFactories({
+        streams: client,
+        support: (method) => {
+          switch (method) {
+            case "epic.state.subscribe":
+            case "epic.status.subscribe":
+            case "artifact.subscribe":
+              return client.getMethodSupport(method);
+            default:
+              return "unknown";
+          }
+        },
+        subscribeSupport: (listener) => client.subscribeMethodSupport(listener),
+        unaries: absentLaneUnaries(),
+      });
+      const handle = openStoreForTestAtHost(
+        {
+          epicId: "epic-local-required-lane-refusal",
+          userId: "owner",
+          factories,
+          writeCommand: null,
+        },
+        endpoint.hostId,
+      );
+      onTestFinished(() => handle.dispose());
+
+      const oldHandshake = (socket: StubStreamWebSocket) => {
+        socket.fireOpen();
+        socket.fireText({
+          kind: "openAck",
+          manifest: {
+            "epic.status.subscribe": { major: 1, minor: 3 },
+            "epic.state.subscribe": { major: 1, minor: 1 },
+          },
+        });
+      };
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(1);
+      oldHandshake(sockets[0]);
+      await vi.advanceTimersByTimeAsync(1);
+      const refusal = handle.store.getState().snapshotFetchError;
+      expect(refusal?.code).toBe("INCOMPATIBLE");
+
+      handle.requestFreshSnapshot();
+      handle.requestFreshSnapshot();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+      oldHandshake(sockets[1]);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sockets).toHaveLength(2);
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+
+      endpoint = {
+        ...endpoint,
+        version: "1.4.0",
+        websocketUrl:
+          mode === "new endpoint"
+            ? "ws://127.0.0.1:4321"
+            : endpoint.websocketUrl,
+      };
+      if (mode === "new endpoint") {
+        client.reconnectAll("host-endpoint-change", {
+          probeFirst: false,
+          wakeProbe: null,
+        });
+      } else {
+        client.noteHostMayHaveRestarted("host-version-change");
       }
-      return rows;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      expect(client.getMethodSupport("artifact.subscribe")).toBe(
+        mode === "new endpoint" ? "unsupported" : "unknown",
+      );
+
+      handle.requestFreshSnapshot();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(3);
+      expect(urls[2] === urls[0]).toBe(mode === "same endpoint after upgrade");
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+      const task = laneTask({
+        title: "Upgraded task",
+        permissionRole: "editor",
+      });
+      completeHandshake(sockets[2]);
+      if (mode === "new endpoint") {
+        sockets[2].fireText(
+          laneStatusSnapshot({
+            authorityEpoch: task.authorityEpoch,
+            permissionRole: task.permissionRole,
+            deletion: LIVE_TASK,
+            chatMigrationGeneration: null,
+          }),
+        );
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getMethodSupport("artifact.subscribe")).toBe("supported");
+      const statusIndex = mode === "new endpoint" ? 3 : 2;
+      expect(sockets).toHaveLength(statusIndex + 2);
+      expect(handle.store.getState().permissionRole).toBeNull();
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+
+      if (statusIndex === 3) completeHandshake(sockets[statusIndex]);
+      const records = sockets[statusIndex + 1];
+      completeHandshake(records);
+      sockets[statusIndex].fireText(
+        laneStatusSnapshot({
+          authorityEpoch: task.authorityEpoch,
+          permissionRole: task.permissionRole,
+          deletion: LIVE_TASK,
+          chatMigrationGeneration: null,
+        }),
+      );
+      records.fireText(
+        laneStateSnapshot({
+          authorityEpoch: task.authorityEpoch,
+          basis: "cold",
+          position: 1,
+          title: task.title,
+          artifactRecords: [],
+          deletedArtifacts: [],
+          commentThreads: [],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      expect(handle.store.getState()).toMatchObject({
+        snapshotLoaded: true,
+        snapshotFetchError: null,
+        permissionRole: "editor",
+      });
     },
-  };
-}
+  );
 
-/** Drains the command queue's async send chain - native promises only. */
-async function flushMicrotasks(): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-}
+  it("shows the status probe's incompatibility and retries with only lane subscriptions", async () => {
+    const { handle, lanes } = openTask(() => "unknown");
+    const firstStatus = lanes.statusCallbacks();
+    expect(() => lanes.stateCallbacks()).toThrow(
+      "the records lane has not opened",
+    );
 
-describe("a refused lane probe never reaches the control replica", () => {
-  const runtimes: EpicReplicaRuntime[] = [];
+    firstStatus.onConnectionStatus(
+      "closed",
+      INCOMPATIBLE_STATUS_CLOSE,
+      null,
+      null,
+    );
+    await handle.flush();
+    expect(handle.store.getState().snapshotFetchError).toMatchObject({
+      code: "INCOMPATIBLE",
+      message: "Incompatible methods: epic.status.subscribe",
+      upgradeGuidance: { clientShouldUpgrade: false, hostShouldUpgrade: true },
+    });
+    expect(handle.store.getState().snapshotLoaded).toBe(false);
+    expect(() => lanes.stateCallbacks()).toThrow(
+      "the records lane has not opened",
+    );
 
-  afterEach(() => {
-    for (const runtime of runtimes.splice(0)) runtime.dispose();
+    handle.requestFreshSnapshot();
+    const replacementStatus = lanes.statusCallbacks();
+    expect(replacementStatus).not.toBe(firstStatus);
+    const task = laneTask({
+      title: "Task after upgrade",
+      permissionRole: "editor",
+    });
+    replacementStatus.onConnectionStatus("open", null, null, null);
+    replacementStatus.onSnapshot(
+      laneStatusSnapshot({
+        authorityEpoch: task.authorityEpoch,
+        permissionRole: task.permissionRole,
+        deletion: LIVE_TASK,
+        chatMigrationGeneration: null,
+      }),
+      true,
+    );
+    lanes.serve(task);
+    await handle.flush();
+    expect(handle.store.getState()).toMatchObject({
+      installedArm: "lanes",
+      snapshotLoaded: true,
+      snapshotFetchError: null,
+      permissionRole: "editor",
+      epic: { title: "Task after upgrade" },
+    });
   });
 
-  it("installs legacy without ever publishing the probe's close as an error", () => {
-    const rig = buildRig();
-    runtimes.push(rig.runtime);
+  it.each(EPIC_LANE_METHODS)(
+    "keeps a declared refusal of %s on Retry",
+    async (method) => {
+      const { handle, lanes } = openTask((name) =>
+        name === method ? "unsupported" : "supported",
+      );
 
-    rig.runtime.start();
-    expect(rig.status.openCount()).toBe(1);
-    expect(rig.legacy.openCount()).toBe(0);
-
-    // 1. The old host refuses `epic.status.subscribe` with a fatal
-    //    INCOMPATIBLE. This one callback answers the probe (installing
-    //    legacy) - and does nothing else.
-    rig.status.refuseAsIncompatible();
-    expect(rig.legacy.openCount()).toBe(1);
-    expect(rig.reading()).toEqual({
-      snapshotFetchError: null,
-      // Nothing has reported a transport status: the probe's stream never
-      // opened, and its refusal is not a status of the epic's connection.
-      connectionStatus: undefined,
-      hostTransportStatus: undefined,
-      installedArm: "legacy",
-    });
-
-    // 2. The legacy `epic.subscribe@1` socket reaches open and answers with
-    //    the root snapshot - the first and only status the projection sees.
-    rig.legacy.open();
-    rig.legacy.deliverRootSnapshot();
-    expect(rig.reading()).toEqual({
-      snapshotFetchError: null,
-      connectionStatus: "open",
-      hostTransportStatus: "open",
-      installedArm: "legacy",
-    });
-
-    // No patch anywhere in the sequence carried an error or a close; the
-    // "Host update needed" flash the old routing produced is gone, not merely
-    // cleared a frame later.
-    for (const row of rig.timeline()) {
-      expect(row.snapshotFetchError ?? null).toBeNull();
-      expect(row.connectionStatus).not.toBe("closed");
-      expect(row.hostTransportStatus).not.toBe("closed");
-    }
-  });
-
-  /**
-   * The same refusal, one reconnect later - the case with nothing owed to
-   * clear an error, so the only correct behaviour is to publish none.
-   *
-   * On a relay the verdict is `"undecided"` for the life of the runtime, so
-   * `applySelection` re-probes on every support notification. When the host
-   * is genuinely old, that re-probe is refused exactly as the first one was -
-   * and `applyProbeOutcome` finds legacy already installed, so it plans no
-   * transition: no reset, no re-attach, no root snapshot. The `@1` session
-   * underneath is healthy the whole time, and must keep reading as such.
-   */
-  it("a REFUSED re-probe leaves a healthy legacy session untouched and writable", async () => {
-    const rig = buildRig();
-    runtimes.push(rig.runtime);
-
-    rig.runtime.start();
-    rig.status.refuseAsIncompatible();
-    rig.legacy.open();
-    rig.legacy.deliverRootSnapshot();
-
-    // The steady state a user is actually looking at: legacy serving, open,
-    // no error, writable.
-    const settled = rig.reading();
-    expect(settled).toEqual({
-      snapshotFetchError: null,
-      connectionStatus: "open",
-      hostTransportStatus: "open",
-      installedArm: "legacy",
-    });
-    rig.runtime.enqueueWriteCommand({
-      kind: "update-epic-title",
-      title: "before the reconnect",
-      updatedAt: 1000,
-    });
-    await flushMicrotasks();
-    expect(rig.sentCommandCount()).toBe(1);
-
-    // The reconnect edge. Support has not moved and cannot on this source, so
-    // the re-probe opens a second status stream...
-    rig.notifySupport();
-    expect(rig.status.openCount()).toBe(2);
-    // ...which the old host refuses exactly as it refused the first.
-    rig.status.refuseAsIncompatible();
-    // No new legacy socket: the `@1` session that was already open is
-    // untouched, and so is everything the projection says about it.
-    expect(rig.legacy.openCount()).toBe(1);
-    expect(rig.reading()).toEqual(settled);
-
-    // Ordinary traffic on the still-open `@1` socket keeps landing...
-    rig.legacy.deliverOrdinaryTraffic();
-    expect(rig.reading()).toEqual(settled);
-
-    // ...and the write gate the old routing cleared (`ownsControlCycle: true`
-    // on a fatal close reset `hasFreshRootSnapshotForOpenCycle`, with no
-    // snapshot owed to restore it) is still open: the epic stays writable.
-    rig.runtime.enqueueWriteCommand({
-      kind: "update-epic-title",
-      title: "after the refused re-probe",
-      updatedAt: 2000,
-    });
-    await flushMicrotasks();
-    expect(rig.sentCommandCount()).toBe(2);
-  });
+      await handle.flush();
+      const refusal = handle.store.getState().snapshotFetchError;
+      expect(refusal).toMatchObject({
+        code: "INCOMPATIBLE",
+        message: `Incompatible methods: ${method}`,
+      });
+      expect(() => lanes.statusCallbacks()).toThrow(
+        "the status lane has not opened",
+      );
+      handle.requestFreshSnapshot();
+      await handle.flush();
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+      expect(handle.store.getState().snapshotLoaded).toBe(false);
+      expect(() => lanes.stateCallbacks()).toThrow(
+        "the records lane has not opened",
+      );
+    },
+  );
 });

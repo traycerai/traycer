@@ -12,7 +12,15 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    // The Overview's upgrade card counts the window's computers through the
+    // scope for the window's own selection.
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 

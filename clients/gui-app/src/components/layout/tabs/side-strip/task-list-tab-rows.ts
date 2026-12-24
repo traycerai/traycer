@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useMemo } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { IntroDraft } from "@/components/task-bots/intro-drafts";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
@@ -38,8 +46,6 @@ export interface TaskListTabRow extends TaskListGroupInput {
   /** Every tab the item draws, a pair's left half first. */
   readonly memberTabs: readonly HeaderTab[];
   readonly split: boolean;
-  /** The row is a draft not yet sent. */
-  readonly draft: boolean;
 }
 
 /** The task list's loaded pages, as the app's host lists them. */
@@ -98,6 +104,61 @@ function listingRowFor(
 }
 
 /**
+ * What the listing last said of each open task it has stopped showing, as a
+ * listing of its own (`listingRowFor`): an unpinned task goes back past the
+ * loaded pages, and a refresh drops the pages after the first. The task's
+ * serving host is asked only from then on, so this stands until that host
+ * answers. Another account's or another computer's listing leaves nothing
+ * behind.
+ */
+function useLeftListing(
+  listing: TaskListing,
+  openEpicIds: readonly string[],
+): TaskListing {
+  const [left, setLeft] = useState(EMPTY_LISTING);
+  const previous = useRef(listing);
+  // Before paint, so the row is never drawn without what the listing said.
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = listing;
+    const sameSource =
+      before.viewerId === listing.viewerId &&
+      before.listHostId === listing.listHostId;
+    setLeft((held) => {
+      if (!sameSource) return EMPTY_LISTING;
+      const listed = new Map<string, TaskListGroupInput>();
+      const cloudHomedIds = new Set<string>();
+      for (const id of openEpicIds) {
+        if (listing.listed.has(id)) continue;
+        const source = before.listed.has(id) ? before : held;
+        const row = source.listed.get(id);
+        if (row === undefined) continue;
+        listed.set(id, row);
+        if (source.cloudHomedIds.has(id)) cloudHomedIds.add(id);
+      }
+      return sameRows(held.listed, listed)
+        ? held
+        : { ...listing, listed, cloudHomedIds };
+    });
+  }, [listing, openEpicIds]);
+  return left;
+}
+
+const EMPTY_LISTING: TaskListing = {
+  listed: new Map(),
+  cloudHomedIds: new Set(),
+  listHostId: null,
+  viewerId: null,
+};
+
+function sameRows(
+  a: ReadonlyMap<string, TaskListGroupInput>,
+  b: ReadonlyMap<string, TaskListGroupInput>,
+): boolean {
+  return a.size === b.size && [...a].every(([id, row]) => b.get(id) === row);
+}
+
+/**
  * Whether open task `id`, served by `hostId`, is read on that host: when no
  * listing row that may speak for it names its kind.
  */
@@ -112,13 +173,23 @@ function readsOnServingHost(
   );
 }
 
+function openTaskHostRow(
+  read: HostTaskRead | undefined,
+): TaskListGroupInput | null {
+  if (read === undefined || read.row === null) return null;
+  const row = groupInputFromTask(read.row);
+  if (row === null) return null;
+  return read.ownerAnswered ? row : { ...row, ownerUnverified: true };
+}
+
 /**
  * Where an open task stands, from what may speak for it and nothing else: the
  * listing (`listingRowFor`) and the word of `hostId`, the host that serves
  * its tab, never another host's row of the same id.
  *
  * Its row: the listing's, with a kind the host names filling a listed row
- * that has none; else the host's own row. Where it is kept, highest first:
+ * that has none; else the host's own row; until the host answers, the row the
+ * listing last had (`useLeftListing`). Where it is kept, highest first:
  * in the cloud once anything trusted has said so (`cloudTaskIds`, or the
  * listing now), for good; then the host's last word; then, for the list's
  * own host, its listing's "local". A task another computer serves that
@@ -131,6 +202,8 @@ function placedOpenTask(input: {
   readonly id: string;
   readonly hostId: string | null;
   readonly listing: TaskListing;
+  /** What the listing said before it stopped showing it (`useLeftListing`). */
+  readonly leftListing: TaskListing;
   readonly read: HostTaskRead | undefined;
   readonly cloudTaskIds: TaskIdSet;
 }): {
@@ -138,11 +211,12 @@ function placedOpenTask(input: {
   readonly localHostId: string | null;
 } {
   const { id, hostId, listing, read } = input;
-  const listedRow = listingRowFor(listing, id, hostId);
-  const hostRow =
-    read === undefined || read.row === null
-      ? null
-      : groupInputFromTask(read.row);
+  const listedRow =
+    listingRowFor(listing, id, hostId) ??
+    (read === undefined
+      ? listingRowFor(input.leftListing, id, hostId)
+      : undefined);
+  const hostRow = openTaskHostRow(read);
   const row =
     listedRow === undefined ? hostRow : kindFilled(listedRow, hostRow);
   const cloud =
@@ -247,6 +321,7 @@ export function useOpenTaskFacts(
       servingHostById.get(id) ?? unboundTaskHosts?.get(id) ?? listHostId,
     [listHostId, servingHostById, unboundTaskHosts],
   );
+  const leftListing = useLeftListing(listing, openEpicIds);
   // Encoded so a new listing that asks the same leaves the probes alone.
   const askKey = JSON.stringify(
     openEpicIds.flatMap((id) => {
@@ -278,6 +353,7 @@ export function useOpenTaskFacts(
         id,
         hostId,
         listing,
+        leftListing,
         read,
         cloudTaskIds,
       });
@@ -300,7 +376,15 @@ export function useOpenTaskFacts(
       syncingTeamById: syncing,
       cloudSaid: cloud,
     };
-  }, [cloudTaskIds, listing, openEpicIds, reads, servingHostOf, syncingTasks]);
+  }, [
+    cloudTaskIds,
+    leftListing,
+    listing,
+    openEpicIds,
+    reads,
+    servingHostOf,
+    syncingTasks,
+  ]);
   useKeptInCloud(viewerId, cloudSaid);
   return {
     openEpicIds,
@@ -344,8 +428,8 @@ function askPairs(askKey: string): ReadonlyArray<readonly [string, string]> {
 /**
  * The task list's rows for the strip's open tabs, with the facts that placed
  * them: each open task is read where its own tab's host serves it, and the
- * environment switcher is told which computers have a group of tasks
- * kept only on them. The list mounts
+ * list's environments are told which computers have a group of tasks kept
+ * only on them. The list mounts
  * `HostLocalTasksProbes` for `facts.unkindedIdsByHost`, which is how a host
  * other than the list's answers.
  */
@@ -354,8 +438,9 @@ export function useTaskListRows(input: {
   readonly stripRows: readonly StripRow[];
   readonly items: readonly HeaderStripItem[];
   readonly introDrafts: readonly IntroDraft[];
+  /** The team a new task belongs to now (`useNewTaskTeamId`), `null` for Personal. */
+  readonly newTaskTeamId: string | null;
   readonly environments: readonly TaskListEnvironmentOption[];
-  readonly tickedIds: ReadonlySet<string>;
   readonly activeItemId: string | null;
 }): {
   readonly rows: readonly TaskListTabRow[];
@@ -366,8 +451,8 @@ export function useTaskListRows(input: {
     stripRows,
     items,
     introDrafts,
+    newTaskTeamId,
     environments,
-    tickedIds,
     activeItemId,
   } = input;
   const openEpicIds = useMemo(() => {
@@ -397,8 +482,8 @@ export function useTaskListRows(input: {
         localHostById: facts.localHostById,
         syncingTeamById: facts.syncingTeamById,
         introDrafts,
+        newTaskTeamId,
         environments,
-        tickedIds,
         viewerId: facts.viewerId,
         activeItemId,
       }),
@@ -411,8 +496,8 @@ export function useTaskListRows(input: {
       facts.viewerId,
       introDrafts,
       items,
+      newTaskTeamId,
       stripRows,
-      tickedIds,
     ],
   );
   useLocalGroupHosts(rows);
@@ -420,8 +505,8 @@ export function useTaskListRows(input: {
 }
 
 /**
- * Tells the environment switcher which computers the list files tasks kept
- * only on them under, so it lists a group for each, until the list unmounts.
+ * Tells the list's environments which computers the list files tasks kept
+ * only on them under, so there is a group for each, until the list unmounts.
  */
 function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
   const hostIds = useMemo(
@@ -462,9 +547,9 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
  * task's tab takes its task's row. One no read has a row for yet stands
  * under the computer it is kept on (`localHostById`, which holds a task
  * another computer serves until anything says otherwise), and under Personal
- * otherwise. A new task draft goes where it was started, and any other tab
- * (a draft from elsewhere, a layout session) under the first ticked
- * environment, as a new task would.
+ * otherwise. A new task draft goes where the composer's computer belongs
+ * (`newTaskTeamId`'s environment, else Personal), and any other tab (a draft
+ * from elsewhere, a layout session) under Personal.
  */
 export function taskListTabRows(input: {
   readonly stripRows: readonly StripRow[];
@@ -474,8 +559,9 @@ export function taskListTabRows(input: {
   readonly localHostById: ReadonlyMap<string, string>;
   readonly syncingTeamById?: ReadonlyMap<string, string | null>;
   readonly introDrafts: readonly IntroDraft[];
+  /** The team a new task belongs to now, `null` for Personal. */
+  readonly newTaskTeamId: string | null;
   readonly environments: readonly TaskListEnvironmentOption[];
-  readonly tickedIds: ReadonlySet<string>;
   readonly viewerId: string | null;
   /** The strip item in front. */
   readonly activeItemId: string | null;
@@ -484,29 +570,38 @@ export function taskListTabRows(input: {
   const introById = new Map(
     input.introDrafts.map((draft) => [draft.draftId, draft]),
   );
-  const personal = input.environments.find(
-    (environment) => environment.id === TASK_LIST_PERSONAL_ID,
-  );
-  const firstTicked =
-    input.environments.find((environment) =>
-      input.tickedIds.has(environment.id),
-    ) ?? personal;
+  const personal =
+    input.environments.find(
+      (environment) => environment.id === TASK_LIST_PERSONAL_ID,
+    ) ?? null;
+  const newTaskEnvironment =
+    input.environments.find(
+      (environment) =>
+        input.newTaskTeamId !== null &&
+        environment.bucket === "team" &&
+        environment.ownerId === input.newTaskTeamId,
+    ) ??
+    personal ??
+    PERSONAL_TARGET;
   const rows: TaskListTabRow[] = [];
   for (const stripRow of input.stripRows) {
     const item = itemsById.get(stripRow.itemId);
     if (item === undefined) continue;
     const memberTabs = tabsOf(item);
     const inFront = stripRow.itemId === input.activeItemId;
-    // A pair is placed, titled and named by its first listed member: a task
-    // split beside History is that task's row.
-    const tab = memberTabs.find((member) => listsTab(member, inFront));
+    // A pair is placed, titled and named by its first listed member that is
+    // not a draft, else by its draft: a task split beside History, or beside
+    // a draft not sent yet, is that task's row.
+    const listed = memberTabs.filter((member) => listsTab(member, inFront));
+    const tab =
+      listed.find((member) => member.kind !== "draft") ?? listed.at(0);
     if (tab === undefined) continue;
     const placed = factsOf(tab, {
       facts: input.facts,
       localHostById: input.localHostById,
       introById,
-      personal: personal ?? null,
-      fallback: firstTicked ?? null,
+      newTaskEnvironment,
+      personal,
       viewerId: input.viewerId,
     });
     // The host saves locally before uploading. Keep the real home for
@@ -525,7 +620,6 @@ export function taskListTabRows(input: {
       tab,
       memberTabs,
       split: item.kind === "split",
-      draft: tab.kind === "draft",
     });
   }
   return rows;
@@ -571,12 +665,13 @@ function factsOf(
     readonly facts: ReadonlyMap<string, TaskListGroupInput>;
     readonly localHostById: ReadonlyMap<string, string>;
     readonly introById: ReadonlyMap<string, IntroDraft>;
+    readonly newTaskEnvironment: TaskListPlacementTarget;
     readonly personal: TaskListEnvironmentOption | null;
-    readonly fallback: TaskListEnvironmentOption | null;
     readonly viewerId: string | null;
   },
 ): TaskListGroupInput {
   const { viewerId } = sources;
+  const personal = sources.personal ?? PERSONAL_TARGET;
   if (tab.kind === "epic") {
     const known = sources.facts.get(tab.epicId);
     if (known !== undefined) return known;
@@ -588,7 +683,7 @@ function factsOf(
       kind: null,
       environment:
         localHostId === null
-          ? (sources.personal ?? PERSONAL_TARGET)
+          ? personal
           : {
               id: localEnvironmentId(localHostId),
               bucket: "local",
@@ -596,6 +691,7 @@ function factsOf(
               hostId: localHostId,
             },
       viewerId,
+      draft: false,
     });
   }
   const intro =
@@ -606,8 +702,9 @@ function factsOf(
         id: tab.id,
         title: "New task",
         kind: intro.kind,
-        environment: intro.environment,
+        environment: sources.newTaskEnvironment,
         viewerId,
+        draft: true,
       }),
       badgeColor: intro.badgeColor,
     };
@@ -616,7 +713,8 @@ function factsOf(
     id: tab.id,
     title: tab.name,
     kind: null,
-    environment: sources.fallback ?? PERSONAL_TARGET,
+    environment: personal,
     viewerId,
+    draft: tab.kind === "draft",
   });
 }

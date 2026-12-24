@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -51,26 +51,30 @@ import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatHistoryFact,
+  ChatOldHistory,
+} from "@traycer/protocol/host/epic/chat-records";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTileFindStore } from "@/stores/tile-find";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * AN OLD BOT CHAT'S TILE, in real Chrome.
  *
  * The real `ChatTile` over the real chat session store and a real task store;
  * only the stream and the host's RPCs are fakes. The chat is the viewer's own
- * bot, made long ago, holding a few classic exchanges. `?history=unfolded|
- * folded|none` is what its host states about its old conversation
- * (`oldHistory`; none = absent), `unfolded` by default.
+ * bot, made long ago, holding a few classic exchanges (or a fresh `new` bot).
+ * `?history=new|unfolded|folded|none` is what its host states about its
+ * history (`oldHistory`; none = absent/pending), `unfolded` by default.
  *
  * `?thread=1` makes the tile a thread of that bot, and `?theme=dark` the dark
  * theme.
@@ -105,12 +109,14 @@ const BOT_ID = "chat-old-chat-eye";
 const OWNER_ID = "owner-old-chat-eye";
 const HOST_ID = "host-old-chat-eye";
 
-type HistoryParam = "unfolded" | "folded" | "none";
+type HistoryParam = "new" | "unfolded" | "folded" | "none";
 const HISTORY_PARAM = new URLSearchParams(window.location.search).get(
   "history",
 );
 const HISTORY: HistoryParam =
-  HISTORY_PARAM === "folded" || HISTORY_PARAM === "none"
+  HISTORY_PARAM === "new" ||
+  HISTORY_PARAM === "folded" ||
+  HISTORY_PARAM === "none"
     ? HISTORY_PARAM
     : "unfolded";
 
@@ -145,21 +151,27 @@ const TILE_INSTANCE_ID = "inst-old-chat-eye";
 const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
 const NEW_MESSAGE_ID = "message-new";
 
+function oldHistoryValueFor(state: HistoryParam): ChatOldHistory | null {
+  if (state === "none") return null;
+  if (state === "new") return { version: 1, state: "new" };
+  if (state === "unfolded") return { version: 1, state: "unfolded" };
+  return {
+    version: 1,
+    state: "folded",
+    messageId: NEW_MESSAGE_ID,
+    at: NEW_AT,
+  };
+}
+
 function oldHistoryFor(
   state: HistoryParam,
 ): { oldHistory: ChatOldHistory } | Record<string, never> {
-  if (state === "none") return {};
-  if (state === "unfolded") {
-    return { oldHistory: { version: 1, state: "unfolded" } };
-  }
-  return {
-    oldHistory: {
-      version: 1,
-      state: "folded",
-      messageId: NEW_MESSAGE_ID,
-      at: NEW_AT,
-    },
-  };
+  const oldHistory = oldHistoryValueFor(state);
+  return oldHistory === null ? {} : { oldHistory };
+}
+
+function liveHistoryFactFor(state: HistoryParam): ChatHistoryFact {
+  return oldHistoryValueFor(state) ?? { version: 1, state: "pending" };
 }
 
 function userMessage(
@@ -366,11 +378,14 @@ function subagentMessage(): Chat["messages"][number] {
   });
 }
 
+let currentHistory: HistoryParam = HISTORY;
+let currentHistoryRevision = 1;
+
 let transcript: Chat["messages"] = EMPTY
   ? []
   : [
-      ...oldMessages(),
-      ...(HISTORY === "folded"
+      ...(HISTORY === "new" ? [] : oldMessages()),
+      ...(HISTORY === "folded" || HISTORY === "new"
         ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
         : []),
       ...(SUBAGENT ? [subagentMessage()] : []),
@@ -414,6 +429,13 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: THREAD ? "thread" : "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      history: {
+        value: liveHistoryFactFor(currentHistory),
+        revision: currentHistoryRevision,
+      },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       turnInProgress: false,
@@ -469,6 +491,8 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
+    historyFactProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -477,22 +501,10 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   };
 });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
@@ -526,6 +538,7 @@ function chatRecord(
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     ...extra,
   };
 }
@@ -534,7 +547,12 @@ function listChat(state: HistoryParam, revision: number): void {
   const history = oldHistoryFor(state);
   const records = THREAD
     ? [
-        { ...chatRecord(BOT_ID, "An old bot", revision, {}), ...BOT_KIND },
+        {
+          ...chatRecord(BOT_ID, "An old bot", revision, {
+            oldHistory: { version: 1, state: "new" },
+          }),
+          ...BOT_KIND,
+        },
         {
           ...chatRecord(CHAT_ID, "A thread", revision, {
             threadOf: BOT_ID,
@@ -582,9 +600,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   metadata: {},
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 // The mock host never reports ready, so the composer's catalog reads stay
 // disabled; seed the rows they would fetch, for a model to send with.
@@ -771,7 +787,9 @@ window.__eyeProbe = {
   ready: true,
   hostRecordsSend: (text) => {
     transcript = [...transcript, ...sendRows(text)];
-    listChat("folded", 2);
+    if (currentHistory === "unfolded") currentHistory = "folded";
+    currentHistoryRevision += 1;
+    listChat(currentHistory, currentHistoryRevision);
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks);
   },
   chooseView: (detailed) => {

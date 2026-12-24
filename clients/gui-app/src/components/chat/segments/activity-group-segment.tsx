@@ -1,3 +1,4 @@
+import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { AutonomousResumeSegment } from "./autonomous-resume-segment";
 import { Box, Check, ChevronRight, X, type LucideIcon } from "lucide-react";
@@ -463,13 +464,14 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           folded={[]}
         />
       );
-    case "tool":
+    case "tool": {
       // The bot's reaction to the person's message: a plain line, never a row.
-      if (segment.personReaction !== undefined)
+      const reaction = personReactionOf(segment);
+      if (reaction !== null)
         return (
           <CourierBotReactionCallLine
-            messageId={segment.personReaction.messageId}
-            emoji={segment.personReaction.emoji}
+            messageId={reaction.messageId}
+            emoji={reaction.emoji}
           />
         );
       return (
@@ -497,7 +499,8 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
-          sandbox={segment.sandbox ?? null}
+          triggerProposal={segment.triggerProposal}
+          deferredTriggerProposal={segment.deferredTriggerProposal}
           skillChange={segment.skillChange ?? null}
           variant="row"
           headerFindUnitId={
@@ -505,6 +508,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           }
         />
       );
+    }
     case "command":
       return (
         <CommandSegment

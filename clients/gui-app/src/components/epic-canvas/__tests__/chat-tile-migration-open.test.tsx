@@ -1,10 +1,12 @@
 import "./chat-tile-queue-edit-stubs";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
@@ -17,9 +19,13 @@ import {
   emitChatSnapshot,
   EPIC_ID,
   hostState,
+  holdChatRecordList,
+  QUEUED_CONTENT,
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+import { CHAT_ADDRESS } from "./chat-tile-queue-edit-row-test-support";
+import { NAMED } from "./chat-tile-migration-reason-harness";
 
 // What a tile reads when the chat's reason is known before it mounts (a saved
 // or restored tab, or an explicit open): a set-aside chat reads nothing, and
@@ -31,7 +37,6 @@ const UNCHECKED_NOTICE =
   "We couldn't finish checking this bot. It's read-only for now.";
 const SET_ASIDE_NOTICE =
   "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
-const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -39,28 +44,59 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
 
 const streams = { opened: 0 };
+const sent: ChatSubscribeClientFrame[] = [];
+
+const streamVerdict = {
+  value: null as {
+    readonly code: "updating" | "unchecked-no-evidence";
+  } | null,
+};
 
 beforeEach(() => {
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   streams.opened = 0;
+  sent.length = 0;
+  streamVerdict.value = null;
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     streams.opened += 1;
     setTimeout(() => {
       callbacks.onConnectionStatus("open", null, null, null);
       emitChatSnapshot(callbacks, "owner", []);
+      if (streamVerdict.value !== null) {
+        callbacks.onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          chatRole:
+            streamVerdict.value.code === "updating"
+              ? { kind: "historical", historical: { state: "updating" } }
+              : {
+                  kind: "historical",
+                  historical: { state: "unchecked", reason: "no-evidence" },
+                },
+          accessVerdict: { kind: "refused", code: streamVerdict.value.code },
+          publication: {
+            kind: "owed",
+            reason: "unlabelled",
+            disposition: "retryable",
+          },
+        });
+      }
     }, 0);
     const client: ChatStreamClientHandle = {
-      sendAction: () => undefined,
+      sendAction: (frame) => sent.push(frame),
       sameTurnSteeringProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -70,7 +106,9 @@ beforeEach(() => {
     return client;
   });
 });
-afterEach(cleanUpQueueEditTileTest);
+afterEach(() => {
+  cleanUpQueueEditTileTest();
+});
 
 function liveHandle() {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
@@ -79,7 +117,7 @@ function liveHandle() {
 }
 
 /** The tile's chat, with no kind, living on the host the status lane is bound to. */
-function kindlessRecord(): ChatRecordSummaryV17 {
+function kindlessRecord(): CompatibleChatRecordSummary {
   const laneHostId = getEpicSessionHandleHostId(liveHandle());
   if (laneHostId === null) throw new Error("expected the session's host");
   return {
@@ -101,6 +139,7 @@ function kindlessRecord(): ChatRecordSummaryV17 {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
 }
 
@@ -113,8 +152,12 @@ function migrationSlice(result: Partial<ChatMigrationResult>) {
   };
 }
 
-/** The task's session is open, and the tile holds no chat session yet. */
+/**
+ * The task's session is open and the tile holds no chat session yet. The
+ * task's record list stays held: no row for the chat has landed.
+ */
 async function renderToSession(): Promise<void> {
+  holdChatRecordList();
   renderChatTile();
   // Microtasks only: the session's first snapshot waits on the tile's clock.
   for (let turn = 0; turn < 20; turn += 1) {
@@ -166,12 +209,13 @@ describe("a tile mounted on a chat whose reason is already known", () => {
   });
 
   it.each([
-    ["being updated", { kindlessAreUpdating: true }, UPDATING_NOTICE],
-    ["not checked", { uncheckedChatIds: NAMED }, UNCHECKED_NOTICE],
+    ["being updated", "updating", UPDATING_NOTICE],
+    ["not checked", "unchecked-no-evidence", UNCHECKED_NOTICE],
   ] as const)(
     "opens the transcript of a chat %s, with its notice in place of the message box",
-    async (_name, result, notice) => {
-      await mountTileKnowing(result);
+    async (_name, code, notice) => {
+      streamVerdict.value = { code };
+      await mountTileKnowing({});
 
       await transcriptShown();
 
@@ -181,30 +225,19 @@ describe("a tile mounted on a chat whose reason is already known", () => {
     },
   );
 
-  it("opens a chat made while the task's chats are held, before its record lands and once it has", async () => {
-    // Made in another window: the lane's exemption opens it here.
-    forgetChatCreatedHere(CHAT_ARTIFACT.id);
-    await renderToSession();
+  it("sends on an idle kindless chat when the file is held for creates and the stream grants access", async () => {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(CHAT_ADDRESS, QUEUED_CONTENT, null);
+    await mountTileKnowing({
+      chatCreateReadiness: "file-converting",
+      kindlessAreUpdating: false,
+    });
     await transcriptShown();
-    // The lane's exemption, as the host announces it once the chat is made.
-    act(() => {
-      liveHandle().store.setState({
-        chatMigration: migrationSlice({
-          kindlessAreUpdating: true,
-          exemptChatIds: NAMED,
-        }),
-      });
-    });
 
+    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+      expect(sent).toMatchObject([{ kind: "send", content: QUEUED_CONTENT }]);
     });
-    act(() => {
-      liveHandle().store.getState().applyChatRecords([kindlessRecord()], null);
-    });
-
-    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
-    expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
-    expect(streams.opened).toBe(1);
   });
 });

@@ -15,17 +15,22 @@ import type {
   SetEpicPinnedResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { LocalHistoryReadResponse } from "@traycer/protocol/host/epic/local-history";
-import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
-import {
-  decodeResponsePayload,
-  prepareRequestPayload,
-} from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import {
+  buildHistoryItemsFromTasks,
+  canDeleteHistoryItem,
+  canEditHistoryItemTitle,
+  EMPTY_LOCAL_HOMED_TASK_IDS,
+} from "@/components/home/data/home-page.data";
+import {
+  historyRowProvenance,
+  historyRowProvenanceLabel,
+} from "@/components/epics/history-row-provenance";
 import { useEpicRecordViewed } from "@/hooks/epic/use-epic-record-viewed-mutation";
 import { useEpicSetPinned } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -38,9 +43,18 @@ import {
   LIST_CLOUD_TASKS_REQUEST,
   cloudEpicTasksLastKnownQueryKey,
   cloudEpicTasksQueryKey,
+  listCloudTasksRequestForHistorySearch,
 } from "@/lib/cloud-epic-tasks-query";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  patchHistorySearch,
+} from "@/lib/history-search";
 import * as cloudEpicTasksCache from "@/lib/cloud-epic-tasks-query/cache";
 import { removeDeletedEpicsFromCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
+import {
+  historyReplicaAddress,
+  historyReplicaService,
+} from "@/lib/view-replica/history-replica";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 import {
   type ComputerLocalHomeHistoryRow,
@@ -51,7 +65,6 @@ import {
   directHistoryGrant,
   injectedComputerTailCursorFaultAt16,
   injectedOldSchemaCachedTail,
-  legacyComputerPageAt15,
   pendingLocalFirstCachePage,
   computerPinAcknowledgementAt11,
   poolListedTaskAt16,
@@ -114,7 +127,7 @@ const mockHostClient = {
   // The entry point an UNVERIFIED local-first leg dispatches on: it carries a
   // floor the real transport answers from its own handshake. Delegating to the
   // same `request` spy is what a host that MEETS the floor does, which is the
-  // host every unverified case here sets up (`epic.listTasks@1.6` negotiated).
+  // host every unverified case here sets up (`epic.listTasks@1.11` negotiated).
   // The floor itself is recorded rather than dropped so a case can still tell
   // the unverified path from the authorized one.
   requestWithSignalRequiringHostMethodVersion: vi.fn(
@@ -236,13 +249,13 @@ describe("useCloudEpicTasksQuery", () => {
       shareableTeams: [],
       subscriptionStatus: null,
     });
-    // Every existing test in this file predates the local-first minor gate and
+    // Every existing test in this file predates the local-first gate and
     // exercises behaviour that assumes the negotiated host already serves it -
-    // register `epic.listTasks@1.6` for the mocked host so those fixtures keep
+    // register `epic.listTasks@1.11` for the mocked host so those fixtures keep
     // their pre-existing meaning. The T18 negotiated-version gate itself is
     // pinned by the tests below, which override this per case.
     recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
   });
 
@@ -314,6 +327,50 @@ describe("useCloudEpicTasksQuery", () => {
       "second",
       "third",
     ]);
+  });
+
+  it("selects the cached rows with first-sync work that History shows while the cloud page is missing", async () => {
+    const taskId = "cached-pending";
+    const address = historyReplicaAddress(
+      USER_ID,
+      HOST_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    if (address === null) throw new Error("Expected a replica address");
+    await viewReplicaStore.warm(USER_ID);
+    viewReplicaStore.write(
+      historyReplicaService,
+      address,
+      settledComputerCloudPageAt16(
+        [{ ...taskLight(taskId, "Cached task"), home: "cloud" as const }],
+        { hasMore: false, nextCursor: undefined },
+        USER_ID,
+      ),
+      { observedAt: 100, sourceGeneration: null },
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData<ListTasksResponse>(
+      cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+      {
+        ...unavailableComputerPageAt16([localTaskLight("local", "Local", 1)]),
+        syncPendingTaskIds: [taskId],
+      },
+    );
+    const { result } = renderHook(
+      () => useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+      { wrapper: makeWrapper(queryClient) },
+    );
+    await waitFor(() =>
+      expect(taskLightIds(result.current.tasks)).toEqual(["local", taskId]),
+    );
+    await act(async () => {
+      const selected = await result.current.fetchAllPages(
+        new AbortController().signal,
+      );
+      expect(taskLightIds(selected ?? [])).toEqual(["local", taskId]);
+    });
   });
 
   it.each(["repeated cursor", "missing cursor", "request error"] as const)(
@@ -516,80 +573,6 @@ describe("useCloudEpicTasksQuery", () => {
     // would re-render, resolve a real user id, flip to the enabled branch and
     // dispatch `epic.listTasks` into the following test's freshly-cleared mock.
     signedOut.unmount();
-  });
-
-  it("keeps an old host's one-shot response on today's no-follow-up path", async () => {
-    const oldHostPage: ListTasksResponse = legacyComputerPageAt15(
-      [taskLight("old-host-epic", "Released behaviour")],
-      { hasMore: false, nextCursor: undefined },
-      USER_ID,
-    );
-    const preparedRequests: ListTasksRequest[] = [];
-    mockHostClient.request.mockImplementation(
-      (_method: string, params: ListTasksRequest) => {
-        // Model an actual 1.6-client -> 1.5-host transport leg, rather than
-        // merely handing the renderer an old-shaped fixture. This is the same
-        // schema projection and response upgrade the WebSocket client runs.
-        const prepared = prepareRequestPayload(
-          hostRpcRegistry["epic.listTasks"],
-          { major: 1, minor: 6 },
-          { major: 1, minor: 5 },
-          params,
-          "old-host-list-tasks",
-          "epic.listTasks",
-        );
-        preparedRequests.push(prepared.onWirePayload);
-        return Promise.resolve(
-          decodeResponsePayload<ListTasksResponse>(
-            hostRpcRegistry["epic.listTasks"],
-            { major: 1, minor: 6 },
-            { major: 1, minor: 5 },
-            oldHostPage,
-            "old-host-list-tasks",
-            "epic.listTasks",
-          ),
-        );
-      },
-    );
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const { result } = renderHook(
-      () => useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
-      { wrapper: makeWrapper(queryClient) },
-    );
-
-    await waitFor(() => {
-      expect(taskLightIds(result.current.tasks)).toEqual(["old-host-epic"]);
-    });
-    expect(oldHostPage.completeness).toEqual({
-      cloudPage: "settled",
-      facets: "server",
-      localRows: "none",
-      sort: "server",
-    });
-    expect(
-      queryClient.getQueryData<ListTasksResponse>(
-        cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
-      )?.completeness,
-    ).toEqual(oldHostPage.completeness);
-    // A v1.5 host strips the additive directive during real same-major
-    // negotiation and can never emit `pending`. The renderer retains today's
-    // one request / one rendered page behavior, not a retry storm.
-    expect(mockHostClient.request).toHaveBeenCalledTimes(1);
-    expect(mockHostClient.request.mock.calls[0]?.[1]).toMatchObject({
-      localFirstPhase: "initial",
-    });
-    expect(preparedRequests).toHaveLength(1);
-    expect(preparedRequests[0]).not.toHaveProperty("localFirstPhase");
-    expect(
-      mockHostClient.request.mock.calls.some(([, params]) =>
-        hasLocalFirstPhase(params, "revalidate"),
-      ),
-    ).toBe(false);
   });
 
   it("keeps local rows and stops after one failed revalidation", async () => {
@@ -2011,10 +1994,6 @@ describe("useCloudEpicTasksQuery", () => {
       { label: "no negotiated manifest (null)", manifest: null },
       // `false` - handshook, but the method is absent from the manifest.
       { label: "method absent from manifest (false)", manifest: {} },
-      {
-        label: "pre-local-first minor (1.5)",
-        manifest: { "epic.listTasks": { major: 1, minor: 5 } },
-      },
     ];
 
     it.each(NEGOTIATION_FIXTURES)(
@@ -2063,16 +2042,334 @@ describe("useCloudEpicTasksQuery", () => {
       },
     );
 
-    it("serves an unverified session its first page from the host's contribution once the negotiated version is 1.6, sending no cloud read", async () => {
+    it("keeps a cached cloud row with first-sync work after the unverified local read settles", async () => {
+      const taskId = "offline-cloud-pending";
+      const cloudRow = {
+        ...taskLight(taskId, "Cloud task"),
+        home: "cloud" as const,
+      };
       setUnverified();
       resetNegotiatedManifests();
       recordNegotiatedHostManifest(HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.listTasks": { major: 1, minor: 12 },
+      });
+      mockHostClient.localHistory.current = {
+        ...emptyLocalHistory(),
+        syncPendingTaskIds: [taskId],
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      queryClient.setQueryData(
+        cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+        pendingLocalFirstCachePage([cloudRow]),
+      );
+      mockHostClient.request.mockRejectedValue(new Error("offline"));
+      await queryClient.invalidateQueries({
+        queryKey: cloudEpicTasksQueryKey(
+          HOST_ID,
+          USER_ID,
+          LIST_CLOUD_TASKS_REQUEST,
+        ),
+      });
+      const { result, unmount } = renderHook(
+        () =>
+          useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(taskLightIds(result.current.tasks)).toEqual([taskId]);
+        expect(result.current.firstPage?.completeness?.cloudPage).toBe(
+          "unavailable",
+        );
+        expect(
+          mockHostClient.requestWithSignal.mock.calls.some(
+            ([method]) => method === "epic.localHistory.read",
+          ),
+        ).toBe(true);
+      });
+      const [item] = buildHistoryItemsFromTasks(
+        result.current.tasks,
+        1,
+        USER_ID,
+        EMPTY_LOCAL_HOMED_TASK_IDS,
+      );
+      expect(item).toBeDefined();
+      expect(item).toMatchObject({
+        home: "cloud",
+        permissionRole: "owner",
+        isLocalHome: false,
+        syncPending: true,
+      });
+      expect(historyRowProvenance(item)).toBe("local-only");
+      expect(historyRowProvenanceLabel("local-only")).toBe("Not synced");
+      expect(canEditHistoryItemTitle(item, false)).toBe(false);
+      expect(canDeleteHistoryItem(item, false)).toBe(false);
+      expect(listTasksCalls()).toHaveLength(0);
+      unmount();
+      mockHostClient.request.mockReset();
+    });
+
+    it("keeps a found cloud grant in preservedRows without turning it into an orphan", async () => {
+      const taskId = "cloud-grant-from-preserved-rows";
+      const row = {
+        ...taskLight(taskId, "Cloud grant"),
+        home: "cloud" as const,
+      };
+      setUnverified();
+      resetNegotiatedManifests();
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 12 },
+      });
+      mockHostClient.localHistory.current = {
+        ...completeLocalHistoryRead([], [], []),
+        preservedRows: [row],
+        localRows: "present",
+        syncPendingTaskIds: [taskId],
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, unmount } = renderHook(
+        () =>
+          useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+      await waitFor(() =>
+        expect(taskLightIds(result.current.tasks)).toEqual([taskId]),
+      );
+      const [item] = buildHistoryItemsFromTasks(
+        result.current.tasks,
+        1,
+        USER_ID,
+        EMPTY_LOCAL_HOMED_TASK_IDS,
+      );
+      expect(item).toBeDefined();
+      expect(item).toMatchObject({
+        home: "cloud",
+        permissionRole: "owner",
+        isLocalHome: false,
+        isPreservedOrphan: false,
+        syncPending: true,
+      });
+      expect(historyRowProvenance(item)).toBe("local-only");
+      expect(historyRowProvenanceLabel("local-only")).toBe("Not synced");
+      expect(canEditHistoryItemTitle(item, false)).toBe(false);
+      expect(canDeleteHistoryItem(item, false)).toBe(false);
+      unmount();
+    });
+
+    it("does not fabricate a task from a pending id without a row", async () => {
+      const taskId = "pending-id-only";
+      setUnverified();
+      resetNegotiatedManifests();
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 12 },
+      });
+      mockHostClient.localHistory.current = {
+        ...completeLocalHistoryRead(
+          [localTaskLight("pending-id-sentinel", "Existing row", 1)],
+          [],
+          [],
+        ),
+        syncPendingTaskIds: [taskId],
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, unmount } = renderHook(
+        () =>
+          useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+      await waitFor(() => {
+        expect(
+          mockHostClient.requestWithSignal.mock.calls.some(
+            ([method]) => method === "epic.localHistory.read",
+          ),
+        ).toBe(true);
+        expect(taskLightIds(result.current.tasks)).toEqual([
+          "pending-id-sentinel",
+        ]);
+      });
+      expect(taskLightIds(result.current.tasks)).not.toContain(taskId);
+      unmount();
+    });
+
+    it("keeps caller tombstones ahead of first-sync ids", async () => {
+      const taskId = "tombstoned-pending-task";
+      const row = taskLight(taskId, "Deleted task");
+      setUnverified();
+      resetNegotiatedManifests();
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 12 },
+      });
+      mockHostClient.localHistory.current = {
+        ...emptyLocalHistory(),
+        tombstonedEpicIds: [taskId],
+        syncPendingTaskIds: [taskId],
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      queryClient.setQueryData(
+        cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+        pendingLocalFirstCachePage([row]),
+      );
+      await queryClient.invalidateQueries({
+        queryKey: cloudEpicTasksQueryKey(
+          HOST_ID,
+          USER_ID,
+          LIST_CLOUD_TASKS_REQUEST,
+        ),
+      });
+      const { result, unmount } = renderHook(
+        () =>
+          useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+      await waitFor(() => {
+        expect(result.current.firstPage?.completeness?.cloudPage).toBe(
+          "unavailable",
+        );
+        expect(
+          mockHostClient.requestWithSignal.mock.calls.some(
+            ([method]) => method === "epic.localHistory.read",
+          ),
+        ).toBe(true);
+        expect(taskLightIds(result.current.tasks)).not.toContain(taskId);
+      });
+      unmount();
+    });
+
+    it("does not carry one account's pending id into another account's cached row", async () => {
+      const taskId = "account-scoped-pending-task";
+      const row = taskLight(taskId, "Account scoped");
+      setUnverified();
+      resetNegotiatedManifests();
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 12 },
+      });
+      mockHostClient.localHistory.current = {
+        ...emptyLocalHistory(),
+        syncPendingTaskIds: [taskId],
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      queryClient.setQueryData(
+        cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+        pendingLocalFirstCachePage([row]),
+      );
+      queryClient.setQueryData(
+        cloudEpicTasksQueryKey(HOST_ID, "user-other", LIST_CLOUD_TASKS_REQUEST),
+        pendingLocalFirstCachePage([row]),
+      );
+      const { result, unmount } = renderHook(
+        () =>
+          useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+      await waitFor(() =>
+        expect(taskLightIds(result.current.tasks)).toContain(taskId),
+      );
+      useAuthStore.setState({
+        status: "unverified",
+        profile: {
+          userId: "user-other",
+          userName: "Other User",
+          email: "other@example.com",
+        },
+        contextMetadata: { userId: "user-other", username: "other-user" },
+        shareableTeams: [],
+        subscriptionStatus: null,
+      });
+      mockHostClient.getRequestContextUserId.mockReturnValue("user-other");
+      mockHostClient.localHistory.current = emptyLocalHistory();
+      await waitFor(() =>
+        expect(result.current.currentUserId).toBe("user-other"),
+      );
+      await waitFor(() => {
+        const [otherItem] = buildHistoryItemsFromTasks(
+          result.current.tasks,
+          1,
+          "user-other",
+          EMPTY_LOCAL_HOMED_TASK_IDS,
+        );
+        expect(otherItem.syncPending).toBeUndefined();
+      });
+      unmount();
+    });
+
+    it("keeps the released 1.11 cloud row unmarked and cloud-write gated", async () => {
+      const taskId = "released-1-11-cloud-row";
+      const row = {
+        ...taskLight(taskId, "Released cloud row"),
+        home: "cloud" as const,
+      };
+      setUnverified();
+      resetNegotiatedManifests();
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 11 },
+      });
+      mockHostClient.localHistory.current = emptyLocalHistory();
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      queryClient.setQueryData(
+        cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+        pendingLocalFirstCachePage([row]),
+      );
+      const { result, unmount } = renderHook(
+        () =>
+          useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+      await waitFor(() =>
+        expect(taskLightIds(result.current.tasks)).toContain(taskId),
+      );
+      const [item] = buildHistoryItemsFromTasks(
+        result.current.tasks,
+        1,
+        USER_ID,
+        EMPTY_LOCAL_HOMED_TASK_IDS,
+      );
+      expect(item).toBeDefined();
+      expect(item.syncPending).toBeUndefined();
+      expect(canEditHistoryItemTitle(item, false)).toBe(false);
+      expect(canDeleteHistoryItem(item, false)).toBe(false);
+      unmount();
+    });
+
+    it("serves an unverified session its first page from the host's contribution once the negotiated version is 1.11, sending no cloud read", async () => {
+      setUnverified();
+      resetNegotiatedManifests();
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 11 },
       });
       mockHostClient.localHistory.current = {
         ...emptyLocalHistory(),
         localHomeRows: [
-          localTaskLight("unverified-1-6", "Local-first serving host", 1),
+          localTaskLight("unverified-1-11", "Local-first serving host", 1),
         ],
         localRows: "present",
       };
@@ -2089,7 +2386,7 @@ describe("useCloudEpicTasksQuery", () => {
       );
 
       await waitFor(() => {
-        expect(taskLightIds(result.current.tasks)).toEqual(["unverified-1-6"]);
+        expect(taskLightIds(result.current.tasks)).toEqual(["unverified-1-11"]);
       });
       // The cloud leg is refused at dispatch without a verdict, so no
       // `epic.listTasks` leaves and no version floor travels.
@@ -2099,8 +2396,8 @@ describe("useCloudEpicTasksQuery", () => {
       unmount();
     });
 
-    // The unverified fixtures plus the 1.6 arm: a signed-in session must
-    // dispatch across the WHOLE range, including the two the unverified session
+    // The unverified fixtures plus the 1.11 arm: a signed-in session must
+    // dispatch across the WHOLE range, including the ones the unverified session
     // refuses on. Annotated for the reason spelled out above `NEGOTIATION_FIXTURES`.
     const SIGNED_IN_NEGOTIATION_FIXTURES: ReadonlyArray<{
       readonly label: string;
@@ -2108,8 +2405,8 @@ describe("useCloudEpicTasksQuery", () => {
     }> = [
       ...NEGOTIATION_FIXTURES,
       {
-        label: "local-first minor (1.6)",
-        manifest: { "epic.listTasks": { major: 1, minor: 6 } },
+        label: "local-first minor (1.11)",
+        manifest: { "epic.listTasks": { major: 1, minor: 11 } },
       },
     ];
 
@@ -2154,14 +2451,12 @@ describe("useCloudEpicTasksQuery", () => {
     // manual refresh. The hook's returned `refetch` must consult
     // `initialLegRefused` itself rather than relying on the declarative
     // `enabled` to have covered it, or a refresh button / pull-to-refresh
-    // under `unverified` + a pre-1.6 host dispatches a request the render-time
+    // under `unverified` + missing method dispatches a request the render-time
     // gate was supposed to prevent.
     it("makes refetch() a no-op while the initial leg is refused", async () => {
       setUnverified();
       resetNegotiatedManifests();
-      recordNegotiatedHostManifest(HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 5 },
-      });
+      recordNegotiatedHostManifest(HOST_ID, {});
       mockHostClient.request.mockRejectedValue(
         new Error("The refused refetch must not dispatch a wire read."),
       );
@@ -2197,14 +2492,13 @@ describe("useCloudEpicTasksQuery", () => {
     // and before React re-rendered - so the callback re-reads the verdict and
     // the negotiated version at DISPATCH, not only at render.
     it("re-reads the verdict at dispatch: a refetch captured under a verdict is refused after the demotion", async () => {
-      // `signed-in` (from `beforeEach`) on a pre-1.6 host: the initial leg is
-      // admitted by the verdict alone, so withdrawing it is what closes it.
+      // `signed-in` (from `beforeEach`) on a host missing `epic.listTasks` in
+      // its manifest: the initial leg is admitted by the verdict alone, so
+      // withdrawing it is what closes it.
       resetNegotiatedManifests();
-      recordNegotiatedHostManifest(HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 5 },
-      });
+      recordNegotiatedHostManifest(HOST_ID, {});
       mockHostClient.request.mockResolvedValue(
-        legacyComputerPageAt15(
+        settledComputerCloudPageAt16(
           [],
           { hasMore: false, nextCursor: undefined },
           USER_ID,
@@ -2280,6 +2574,125 @@ describe("useCloudEpicTasksQuery", () => {
       });
       expect(mockHostClient.request).toHaveBeenCalledTimes(1);
       expect(result.current.isFetchingNextPage).toBe(false);
+      unmount();
+    });
+  });
+
+  describe("organization.history@1.4 fail-closed acknowledgement", () => {
+    const envRequest = listCloudTasksRequestForHistorySearch(
+      patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+        environmentIds: ["env_TEAM_A"],
+      }),
+    );
+
+    it("refuses a first page missing appliedFilterContract without exposing stale rows", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "organization.history": { major: 1, minor: 4 },
+      });
+      mockHostClient.request.mockResolvedValue({
+        tasks: [taskLight("unfiltered-1", "Leaked task")],
+        hasMore: true,
+        nextCursor: "cursor-1",
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, unmount } = renderHook(
+        () => useCloudEpicTasksQuery(envRequest, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(result.current.filterUnsupported).toBe("environment");
+      });
+      expect(result.current.tasks).toEqual([]);
+      expect(result.current.hasNextPage).toBe(false);
+      expect(result.current.hasUnloadedItems).toBe(false);
+      unmount();
+    });
+
+    it("refuses a cursor page missing appliedFilterContract without appending, and keeps the rows already loaded", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "organization.history": { major: 1, minor: 4 },
+      });
+      mockHostClient.request
+        .mockResolvedValueOnce({
+          tasks: [taskLight("p1-row", "Page 1 row")],
+          hasMore: true,
+          nextCursor: "cursor-2",
+          appliedFilterContract: "v1.4",
+        } as ListTasksResponse)
+        .mockResolvedValueOnce({
+          tasks: [taskLight("p2-leaked", "Leaked page 2 row")],
+          hasMore: false,
+        });
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, unmount } = renderHook(
+        () => useCloudEpicTasksQuery(envRequest, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(taskLightIds(result.current.tasks)).toEqual(["p1-row"]);
+        expect(result.current.hasNextPage).toBe(true);
+      });
+
+      act(() => {
+        result.current.fetchNextPage();
+      });
+      await waitFor(() => {
+        expect(mockHostClient.request).toHaveBeenCalledTimes(2);
+        expect(result.current.isFetchingNextPage).toBe(false);
+      });
+      expect(taskLightIds(result.current.tasks)).toEqual(["p1-row"]);
+      expect(result.current.filterUnsupported).toBeNull();
+      unmount();
+    });
+
+    it("fails Select All (fetchAllPages) cleanly when a later cursor page omits appliedFilterContract", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "organization.history": { major: 1, minor: 4 },
+      });
+      mockHostClient.request
+        .mockResolvedValueOnce({
+          tasks: [taskLight("p1-row", "Page 1 row")],
+          hasMore: true,
+          nextCursor: "cursor-2",
+          appliedFilterContract: "v1.4",
+        } as ListTasksResponse)
+        .mockResolvedValueOnce({
+          tasks: [taskLight("p2-leaked", "Leaked page 2 row")],
+          hasMore: false,
+        });
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, unmount } = renderHook(
+        () => useCloudEpicTasksQuery(envRequest, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(taskLightIds(result.current.tasks)).toEqual(["p1-row"]);
+      });
+
+      let all: readonly ListTaskLight[] | null = [];
+      await act(async () => {
+        all = await result.current.fetchAllPages(new AbortController().signal);
+      });
+      expect(all).toBeNull();
+      expect(taskLightIds(result.current.tasks)).toEqual(["p1-row"]);
       unmount();
     });
   });

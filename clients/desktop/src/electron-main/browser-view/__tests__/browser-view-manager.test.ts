@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { WebContents } from "electron";
+import type { InputEvent, WebContents, MouseInputEvent } from "electron";
 import {
   afterEach,
   beforeEach,
@@ -10,10 +10,12 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { READ_TAP_TEXT_FOCUS } from "@traycer/protocol/host/browser/document-observer";
 import type { Mock } from "vitest";
 import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
+import { CONNECTOR_GUEST_REFUSAL } from "@traycer/protocol/host/browser/connector-guest-policy";
 import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
@@ -90,6 +92,7 @@ import {
   FROM_DEBUGGER,
   personKey,
 } from "../manager/__tests__/input-event-fixtures";
+import { BrowserViewViewport } from "../manager/browser-view-viewport";
 
 // The popup path hands non-http(s) targets to the OS through the app's
 // scheme allowlist; mocking the seam keeps the assertion on "we delegated"
@@ -754,6 +757,9 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     this.stopCalls += 1;
   }
 
+  invalidate(): void {}
+  sendInputEvent(_mouse: MouseInputEvent): void {}
+
   findInPage(
     text: string,
     options: {
@@ -775,6 +781,13 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
 
   setZoomFactor(factor: number): void {
     this.zoomFactor = factor;
+  }
+
+  setVisualZoomLevelLimits(
+    _minimumLevel: number,
+    _maximumLevel: number,
+  ): Promise<void> {
+    return Promise.resolve();
   }
 
   setBackgroundThrottling(allowed: boolean): void {
@@ -811,6 +824,10 @@ class FakeHostWebContents extends EventEmitter {
 
   isDestroyed(): boolean {
     return this.destroyed;
+  }
+
+  setVisualZoomLevelLimits(): Promise<void> {
+    return Promise.resolve();
   }
 
   setIgnoreMenuShortcuts(ignore: boolean): void {
@@ -1042,6 +1059,8 @@ type HarnessOptions = {
   readonly remoteDebuggingOn?: boolean;
   /** This desktop's local host id; tabs default to owner "host-1" (co-located). */
   readonly localHostId?: string | null;
+  /** The app window's own zoom, which its tabs get too. */
+  readonly windowZoom?: number;
   readonly resolvePartition?: (
     input: BrowserViewEnsureTab,
   ) => string | Promise<string>;
@@ -1254,6 +1273,10 @@ function createHarnessWithOptions(
     },
     presentNativeDialog: () => Promise.resolve(false),
     displayScaleFactor: () => 1,
+    windowZoom: () => harnessOptions?.windowZoom ?? 1,
+    isWindowFocused: () => true,
+    pointerScreenPoint: () => ({ x: 0, y: 0 }),
+    windowScreenPoint: (_windowId, point) => point,
     onWindowShownChange: (listener) => {
       windowShownListeners.add(listener);
       return () => {
@@ -1416,6 +1439,8 @@ function createHarnessWithOptions(
               registrationId,
               revision,
               applied: true,
+              squeeze: 1,
+              corner: { x: 0, y: 0 },
             });
           });
           return true;
@@ -1804,49 +1829,755 @@ async function openRemoteOwnedDialog(harness: Harness) {
 }
 
 describe("BrowserViewManager native tab lifecycle", () => {
-  it("reports a deliberate guest press as an interaction to its surface window", async () => {
+  it("reports private popup returns locally and paces the active capture notice", async () => {
     const harness = createHarness();
-    const { view } = await attachNativeTab(
+    const { capability, view } = await attachNativeTab(
       harness,
       "window-1",
-      BASE_KEY,
+      BASE_TILE_KEY,
       "https://example.com/",
     );
+    const handler = view.windowOpenHandler;
+    if (handler === null) throw new Error("expected a popup handler");
+    const execute = vi.fn(() => new Promise<unknown>(() => undefined));
+    Object.assign(view, { executeJavaScriptInIsolatedWorld: execute });
+    const denied = {
+      url: "https://authn.traycer.ai/api/connector-returns/launch?state=synthetic-value",
+      frameName: "_blank",
+      features: "",
+      disposition: "foreground-tab",
+    };
 
-    view.emit(
-      "before-mouse-event",
-      { preventDefault: () => undefined },
-      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    expect(handler(denied)).toEqual({ action: "deny" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(harness.nativeTabStatuses.at(-1)?.reason).toBe(
+      "Return to the app and try again.",
     );
 
-    expect(harness.interactionWindowIds).toEqual(["window-1"]);
-    expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    let now = 1_000;
+    const restoreMonotonic = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => now);
+    let managerDisposed = false;
+    try {
+      handler(denied);
+      now = 4_999;
+      handler(denied);
+      expect(execute).toHaveBeenCalledTimes(1);
+      now = 5_000;
+      handler(denied);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenNthCalledWith(
+        1,
+        1_012,
+        [
+          {
+            code: expect.stringContaining(
+              'message.setAttribute("role","status")',
+            ),
+          },
+        ],
+        false,
+      );
+      expect(JSON.stringify(execute.mock.calls)).not.toContain(
+        "synthetic-value",
+      );
+
+      view.emit(
+        "-run-dialog",
+        { dialogType: "alert", messageText: "Synthetic dialog" },
+        () => undefined,
+      );
+      now = 9_000;
+      handler(denied);
+      expect(execute).toHaveBeenCalledTimes(2);
+
+      source.stop();
+      harness.manager.dispose();
+      managerDisposed = true;
+      handler(denied);
+      expect(execute).toHaveBeenCalledTimes(2);
+    } finally {
+      source.stop();
+      if (!managerDisposed) harness.manager.dispose();
+      restoreMonotonic.mockRestore();
+    }
   });
 
-  it("does not report an interaction when the native tab has no surface", async () => {
-    const harness = createHarness();
-    const capability = await harness.manager.ensureTab("window-1", {
-      hostId: "host-1",
-      sessionId: "session-1",
-      tabId: BASE_TILE_KEY.pageSessionId,
-      requestedUrl: "https://example.com/",
-      profile: "primary",
-      remoteRoute: false,
-      seedStorageState: null,
-      connectionId: null,
-    });
-    await harness.manager.acceptTab(capability);
-    const view = harness.guests[0];
-    if (view === undefined) throw new Error("expected native guest");
+  describe("private connector URLs on the native tab", () => {
+    const callbackUrl =
+      "https://authn.dev.traycer.ai/api/connector-returns/callback/jira?code=synthetic-test#synthetic-fragment";
+    const callbackRoute =
+      "https://authn.dev.traycer.ai/api/connector-returns/callback/jira";
+    const launchUrl =
+      "https://authn.dev.traycer.ai/api/connector-returns/launch?state=synthetic-test";
 
-    view.emit(
-      "before-mouse-event",
-      { preventDefault: () => undefined },
-      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    function dispatchFor(
+      harness: Harness,
+      capability: { readonly registrationId: string },
+      command: BrowserCdpCommand,
+    ): Promise<BrowserCdpResult> {
+      return harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: BASE_TILE_KEY.pageSessionId,
+        registrationId: capability.registrationId,
+        target: { kind: "root" },
+        command,
+      });
+    }
+
+    it("publishes a private page to the renderer and the host stream as its route, with no title", async () => {
+      const harness = createHarness();
+      const hostStream: BrowserViewNativeTabStatusChange[] = [];
+      harness.manager.onNativeTabStatusChange((change) => {
+        hostStream.push(change);
+      });
+      const { view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_TILE_KEY,
+        "https://example.com/",
+      );
+
+      // Chromium titles an untitled document with its URL.
+      view.title = callbackUrl;
+      view.emit("did-navigate", {}, callbackUrl, 200, "OK");
+      view.emit("page-title-updated", {}, callbackUrl);
+
+      for (const status of [
+        harness.nativeTabStatuses.at(-1),
+        hostStream.at(-1),
+      ]) {
+        expect(status).toMatchObject({ url: callbackRoute, title: null });
+      }
+      expect(
+        JSON.stringify([harness.nativeTabStatuses, hostStream]),
+      ).not.toContain("synthetic-test");
+
+      view.title = "Ordinary page";
+      view.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+      view.emit("page-title-updated", {}, "Ordinary page");
+      expect(hostStream.at(-1)).toMatchObject({
+        url: "https://example.com/next",
+        title: "Ordinary page",
+      });
+    });
+
+    it("tells the tile about a refused connector link without reporting a tab state change to the host", async () => {
+      const harness = createHarness();
+      const hostStream: BrowserViewNativeTabStatusChange[] = [];
+      harness.manager.onNativeTabStatusChange((change) => {
+        hostStream.push(change);
+      });
+      const { view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_TILE_KEY,
+        "https://example.com/",
+      );
+      const handler = view.windowOpenHandler;
+      if (handler === null) throw new Error("expected a popup handler");
+      const hostStatusesBefore = hostStream.length;
+      const rendererStatusesBefore = harness.nativeTabStatuses.length;
+
+      expect(
+        handler({
+          url: launchUrl,
+          frameName: "_blank",
+          features: "",
+          disposition: "foreground-tab",
+        }),
+      ).toEqual({ action: "deny" });
+
+      expect(harness.nativeTabStatuses).toHaveLength(
+        rendererStatusesBefore + 1,
+      );
+      expect(harness.nativeTabStatuses.at(-1)?.reason).toBe(
+        CONNECTOR_GUEST_REFUSAL,
+      );
+      expect(hostStream).toHaveLength(hostStatusesBefore);
+    });
+
+    it("refuses an agent navigation to a connector launcher before the page is asked to load it", async () => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_TILE_KEY,
+        "https://example.com/",
+      );
+      const navigations = (): number =>
+        view.lifecycle.filter(
+          (step) => step === "loadURL" || step === "Page.navigate",
+        ).length;
+      const before = navigations();
+
+      const result = await dispatchFor(harness, capability, {
+        kind: "cdpNavigate",
+        url: launchUrl,
+      });
+
+      expect(result).toEqual({
+        kind: "cdpNavigate",
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: CONNECTOR_GUEST_REFUSAL,
+          code: null,
+        },
+      });
+      expect(navigations()).toBe(before);
+    });
+
+    it("returns a frame tree whose private URL is reduced to its route", async () => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_TILE_KEY,
+        "https://example.com/",
+      );
+      const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+      vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+        (method, commandParams, sessionId) =>
+          method === "Page.getFrameTree"
+            ? Promise.resolve({
+                frameTree: { frame: { id: "FRAME-1", url: callbackUrl } },
+              })
+            : sendCommand(method, commandParams, sessionId),
+      );
+
+      const result = await dispatchFor(harness, capability, {
+        kind: "cdpGetFrameTree",
+      });
+
+      expect(result).toMatchObject({
+        ok: true,
+        frames: [{ frameId: "FRAME-1", url: callbackRoute }],
+      });
+      expect(JSON.stringify(result)).not.toContain("synthetic-test");
+    });
+  });
+
+  describe("a person's press on the guest as an interaction", () => {
+    function emitMouse(
+      view: FakeWebContents,
+      type: "mouseDown" | "mouseUp",
+      button: "left" | "right",
+    ): void {
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type, button, x: 1, y: 2 },
+      );
+    }
+
+    function emitTouch(
+      view: FakeWebContents,
+      type: "touchStart" | "touchEnd" | "touchCancel",
+      fromDebugger: boolean,
+    ): void {
+      const input: InputEvent = { type, modifiers: [] };
+      if (fromDebugger) Reflect.set(input, "_modifiers", FROM_DEBUGGER);
+      view.emit("input-event", {}, input);
+    }
+
+    async function nativeTabWithTakeovers() {
+      const harness = createHarnessWithOptions({ focusGuardWindow: true });
+      const window = harness.windows.get("window-1");
+      if (window === undefined) throw new Error("expected the surface window");
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      const takeovers: unknown[] = [];
+      harness.manager.onNativeTabTakeover((takeover) =>
+        takeovers.push(takeover),
+      );
+      const source = harness.manager.createNativeCaptureSource(capability);
+      if (source === null) throw new Error("expected native capture source");
+      source.start(
+        { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+        {
+          frame: () => undefined,
+          drawState: () => undefined,
+          failed: () => undefined,
+        },
+      );
+      return { harness, capability, view, takeovers, source, window };
+    }
+
+    it("takes the tab over, and reports the interaction, for a press the viewport drops", async () => {
+      const configure = vi.spyOn(
+        BrowserViewViewport.prototype,
+        "configurePhoneDensity",
+      );
+      const { harness, capability, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+      const taken = vi.spyOn(harness.manager.viewport, "takeGuestMouse");
+      // A move takes nothing over; it only shows which tab the page's is.
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type: "mouseMove", x: 1, y: 2 },
+      );
+      const entry = taken.mock.calls[0]?.[0];
+      const phoneDensity = configure.mock.calls[0]?.[0];
+      configure.mockRestore();
+      if (entry === undefined || phoneDensity === undefined)
+        throw new Error("expected the tab and the viewport's callbacks");
+
+      phoneDensity.onPressDropped(entry);
+
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      source.stop();
+    });
+
+    const NEXT_URL = "https://example.com/next";
+
+    it.each([
+      {
+        what: "the main frame commits another document",
+        isDropped: true,
+        navigate: (view: FakeWebContents): void => {
+          view.emit("did-frame-navigate", {}, NEXT_URL, 200, "OK", true, 1, 1);
+        },
+      },
+      {
+        what: "the page navigates in place",
+        isDropped: false,
+        navigate: (view: FakeWebContents): void => {
+          view.emit("did-navigate-in-page", {}, NEXT_URL, true, 1, 1);
+        },
+      },
+      {
+        what: "a subframe commits",
+        isDropped: false,
+        navigate: (view: FakeWebContents): void => {
+          view.emit("did-frame-navigate", {}, NEXT_URL, 200, "OK", false, 1, 2);
+        },
+      },
+    ])(
+      "drops or keeps a press held for a size change when $what",
+      async ({ navigate, isDropped }) => {
+        const { harness, capability, view, takeovers, source } =
+          await nativeTabWithTakeovers();
+        let size = { width: 375, height: 667, dpr: 2 };
+        vi.spyOn(view, "executeJavaScript").mockImplementation(() =>
+          Promise.resolve(size),
+        );
+        const resize = (revision: number) =>
+          harness.manager.applyElectronTabViewport({
+            ...capability,
+            connectionId: "connection-1",
+            revision,
+            intent: { mode: "fit" },
+            geometry: size,
+            touch: false,
+            remoteHolder: true,
+          });
+        await resize(1);
+        const { viewport } = harness.manager;
+        const report = viewport.reportPresentation.bind(viewport);
+        const asked = Promise.withResolvers<() => void>();
+        vi.spyOn(viewport, "reportPresentation").mockImplementationOnce(
+          (windowId, result) => {
+            asked.resolve(() => report(windowId, result));
+          },
+        );
+        size = { width: 390, height: 800, dpr: 2 };
+        const resized = resize(2);
+        const answer = await asked.promise;
+        const sent = vi.spyOn(view, "sendInputEvent");
+        const held = vi.fn();
+        // The person's press: at the system's pointer.
+        view.emit(
+          "before-mouse-event",
+          { preventDefault: held },
+          {
+            type: "mouseDown",
+            button: "left",
+            x: 1,
+            y: 2,
+            globalX: 0,
+            globalY: 0,
+          },
+        );
+        expect(held).toHaveBeenCalledTimes(1);
+
+        navigate(view);
+        answer();
+        await resized;
+        // What is held goes to the page on promises, done by the next task.
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(sent.mock.calls.map(([mouse]) => mouse.type)).toEqual(
+          isDropped ? [] : ["mouseDown"],
+        );
+        expect(takeovers).toEqual(
+          isDropped ? [{ key: capability, trigger: "pointer" }] : [],
+        );
+        source.stop();
+      },
     );
 
-    expect(harness.interactionWindowIds).toEqual([]);
-    expect(harness.interactedTiles).toEqual([]);
+    it("takes the tab over at the press and reports the interaction to its surface window only at the release", async () => {
+      const { harness, capability, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitMouse(view, "mouseDown", "left");
+
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      expect(harness.interactionWindowIds).toEqual([]);
+      expect(harness.interactedTiles).toEqual([]);
+
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactionWindowIds).toEqual(["window-1"]);
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      source.stop();
+    });
+
+    /** The person's other input to the guest: a key, or a wheel with no DevTools mark. */
+    const OTHER_INPUT = {
+      key: {
+        trigger: "keyboard",
+        emit: (view: FakeWebContents): void => {
+          view.emit(
+            "before-input-event",
+            { preventDefault: () => undefined },
+            { type: "keyDown", key: "a" },
+          );
+        },
+      },
+      wheel: {
+        trigger: "wheel",
+        emit: (view: FakeWebContents): void => {
+          view.emit("input-event", {}, { type: "mouseWheel", modifiers: [] });
+        },
+      },
+    } as const;
+
+    describe("while the press is still down", () => {
+      // The takeover pacing reads Date.now, which the manager holds from its
+      // construction: the fake clock is installed before the harness.
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it.each(["key", "wheel"] as const)(
+        "reports one interaction, at the release, for a %s during a held mouse press",
+        async (kind) => {
+          const { harness, capability, view, takeovers, source } =
+            await nativeTabWithTakeovers();
+
+          emitMouse(view, "mouseDown", "left");
+          expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+          OTHER_INPUT[kind].emit(view);
+
+          expect(harness.interactedTiles).toEqual([]);
+          expect(harness.interactionWindowIds).toEqual([]);
+          expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+
+          emitMouse(view, "mouseUp", "left");
+
+          expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+          expect(harness.interactionWindowIds).toEqual(["window-1"]);
+          expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+          source.stop();
+        },
+      );
+
+      it("reports one interaction, at the touchEnd, for a key during a held touch", async () => {
+        const { harness, capability, view, takeovers, source } =
+          await nativeTabWithTakeovers();
+
+        emitTouch(view, "touchStart", false);
+        OTHER_INPUT.key.emit(view);
+
+        expect(harness.interactedTiles).toEqual([]);
+        expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+
+        emitTouch(view, "touchEnd", false);
+
+        expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+        expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+        source.stop();
+      });
+
+      it.each([
+        {
+          cause: "the window loses focus",
+          input: "key",
+          cancel: (_view: FakeWebContents, window: FakeWindow) =>
+            window.emit("blur"),
+        },
+        {
+          cause: "the guest loses focus",
+          input: "wheel",
+          cancel: (view: FakeWebContents) => view.emit("blur"),
+        },
+      ] as const)(
+        "does not hold back the next $input after a press cancelled because $cause",
+        async ({ input, cancel }) => {
+          const { harness, capability, view, takeovers, source, window } =
+            await nativeTabWithTakeovers();
+          const listenersBefore = window.listenerCount("blur");
+
+          emitMouse(view, "mouseDown", "left");
+          OTHER_INPUT[input].emit(view);
+          expect(harness.interactedTiles).toEqual([]);
+          cancel(view, window);
+          expect(window.listenerCount("blur")).toBe(listenersBefore);
+          emitMouse(view, "mouseUp", "left");
+          expect(harness.interactedTiles).toEqual([]);
+
+          // Past the pacing window of the press's own takeover.
+          vi.advanceTimersByTime(1_000);
+          OTHER_INPUT[input].emit(view);
+
+          expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+          expect(takeovers).toEqual([
+            { key: capability, trigger: "pointer" },
+            { key: capability, trigger: OTHER_INPUT[input].trigger },
+          ]);
+          source.stop();
+        },
+      );
+    });
+
+    it.each([
+      {
+        cancel: "the window loses focus",
+        run: (_harness: Harness, _view: FakeWebContents, window: FakeWindow) =>
+          window.emit("blur"),
+      },
+      {
+        cancel: "the guest loses focus",
+        run: (_harness: Harness, view: FakeWebContents) => view.emit("blur"),
+      },
+      {
+        cancel: "the guest starts a cross-document navigation",
+        run: (_harness: Harness, view: FakeWebContents) =>
+          view.emit(
+            "did-start-navigation",
+            {},
+            "https://example.com/next",
+            false,
+            true,
+            1,
+            2,
+          ),
+      },
+      {
+        cancel: "an injected press replaces it",
+        run: (harness: Harness, view: FakeWebContents) => {
+          vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce(
+            { injected: true, sender: "other" },
+          );
+          emitMouse(view, "mouseDown", "left");
+        },
+      },
+    ])(
+      "reports nothing for a release after $cancel, and leaves no blur listener behind",
+      async ({ run }) => {
+        const { harness, view, source, window } =
+          await nativeTabWithTakeovers();
+        const listenersBefore = window.listenerCount("blur");
+
+        emitMouse(view, "mouseDown", "left");
+        expect(window.listenerCount("blur")).toBe(listenersBefore + 1);
+        run(harness, view, window);
+        expect(window.listenerCount("blur")).toBe(listenersBefore);
+        emitMouse(view, "mouseUp", "left");
+
+        expect(harness.interactedTiles).toEqual([]);
+        source.stop();
+      },
+    );
+
+    it("takes over at touchStart and fits only at the matching touchEnd", async () => {
+      const { harness, capability, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitTouch(view, "touchStart", false);
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      emitMouse(view, "mouseUp", "left");
+      expect(harness.interactedTiles).toEqual([]);
+
+      emitTouch(view, "touchEnd", false);
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      source.stop();
+    });
+
+    it.each(["touchCancel", "window blur"] as const)(
+      "discards a touch after %s",
+      async (cause) => {
+        const { harness, view, source, window } =
+          await nativeTabWithTakeovers();
+        const listenersBefore = window.listenerCount("blur");
+        emitTouch(view, "touchStart", false);
+        if (cause === "touchCancel") emitTouch(view, "touchCancel", false);
+        else window.emit("blur");
+        expect(window.listenerCount("blur")).toBe(listenersBefore);
+        emitTouch(view, "touchEnd", false);
+        expect(harness.interactedTiles).toEqual([]);
+        source.stop();
+      },
+    );
+
+    it("ignores a touchEnd without a touchStart, and a touch a DevTools client sent", async () => {
+      const { harness, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitTouch(view, "touchEnd", false);
+      emitTouch(view, "touchStart", true);
+      emitTouch(view, "touchEnd", true);
+      emitTouch(view, "touchEnd", false);
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(takeovers).toEqual([]);
+      source.stop();
+    });
+
+    it("keeps the press across a same-document navigation", async () => {
+      const { harness, view, source } = await nativeTabWithTakeovers();
+
+      emitMouse(view, "mouseDown", "left");
+      view.emit(
+        "did-start-navigation",
+        {},
+        "https://example.com/#anchor",
+        true,
+        true,
+        1,
+        2,
+      );
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      source.stop();
+    });
+
+    it("keeps the press when another button is released", async () => {
+      const { harness, view, source, window } = await nativeTabWithTakeovers();
+      const listenersBefore = window.listenerCount("blur");
+
+      emitMouse(view, "mouseDown", "left");
+      emitMouse(view, "mouseUp", "right");
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(window.listenerCount("blur")).toBe(listenersBefore + 1);
+
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(window.listenerCount("blur")).toBe(listenersBefore);
+      source.stop();
+    });
+
+    it("pairs a release with the latest accepted button", async () => {
+      const { harness, view, source, window } = await nativeTabWithTakeovers();
+      const listenersBefore = window.listenerCount("blur");
+
+      emitMouse(view, "mouseDown", "left");
+      emitMouse(view, "mouseDown", "right");
+      expect(window.listenerCount("blur")).toBe(listenersBefore + 1);
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([]);
+
+      emitMouse(view, "mouseUp", "right");
+
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(window.listenerCount("blur")).toBe(listenersBefore);
+      source.stop();
+    });
+
+    it("removes the window blur listener when the tab closes during a click", async () => {
+      const { harness, view, window, capability, source } =
+        await nativeTabWithTakeovers();
+      const listenersBefore = window.listenerCount("blur");
+
+      emitMouse(view, "mouseDown", "left");
+      expect(window.listenerCount("blur")).toBe(listenersBefore + 1);
+      source.stop();
+      await harness.manager.releaseTab(capability);
+
+      expect(window.listenerCount("blur")).toBe(listenersBefore);
+      expect(harness.interactedTiles).toEqual([]);
+    });
+
+    it("ignores a release without a press", async () => {
+      const { harness, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(takeovers).toEqual([]);
+      source.stop();
+    });
+
+    it("ignores a click injected into the guest, press and release alike", async () => {
+      const { harness, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+      vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
+        injected: true,
+        sender: "other",
+      });
+
+      emitMouse(view, "mouseDown", "left");
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(harness.interactionWindowIds).toEqual([]);
+      expect(takeovers).toEqual([]);
+      source.stop();
+    });
+
+    it("reports a press and release only to the surface the tab is attached to", async () => {
+      const harness = createHarness();
+      const capability = await harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: BASE_TILE_KEY.pageSessionId,
+        requestedUrl: "https://example.com/",
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+      await harness.manager.acceptTab(capability);
+      const view = harness.guests[0];
+      if (view === undefined) throw new Error("expected native guest");
+
+      emitMouse(view, "mouseDown", "left");
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactionWindowIds).toEqual([]);
+      expect(harness.interactedTiles).toEqual([]);
+    });
   });
 
   it("routes a remote pointer move through the agent focus guard to the guest", async () => {
@@ -1919,8 +2650,59 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toBe(false);
   });
 
+  it.each([
+    { state: "loads another page", isLoading: true },
+    { state: "is at rest", isLoading: false },
+  ])(
+    "answers the host's read of the focused field as due while the tab $state",
+    async ({ isLoading }) => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      const evaluate = (expression: string) =>
+        harness.manager.dispatchElectronTabCdp({
+          ...capability,
+          target: { kind: "root" },
+          command: {
+            kind: "cdpEvaluate",
+            expression,
+            awaitPromise: true,
+            returnByValue: true,
+            contextId: null,
+          },
+          refusal: () => null,
+        });
+      const evaluated = () =>
+        view.debugger.commands
+          .filter((command) => command.method === "Runtime.evaluate")
+          .map((command) => command.params["expression"]);
+      // The tab's debug session starts with its first command.
+      await evaluate("1");
+      if (isLoading)
+        view.emit(
+          "did-start-navigation",
+          {},
+          "https://example.com/next",
+          false,
+          true,
+        );
+
+      const focus = await evaluate(READ_TAP_TEXT_FOCUS);
+      await expect(evaluate("2")).resolves.toMatchObject({ ok: true });
+
+      expect(focus.ok).toBe(!isLoading);
+      expect(evaluated()).toEqual(
+        isLoading ? ["1", "2"] : ["1", READ_TAP_TEXT_FOCUS, "2"],
+      );
+    },
+  );
+
   it("dispatches touchMove when the input guard permits it", async () => {
-    const harness = createHarness();
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
     const { capability, view } = await attachNativeTab(
       harness,
       "window-1",
@@ -1941,6 +2723,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
       },
     } as const satisfies BrowserViewElectronTabCdpDispatch["command"];
 
+    // A move means nothing without a finger down.
+    await harness.manager.dispatchElectronTabCdp({
+      ...capability,
+      target: { kind: "root" },
+      command: { ...command, type: "touchStart", frameDocument: null },
+      refusal: () => null,
+    });
+
     await expect(
       harness.manager.dispatchElectronTabCdp({
         ...capability,
@@ -1954,7 +2744,10 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
     expect(refusalChecks).toBeGreaterThan(0);
     expect(view.debugger.commands).toContainEqual(
-      expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
+      expect.objectContaining({
+        method: "Input.dispatchTouchEvent",
+        params: expect.objectContaining({ type: "touchMove" }),
+      }),
     );
   });
 
@@ -1993,6 +2786,337 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
   });
 
+  describe("a finger on a page that answers late", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const FINGER = { id: 1, x: 40, y: 55 };
+
+    /** A phone's tab whose page can stop answering, as a busy one does. */
+    async function phoneTab() {
+      const harness = createHarnessWithOptions({ focusGuardWindow: true });
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      // The tab's debug session starts with its first command.
+      await harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: REMOTE_POINTER_MOVE,
+        refusal: noRefusal,
+      });
+      // Any mouse event names the page's tab.
+      const taken = vi.spyOn(harness.manager.viewport, "takeGuestMouse");
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type: "mouseMove", x: 1, y: 2 },
+      );
+      const session = taken.mock.calls[0]?.[0].debugSession;
+      if (session === undefined || session === null)
+        throw new Error("expected the tab's debug session");
+
+      let free = Promise.resolve();
+      let answer = (): void => undefined;
+      let scale = 1;
+      const preparedPresses: string[] = [];
+      const prepared = Promise.withResolvers<void>();
+      let areTouchesSilent = false;
+      const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+      vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+        async (method, params, sessionId) => {
+          const sent = sendCommand(method, params, sessionId);
+          if (areTouchesSilent && method === "Input.dispatchTouchEvent")
+            await new Promise(() => undefined);
+          await free;
+          const expression = String(params["expression"]);
+          if (method === "Emulation.setPageScaleFactor") {
+            scale = Number(params["pageScaleFactor"]);
+          }
+          if (method === "Page.getLayoutMetrics") {
+            const size = {
+              clientWidth: 390 / scale,
+              clientHeight: 844 / scale,
+            };
+            return {
+              cssVisualViewport: { ...size, scale },
+              cssLayoutViewport: { clientWidth: 390, clientHeight: 844 },
+              cssContentSize: { width: 390, height: 844 },
+            };
+          }
+          if (expression.includes("?.prepareLongPress(")) {
+            preparedPresses.push(expression);
+            prepared.resolve();
+            return {
+              result: { value: { allowed: true, clientX: 40, clientY: 55 } },
+            };
+          }
+          if (expression.includes("?.pinchPolicy(")) {
+            return {
+              result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+            };
+          }
+          if (expression.includes("?.doubleTapPolicy(")) {
+            return { result: { value: { allowed: true, nextScale: 2 } } };
+          }
+          return sent;
+        },
+      );
+      await session.setTouchEmulation(true);
+      const source = harness.manager.createNativeCaptureSource(capability);
+      if (source?.enableTouchGestures === undefined)
+        throw new Error("expected a capture source with touch gestures");
+      source.enableTouchGestures({
+        pageScale: () => undefined,
+        tapSettled: () => undefined,
+        touchGesture: () => undefined,
+        touchGlide: () => undefined,
+      });
+      vi.useFakeTimers();
+
+      const sentOf = (method: string) =>
+        view.debugger.commands.filter((command) => command.method === method);
+      const nextUrl = "https://example.com/next";
+      return {
+        preparedPresses,
+        /** Resolves once the page was asked about a press. */
+        pressPrepared: prepared.promise,
+        /** The guest starts loading another page, the old one still up. */
+        startNavigation: (): void => {
+          view.emit("did-start-navigation", {}, nextUrl, false, true);
+        },
+        commitNavigation: (): void => {
+          view.emit("did-frame-navigate", {}, nextUrl, 200, "OK", true, 1, 1);
+        },
+        navigateInPage: (): void => {
+          view.emit("did-navigate-in-page", {}, nextUrl, true, 1, 1);
+        },
+        blockPage: (): void => {
+          const answered = Promise.withResolvers<void>();
+          free = answered.promise;
+          answer = answered.resolve;
+        },
+        freePage: (): void => answer(),
+        /** Chromium answers no touch from now on; the page answers the rest. */
+        silenceTouches: (): void => {
+          areTouchesSilent = true;
+        },
+        touch: (
+          type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+          touchPoints: ReadonlyArray<typeof FINGER>,
+          timestamp: number,
+        ) =>
+          harness.manager.dispatchElectronTabCdp({
+            ...capability,
+            target: { kind: "root" },
+            command: {
+              kind: "cdpDispatchTouchEvent",
+              type,
+              touchPoints: [...touchPoints],
+              modifiers: null,
+              timestamp,
+              frameDocument: null,
+            },
+            refusal: noRefusal,
+          }),
+        rightClicks: () =>
+          sentOf("Input.dispatchMouseEvent")
+            .filter((command) => command.params["button"] === "right")
+            .map((command) => command.params["type"]),
+        touchesSent: () =>
+          sentOf("Input.dispatchTouchEvent").map(
+            (command) => command.params["type"],
+          ),
+        scalesSet: () =>
+          sentOf("Emulation.setPageScaleFactor").map(
+            (command) => command.params["pageScaleFactor"],
+          ),
+      };
+    }
+
+    it("ends a move the page never answers when it commits, and not for a navigation start or an in-page one", async () => {
+      const tab = await phoneTab();
+      await tab.touch("touchStart", [FINGER], 10);
+      tab.silenceTouches();
+      let isAnswered = false;
+      const move = tab
+        .touch("touchMove", [{ ...FINGER, y: 80 }], 10.02)
+        .finally(() => {
+          isAnswered = true;
+        });
+      await vi.advanceTimersByTimeAsync(0);
+
+      tab.startNavigation();
+      tab.navigateInPage();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.touchesSent()).toEqual(["touchStart", "touchMove"]);
+      expect(isAnswered).toBe(false);
+      tab.commitNavigation();
+
+      await expect(move).resolves.toMatchObject({
+        ok: false,
+        error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+      });
+    });
+
+    it.each([
+      { name: "lifts", type: "touchEnd", points: [] },
+      { name: "is cancelled", type: "touchCancel", points: [] },
+      {
+        name: "is joined by a second one",
+        type: "touchStart",
+        points: [FINGER, { id: 2, x: 140, y: 55 }],
+      },
+      {
+        name: "moves past the slop",
+        type: "touchMove",
+        points: [{ ...FINGER, y: 80 }],
+      },
+    ] as const)(
+      "is no long press when it $name early, whenever the page answers",
+      async ({ type, points }) => {
+        for (const busyFrom of ["the start", "after the start"]) {
+          const tab = await phoneTab();
+          if (busyFrom === "the start") tab.blockPage();
+          const start = tab.touch("touchStart", [FINGER], 10);
+          if (busyFrom === "after the start") {
+            await start;
+            tab.blockPage();
+          }
+          await vi.advanceTimersByTimeAsync(80);
+          const step = tab.touch(type, points, 10.08);
+          await vi.advanceTimersByTimeAsync(1_420);
+          tab.freePage();
+          await Promise.all([start, step]);
+          await vi.advanceTimersByTimeAsync(600);
+
+          expect(tab.preparedPresses).toEqual([]);
+          expect(tab.rightClicks()).toEqual([]);
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("sends no context click for a press the old page allowed once the new one commits", async () => {
+      const tab = await phoneTab();
+      await tab.touch("touchStart", [FINGER], 10);
+      tab.blockPage();
+      await vi.advanceTimersByTimeAsync(500);
+      // The page was asked before the next one started to load.
+      tab.startNavigation();
+
+      tab.commitNavigation();
+      tab.freePage();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.preparedPresses).toHaveLength(1);
+      expect(tab.rightClicks()).toEqual([]);
+    });
+
+    it("leaves the new page's scale alone for a pinch begun on the old one", async () => {
+      const tab = await phoneTab();
+      const second = { id: 2, x: 140, y: 55 };
+      await tab.touch("touchStart", [FINGER], 10);
+      await tab.touch("touchStart", [FINGER, second], 10.02);
+      await tab.touch("touchMove", [FINGER, { ...second, x: 240 }], 10.04);
+      await vi.advanceTimersByTimeAsync(100);
+      const onOldPage = tab.scalesSet();
+      expect(onOldPage).not.toEqual([]);
+
+      tab.startNavigation();
+      tab.commitNavigation();
+      await tab.touch("touchMove", [FINGER, { ...second, x: 340 }], 10.2);
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(tab.scalesSet()).toEqual(onOldPage);
+    });
+
+    it("opens the menu for a real long press whose lift waits on a busy page", async () => {
+      const tab = await phoneTab();
+      await tab.touch("touchStart", [FINGER], 10);
+      tab.blockPage();
+      await vi.advanceTimersByTimeAsync(800);
+      const lift = tab.touch("touchEnd", [], 10.8);
+      await vi.advanceTimersByTimeAsync(700);
+      tab.freePage();
+      await lift;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.preparedPresses).toHaveLength(1);
+      expect(tab.rightClicks()).toEqual(["mousePressed", "mouseReleased"]);
+      expect(tab.touchesSent()).toEqual(["touchStart", "touchCancel"]);
+    });
+
+    it("waits the whole delay when the page answers the start late", async () => {
+      const tab = await phoneTab();
+      tab.blockPage();
+      const start = tab.touch("touchStart", [FINGER], 10);
+      await vi.advanceTimersByTimeAsync(700);
+      tab.freePage();
+      await start;
+      await vi.advanceTimersByTimeAsync(499);
+      expect(tab.preparedPresses).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(tab.preparedPresses).toHaveLength(1);
+    });
+
+    it.each(["the page is asked about the press", "the click waits its turn"])(
+      "sends a tap and no click when its lift arrives while %s",
+      async (waiting) => {
+        const tab = await phoneTab();
+        await tab.touch("touchStart", [FINGER], 10);
+        if (waiting === "the page is asked about the press") {
+          tab.blockPage();
+          await vi.advanceTimersByTimeAsync(500);
+        } else {
+          // The page answers about the press, then stops.
+          vi.advanceTimersByTime(500);
+          await tab.pressPrepared;
+          tab.blockPage();
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        const lift = tab.touch("touchEnd", [], 10.08);
+        await vi.advanceTimersByTimeAsync(1_000);
+        tab.freePage();
+        await lift;
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(tab.rightClicks()).toEqual([]);
+        expect(tab.touchesSent()).toEqual(["touchStart", "touchEnd"]);
+      },
+    );
+
+    it.each([
+      { taps: "quick", secondAt: 10.12, scales: [2] },
+      { taps: "slow", secondAt: 10.6, scales: [] },
+    ])(
+      "two $taps taps set the scales $scales when every answer is late",
+      async ({ secondAt, scales }) => {
+        const tab = await phoneTab();
+        for (const downAt of [10, secondAt]) {
+          for (const [type, points, at] of [
+            ["touchStart", [FINGER], downAt],
+            ["touchEnd", [], downAt + 0.04],
+          ] as const) {
+            tab.blockPage();
+            const step = tab.touch(type, points, at);
+            await vi.advanceTimersByTimeAsync(400);
+            tab.freePage();
+            await step;
+          }
+        }
+
+        expect(tab.scalesSet()).toEqual(scales);
+      },
+    );
+  });
+
   it("dispatches a field read without focus handling or clearing a person's activation", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
@@ -2020,6 +3144,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       composingStart: null,
       composingEnd: null,
       rect: null,
+      caret: null,
     };
     const sendCommand = view.debugger.sendCommand.bind(view.debugger);
     const sendCommandSpy = vi
@@ -2059,7 +3184,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
       vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
         injected: false,
-        person: true,
+        sender: "person",
       });
       view.emit(
         "before-mouse-event",
@@ -2552,16 +3677,31 @@ describe("BrowserViewManager native tab lifecycle", () => {
         );
       };
 
+      // The first frame waits for the guest's layout; a fresh cast session
+      // then takes the pictures that follow.
       frame(initialCast, timeMs / 1_000);
+      await view.debugger.until(
+        () =>
+          view.debugger.commands.filter(
+            (command) => command.method === "Page.startScreencast",
+          ).length === 2,
+      );
+      const warmCast = view.debugger.commands.findLast(
+        (command) => command.method === "Page.startScreencast",
+      )?.sessionId;
+      if (warmCast === undefined)
+        throw new Error("expected the fresh cast session");
+      expect(warmCast).not.toBe(initialCast);
+      frame(warmCast, timeMs / 1_000);
       expect(source.newestViewGeneration()).toBe(0);
       view.emit("input-event", {}, { type: "gestureScrollBegin" });
       expect(source.newestViewGeneration()).toBeNull();
       view.emit("input-event", {}, { type: "gestureScrollUpdate" });
       expect(source.newestViewGeneration()).toBeNull();
-      frame(initialCast, timeMs / 1_000);
+      frame(warmCast, timeMs / 1_000);
       expect(source.newestViewGeneration()).toBeNull();
       vi.setSystemTime(new Date(timeMs + 20));
-      frame(initialCast, (timeMs + 20) / 1_000);
+      frame(warmCast, (timeMs + 20) / 1_000);
       const afterScroll = source.newestViewGeneration();
       expect(afterScroll).not.toBeNull();
       expect(afterScroll).not.toBe(0);
@@ -2575,7 +3715,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         () =>
           view.debugger.commands.filter(
             (command) => command.method === "Page.startScreencast",
-          ).length === 2,
+          ).length === 3,
       );
       const newCast = view.debugger.commands.findLast(
         (command) => command.method === "Page.startScreencast",
@@ -2583,14 +3723,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
       if (newCast === undefined)
         throw new Error("expected restarted cast session");
       expect(attachedCastCount).toBe(attachCountBeforeEnd + 1);
-      expect(newCast).not.toBe(initialCast);
+      expect(newCast).not.toBe(warmCast);
       expect(
         view.debugger.commands
           .slice(commandCountBeforeEnd)
           .some(
             (command) =>
               command.method === "Target.detachFromTarget" &&
-              command.params.sessionId === initialCast,
+              command.params.sessionId === warmCast,
           ),
       ).toBe(true);
       expect(
@@ -2598,7 +3738,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           .slice(commandCountBeforeEnd)
           .some((command) => command.method === "Page.stopScreencast"),
       ).toBe(false);
-      frame(initialCast, (timeMs + 20) / 1_000);
+      frame(warmCast, (timeMs + 20) / 1_000);
       expect(source.newestViewGeneration()).toBeNull();
       // The fresh session's frame shows the page where the gesture left it.
       frame(newCast, (timeMs + 20) / 1_000);
@@ -2608,6 +3748,159 @@ describe("BrowserViewManager native tab lifecycle", () => {
       vi.useRealTimers();
     }
   });
+
+  it("retires a capture's view when the viewport reports the layout lost", async () => {
+    const configure = vi.spyOn(
+      BrowserViewViewport.prototype,
+      "configurePhoneDensity",
+    );
+    const harness = createHarness();
+    const phoneDensity = configure.mock.calls[0]?.[0];
+    configure.mockRestore();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    const starts = () =>
+      view.debugger.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ).length;
+    const emitFrame = (): void =>
+      view.debugger.emitMessage(
+        "Page.screencastFrame",
+        {
+          sessionId: 1,
+          data: "AQI=",
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 500,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: Date.now() / 1_000,
+          },
+        },
+        "capture",
+      );
+    await view.debugger.until(() => starts() === 1);
+    // The first frame waits for the guest's layout.
+    emitFrame();
+    await view.debugger.until(() => starts() === 2);
+    emitFrame();
+    expect(source.newestViewGeneration()).toBe(0);
+    // Any mouse event names the page's tab.
+    const taken = vi.spyOn(harness.manager.viewport, "takeGuestMouse");
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseMove", x: 1, y: 2 },
+    );
+    const entry = taken.mock.calls[0]?.[0];
+    if (entry === undefined || phoneDensity === undefined)
+      throw new Error("expected the tab and the viewport's callbacks");
+
+    phoneDensity.onLayoutLost(entry);
+
+    expect(source.newestViewGeneration()).toBeNull();
+    source.stop();
+  });
+
+  // 375 px at a zoom of 0.9 is 337.5: the box is 338 whole pixels.
+  it.each([
+    {
+      label: "338 px wide reports the page's 375",
+      deviceWidth: 338,
+      reported: 375,
+    },
+    {
+      label: "339 px wide, over 1 px off, reports what it measured",
+      deviceWidth: 339,
+      reported: 377,
+    },
+  ])(
+    "a frame of a remote page with no density $label",
+    async ({ deviceWidth, reported }) => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      view.zoomFactor = 0.9;
+      vi.spyOn(view, "executeJavaScript").mockResolvedValue({
+        width: 375,
+        height: 667,
+        dpr: 2,
+      });
+      await harness.manager.applyElectronTabViewport({
+        ...capability,
+        connectionId: "connection-1",
+        revision: 1,
+        intent: { mode: "fit" },
+        geometry: { width: 375, height: 667, dpr: 2 },
+        touch: false,
+        remoteHolder: true,
+      });
+      const source = harness.manager.createNativeCaptureSource(capability);
+      if (source === null) throw new Error("expected native capture source");
+      const widths: number[] = [];
+      source.start(
+        { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 800 },
+        {
+          frame: (frame) => {
+            widths.push(frame.logicalViewport.width);
+          },
+          drawState: () => undefined,
+          failed: () => undefined,
+        },
+      );
+      const starts = () =>
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ).length;
+      const emitFrame = (): void =>
+        view.debugger.emitMessage(
+          "Page.screencastFrame",
+          {
+            sessionId: 1,
+            data: "AQI=",
+            metadata: {
+              offsetTop: 0,
+              pageScaleFactor: 1,
+              deviceWidth,
+              deviceHeight: 600,
+              scrollOffsetX: 0,
+              scrollOffsetY: 0,
+              timestamp: Date.now() / 1_000,
+            },
+          },
+          "capture",
+        );
+      await view.debugger.until(() => starts() === 1);
+      // The first frame waits for the guest's layout.
+      emitFrame();
+      await view.debugger.until(() => starts() === 2);
+
+      emitFrame();
+
+      expect(widths).toEqual([reported]);
+      source.stop();
+    },
+  );
 
   it("keeps the view generation for frames without a scroll gesture", async () => {
     const harness = createHarness();
@@ -2652,6 +3945,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
         },
         "capture",
       );
+    // The first frame waits for the guest's layout; a fresh cast session then
+    // takes the pictures that follow.
+    emitFrame();
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(2),
+    );
     emitFrame();
     emitFrame();
     expect(source.newestViewGeneration()).toBe(0);
@@ -4107,7 +5410,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       // the agent focus guard's (`takePress`), tested with it.
       vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
         injected: false,
-        person: true,
+        sender: "person",
       });
       view.emit(
         "before-mouse-event",
@@ -6553,6 +7856,34 @@ describe("BrowserViewManager annotation session", () => {
     expect(view.zoomFactor).toBe(1);
   });
 
+  it("counts a tab's zoom from its window's, for the status, a step and a reset", async () => {
+    const harness = createHarnessWithOptions({ windowZoom: 1.25 });
+    const { capability, view } = await attachAnnotationTab(harness);
+    // Electron opens a tab at its window's zoom.
+    view.zoomFactor = 1.25;
+    const shownZoom = () => harness.nativeTabStatuses.at(-1)?.zoomPercent;
+
+    // 100% to 110%, 125% and 150%.
+    await controlAnnotationZoom(harness, capability, "zoomIn");
+    await controlAnnotationZoom(harness, capability, "zoomIn");
+    await controlAnnotationZoom(harness, capability, "zoomIn");
+    expect(view.zoomFactor).toBeCloseTo(1.875, 6);
+    expect(shownZoom()).toBe(150);
+
+    view.emit(
+      "before-input-event",
+      { preventDefault: () => undefined },
+      { type: "keyDown", key: "+", meta: true },
+    );
+    await flush();
+    expect(view.zoomFactor).toBeCloseTo(2.1875, 6);
+    expect(shownZoom()).toBe(175);
+
+    await controlAnnotationZoom(harness, capability, "resetZoom");
+    expect(view.zoomFactor).toBeCloseTo(1.25, 6);
+    expect(shownZoom()).toBe(100);
+  });
+
   it("keeps the bundle when attachResult reports failed", async () => {
     const harness = createHarness();
     const { capability, view } = await attachAnnotationTab(harness);
@@ -6821,6 +8152,131 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     readonly openTileRequests: readonly BrowserViewOpenTileRequest[];
   }
 
+  function beginLinkPress(
+    harness: Harness,
+    view: FakeWebContents,
+    injected: boolean,
+  ): void {
+    vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
+      injected,
+      sender: injected ? "other" : "person",
+    });
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    );
+    view.emit("input-event", {}, { type: "mouseDown" });
+  }
+
+  function releaseLinkPress(view: FakeWebContents): void {
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseUp", x: 1, y: 2, button: "left" },
+    );
+  }
+
+  it("keeps a long click through a viewport write but cannot spend it on both down and up", async () => {
+    const harness = createHarness();
+    const { view, capability } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://opener.example/",
+    );
+    const handler = view.windowOpenHandler;
+    if (handler === null) throw new Error("expected a window-open handler");
+    const link = {
+      url: "https://target.example/",
+      frameName: "_blank",
+      features: "",
+      disposition: "foreground-tab",
+    };
+    const time = vi.spyOn(performance, "now").mockReturnValue(100);
+    try {
+      beginLinkPress(harness, view, false);
+      time.mockReturnValue(1300);
+      releaseLinkPress(view);
+      handler(link);
+      beginLinkPress(harness, view, false);
+      handler(link);
+      releaseLinkPress(view);
+      handler(link);
+      beginLinkPress(harness, view, false);
+      releaseLinkPress(view);
+      const geometry = { width: 320, height: 180, dpr: 1 };
+      const viewport: BrowserViewElectronViewport = {
+        ...capability,
+        connectionId: "connection-1",
+        revision: 1,
+        intent: { mode: "fixed", width: 320, height: 180 },
+        geometry,
+        touch: false,
+        remoteHolder: false,
+      };
+      const read = vi
+        .spyOn(view, "executeJavaScript")
+        .mockResolvedValue(geometry);
+      await harness.manager.applyElectronTabViewport(viewport);
+      handler(link);
+
+      const started = Promise.withResolvers<void>();
+      const readback = Promise.withResolvers<unknown>();
+      read.mockImplementationOnce(() => {
+        started.resolve();
+        return readback.promise;
+      });
+      const resizing = harness.manager.applyElectronTabViewport({
+        ...viewport,
+        revision: 2,
+      });
+      await started.promise;
+      beginLinkPress(harness, view, false);
+      readback.resolve(geometry);
+      await resizing;
+      releaseLinkPress(view);
+      handler(link);
+      expect(
+        harness.openTileRequests.map((request) => request.openerHadUserGesture),
+      ).toEqual([true, true, false, true, true]);
+    } finally {
+      time.mockRestore();
+    }
+  });
+
+  it("attributes a link after a wheel once, and never gives an injected press a previous click", async () => {
+    const harness = createHarness();
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://opener.example/",
+    );
+    const handler = view.windowOpenHandler;
+    if (handler === null) throw new Error("expected a window-open handler");
+    const link = {
+      url: "https://target.example/",
+      frameName: "_blank",
+      features: "",
+      disposition: "foreground-tab",
+    };
+    view.emit("input-event", {}, { type: "mouseWheel", modifiers: [] });
+    handler(link);
+    beginLinkPress(harness, view, false);
+    releaseLinkPress(view);
+    handler(link);
+    handler(link);
+    beginLinkPress(harness, view, false);
+    releaseLinkPress(view);
+    beginLinkPress(harness, view, true);
+    releaseLinkPress(view);
+    handler(link);
+    expect(
+      harness.openTileRequests.map((request) => request.openerHadUserGesture),
+    ).toEqual([false, true, false, false]);
+  });
+
   async function openWindow(
     disposition: string,
     url: string,
@@ -6835,9 +8291,8 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     );
     const handler = view.windowOpenHandler;
     if (handler === null) throw new Error("expected a window-open handler");
-    // A real popup allow needs a recent user gesture on the opener; tile and
-    // scheme denials return before the gate, so this is inert for them.
-    view.emit("input-event", {}, { type: "mouseDown" });
+    beginLinkPress(harness, view, false);
+    releaseLinkPress(view);
     const result = handler({
       url,
       frameName: features.length > 0 ? "popup" : "_blank",

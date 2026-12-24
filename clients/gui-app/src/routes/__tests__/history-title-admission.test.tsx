@@ -87,7 +87,11 @@ const IDLE_LEADER: LeaderState = {
 };
 const indicators: SurfaceNotificationIndicators = {
   epics: {
-    [TASK_ID]: { ...EMPTY_NOTIFICATION_INDICATOR_STATE, unreadCount: 0 },
+    [TASK_ID]: {
+      ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+      pendingFork: false,
+      unreadCount: 0,
+    },
   },
   chats: {},
 };
@@ -641,7 +645,6 @@ describe("same-renderer task title admission across History and the tab strip", 
           registry.replaceMounted(TASK_ID, outgoing.handle, successor.handle, {
             hostStamp: null,
             ownerIdentityKey: null,
-            editsTransferredToReplacement: false,
             poolRecovery: true,
           }),
         ).toBe(true);
@@ -718,7 +721,6 @@ describe("same-renderer task title admission across History and the tab strip", 
           registry.replaceMounted(TASK_ID, outgoing.handle, successor.handle, {
             hostStamp: null,
             ownerIdentityKey: null,
-            editsTransferredToReplacement: false,
             poolRecovery: true,
           }),
         ).toBe(true);

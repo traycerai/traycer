@@ -5,9 +5,11 @@ import {
 import {
   areNestedFocusTargetsEqual,
   buildNestedFocusSearchPatch,
+  parseNestedFocusTargetFromHref,
   parseNestedFocusTargetFromSearch,
   type NestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
+import { hrefPathname } from "@/lib/routes";
 import { getHistoryController } from "@/lib/persistent-history";
 import { requestNestedRoutePrimaryEditorFocus } from "@/lib/nested-route-dom-focus";
 import {
@@ -57,18 +59,22 @@ export type NestedFocusProvenance =
    * down, any effect reacting to state rather than to a person. */
   | "automatic";
 
+type NestedFocusCause =
+  | NestedFocusProvenance
+  | { readonly retiredTileInstanceId: string };
+
 export type NavigateNestedFocus = (
   epicId: string,
   tabId: string,
   prepare: PrepareNestedFocusTarget,
-  provenance: NestedFocusProvenance,
+  provenance: NestedFocusCause,
 ) => NestedFocusTarget | null;
 
 export function navigateNestedFocus(
   router: NestedFocusNavigationRouter,
   tab: { readonly epicId: string; readonly tabId: string },
   prepare: PrepareNestedFocusTarget,
-  provenance: NestedFocusProvenance,
+  provenance: NestedFocusCause,
 ): NestedFocusTarget | null {
   return navigateNestedFocusWithDomRestore(router, tab, prepare, {
     restorePrimaryEditor: false,
@@ -80,7 +86,7 @@ export function navigateNestedFocusToPrimaryEditor(
   router: NestedFocusNavigationRouter,
   tab: { readonly epicId: string; readonly tabId: string },
   prepare: PrepareNestedFocusTarget,
-  provenance: NestedFocusProvenance,
+  provenance: NestedFocusCause,
 ): NestedFocusTarget | null {
   return navigateNestedFocusWithDomRestore(router, tab, prepare, {
     restorePrimaryEditor: true,
@@ -94,7 +100,7 @@ function navigateNestedFocusWithDomRestore(
   prepare: PrepareNestedFocusTarget,
   options: {
     readonly restorePrimaryEditor: boolean;
-    readonly provenance: NestedFocusProvenance;
+    readonly provenance: NestedFocusCause;
   },
 ): NestedFocusTarget | null {
   const { restorePrimaryEditor, provenance } = options;
@@ -111,11 +117,18 @@ function navigateNestedFocusWithDomRestore(
     markExplicitNestedFocusIntent(epicId, tabId);
   }
   const target = prepare();
-  if (target === null) {
-    return null;
-  }
   const controller = getHistoryController(router.history);
-  if (controller === null) {
+  // Prune older visits even when a background tile closes without moving
+  // focus. The controller keeps the current entry, which we repair below.
+  if (typeof provenance === "object") {
+    controller?.prune(
+      (href) =>
+        isCurrentEpicTabRoute(hrefPathname(href), epicId, tabId) &&
+        parseNestedFocusTargetFromHref(href)?.tileInstanceId ===
+          provenance.retiredTileInstanceId,
+    );
+  }
+  if (target === null || controller === null) {
     return target;
   }
 
@@ -146,7 +159,10 @@ function navigateNestedFocusWithDomRestore(
       migrationSource: prev.migrationSource,
       ...buildNestedFocusSearchPatch(target),
     }),
-    replace: false,
+    // Pushing the fallback would put the missing tile one Back step away again.
+    replace:
+      typeof provenance === "object" &&
+      currentTarget?.tileInstanceId === provenance.retiredTileInstanceId,
   });
 
   return target;

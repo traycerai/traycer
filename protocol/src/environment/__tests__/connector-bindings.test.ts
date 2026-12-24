@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   connectorBindingDefinitionSchema,
   connectorBindingSchema,
+  connectorUsageResponseSchema,
 } from "@traycer/protocol/environment/connector-bindings";
 
 const binding = {
@@ -30,6 +31,79 @@ const binding = {
 } as const;
 
 describe("connector binding wire schemas", () => {
+  it("distinguishes complete usage from unknown counts and rejects partial lists", () => {
+    const {
+      taskId,
+      botOwnerKey,
+      botChatId,
+      environmentId,
+      provider,
+      installKey,
+    } = binding;
+    const bots = [{ taskId, botOwnerKey, botChatId, title: "Release bot" }];
+    const known = {
+      provider,
+      installKey,
+      ownershipGeneration: "generation-1",
+      bots,
+      complete: true,
+      total: 1,
+    };
+    const incomplete = {
+      provider: "github",
+      installKey: "install-2",
+      bots: [],
+      complete: false,
+      total: null,
+    };
+    const directIncomplete = {
+      provider,
+      installKey,
+      ownershipGeneration: "generation-2",
+      bots: [],
+      complete: false,
+      total: null,
+    };
+    const answer = {
+      environmentId,
+      installs: [known, directIncomplete, incomplete],
+    };
+    expect(connectorUsageResponseSchema.parse(answer)).toEqual(answer);
+    expect(
+      connectorUsageResponseSchema.parse({
+        environmentId,
+        installs: [
+          {
+            provider,
+            installKey,
+            bots,
+            complete: true,
+            total: 1,
+          },
+        ],
+      }),
+    ).toEqual({
+      environmentId,
+      installs: [{ provider, installKey, bots, complete: true, total: 1 }],
+    });
+    for (const invalid of [
+      { ...incomplete, total: 0 },
+      { ...incomplete, bots },
+      { ...directIncomplete, bots },
+      { ...known, total: 2 },
+      { ...known, provider: "telegram" },
+      { ...known, provider: "webhook" },
+      { ...known, ownershipGeneration: "" },
+    ]) {
+      expect(
+        connectorUsageResponseSchema.safeParse({
+          environmentId,
+          installs: [invalid],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it("requires the full environment, task, bot, and owner address", () => {
     expect(connectorBindingSchema.parse(binding)).toEqual(binding);
     for (const addressKey of [

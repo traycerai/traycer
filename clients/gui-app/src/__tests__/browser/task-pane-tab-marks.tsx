@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -18,14 +18,15 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE MARKS ON THE BOTS PANE'S TABS, in real Chrome.
@@ -58,15 +59,6 @@ const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   displayName: "fixture",
   availability: "available",
 };
-
-const fixtureStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const fixtureMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
   new MockHostMessenger<HostRpcRegistry>({
@@ -158,10 +150,7 @@ const runnerHost = new MockRunnerHost({
 const epicHandle = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: fixtureStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 epicHandle.store.setState({
@@ -178,9 +167,7 @@ __setAgentActivityStateForTests(
   "connected",
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");

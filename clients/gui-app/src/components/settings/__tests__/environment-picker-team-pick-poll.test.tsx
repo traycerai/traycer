@@ -13,11 +13,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
-import {
-  hostScopeFixture,
-  hostScopeOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
 import {
@@ -133,19 +129,12 @@ function mount(): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  const windowHost = hostScopeOptionFixture({ hostId: WINDOW_HOST });
   render(
     <OwnEnvironmentAuthProvider binding={runtime.binding}>
       <QueryClientProvider client={queryClient}>
         <CrashScreen>
           <WindowOwnEnvironment />
-          <EnvironmentPicker
-            scope={hostScopeFixture({
-              hosts: [windowHost],
-              host: windowHost,
-              activeHostId: WINDOW_HOST,
-            })}
-          />
+          <EnvironmentsPage />
           <PickedPage />
         </CrashScreen>
       </QueryClientProvider>
@@ -210,12 +199,10 @@ describe("picking a team in the environment picker", () => {
       ).toBe(true);
     });
 
-    fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByTestId(`environment-team-${TEAM_ID}`));
+    fireEvent.click(
+      await screen.findByTestId(`environments-row-team-${TEAM_ID}`),
+    );
+    fireEvent.click(await screen.findByTestId("environments-open-settings"));
 
     expect(crashes).toEqual([]);
     await waitFor(() => {

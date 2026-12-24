@@ -15,9 +15,8 @@ import { SESSION_ARTIFACT_INDEX_LANE } from "@/lib/registries/artifact-index-sea
 import type { ArtifactIndexLaneSource } from "@/lib/registries/artifact-index-seam";
 import {
   closeTestEpicTab,
-  deliverTestLegacyEpicSnapshot,
-  installTestLegacyEpicStreamFactory,
-  type ControlledTestEpicStream,
+  serveTestLaneEpicTask,
+  installTestLaneEpicSessions,
   defaultTestEpicSessionEnvironment,
   fakeArtifactIndexLaneSource,
   installTestEpicSessionEnvironment,
@@ -27,6 +26,7 @@ import {
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
@@ -143,11 +143,11 @@ describe("EpicSessionController: the artifact index session", () => {
 
   it("closes the old index session and opens one for the new handle when the session moves to another computer", async () => {
     const lane = laneRig();
-    const streams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
     openSurface("t1");
     await waitFor(() => expect(streams).toHaveLength(1));
-    act(() => deliverTestLegacyEpicSnapshot(streams[0], "room-a"));
+    act(() => serveTestLaneEpicTask(streams[0]));
     await published("t1");
     const first = snapshotOf("t1").artifactIndexSession;
 
@@ -161,7 +161,7 @@ describe("EpicSessionController: the artifact index session", () => {
     // The successor candidate is not the published handle yet.
     expect(lane.sessions).toHaveLength(1);
     expect(lane.sessions[0].closed).toBe(false);
-    act(() => deliverTestLegacyEpicSnapshot(streams[1], "room-b"));
+    act(() => serveTestLaneEpicTask(streams[1]));
     await waitFor(() => expect(lane.sessions).toHaveLength(2));
     await waitFor(() =>
       expect(snapshotOf("t1").artifactIndexSession).not.toBe(first),
@@ -320,14 +320,14 @@ describe("EpicSessionController: the artifact index session", () => {
 describe("EpicSessionController.readArtifactIndexSession", () => {
   it("is null before the task is attached, the session for the published handle, and never the one of a handle it replaced", async () => {
     const lane = laneRig();
-    const streams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
     const controller = getEpicSessionController();
     expect(controller.readArtifactIndexSession(EPIC_ID)).toBeNull();
 
     openSurface("t1");
     await waitFor(() => expect(streams).toHaveLength(1));
-    act(() => deliverTestLegacyEpicSnapshot(streams[0], "room-a"));
+    act(() => serveTestLaneEpicTask(streams[0]));
     await published("t1");
     await waitFor(() =>
       expect(controller.readArtifactIndexSession(EPIC_ID)).not.toBeNull(),
@@ -339,7 +339,7 @@ describe("EpicSessionController.readArtifactIndexSession", () => {
       computers?.goCold("host-a");
     });
     await waitFor(() => expect(streams).toHaveLength(2));
-    act(() => deliverTestLegacyEpicSnapshot(streams[1], "room-b"));
+    act(() => serveTestLaneEpicTask(streams[1]));
     await waitFor(() => expect(lane.sessions).toHaveLength(2));
     await waitFor(() =>
       expect(controller.readArtifactIndexSession(EPIC_ID)).not.toBe(first),

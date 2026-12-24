@@ -53,14 +53,14 @@ import {
 } from "@/__tests__/agent-activity-harness";
 import type {
   EpicCanvasArtifactTabDragData,
-  EpicCanvasGitDiffTileDragData,
+  EpicCanvasDiffTileDragData,
   EpicCanvasLeftPanelRailDragData,
   EpicCanvasManagedCommandOutputDragData,
   EpicCanvasWorkspaceFolderDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   ARTIFACT_TAB_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
@@ -72,19 +72,29 @@ import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-sche
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
+import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
+import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
+import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
+import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import type {
-  EpicArtifactRef,
+  EpicNodeRef,
   EpicCanvasTileRef,
   PrDetailTileRef,
   PrDiffTileRef,
-  SnapshotDiffTileRef,
 } from "@/stores/epics/canvas/types";
+import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
+import type { TileKindToRefMap } from "@/stores/epics/canvas/tile-kind-types";
+
 import {
   disposeManagedCommandChatSessions,
   installManagedCommandChatSession,
 } from "@/stores/managed-commands/test-support/managed-command-chat-session";
 import { managedCommandSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
+
+type NonNodeTileKind = Exclude<TileKindId, EpicNodeRef["type"]>;
+type NonNodeTileRefs = { readonly [K in NonNodeTileKind]: TileKindToRefMap[K] };
 
 /** Stub host RPC data while keeping indicator selection and the overlay provider real. */
 const hostIndicatorTestState = vi.hoisted(
@@ -179,8 +189,8 @@ describe("<EpicRootDragOverlayContent />", () => {
         repositoryLabel: "traycer",
       },
     });
-    const source: EpicCanvasGitDiffTileDragData = {
-      kind: GIT_DIFF_TILE_DND_TYPE,
+    const source: EpicCanvasDiffTileDragData = {
+      kind: DIFF_TILE_DND_TYPE,
       epicId: "epic-1",
       viewTabId: "view-tab-1",
       tile,
@@ -239,13 +249,6 @@ describe("<EpicRootDragOverlayContent />", () => {
       name: "Published chat chip",
       hostId: "host-1",
     });
-    const artifact: EpicArtifactRef = {
-      id: "chat-1",
-      instanceId: "instance-artifact",
-      type: "chat",
-      name: "Artifact chip",
-      hostId: "host-1",
-    };
     const prDetail: PrDetailTileRef = {
       id: "pr-detail-1",
       instanceId: "instance-pr-detail",
@@ -269,45 +272,79 @@ describe("<EpicRootDragOverlayContent />", () => {
       prNumber: 1,
       view: { collapsedFileKeys: [] },
     };
-    const snapshotDiff: SnapshotDiffTileRef = {
-      id: "snapshot-diff-1",
-      instanceId: "instance-snapshot-diff",
-      type: "snapshot-diff",
-      name: "Snapshot diff chip",
-      hostId: "host-1",
-      diff: {
-        kind: "snapshot-cumulative",
-        chatId: "chat-1",
-        filePath: "src/index.ts",
-      },
-      view: { collapsedFilePaths: [] },
-    };
 
     // Every chip variant that renders its tile's `name`, published-chat first:
     // that is the one the per-chip markers missed.
-    const namedTileVariants: ReadonlyArray<EpicCanvasTileRef> = [
-      publishedChat,
-      artifact,
-      prDetail,
-      prDiff,
-      snapshotDiff,
-      makeCommGraphTileRef("epic-1"),
-      makeBlankTileRef(),
-      makeBrowserSessionTileRef({
+    const namedTileVariants: NonNodeTileRefs = {
+      "chat-draft": {
+        type: "chat-draft",
+        id: "chat-draft:thread",
+        instanceId: "draft",
+        name: "New thread",
+        hostId: "host-1",
+      },
+      blank: makeBlankTileRef(),
+      "browser-session": makeBrowserSessionTileRef({
         hostId: "host-1",
         sessionId: "session-1",
         tabId: "tab-1",
       }),
-      makeManagedCommandOutputTileRef({ commandId: "cmd-1", hostId: "host-1" }),
-    ];
+      "git-diff": makeGitBundleDiffTile({
+        hostId: "host-1",
+        runningDir: "/work/traycer",
+        bundleGroup: "changes",
+        repositoryContext: null,
+      }),
+      "snapshot-diff": makeSnapshotCumulativeDiffTile({
+        hostId: "host-1",
+        chatId: "chat-1",
+        filePath: "src/index.ts",
+      }),
+      "managed-command-output": makeManagedCommandOutputTileRef({
+        commandId: "cmd-1",
+        hostId: "host-1",
+      }),
+      "comm-graph": makeCommGraphTileRef("epic-1"),
+      dashboard: makeDashboardTileRef("epic-1", "host-1"),
+      "deleted-artifacts": makeDeletedArtifactsTileRef("epic-1", "host-1"),
+      "published-chat": publishedChat,
+      "agent-conversation": makeAgentConversationTileRef({
+        epicId: "epic-1",
+        fromChatId: "launch",
+        toChatId: "changelog",
+        name: "Launch ⇄ Changelog",
+      }),
+      "pr-detail": prDetail,
+      "pr-diff": prDiff,
+      simulator: makeSimulatorTileRef({
+        hostId: "host-1",
+        simulatorId: "simulator-1",
+        platform: "ios",
+        name: "Simulator",
+        instanceKey: null,
+      }),
+    };
 
-    namedTileVariants.forEach((tile) => {
+    Object.values(namedTileVariants).forEach((tile) => {
       it(`wraps the ${tile.type} chip`, () => {
         startTileDrag(tile);
         render(<EpicRootDragOverlayContent />);
 
         const marker = overlayMarker();
-        expect(marker.contains(screen.getByText(tile.name))).toBe(true);
+        if (tile.type === "git-diff") {
+          expect(
+            marker.contains(screen.getByTestId("git-diff-drag-overlay")),
+          ).toBe(true);
+        } else {
+          expect(marker.contains(screen.getByText(tile.name))).toBe(true);
+        }
+        if (tile.type === "agent-conversation") {
+          expect(
+            screen
+              .getByTestId("drag-overlay-marker")
+              .querySelector(".lucide-arrow-left-right"),
+          ).not.toBeNull();
+        }
       });
     });
 
@@ -527,11 +564,11 @@ describe("<EpicRootDragOverlayContent />", () => {
             unreadFailure: false,
             unreadNonTerminalFailure: false,
             unreadTerminalFailure: false,
-            pendingFork: false,
             pendingApproval: true,
             pendingInterview: false,
             unreadDone: false,
           },
+          tileCounts: null,
         },
       );
       renderOverlay();

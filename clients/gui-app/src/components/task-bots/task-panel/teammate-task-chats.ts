@@ -1,8 +1,15 @@
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  CloudChatSummaryV13,
+  CloudChatSummaryV14,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { cloudChatRoles } from "./cloud-chat-roles";
+import {
+  threadDisplayRows,
+  type ThreadDisplayRow,
+} from "./thread-display-rows";
 
 /**
  * A teammate's bot in the task, as the task's cloud chat list shows it, with
@@ -11,35 +18,57 @@ import { cloudChatRoles } from "./cloud-chat-roles";
 export interface TeammateTaskBot {
   /** The row's identity triple (`cloudChatRowKey`): a `chatId` alone is not unique. */
   readonly key: string;
-  readonly chat: CloudChatSummaryV13;
+  readonly chat: CloudChatSummaryV14;
   /**
    * Its own computer has not labelled it yet: it is listed by its position,
    * and the threads that computer would make of its chats are not known.
    */
   readonly unlabelled: boolean;
   /** By when each was started, newest first. */
-  readonly threads: ReadonlyArray<CloudChatSummaryV13>;
+  readonly threads: ReadonlyArray<CloudChatSummaryV14>;
 }
 
 /**
- * Whether a cloud row is a teammate's chat on a person's own computer: listed
- * to the viewer, not theirs, not filed under a team computer's environment,
- * and not archived.
- *
- * A team computer's chats (`env_` owners) stay out: the side list does not
- * mark them as a member's, so the panel has no words to mark them with.
+ * A chat by the computer that holds it, which mints its chat ids. It names a
+ * chat created on a team's computer before its record says who owns it.
  */
-function isTeammateChat(chat: CloudChatSummaryV13): boolean {
+export function chatOnHostKey(hostId: string, chatId: string): string {
+  return `host:${hostId}:${chatId}`;
+}
+
+/**
+ * Whether the viewer's own list shows the chat. A team's computer that serves
+ * the task records every member's chats, which the cloud list still gives to
+ * the member who started each. A team's chat the viewer started is in that
+ * list only once it is recorded, which can be long after the cloud has it.
+ */
+function inOwnList(
+  chat: CloudChatSummaryV14,
+  recorded: ReadonlySet<string>,
+): boolean {
+  const { chatId, ownerUserId } = chat.identity;
   return (
-    !chat.isOwnedByViewer &&
-    !chat.identity.ownerUserId.startsWith("env_") &&
-    !chat.isArchived
+    recorded.has(cloudChatRowKey(chat.identity)) ||
+    recorded.has(chatOnHostKey(chat.ownerHostId, chatId)) ||
+    (chat.isOwnedByViewer && !ownerUserId.startsWith("env_"))
   );
 }
 
+/**
+ * Whether a cloud row is a teammate's chat, on their computer or on a team's:
+ * listed to the viewer, not in the own list and not archived, so each chat is
+ * in one of the two lists.
+ */
+function isTeammateChat(
+  chat: CloudChatSummaryV14,
+  recorded: ReadonlySet<string>,
+): boolean {
+  return !chat.isArchived && !inOwnList(chat, recorded);
+}
+
 function inOrderAdded(
-  left: CloudChatSummaryV13,
-  right: CloudChatSummaryV13,
+  left: CloudChatSummaryV14,
+  right: CloudChatSummaryV14,
 ): number {
   if (left.createdAt !== right.createdAt) {
     return left.createdAt - right.createdAt;
@@ -48,8 +77,8 @@ function inOrderAdded(
 }
 
 function newestStartedFirst(
-  left: CloudChatSummaryV13,
-  right: CloudChatSummaryV13,
+  left: CloudChatSummaryV14,
+  right: CloudChatSummaryV14,
 ): number {
   const diff = right.createdAt - left.createdAt;
   return diff !== 0
@@ -64,43 +93,43 @@ function compareIds(left: string, right: string): number {
 }
 
 /**
+ * Whether a teammate's row states that nothing was ever sent in the chat and
+ * that it was not started from a message. A row that leaves either unsaid is
+ * not known unwritten.
+ */
+function knownUnwritten(chat: CloudChatSummaryV14): boolean {
+  return chat.firstMessageAt === null && chat.anchorMessageId === null;
+}
+
+/**
  * The teammates' bots among a task's cloud chat rows, in the order they were
  * added, each with its threads.
  *
  * A row is a bot by its role (`cloudChatRoles`): a stated `bot`, or a row its
  * own computer has not labelled yet that sits at the top of the task, which
  * is listed marked as such. A `thread` is listed under the bot its
- * `threadOf` names under the same owner. An agent, a thread whose bot is not
- * listed and a thread nobody has written in yet (no title) stay in the side
- * list only.
+ * `threadOf` names under the same owner. On a team's computer that includes
+ * the viewer's own threads: the records list a thread only under a bot of the
+ * viewer's. An agent, a thread whose bot is not listed and a thread known
+ * never written in (`knownUnwritten`) stay in the side list only.
  */
 export function teammateTaskBots(
-  rows: ReadonlyArray<CloudChatSummaryV13>,
+  rows: ReadonlyArray<CloudChatSummaryV14>,
   task: {
-    /** Whether the list states kinds (`cloudChatRowsStateKinds`). */
-    readonly statesKinds: boolean;
     /** See `cloudChatRoles`. */
     readonly heldParentKind: (
       chat: CloudChatSummaryV13,
     ) => ChatParentKind | null;
   },
+  /** The task's records, by {@link cloudChatRowKey} and {@link chatOnHostKey}. */
+  recorded: ReadonlySet<string>,
 ): ReadonlyArray<TeammateTaskBot> {
   const roles = cloudChatRoles({ rows, ...task, ownChatIds: [] });
-  const listed = rows.filter(isTeammateChat);
-  const threadsByBot = new Map<string, CloudChatSummaryV13[]>();
-  for (const chat of listed) {
-    if (chat.chatKind !== "thread" || chat.threadOf === undefined) continue;
-    if (chat.title === null || chat.title.length === 0) continue;
-    const botKey = cloudChatRowKey({
-      taskId: chat.identity.taskId,
-      ownerUserId: chat.identity.ownerUserId,
-      chatId: chat.threadOf,
-    });
-    const list = threadsByBot.get(botKey);
-    if (list === undefined) threadsByBot.set(botKey, [chat]);
-    else list.push(chat);
-  }
-  return listed
+  const threadsByBot = cloudThreadsByBot(
+    rows.filter((chat) => !chat.isArchived),
+  );
+  return rows
+    .filter((chat) => isTeammateChat(chat, recorded))
     .filter((chat) => roles.get(cloudChatRowKey(chat.identity)) === "bot")
     .sort(inOrderAdded)
     .map((chat) => {
@@ -112,4 +141,83 @@ export function teammateTaskBots(
         threads: (threadsByBot.get(key) ?? []).sort(newestStartedFirst),
       };
     });
+}
+
+/**
+ * The teammates' threads of the viewer's own bots, by the bot's chat id,
+ * newest started first. Only a team's computer has them: there a bot and its
+ * threads are filed under one owner whoever started them.
+ */
+export function teammateThreadsOfOwnBots(
+  rows: ReadonlyArray<CloudChatSummaryV14>,
+  recorded: ReadonlySet<string>,
+): ReadonlyMap<string, ReadonlyArray<CloudChatSummaryV14>> {
+  const threadsByBot = cloudThreadsByBot(
+    rows.filter((chat) => isTeammateChat(chat, recorded)),
+  );
+  const byBotId = new Map<string, ReadonlyArray<CloudChatSummaryV14>>();
+  for (const chat of rows) {
+    if (!inOwnList(chat, recorded)) continue;
+    const threads = threadsByBot.get(cloudChatRowKey(chat.identity));
+    if (threads !== undefined)
+      byBotId.set(chat.identity.chatId, threads.sort(newestStartedFirst));
+  }
+  return byBotId;
+}
+
+/** The written threads among `rows`, by the row key of the bot each names. */
+function cloudThreadsByBot(
+  rows: ReadonlyArray<CloudChatSummaryV14>,
+): ReadonlyMap<string, CloudChatSummaryV14[]> {
+  const threadsByBot = new Map<string, CloudChatSummaryV14[]>();
+  for (const chat of rows) {
+    if (chat.chatKind !== "thread" || chat.threadOf === undefined) continue;
+    if (knownUnwritten(chat)) continue;
+    const botKey = cloudChatRowKey({
+      taskId: chat.identity.taskId,
+      ownerUserId: chat.identity.ownerUserId,
+      chatId: chat.threadOf,
+    });
+    const list = threadsByBot.get(botKey);
+    if (list === undefined) threadsByBot.set(botKey, [chat]);
+    else list.push(chat);
+  }
+  return threadsByBot;
+}
+
+/**
+ * The id of the thread a cloud row's thread was started from, as an own
+ * chat's `originThreadId` carries it: the stored parent of a stated thread
+ * that names its bot, when that parent is not the bot. `null` for a thread
+ * started from its bot and for every other chat.
+ */
+export function cloudThreadOriginOf(chat: CloudChatSummaryV13): string | null {
+  const bot = chat.threadOf ?? "";
+  return chat.chatKind === "thread" && bot !== "" && chat.parentChatId !== bot
+    ? chat.parentChatId
+    : null;
+}
+
+/**
+ * A teammate's threads of one of their bots (`TeammateTaskBot.threads`) in
+ * the order the Bots list draws them (`threadDisplayRows`): each under the
+ * thread it was started from (`cloudThreadOriginOf`) while that one is among
+ * `threads` too, else under the bot. `threads` are one owner's, so a source
+ * is only ever found among that owner's threads of the same bot.
+ */
+export function teammateThreadRows(
+  threads: ReadonlyArray<CloudChatSummaryV14>,
+): ReadonlyArray<ThreadDisplayRow<CloudChatSummaryV14>> {
+  return threadDisplayRows(
+    threads.map((row) => ({
+      chat: {
+        id: row.identity.chatId,
+        hostId: row.ownerHostId,
+        userId: row.identity.ownerUserId,
+        createdAt: row.createdAt,
+        originThreadId: cloudThreadOriginOf(row),
+      },
+      row,
+    })),
+  ).map(({ thread, ...line }) => ({ ...line, thread: thread.row }));
 }

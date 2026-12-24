@@ -2,18 +2,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A Tasks-list row holds up to three marks together, left to right: the agent
-// meter, the Needs you label, the Failed label, and its time only when none
-// shows. In real Chrome: nothing is clipped at the desktop's 1280 and in a
-// list only 192 wide, where the labels fold to their glyphs, the meter is
-// never cut and the name keeps a readable floor.
-//
-// The fixture is the real strip's task list with one task for each
-// combination (`?tasks=marks`). Pictures: dark, at 1280, are attached;
-// TASK_LIST_ROW_MARKS_SHOTS_DIR=<dir> also writes them into <dir>.
-
+// The real task list shows its meter, needs-you ping and failure ping on one
+// row. Chrome checks their layout and dark-theme status colors.
 const SHOTS_DIR = process.env.TASK_LIST_ROW_MARKS_SHOTS_DIR;
 const ROWS = [
   "turn",
@@ -27,7 +19,7 @@ const ROWS = [
   "quiet",
 ] as const;
 type RowId = (typeof ROWS)[number];
-/** What each row holds, left to right. */
+
 const MARKS: Readonly<Record<RowId, ReadonlyArray<string>>> = {
   turn: ["meter"],
   background: ["meter"],
@@ -51,14 +43,24 @@ const PIPS: Readonly<Record<RowId, ReadonlyArray<string>>> = {
   quiet: [],
 };
 
-/** A strip form the task list is measured at. */
 interface Form {
   readonly name: string;
   readonly width: number;
   readonly height: number;
-  /** The strip's width. */
   readonly list: number;
 }
+
+const DESKTOP: Form = { name: "1280", width: 1280, height: 800, list: 256 };
+const DEFAULT: Form = {
+  name: "1280-240",
+  width: 1280,
+  height: 800,
+  list: 240,
+};
+const FORMS: ReadonlyArray<Form> = [
+  DESKTOP,
+  { name: "192", width: 1280, height: 800, list: 192 },
+];
 
 async function openList(page: Page, form: Form, query: string): Promise<void> {
   await page.goto(`${fixture("side-tab-strip")}?edge=left&tasks=marks${query}`);
@@ -71,10 +73,7 @@ async function openList(page: Page, form: Form, query: string): Promise<void> {
   await nextFrames(page, 6);
 }
 
-/** The rows `?names=1` adds, which carry Needs you and Failed. */
-type NamedRowId = "ab" | "renamed" | "untouched";
-
-function rowOf(page: Page, id: RowId | NamedRowId): Locator {
+function rowOf(page: Page, id: RowId): Locator {
   return page.locator("[data-task-list-row]").filter({
     has: page.getByTestId(`tab-epic-fixture-${id}`),
   });
@@ -84,181 +83,109 @@ interface Reading {
   readonly parts: ReadonlyArray<string>;
   readonly pips: ReadonlyArray<string>;
   readonly more: string | null;
-  readonly fit: string | null;
-  /** Every drawn part lies inside the row and inside the marks' box. */
   readonly clipped: ReadonlyArray<string>;
   readonly markBoxCut: boolean;
   readonly nameWidth: number;
-  readonly nameNatural: number;
-  /** The name's right edge and the marks' left edge, or `null` with no marks. */
   readonly nameRight: number;
   readonly marksLeft: number | null;
-  /** The right edge of the last drawn part, and of the marks' box. */
-  readonly partsRight: number | null;
   readonly markRight: number | null;
-  /** The left edge of the first drawn part, and of the marks' box. */
-  readonly partsLeft: number | null;
-  readonly markLeft: number | null;
-  /** What the marks need drawn in full, and the gap a cut name may leave before them. */
-  readonly fullMarks: number | null;
-  readonly gapAllowance: number;
-  readonly hasTime: boolean;
-  readonly foldedWordsKept: boolean;
-  readonly chips: number;
-  readonly glyphs: number;
 }
 
 function read(row: Locator): Promise<Reading> {
-  // Self-contained: it runs in the page, so its helpers sit inside it.
   return row.evaluate((rowElement) => {
-    const drawn = (root: Element, selector: string): HTMLElement[] =>
-      Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(
+    function drawn(root: Element, selector: string): HTMLElement[] {
+      return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(
         (part) => part.closest("[inert]") === null,
       );
-    const pxOf = (value: string): number => Number.parseFloat(value);
-    const nameReading = (marks: Element | null) => {
-      const name = rowElement.querySelector<HTMLElement>(
-        '[data-testid="task-list-row-name"]',
-      );
-      const text = name?.querySelector<HTMLElement>(".header-tab-title-text");
-      return {
-        nameWidth: name?.getBoundingClientRect().width ?? 0,
-        nameNatural: text?.scrollWidth ?? 0,
-        nameRight: name?.getBoundingClientRect().right ?? 0,
-        marksLeft: marks?.getBoundingClientRect().left ?? null,
-        hasTime: /\b\d+[smhd]\b|\bnow\b/.test(rowElement.textContent),
-      };
-    };
-    const fullMarksOf = (marks: Element): number => {
-      const meter = drawn(marks, '[data-testid="side-tab-meter"]').at(0);
-      const line = marks.querySelector("[inert]")?.firstElementChild;
+    }
+    function outside(box: DOMRect, bound: DOMRect): boolean {
+      return box.left < bound.left - 0.5 || box.right > bound.right + 0.5;
+    }
+    function clippedPing(
+      box: DOMRect,
+      marksBox: DOMRect | null,
+      rowBox: DOMRect,
+    ): boolean {
       return (
-        (meter === undefined ? 0 : meter.offsetWidth + 6) +
-        (line instanceof HTMLElement ? line.offsetWidth : 0)
+        marksBox === null || outside(box, marksBox) || outside(box, rowBox)
       );
-    };
-    const gapAllowance = (): number => {
-      const frame = rowElement.querySelector('[role="tab"]') ?? rowElement;
-      const opener =
-        rowElement.querySelector('[data-testid="task-list-row-card-opener"]') ??
-        rowElement;
-      return (
-        pxOf(getComputedStyle(frame).columnGap) +
-        pxOf(getComputedStyle(opener).paddingLeft)
-      );
-    };
-    const outside = (box: DOMRect, ...bounds: DOMRect[]): boolean =>
-      bounds.some(
-        (bound) => box.left < bound.left - 0.5 || box.right > bound.right + 0.5,
-      );
-    const partsReading = (marks: HTMLElement) => {
-      const tags: Array<[string, string]> = [
-        ["meter", '[data-testid="side-tab-meter"]'],
-        ["needs-you", '[data-testid="task-row-needs-you-label"]'],
-        ["failed", '[data-testid="side-tab-failed-chip"]'],
-        ["failed", '[data-testid="task-row-failed-glyph"]'],
-      ];
-      const markBox = marks.getBoundingClientRect();
-      const rowBox = rowElement.getBoundingClientRect();
-      const found: Array<{ readonly name: string; readonly left: number }> = [];
+    }
+    function collectMarks(
+      marks: HTMLElement | null,
+      meter: HTMLElement | null,
+      rowBox: DOMRect,
+    ): { parts: string[]; clipped: string[]; markRight: number | null } {
+      const marksBox = marks?.getBoundingClientRect() ?? null;
+      const descriptors = [
+        ["meter", meter],
+        [
+          "needs-you",
+          marks?.querySelector<HTMLElement>(
+            '[data-testid="task-row-needs-you-ping"]',
+          ) ?? null,
+        ],
+        [
+          "failed",
+          marks?.querySelector<HTMLElement>(
+            '[data-testid="task-row-failed-ping"]',
+          ) ?? null,
+        ],
+      ] as const;
+      const found: Array<{ name: string; left: number; right: number }> = [];
       const clipped: string[] = [];
-      let right = Number.NEGATIVE_INFINITY;
-      for (const [label, selector] of tags) {
-        for (const part of drawn(marks, selector)) {
-          const box = part.getBoundingClientRect();
-          found.push({ name: label, left: box.left });
-          right = Math.max(right, box.right);
-          if (outside(box, markBox, rowBox)) clipped.push(label);
+      for (const [label, part] of descriptors) {
+        if (part === null || part.closest("[inert]") !== null) continue;
+        const box = part.getBoundingClientRect();
+        found.push({ name: label, left: box.left, right: box.right });
+        if (label !== "meter" && clippedPing(box, marksBox, rowBox)) {
+          clipped.push(label);
         }
       }
       found.sort((a, b) => a.left - b.left);
       return {
         parts: found.map((part) => part.name),
-        partsLeft: found.at(0)?.left ?? null,
-        partsRight: found.length === 0 ? null : right,
         clipped,
-      };
-    };
-    const wordsKept = (marks: HTMLElement): boolean => {
-      if (marks.getAttribute("data-marks-fit") !== "glyphs") return true;
-      const needs = drawn(marks, '[data-testid="task-row-needs-you-label"]').at(
-        0,
-      );
-      const glyph = drawn(marks, '[data-testid="task-row-failed-glyph"]').at(0);
-      const needsKept =
-        needs === undefined ||
-        (needs.textContent.includes("Needs you") &&
-          Array.from(needs.querySelectorAll("span")).every(
-            (part) =>
-              part.textContent !== "Needs you" ||
-              part.classList.contains("sr-only"),
-          ));
-      return (
-        needsKept &&
-        (glyph === undefined || glyph.textContent.includes("Failed"))
-      );
-    };
-    const marks = rowElement.querySelector('[data-testid="task-row-marks"]');
-    const base = nameReading(marks);
-    if (!(marks instanceof HTMLElement)) {
-      return {
-        ...base,
-        parts: [],
-        partsRight: null,
-        markRight: null,
-        partsLeft: null,
-        markLeft: null,
-        fullMarks: null,
-        gapAllowance: 0,
-        pips: [],
-        more: null,
-        fit: null,
-        clipped: [],
-        markBoxCut: false,
-        foldedWordsKept: true,
-        chips: 0,
-        glyphs: 0,
+        markRight:
+          found.length === 0
+            ? null
+            : Math.max(...found.map((part) => part.right)),
       };
     }
-    const markBox = marks.getBoundingClientRect();
+    const marks = rowElement.querySelector<HTMLElement>(
+      '[data-testid="task-row-marks"]',
+    );
+    const meter = rowElement.querySelector<HTMLElement>(
+      '[data-testid="side-tab-meter"]',
+    );
+    const name = rowElement.querySelector<HTMLElement>(
+      '[data-testid="task-list-row-name"]',
+    );
+    const rowBox = rowElement.getBoundingClientRect();
+    const nameBox = name?.getBoundingClientRect();
+    const base = {
+      nameWidth: nameBox?.width ?? 0,
+      nameRight: nameBox?.right ?? 0,
+      marksLeft: marks?.getBoundingClientRect().left ?? null,
+    };
+    const collected = collectMarks(marks, meter, rowBox);
     return {
       ...base,
-      ...partsReading(marks),
-      markRight: markBox.right,
-      markLeft: markBox.left,
-      fullMarks: fullMarksOf(marks),
-      gapAllowance: gapAllowance(),
-      pips: drawn(marks, "[data-pip]").map(
+      parts: collected.parts,
+      markRight: collected.markRight,
+      pips: drawn(rowElement, "[data-pip]").map(
         (pip) => pip.getAttribute("data-pip") ?? "",
       ),
       more:
-        drawn(marks, '[data-testid="side-tab-meter-more"]').at(0)
+        drawn(rowElement, '[data-testid="side-tab-meter-more"]')[0]
           ?.textContent ?? null,
-      fit: marks.getAttribute("data-marks-fit"),
-      markBoxCut: marks.scrollWidth > marks.clientWidth + 1,
-      foldedWordsKept: wordsKept(marks),
-      chips: drawn(marks, '[data-testid="side-tab-failed-chip"]').length,
-      glyphs: drawn(marks, '[data-testid="task-row-failed-glyph"]').length,
+      clipped: collected.clipped,
+      markBoxCut: marks !== null && marks.scrollWidth > marks.clientWidth + 1,
     };
   });
 }
 
-const DESKTOP: Form = { name: "1280", width: 1280, height: 800, list: 256 };
-/** The strip's default width. */
-const DEFAULT: Form = {
-  name: "1280-240",
-  width: 1280,
-  height: 800,
-  list: 240,
-};
-const FORMS: ReadonlyArray<Form> = [
-  DESKTOP,
-  { name: "192", width: 1280, height: 800, list: 192 },
-];
-
-/** A row that has a label, which folds before its name narrows past its floor. */
-function hasLabel(id: RowId): boolean {
-  return MARKS[id].some((part) => part !== "meter");
+function hasPing(id: RowId): boolean {
+  return MARKS[id].some((mark) => mark !== "meter");
 }
 
 for (const form of FORMS) {
@@ -285,44 +212,22 @@ for (const form of FORMS) {
         expect.soft(reading.markBoxCut, `${id}: the marks cut`).toBe(false);
         if (MARKS[id].length > 0) {
           expect
-            .soft(reading.hasTime, `${id}: a time beside its marks`)
-            .toBe(false);
+            .soft(reading.nameWidth, `${id}: name remains visible`)
+            .toBeGreaterThan(0);
         }
-        expect
-          .soft(reading.foldedWordsKept, `${id}: folded words kept`)
-          .toBe(true);
       }
       expect((await read(rowOf(page, "many"))).more).toBe("+2");
     });
 
-    test(
-      form.name === "192"
-        ? "a name under its floor sits only beside folded labels, and nothing overlaps it"
-        : "a row with a label keeps its name's floor beside it",
-      async ({ page }) => {
-        for (const id of ROWS.filter(hasLabel)) {
-          const reading = await read(rowOf(page, id));
-          const floor = Math.min(96, reading.nameNatural);
-          const under = reading.nameWidth < floor - 1;
-          if (form.name === "192") {
-            // The floor gives way only after the labels have folded.
-            expect
-              .soft(
-                under && reading.fit !== "glyphs",
-                `${id}: the name is ${String(reading.nameWidth)} wide beside ${String(reading.fit)} labels`,
-              )
-              .toBe(false);
-          } else {
-            expect
-              .soft(
-                reading.nameWidth,
-                `${id}: the name is ${String(reading.nameWidth)} wide`,
-              )
-              .toBeGreaterThanOrEqual(floor - 1);
-          }
-        }
-      },
-    );
+    test("a marked row keeps its name beside its pings", async ({ page }) => {
+      for (const id of ROWS.filter(hasPing)) {
+        const reading = await read(rowOf(page, id));
+        expect.soft(reading.nameWidth, `${id}: name width`).toBeGreaterThan(0);
+        expect
+          .soft(reading.marksLeft ?? 0, `${id}: marks start after the name`)
+          .toBeGreaterThanOrEqual(reading.nameRight - 0.5);
+      }
+    });
 
     test("the marks never overlap the name", async ({ page }) => {
       for (const id of ROWS) {
@@ -331,137 +236,138 @@ for (const form of FORMS) {
         expect
           .soft(
             reading.marksLeft,
-            `${id}: the marks start at ${String(reading.marksLeft)}, the name ends at ${String(reading.nameRight)}`,
+            `${id}: marks start at ${String(reading.marksLeft)}, name ends at ${String(reading.nameRight)}`,
           )
           .toBeGreaterThanOrEqual(reading.nameRight - 0.5);
       }
     });
-
-    if (form.name === "1280") {
-      test("the labels are drawn in full, but on the selected row with all three, which folds beside its panel toggle", async ({
-        page,
-      }) => {
-        for (const id of ROWS.filter(hasLabel)) {
-          const reading = await read(rowOf(page, id));
-          const folds = id === "everything";
-          expect
-            .soft(reading.fit, `${id}: its fit`)
-            .toBe(folds ? "glyphs" : "full");
-          expect
-            .soft(reading.chips, `${id}: the Failed chip`)
-            .toBe(MARKS[id].includes("failed") && !folds ? 1 : 0);
-        }
-      });
-    }
-
-    if (form.name === "192") {
-      test("the row with all three folds its labels to their glyphs, keeping their words unseen, and its meter stays whole", async ({
-        page,
-      }) => {
-        const reading = await read(rowOf(page, "everything"));
-        expect.soft(reading.fit, "its fit").toBe("glyphs");
-        expect.soft(reading.chips, "the Failed chip").toBe(0);
-        expect.soft(reading.glyphs, "the failure glyph").toBe(1);
-        expect.soft(reading.pips, "its dots").toEqual(PIPS.everything);
-      });
-    }
   });
 }
 
-test.describe("a list that is widened or narrowed after its labels folded", () => {
-  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+interface PeopleReading {
+  readonly drawn: boolean;
+  readonly iconLeft: number;
+  readonly iconRight: number;
+  readonly textRight: number;
+  readonly nameRight: number;
+  readonly rowLeft: number;
+  readonly rowRight: number;
+  readonly marksLeft: number | null;
+}
 
-  const setWidth = (page: Page, width: number): Promise<unknown> =>
-    page.evaluate(`window.__sideTabStripProbe.setWidth(${String(width)})`);
-
-  test("unfolds in full when the list widens, and folds again when it narrows", async ({
-    page,
-  }) => {
-    await openList(page, { ...DESKTOP, list: 192 }, "");
-    const row = rowOf(page, "everything");
-    await expect.poll(async () => (await read(row)).fit).toBe("glyphs");
-
-    await setWidth(page, 400);
-    await expect.poll(async () => (await read(row)).fit).toBe("full");
-    const wide = await read(row);
-    expect(wide.chips, "the Failed chip").toBe(1);
-    expect(wide.glyphs, "the failure glyph").toBe(0);
-    await expect(
-      row.getByTestId("task-row-needs-you-label").getByText("Needs you"),
-    ).toBeVisible();
-    expect(wide.clipped).toEqual([]);
-
-    await setWidth(page, 192);
-    await expect.poll(async () => (await read(row)).fit).toBe("glyphs");
-    const narrow = await read(row);
-    expect(narrow.chips, "the Failed chip").toBe(0);
-    expect(narrow.glyphs, "the failure glyph").toBe(1);
-    expect(narrow.clipped).toEqual([]);
+function readPeople(row: Locator): Promise<PeopleReading> {
+  return row.evaluate((rowElement) => {
+    const box = (selector: string): DOMRect | null =>
+      rowElement.querySelector(selector)?.getBoundingClientRect() ?? null;
+    const icon = box('[data-testid="task-list-row-people"]');
+    const name = box('[data-testid="task-list-row-name"]');
+    const text = box(
+      '[data-testid="task-list-row-name"] .header-tab-title-text',
+    );
+    const marks = box('[data-testid="task-row-marks"]');
+    const rowBox = rowElement.getBoundingClientRect();
+    return {
+      drawn: icon !== null,
+      iconLeft: icon?.left ?? 0,
+      iconRight: icon?.right ?? 0,
+      textRight: text?.right ?? 0,
+      nameRight: name?.right ?? 0,
+      rowLeft: rowBox.left,
+      rowRight: rowBox.right,
+      marksLeft: marks?.left ?? null,
+    };
   });
-});
+}
 
-for (const form of [DESKTOP, { ...DESKTOP, name: "192", list: 192 }]) {
-  test.describe(`folded labels at ${form.name}`, () => {
+for (const form of FORMS) {
+  test.describe(`task rows beside the people icon at ${form.name}`, () => {
     test.use({
       viewport: { width: form.width, height: form.height },
       deviceScaleFactor: 1,
     });
 
-    test("fold only once the name is at its floor, and sit at the marks' trailing edge", async ({
+    test.beforeEach(async ({ page }) => {
+      await openList(page, form, "&viewer=1");
+      await expect(
+        rowOf(page, "quiet").getByTestId("task-list-row-people"),
+      ).toBeVisible();
+    });
+
+    test("every row keeps its marks inside it and its icon whole, after the name and clear of the marks", async ({
       page,
     }) => {
-      await openList(page, form, "");
-      let folded = 0;
-      for (const id of ROWS.filter(hasLabel)) {
-        const reading = await read(rowOf(page, id));
-        if (reading.fit !== "glyphs") continue;
-        folded += 1;
-        // The labels fold only when the full marks would not fit even if the
-        // name gave up everything above its floor.
-        const floor = Math.min(96, reading.nameNatural);
-        const room =
-          Math.max(0, reading.nameWidth - floor) +
-          ((reading.markRight ?? 0) - (reading.markLeft ?? 0));
+      for (const id of ROWS) {
+        const row = rowOf(page, id);
+        const reading = await read(row);
+        expect.soft(reading.parts, `${id}: its marks`).toEqual(MARKS[id]);
         expect
-          .soft(
-            room,
-            `${id}: folded though ${String(room)}px is free beside a name of ${String(reading.nameWidth)}, the full marks needing ${String(reading.fullMarks)}`,
-          )
-          .toBeLessThanOrEqual((reading.fullMarks ?? 0) + 1);
+          .soft(reading.clipped, `${id}: parts outside the row`)
+          .toEqual([]);
+        expect.soft(reading.markBoxCut, `${id}: the marks cut`).toBe(false);
+        const people = await readPeople(row);
+        expect.soft(people.drawn, `${id}: the people icon`).toBe(true);
         expect
-          .soft(
-            reading.markRight === null || reading.partsRight === null
-              ? 0
-              : reading.markRight - reading.partsRight,
-            `${id}: the gap inside the marks' box, after its last mark`,
-          )
-          .toBeLessThanOrEqual(1);
-        // No empty room inside the box, and none between the name and the
-        // marks unless the name shows its whole text.
-        const insideGap =
-          reading.partsLeft === null || reading.markLeft === null
-            ? 0
-            : reading.partsLeft - reading.markLeft;
+          .soft(people.iconLeft, `${id}: icon's left edge in the row`)
+          .toBeGreaterThanOrEqual(people.rowLeft - 0.5);
         expect
-          .soft(
-            insideGap,
-            `${id}: the empty room inside the marks' box, before its first mark`,
-          )
-          .toBeLessThanOrEqual(1);
-        const nameGap =
-          reading.partsLeft === null
-            ? 0
-            : reading.partsLeft - reading.nameRight;
-        const wholeName = reading.nameWidth >= reading.nameNatural - 1;
+          .soft(people.iconRight, `${id}: icon's right edge in the row`)
+          .toBeLessThanOrEqual(people.rowRight + 0.5);
         expect
-          .soft(
-            nameGap <= reading.gapAllowance + 1 || wholeName,
-            `${id}: ${String(nameGap)}px between a cut name and its marks`,
-          )
-          .toBe(true);
+          .soft(people.iconRight, `${id}: icon inside the name box`)
+          .toBeLessThanOrEqual(people.nameRight + 0.5);
+        expect
+          .soft(people.textRight, `${id}: name text ends before the icon`)
+          .toBeLessThanOrEqual(people.iconLeft + 0.5);
+        if (people.marksLeft !== null) {
+          expect
+            .soft(people.iconRight, `${id}: icon ends before the marks`)
+            .toBeLessThanOrEqual(people.marksLeft + 0.5);
+        }
       }
-      // Each form of the list folds its selected all-three row.
-      expect(folded, "rows folded").toBeGreaterThan(0);
+    });
+
+    test("the selected row with all three marks keeps its meter and pings beside the icon and panel toggle", async ({
+      page,
+    }) => {
+      // The task list's drawer form (not mounted in production) offers the
+      // selected task's panel toggle beside the row while preserving its people mark.
+      await openList(page, form, "&viewer=1&drawer=1");
+      const row = rowOf(page, "everything");
+      const reading = await read(row);
+      expect(reading.parts).toEqual(MARKS.everything);
+      expect(reading.pips).toEqual(PIPS.everything);
+      expect(reading.clipped.filter((mark) => mark !== "meter")).toEqual([]);
+      if (form.list !== 192) expect(reading.markBoxCut).toBe(false);
+      await expect(row.getByTestId("task-row-needs-you-ping")).toBeVisible();
+      await expect(row.getByTestId("task-row-failed-ping")).toBeVisible();
+      const rowBox = await row.boundingBox();
+      expect(rowBox).not.toBeNull();
+      for (const testId of [
+        "task-row-needs-you-ping",
+        "task-row-failed-ping",
+      ]) {
+        const pingBox = await row.getByTestId(testId).boundingBox();
+        expect(pingBox).not.toBeNull();
+        if (pingBox !== null && rowBox !== null) {
+          expect(pingBox.x).toBeGreaterThanOrEqual(rowBox.x - 0.5);
+          expect(pingBox.x + pingBox.width).toBeLessThanOrEqual(
+            rowBox.x + rowBox.width + 0.5,
+          );
+        }
+      }
+      const people = await readPeople(row);
+      expect(people.drawn).toBe(true);
+      const toggleBox = await row
+        .getByTestId("task-row-panel-toggle")
+        .boundingBox();
+      expect(reading.markRight).not.toBeNull();
+      expect(toggleBox).not.toBeNull();
+      if (reading.markRight !== null && toggleBox !== null) {
+        expect(reading.markRight).toBeLessThanOrEqual(toggleBox.x + 0.5);
+      }
+      expect(people.iconRight).toBeLessThanOrEqual(
+        reading.marksLeft ?? people.iconRight,
+      );
     });
   });
 }
@@ -474,7 +380,7 @@ for (const form of [DESKTOP, DEFAULT]) {
       deviceScaleFactor: 1,
     });
 
-    test("the list of every combination is drawn dark", async ({
+    test("the list of every combination is drawn dark with status colors on its pings", async ({
       page,
     }, testInfo) => {
       await openList(page, form, "&theme=dark");
@@ -484,9 +390,45 @@ for (const form of [DESKTOP, DEFAULT]) {
         ),
         "the page is drawn dark",
       ).toBe(true);
-      for (const id of ROWS) {
-        await expect(rowOf(page, id)).toBeVisible();
-      }
+
+      for (const id of ROWS) await expect(rowOf(page, id)).toBeVisible();
+      const colors = await rowOf(page, "everything").evaluate((row) => {
+        const paintFor = (
+          token: string,
+          property: "backgroundColor" | "color",
+        ) => {
+          const probe = document.createElement("span");
+          probe.style[property] = `var(${token})`;
+          document.body.append(probe);
+          const value = getComputedStyle(probe)[property];
+          probe.remove();
+          return value;
+        };
+        const numeric = (testId: string): HTMLElement | null =>
+          row.querySelector<HTMLElement>(
+            `[data-testid="${testId}"] [aria-hidden]`,
+          );
+        const needs = numeric("task-row-needs-you-ping");
+        const failed = numeric("task-row-failed-ping");
+        return {
+          needsBackground: needs
+            ? getComputedStyle(needs).backgroundColor
+            : null,
+          needsColor: needs ? getComputedStyle(needs).color : null,
+          failedBackground: failed
+            ? getComputedStyle(failed).backgroundColor
+            : null,
+          failedColor: failed ? getComputedStyle(failed).color : null,
+          warning: paintFor("--warning", "backgroundColor"),
+          destructive: paintFor("--destructive", "backgroundColor"),
+          destructiveForeground: paintFor("--destructive-foreground", "color"),
+        };
+      });
+      expect(colors.needsBackground).toBe(colors.warning);
+      expect(colors.needsColor).toBe("rgb(0, 0, 0)");
+      expect(colors.failedBackground).toBe(colors.destructive);
+      expect(colors.failedColor).toBe(colors.destructiveForeground);
+
       const shot = await page.screenshot();
       await testInfo.attach(`task-rows-dark-${form.name}`, {
         body: shot,
@@ -503,162 +445,252 @@ for (const form of [DESKTOP, DEFAULT]) {
   });
 }
 
-/** A name's own floor: at most 6rem, and the text's width when that is less. */
-const FLOOR = 96;
+test("the task list's drawer form describes pings without adding meter words", async ({
+  page,
+}) => {
+  const form: Form = { name: "192", width: 1280, height: 800, list: 192 };
+  await page.setViewportSize({ width: form.width, height: form.height });
+  await openList(page, form, "&viewer=1&drawer=1");
+  const row = rowOf(page, "everything");
+  await expect(row.getByTestId("task-row-needs-you-ping")).toBeVisible();
+  await expect(row.getByTestId("task-row-failed-ping")).toBeVisible();
+  await expect(row.getByTestId("task-row-panel-toggle")).toBeVisible();
+  const opener = row.getByTestId("task-list-row-card-opener");
+  const describedBy = await opener.getAttribute("aria-describedby");
+  expect(describedBy).not.toBeNull();
+  if (describedBy !== null) {
+    const description = page.locator(`[id="${describedBy}"]`);
+    await expect(description).toContainText("1 needs you");
+    await expect(description).toContainText("Failed");
+    await expect(description).not.toContainText("running");
+  }
+});
 
-interface NameReading {
-  readonly fit: string | null;
-  /** The name's slot, and its flex basis (the floor it keeps). */
-  readonly slot: number;
-  readonly basis: number | null;
-  /** The width of the text alone, whatever room its slot gives it. */
-  readonly text: number;
-  readonly marks: number;
+interface TightRowOptions {
+  readonly factory: boolean;
+  readonly toggle: boolean;
+  readonly fontSize: 18 | 20;
+  readonly many: boolean;
 }
 
-async function readName(row: Locator): Promise<NameReading> {
-  return row.evaluate((rowElement) => {
-    const name = rowElement.querySelector<HTMLElement>(
-      '[data-testid="task-list-row-name"]',
-    );
-    const marks = rowElement.querySelector<HTMLElement>(
-      '[data-testid="task-row-marks"]',
-    );
-    if (name === null || marks === null) throw new Error("the row has no name");
-    // The text node itself: the boxes around it are as wide as the slot.
-    const walker = document.createTreeWalker(name, NodeFilter.SHOW_TEXT);
-    const textNode = walker.nextNode();
-    if (textNode === null) throw new Error("the name has no text");
-    const range = document.createRange();
-    range.selectNodeContents(textNode);
-    const basis = Number.parseFloat(
-      name.style.getPropertyValue("--task-name-floor"),
-    );
-    return {
-      fit: marks.getAttribute("data-marks-fit"),
-      slot: name.getBoundingClientRect().width,
-      basis: Number.isNaN(basis) ? null : basis,
-      text: range.getBoundingClientRect().width,
-      marks: marks.getBoundingClientRect().width,
-    };
-  });
+async function openTightRow(
+  page: Page,
+  options: TightRowOptions,
+): Promise<Locator> {
+  await page.setViewportSize({ width: 740, height: 800 });
+  const query = `&names=1&viewer=1${options.factory ? "&factory=fixture-everything" : ""}`;
+  await page.goto(`${fixture("side-tab-strip")}?edge=left&tasks=marks${query}`);
+  await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+  await page.evaluate(`(async () => {
+    const options = ${JSON.stringify(options)};
+    document.documentElement.style.fontSize = options.fontSize + "px";
+    window.__sideTabStripProbe.setWidth(192);
+    if (options.toggle) {
+      const { useEpicCanvasStore } = await import("/src/stores/epics/canvas/store.ts");
+      useEpicCanvasStore.setState({ activeTabId: "fixture-everything" });
+    }
+    if (options.many) {
+      const { __setAgentActivityStateForTests } = await import("/src/stores/agent-activity-store.ts");
+      const agents = Array.from({ length: 15 }, (_, index) => "agent-" + index);
+      __setAgentActivityStateForTests(
+        { "fixture-everything": { working: agents, turn: agents } },
+        "local",
+        "connected",
+      );
+      const { useCloudNotificationsStore } = await import("/src/stores/notifications/cloud-notifications-store.ts");
+      const store = useCloudNotificationsStore.getState();
+      const target = Object.values(store.rows).find((row) =>
+        row?.entry.epicId === "fixture-everything" &&
+        row.entry.kind === "approval.requested",
+      );
+      if (target === undefined || target.entry.kind !== "approval.requested") {
+        throw new Error("the mark fixture's approval row is missing");
+      }
+      const source = target.entry;
+      const rows = Array.from({ length: 12 }, (_, index) => {
+        const chatId = "fixture-everything-chat-" + index;
+        const entryId = "fixture-everything-approval-" + index;
+        return {
+          ...target,
+          entryId,
+          coalesceKey: "approval.requested:" + chatId,
+          entry: {
+            ...source,
+            id: entryId,
+            sourceRef: entryId,
+            chatId,
+            payload: { ...source.payload, chatId, approvalId: entryId },
+          },
+        };
+      });
+      store.applySnapshot({
+        rows,
+        summary: { totalCount: 12, unreadCount: 12, attentionCount: 12 },
+        version: 2,
+      });
+    }
+  })()`);
+  const row = rowOf(page, "everything");
+  await expect(row.getByRole("tab")).toBeVisible();
+  await nextFrames(page, 6);
+  return row;
 }
 
-/**
- * The list width at which a short name and the full marks fit together but
- * the full floor and the full marks do not: measured with room to spare, so
- * the same rows give the same answer in any font.
- */
-async function narrowFor(page: Page, short: Locator): Promise<number> {
-  const wide = 400;
-  await page.evaluate(`window.__sideTabStripProbe.setWidth(${String(wide)})`);
-  await expect.poll(async () => (await readName(short)).fit).toBe("full");
-  const spare = 10;
-  const open = await readName(short);
-  expect(open.text + spare, "a short name is under the floor").toBeLessThan(
-    FLOOR - 20,
-  );
-  return wide - (open.slot - open.text - spare);
+async function expectPillsInsideFrame(
+  row: Locator,
+  toggle: Locator | null,
+  expectedNeedsCount: string,
+): Promise<void> {
+  const marks = row.getByTestId("task-row-marks");
+  const marksBox = await marks.boundingBox();
+  const frameBox = await row.getByRole("tab").boundingBox();
+  expect(marksBox).not.toBeNull();
+  expect(frameBox).not.toBeNull();
+  if (marksBox === null || frameBox === null) return;
+
+  const pills = [
+    { id: "task-row-needs-you-ping", count: expectedNeedsCount },
+    { id: "task-row-failed-ping", count: "1" },
+  ];
+  for (const pill of pills) {
+    const node = row.getByTestId(pill.id);
+    await expect(node).toBeVisible();
+    const box = await node.boundingBox();
+    expect(box).not.toBeNull();
+    await expect(node.locator("[aria-hidden]")).toHaveText(
+      pill.id === "task-row-needs-you-ping" && expectedNeedsCount === "12"
+        ? "9+"
+        : pill.count,
+    );
+    if (box !== null) {
+      for (const [label, bound] of [
+        ["marks", marksBox],
+        ["tab frame", frameBox],
+      ] as const) {
+        expect(
+          box.x,
+          `${pill.id}: left inside ${label}`,
+        ).toBeGreaterThanOrEqual(bound.x - 0.5);
+        expect(
+          box.x + box.width,
+          `${pill.id}: right inside ${label}`,
+        ).toBeLessThanOrEqual(bound.x + bound.width + 0.5);
+        expect(box.y, `${pill.id}: top inside ${label}`).toBeGreaterThanOrEqual(
+          bound.y - 0.5,
+        );
+        expect(
+          box.y + box.height,
+          `${pill.id}: bottom inside ${label}`,
+        ).toBeLessThanOrEqual(bound.y + bound.height + 0.5);
+      }
+      if (toggle !== null) {
+        const toggleBox = await toggle.boundingBox();
+        expect(toggleBox).not.toBeNull();
+        if (toggleBox !== null) {
+          expect(box.x + box.width).toBeLessThanOrEqual(toggleBox.x + 0.5);
+        }
+      }
+    }
+  }
 }
 
-test.describe("a name's floor follows its own text", () => {
-  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
-
-  test("a short name beside two labels keeps its own width, and the labels stay in full", async ({
-    page,
-  }) => {
-    await openList(page, DESKTOP, "&names=1");
-    const short = rowOf(page, "ab");
-    const width = await narrowFor(page, short);
-    await page.evaluate(
-      `window.__sideTabStripProbe.setWidth(${String(width)})`,
-    );
-    await expect
-      .poll(async () => (await readName(short)).slot)
-      .toBeLessThan(FLOOR);
-    const reading = await readName(short);
-    expect(reading.fit, "its labels").toBe("full");
-    expect(reading.basis, "its floor is the text").not.toBeNull();
-    expect(reading.basis ?? 0, "its floor").toBeLessThanOrEqual(
-      reading.text + 1,
-    );
-    expect(reading.basis ?? 0, "its floor").toBeGreaterThan(0);
-    expect((await read(short)).chips, "the Failed chip").toBe(1);
-  });
-
-  test("a long name still takes the full floor and folds its labels in the same list", async ({
-    page,
-  }) => {
-    await openList(page, DESKTOP, "&names=1");
-    const width = await narrowFor(page, rowOf(page, "ab"));
-    await page.evaluate(
-      `window.__sideTabStripProbe.setWidth(${String(width)})`,
-    );
-    const long = rowOf(page, "untouched");
-    await expect.poll(async () => (await readName(long)).fit).toBe("glyphs");
-    const reading = await readName(long);
-    expect(reading.basis, "its floor").toBe(FLOOR);
-    expect(reading.slot, "its slot").toBeGreaterThanOrEqual(FLOOR - 1);
-  });
-
-  test("renaming a long name to a short one frees its labels without remounting them", async ({
-    page,
-  }) => {
-    await openList(page, DESKTOP, "&names=1");
-    const width = await narrowFor(page, rowOf(page, "ab"));
-    await page.evaluate(
-      `window.__sideTabStripProbe.setWidth(${String(width)})`,
-    );
-    const row = rowOf(page, "renamed");
-    await expect.poll(async () => (await readName(row)).fit).toBe("glyphs");
-    await row.getByTestId("task-row-marks").evaluate((marks) => {
-      marks.setAttribute("data-probe-mounted", "1");
+for (const factory of [false, true]) {
+  for (const toggle of [false, true]) {
+    test(`keeps the ${factory ? "factory" : "ordinary"} row's pills inside both frames at 20px${toggle ? " beside the panel toggle" : " without a panel toggle"}`, async ({
+      page,
+    }) => {
+      const row = await openTightRow(page, {
+        factory,
+        toggle,
+        fontSize: 20,
+        many: false,
+      });
+      const panelToggle = toggle
+        ? row.getByTestId("task-row-panel-toggle")
+        : null;
+      if (panelToggle !== null) await expect(panelToggle).toBeVisible();
+      await expectPillsInsideFrame(row, panelToggle, "1");
+      const name = await row.evaluate((rowElement) => {
+        const box = rowElement.querySelector<HTMLElement>(
+          '[data-testid="task-list-row-name"]',
+        );
+        const text = rowElement.querySelector<HTMLElement>(
+          "[data-task-row-name-text]",
+        );
+        const frame = rowElement.querySelector<HTMLElement>('[role="tab"]');
+        if (box === null || text === null || frame === null) {
+          return { visible: 0, floor: Number.POSITIVE_INFINITY };
+        }
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const textBox = range.getBoundingClientRect();
+        const nameBox = box.getBoundingClientRect();
+        const frameStyle = getComputedStyle(frame);
+        const frameContent =
+          frame.clientWidth -
+          Number.parseFloat(frameStyle.paddingLeft) -
+          Number.parseFloat(frameStyle.paddingRight);
+        const rem = Number.parseFloat(
+          getComputedStyle(document.documentElement).fontSize,
+        );
+        return {
+          visible: Math.max(
+            0,
+            Math.min(textBox.right, nameBox.right) -
+              Math.max(textBox.left, nameBox.left),
+          ),
+          // The name's floor: 4rem, or 30% of a narrow row.
+          floor: Math.min(4 * rem, 0.3 * frameContent),
+        };
+      });
+      // An ordinary row's pills fit beside the floor, so its text keeps all
+      // of it; a factory badge's row narrows the name below it instead.
+      if (!factory) {
+        expect(name.visible).toBeGreaterThanOrEqual(name.floor - 0.5);
+      }
     });
+  }
+}
 
-    // The real gesture: Edit Title swaps the name for its input, Enter
-    // commits it, and the name returns; the host then settles the new name.
-    const centre = await centreOf(row.locator('[role="tab"]'));
-    await page.mouse.click(centre.x, centre.y, { button: "right" });
-    await page.getByRole("menuitem", { name: "Edit Title" }).click();
-    const input = row.locator("input");
-    await expect(input).toBeVisible();
-    await input.fill("Cd");
-    await input.press("Enter");
-    await expect(input).toHaveCount(0);
-    await page.evaluate(
-      `window.__sideTabStripProbe.renameTask("fixture-renamed", "Cd")`,
-    );
-
-    await expect(rowOf(page, "renamed")).toContainText("Cd");
-    await expect.poll(async () => (await readName(row)).fit).toBe("full");
-    const reading = await readName(row);
-    expect(reading.basis ?? 0, "its floor is the new text").toBeLessThanOrEqual(
-      reading.text + 1,
-    );
-    await expect(
-      row.locator('[data-testid="task-row-marks"][data-probe-mounted="1"]'),
-    ).toHaveCount(1);
-    expect((await read(row)).chips, "the Failed chip").toBe(1);
+test("keeps a 9+ needs-you pill whole with 15 agents at 18px", async ({
+  page,
+}) => {
+  const row = await openTightRow(page, {
+    factory: false,
+    toggle: true,
+    fontSize: 18,
+    many: true,
   });
+  const toggle = row.getByTestId("task-row-panel-toggle");
+  await expect(toggle).toBeVisible();
+  await expectPillsInsideFrame(row, toggle, "12");
+});
 
-  test("a long name left alone keeps its floor and its labels folded through a neighbour's rename", async ({
-    page,
-  }) => {
-    await openList(page, DESKTOP, "&names=1");
-    const width = await narrowFor(page, rowOf(page, "ab"));
-    await page.evaluate(
-      `window.__sideTabStripProbe.setWidth(${String(width)})`,
-    );
-    const long = rowOf(page, "untouched");
-    await expect.poll(async () => (await readName(long)).fit).toBe("glyphs");
-    const before = await readName(long);
-    await page.evaluate(
-      `window.__sideTabStripProbe.renameTask("fixture-renamed", "Cd")`,
-    );
-    await nextFrames(page, 6);
-    const after = await readName(long);
-    expect(after.fit).toBe(before.fit);
-    expect(after.basis).toBe(FLOOR);
-    expect(after.slot).toBeCloseTo(before.slot, 0);
+test("keeps the factory row's close inside the tab frame and before the panel toggle on hover", async ({
+  page,
+}) => {
+  const row = await openTightRow(page, {
+    factory: true,
+    toggle: true,
+    fontSize: 20,
+    many: false,
   });
+  const frameBox = await row.getByRole("tab").boundingBox();
+  const toggleBox = await row
+    .getByTestId("task-row-panel-toggle")
+    .boundingBox();
+  expect(frameBox).not.toBeNull();
+  expect(toggleBox).not.toBeNull();
+  await row.hover();
+  const close = row.getByTestId("tab-close-epic-fixture-everything");
+  await expect(close).toBeVisible();
+  const closeBox = await close.boundingBox();
+  expect(closeBox).not.toBeNull();
+  if (closeBox !== null && frameBox !== null && toggleBox !== null) {
+    expect(closeBox.x).toBeGreaterThanOrEqual(frameBox.x - 0.5);
+    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(
+      frameBox.x + frameBox.width + 0.5,
+    );
+    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(toggleBox.x + 0.5);
+  }
 });

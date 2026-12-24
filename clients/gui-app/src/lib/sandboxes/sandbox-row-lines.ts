@@ -12,8 +12,13 @@ import {
   sandboxSupportReference,
   type SandboxCost,
   type SandboxMember,
+  type SandboxPod,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxImageVerificationMessage,
+  sandboxImageVerificationStoppedMessage,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
@@ -31,9 +36,15 @@ import {
   configurationLabel,
   formatSandboxCost,
   formatSandboxDollars,
-  idleAndRestingLine,
-  idleLine,
+  SETUP_BUILD_REMOVAL_CLAUSE,
+  STOPPED_UNEXPECTEDLY_VERB,
+  idleClause,
+  restingClause,
+  sandboxAfterFailedWake,
+  sandboxStoppedFromAwakeByFailure,
   sandboxSizeLabel,
+  sandboxStoppedUnexpectedly,
+  sentenceCase,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
 
@@ -211,6 +222,111 @@ function rowStarter(
     : "others";
 }
 
+/** A plain-text label as it renders: whitespace collapses. */
+export function sandboxVisibleName(name: string): string {
+  return name.trim().replace(/\s+/g, " ");
+}
+
+/** A team pod's row in its team's list. */
+export interface SandboxRowPod {
+  /** The pod's label in the list, which every confirmation names. */
+  readonly name: string;
+  /** The viewer may stop, start and destroy it; the server still decides. */
+  readonly lifecycle: boolean;
+}
+
+/** The name a Settings row shows: a team pod's label, else its own name. */
+export function sandboxRowName(
+  summary: SandboxSummary,
+  pod: SandboxRowPod | null,
+): string {
+  return pod === null ? summary.displayName : pod.name;
+}
+
+interface PodLabelEntry {
+  readonly row: SandboxSummary;
+  /** The row's own name as it renders. */
+  readonly name: string;
+  readonly label: string;
+  /** A pod whose slot the pod list names. */
+  readonly numbered: boolean;
+}
+
+/**
+ * Each team pod's label in its team's list, by sandbox id: `{name} (Pod n)`
+ * from its slot in the environment's pod list, gaps kept, or its name alone
+ * while the list does not name it. A label another row also reads as becomes
+ * `{name} (Pod ending in {id ending})`, the ending lengthened until the
+ * colliding ids differ, then ` (2)`… until no label in the whole list reads
+ * as it. A numbered label keeps its number against an unnumbered pod, which
+ * changes instead. Every other row keeps its own name.
+ */
+export function sandboxPodLabels(
+  rows: readonly SandboxSummary[],
+  pods: readonly SandboxPod[] | null,
+): ReadonlyMap<string, string> {
+  const entries = rows.map((row): PodLabelEntry => {
+    const name = sandboxVisibleName(row.displayName);
+    const slot =
+      row.kind === "automation"
+        ? pods?.find(
+            ({ sandbox }) =>
+              sandbox.id === row.id &&
+              sandbox.environmentId === row.environmentId,
+          )
+        : undefined;
+    return slot === undefined
+      ? { row, name, label: name, numbered: false }
+      : {
+          row,
+          name,
+          label: `${name} (Pod ${slot.ordinal + 1})`,
+          numbered: true,
+        };
+  });
+  const reserved = new Set(entries.map(({ label }) => label));
+  const labels = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.row.kind !== "automation") continue;
+    const peers = entries.filter(
+      (other) =>
+        other.row.id !== entry.row.id &&
+        (entry.numbered
+          ? other.label === entry.label &&
+            (other.row.kind !== "automation" || other.numbered)
+          : other.label === entry.label ||
+            (other.row.kind === "automation" && other.name === entry.label)),
+    );
+    if (peers.length === 0) {
+      labels.set(entry.row.id, entry.label);
+      continue;
+    }
+    const label = podEndingLabel(entry, peers, reserved);
+    reserved.add(label);
+    labels.set(entry.row.id, label);
+  }
+  return labels;
+}
+
+function podEndingLabel(
+  entry: PodLabelEntry,
+  peers: readonly PodLabelEntry[],
+  reserved: ReadonlySet<string>,
+): string {
+  const { id } = entry.row;
+  let length = 6;
+  while (
+    length < id.length &&
+    peers.some((other) => other.row.id.endsWith(id.slice(-length)))
+  )
+    length += 1;
+  const base = `${entry.name} (Pod ending in ${id.slice(-length)})`;
+  let label = base;
+  for (let copy = 2; reserved.has(label); copy += 1)
+    label = `${base} (${copy})`;
+  return label;
+}
+
 export function sandboxRowMatches(
   summary: SandboxSummary,
   filter: SandboxRowFilter,
@@ -228,10 +344,18 @@ export function sandboxRowMatches(
   ) {
     return false;
   }
-  const term = filter.search.trim().toLowerCase();
+  const automation = summary.kind === "automation";
+  const search = automation
+    ? sandboxVisibleName(filter.search)
+    : filter.search.trim();
+  const term = search.toLowerCase();
   if (term.length === 0) return true;
+  // Personal automations have no preformatted team pod label.
+  const name = automation
+    ? sandboxVisibleName(summary.displayName)
+    : summary.displayName;
   return (
-    summary.displayName.toLowerCase().includes(term) ||
+    name.toLowerCase().includes(term) ||
     (summary.createdByTaskTitle?.toLowerCase().includes(term) ?? false) ||
     (summary.createdByTaskId?.toLowerCase().includes(term) ?? false)
   );
@@ -339,7 +463,7 @@ export function sandboxRowShapeAndCostLine(
   if (summary.kind === "automation") {
     return credits === null
       ? AUTOMATIONS_RUN_NO_AGENTS
-      : automationsShapeLine(credits);
+      : automationsShapeLine(credits, summary);
   }
   const creator = agentCreatorClause(summary);
   if (summary.priceMcPerHour === null) {
@@ -381,13 +505,25 @@ function agentCreatorClause(summary: SandboxSummary): string | null {
 
 const AUTOMATIONS_RUN_NO_AGENTS = "agents can't run here";
 
-/** What the configuration's Automations host is for, and what it costs. */
+/**
+ * What the configuration's Automations host is for, and what it costs. A
+ * personal host costs nothing only while the server leaves it unpriced, which
+ * it does only for a pod it does not meter. `summary` null is a host no shell
+ * has created yet: it states no cost, since the pod its first shell starts
+ * may be charged.
+ */
 export function automationsShapeLine(
   configuration: SandboxPageConfiguration,
+  summary: SandboxSummary | null,
 ): string {
-  return configuration.kind === "team"
-    ? `Runs ${configuration.teamName}'s long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · uses ${configuration.teamName}'s shared credits, not a member's allowance`
-    : `Runs your long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · no charge`;
+  if (configuration.kind === "team") {
+    return `Runs ${configuration.teamName}'s long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · uses ${configuration.teamName}'s shared credits, not a member's allowance`;
+  }
+  const purpose = `Runs your long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS}`;
+  if (summary === null) return purpose;
+  const price = summary.priceMcPerHour;
+  if (price === null) return `${purpose} · no charge`;
+  return `${purpose} · ${costLine(price.awakeMc, price.offer ?? null, configurationCopy(configuration))}`;
 }
 
 const RELEASED_CLAUSE = "files kept · the next shell starts it";
@@ -472,29 +608,46 @@ export function formatSandboxUtcDay(at: number): string {
   });
 }
 
-/** `Oct 31`, `Oct 31 at 23:40` with a time. */
-export function formatSandboxDate(at: number, withTime: boolean): string {
-  const date = new Date(at);
-  const day = date.toLocaleDateString(undefined, {
+/**
+ * The formats `toLocaleDateString` and `toLocaleTimeString` build on every
+ * call, built once: a list formats every row's times on each render, and
+ * building a format is most of that. They format in UTC a time already moved
+ * by its own local offset (`localWallClock`), so it reads in whatever zone
+ * the computer is in now.
+ */
+const SANDBOX_DATE_FORMATS = {
+  day: new Intl.DateTimeFormat(undefined, {
     month: "short",
     day: "numeric",
-  });
-  if (!withTime) return day;
-  const time = date.toLocaleTimeString(undefined, {
+    timeZone: "UTC",
+  }),
+  weekday: new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    timeZone: "UTC",
+  }),
+  time: new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  });
-  return `${day} at ${time}`;
+    timeZone: "UTC",
+  }),
+};
+
+function localWallClock(at: number): number {
+  return at - new Date(at).getTimezoneOffset() * 60_000;
+}
+
+/** `Oct 31`, `Oct 31 at 23:40` with a time. */
+export function formatSandboxDate(at: number, withTime: boolean): string {
+  const local = localWallClock(at);
+  const day = SANDBOX_DATE_FORMATS.day.format(local);
+  if (!withTime) return day;
+  return `${day} at ${SANDBOX_DATE_FORMATS.time.format(local)}`;
 }
 
 /** `23:40`. */
 export function formatSandboxTime(at: number): string {
-  return new Date(at).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return SANDBOX_DATE_FORMATS.time.format(localWallClock(at));
 }
 
 /**
@@ -522,7 +675,7 @@ export function formatSandboxSince(at: number, now: number): string {
   if (now - at < MS_PER_DAY) return formatSandboxTime(at);
   const day =
     now - at < 6 * MS_PER_DAY
-      ? new Date(at).toLocaleDateString(undefined, { weekday: "short" })
+      ? SANDBOX_DATE_FORMATS.weekday.format(localWallClock(at))
       : formatSandboxDate(at, false);
   return `${day} ${formatSandboxTime(at)}`;
 }
@@ -673,45 +826,132 @@ export function sandboxRetentionIsWithdrawn(summary: SandboxSummary): boolean {
 }
 
 /**
- * What this row does when it goes idle, and what decides how long it is then
- * kept: `destroys itself after 10 idle minutes · files on it are lost then`
- * for a burst row, `Suspends after 10 idle min · destroyed after 7 days suspended or stopped` for an ordinary one, and the idle clause alone for a withdrawn row,
- * where that is decided by its own `destroyAt` if it has one and by the
- * announced date otherwise, never by its resting policy.
- *
- * The three readings are one decision about one row, so they are made here
- * rather than at each surface that draws them. What makes that worth
- * centralising is how easily a withdrawn row takes the wrong one: the resting
- * clause would promise a deadline the withdrawal holds, and a withdrawn
- * NON-burst row routed through the burst sentence would promise its files are
- * lost at an idle timeout it does not have.
- *
- * A burst row keeps its burst sentence once withdrawn, which is why `burst`
- * is answered before the withdrawal below. The burst idle destroy is its own
- * policy and is outside the resting hold, so that sentence stays true.
+ * What ends a row's idle period, from what the server reports for it: a
+ * failed agent's sandbox is destroyed once idle (`destroys`), a setup build
+ * removes its own sandbox when the build ends, kept or not (`setup-build`),
+ * and every other sandbox suspends (`suspends`), an agent's as an ordinary
+ * one. Every surface that words an idle rule switches on this one answer.
  */
-export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
-  const idleMinutes = idleMinutesOf(summary);
-  if (summary.burst) return burstIdleLine(idleMinutes);
-  if (sandboxRetentionIsWithdrawn(summary)) return idleLine(idleMinutes);
-  return idleAndRestingLine(idleMinutes, summary.destroyAfterRestingMinutes);
+export type SandboxIdleKind = "destroys" | "setup-build" | "suspends";
+
+export function sandboxIdleKind(
+  summary: Pick<SandboxSummary, "burst" | "state" | "setupBuild">,
+): SandboxIdleKind {
+  if (summary.setupBuild === true) return "setup-build";
+  if (summary.burst && summary.state === "failed") return "destroys";
+  return "suspends";
 }
 
 /**
- * `Will be removed on Nov 1`, or `kept until you destroy it` on
- * a row that rests forever. `null` while a period is set but its date has not
- * arrived yet: a default drawn before the value would flash the wrong claim,
- * and `null` on a withdrawn row, whose retention the resting policy no longer
- * decides (`sandboxRetentionIsWithdrawn`).
+ * An agent's sandbox whose server does not say whether a setup build owns it
+ * and gives it no resting period: only its idle rule is known, so nothing is
+ * said about how long it is kept at rest.
  */
-function restingDestroyClause(summary: SandboxSummary): string | null {
-  if (sandboxRetentionIsWithdrawn(summary)) return null;
-  if (summary.destroyAt !== null) {
-    return sandboxRemovalLine(summary.destroyAt);
+export function sandboxRestingUnreported(summary: SandboxSummary): boolean {
+  return (
+    summary.burst &&
+    summary.setupBuild === undefined &&
+    summary.destroyAfterRestingMinutes === null
+  );
+}
+
+/** Keep is a person's claim on an agent's sandbox; a setup build's sandbox goes when its build ends. */
+export function sandboxKeepOffered(summary: SandboxSummary): boolean {
+  return summary.burst && summary.setupBuild !== true;
+}
+
+/**
+ * What this row does when it goes idle, and what decides how long it is then
+ * kept, read only from what the server reports for it, as a clause inside a
+ * line (`… · suspends after 10 idle min · destroyed after 7 days suspended or
+ * stopped`):
+ * - a failed agent's sandbox: `destroys itself after 10 idle minutes · files
+ *   on it are lost then`;
+ * - a setup build's sandbox, kept or not: `removed when the setup build ends`;
+ * - a withdrawn row, and an agent's sandbox whose resting is unreported
+ *   (`sandboxRestingUnreported`): the idle clause alone, `suspends after 10
+ *   idle min`. A withdrawn row is kept until its own `destroyAt` if it has one
+ *   and the announced date otherwise, never by its resting policy;
+ * - any other row, an agent's included: `suspends after 10 idle min ·
+ *   destroyed after 7 days suspended or stopped`.
+ *
+ * These readings are one decision about one row, so they are made here
+ * rather than at each surface that draws them.
+ */
+function sandboxIdlePolicyClause(summary: SandboxSummary): string {
+  const idleMinutes = idleMinutesOf(summary);
+  switch (sandboxIdleKind(summary)) {
+    case "destroys":
+      return burstIdleLine(idleMinutes);
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_CLAUSE;
+    case "suspends":
+      if (
+        sandboxRetentionIsWithdrawn(summary) ||
+        sandboxRestingUnreported(summary)
+      )
+        return idleClause(idleMinutes);
+      return `${idleClause(idleMinutes)} · ${restingClause(summary.destroyAfterRestingMinutes)}`;
   }
+}
+
+/**
+ * The same rule where it starts a line (`Suspends after 10 idle min ·
+ * destroyed after 7 days suspended or stopped`). A failed agent's sentence
+ * keeps its own lowercase start.
+ */
+export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
+  const clause = sandboxIdlePolicyClause(summary);
+  return sandboxIdleKind(summary) === "destroys"
+    ? clause
+    : sentenceCase(clause);
+}
+
+/**
+ * How long a row at rest is kept, as a clause: `removed when the setup build
+ * ends` for a setup build's, `Will be removed on Nov 1` once a date is set,
+ * `kept until you destroy it` on a row that rests forever, else what
+ * `pendingPeriod` says of a period whose date has not arrived yet. `null`
+ * where nothing decides it: a failed row, which is not at rest; a withdrawn
+ * row, whose retention the resting policy no longer decides
+ * (`sandboxRetentionIsWithdrawn`); and a row whose resting is unreported.
+ */
+function restingRetentionClause(
+  summary: SandboxSummary,
+  pendingPeriod: (minutes: number) => string | null,
+): string | null {
+  if (summary.state === "failed") return null;
+  if (sandboxIdleKind(summary) === "setup-build")
+    return SETUP_BUILD_REMOVAL_CLAUSE;
+  if (sandboxRetentionIsWithdrawn(summary)) return null;
+  if (summary.destroyAt !== null) return sandboxRemovalLine(summary.destroyAt);
+  if (sandboxRestingUnreported(summary)) return null;
   const period = summary.destroyAfterRestingMinutes;
   // `0` is never, as the server spells it.
-  return period === null || period === 0 ? KEPT_UNTIL_YOU_DESTROY_IT : null;
+  if (period === null || period === 0) return KEPT_UNTIL_YOU_DESTROY_IT;
+  return pendingPeriod(period);
+}
+
+/**
+ * An agent's sandbox at rest, which its idle rule no longer describes, on a
+ * line of its own: the day it will be removed, else its resting rule
+ * (`destroyed after 7 days suspended or stopped`, `kept until you destroy
+ * it`). Setup builds describe removal through their idle policy line.
+ */
+export function sandboxRestingPolicyLine(
+  summary: SandboxSummary,
+): string | null {
+  if (sandboxIdleKind(summary) === "setup-build") return null;
+  return restingRetentionClause(summary, restingClause);
+}
+
+/**
+ * The resting clause of a row's clock line. `null` while a period is set but
+ * its date has not arrived yet: a default drawn before the value would flash
+ * the wrong claim.
+ */
+function restingDestroyClause(summary: SandboxSummary): string | null {
+  return restingRetentionClause(summary, () => null);
 }
 
 /** The suspended row's promise: what a suspended sandbox does next. */
@@ -751,10 +991,9 @@ export function sandboxClockLine(input: SandboxClockInput): string {
         .filter((item): item is string => item !== null)
         .join(" ");
     case "failed":
-      return joinParts(
+      return failedLine(
         `Couldn't start at ${formatSandboxTime(summary.lastTransitionAt)}`,
-        sandboxCreateFailureReason(summary.failureCode),
-        sandboxSupportReference(summary.failureCode),
+        summary.failureCode,
       );
     case "creating":
       return "Pending.";
@@ -764,10 +1003,17 @@ export function sandboxClockLine(input: SandboxClockInput): string {
         ? `stops after ${idleMinutesOf(summary)} idle min · files kept · the next shell starts it`
         : awakeClockLine(input);
     case "suspended":
-    case "stopped":
-      return summary.kind === "automation"
-        ? `${hostSandboxStateWord(summary.state)} · ${RELEASED_CLAUSE}`
-        : restingClockLine(input, state);
+    case "stopped": {
+      if (summary.kind === "automation") {
+        return `${hostSandboxStateWord(summary.state)} · ${RELEASED_CLAUSE}`;
+      }
+      const resting = restingClockLine(input, state);
+      const imageLine =
+        state === "stopped"
+          ? sandboxImageVerificationStoppedMessage(summary.failureCode)
+          : null;
+      return imageLine === null ? resting : joinParts(imageLine, resting);
+    }
   }
 }
 
@@ -795,17 +1041,13 @@ function awakeClockLine(input: SandboxClockInput): string {
     awakeMs === null
       ? null
       : `${hostSandboxStateWord("awake")} ${formatSandboxDuration(awakeMs)} today`;
-  if (summary.burst) {
-    return joinParts(
-      awake,
-      today,
-      `destroys itself after ${idleMinutesOf(summary)} idle min · files on it are lost then`,
-    );
+  if (summary.burst || sandboxIdleKind(summary) === "setup-build") {
+    return joinParts(awake, today, sandboxIdlePolicyClause(summary));
   }
   return joinParts(
     awake,
     today,
-    `suspends after ${idleMinutesOf(summary)} idle min`,
+    idleClause(idleMinutesOf(summary)),
     input.wakeString,
   );
 }
@@ -863,8 +1105,25 @@ export function sandboxWakeCancelled(summary: SandboxSummary): boolean {
 }
 
 /**
- * Who or what stopped the row: `Stopped by you`, `Stopped after a failed
- * wake` for a wake rolled back to stopped, else `Stopped`.
+ * A Start that failed and left the row stopped where it was. History reads
+ * it as a failed wake whatever code the failure left, and so does the lead.
+ */
+function startFailedBackToStopped(summary: SandboxSummary): boolean {
+  const operation = summary.operation;
+  return (
+    operation !== null &&
+    operation.fromState === "stopped" &&
+    operation.state === "stopped" &&
+    operation.outcomeCause === "failure" &&
+    !sandboxWakeCancelled(summary)
+  );
+}
+
+/**
+ * Who or what stopped the row: `Stopped by you`, `Stopped unexpectedly` for
+ * a stop nobody asked for (its node deleted, or its provider lost it),
+ * `Stopped after a failed wake` for a wake rolled back to stopped, else
+ * `Stopped`.
  */
 function stoppedLead(
   summary: SandboxSummary,
@@ -872,34 +1131,57 @@ function stoppedLead(
 ): string {
   const word = hostSandboxStateWord(summary.state);
   const operation = summary.operation;
+  if (startFailedBackToStopped(summary)) return sandboxAfterFailedWake(word);
+  // The card keys on the failure code, so the row agrees without an operation.
+  if (
+    sandboxStoppedUnexpectedly(summary.failureCode) ||
+    (operation?.state === "stopped" &&
+      sandboxStoppedUnexpectedly(operation.outcomeDetail))
+  )
+    return STOPPED_UNEXPECTEDLY_VERB;
   if (
     operation === null ||
     operation.state !== "stopped" ||
     sandboxWakeCancelled(summary)
   )
     return word;
-  if (operation.outcomeCause === "failure")
-    return `${word} after a failed wake`;
+  if (sandboxStoppedFromAwakeByFailure(operation)) return word;
+  if (operation.outcomeCause === "failure") return sandboxAfterFailedWake(word);
   if (operation.actor === null) return word;
   const who = facingMemberName(operation.actor, viewerUserId);
   if (who === null) return word;
   return `${word} by ${who}`;
 }
 
-/** The failed-create sentence shared by the row and its chat. */
+/**
+ * The chat's failed-create line. It keeps the name and the time; a failed
+ * image verification names its cause after them.
+ */
 export function sandboxFailedChatLine(summary: SandboxSummary): string {
+  const lead = `Couldn't start ${summary.displayName} at ${formatSandboxTime(summary.lastTransitionAt)}`;
+  if (sandboxImageVerificationMessage(summary.failureCode) === null) {
+    return failedLine(lead, summary.failureCode);
+  }
   return joinParts(
-    `Couldn't start ${summary.displayName} at ${formatSandboxTime(summary.lastTransitionAt)}`,
-    sandboxCreateFailureReason(summary.failureCode),
+    `${lead}. The sandbox image failed verification.`,
     sandboxSupportReference(summary.failureCode),
   );
 }
 
 /** The known create failure category, with its support reference secondary. */
 export function sandboxFailedToStart(failureCode: string | null): string {
+  return failedLine("Failed to start", failureCode);
+}
+
+/**
+ * A failed row's line: the lead, the known reason and the support reference.
+ * A failed image verification is its own sentence, which replaces the lead.
+ */
+function failedLine(lead: string, failureCode: string | null): string {
+  const imageLine = sandboxImageVerificationMessage(failureCode);
   return joinParts(
-    "Failed to start",
-    sandboxCreateFailureReason(failureCode),
+    imageLine ?? lead,
+    imageLine === null ? sandboxCreateFailureReason(failureCode) : null,
     sandboxSupportReference(failureCode),
   );
 }
@@ -1192,7 +1474,7 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
         };
       }
       return {
-        primary: summary.burst ? "keep" : "suspend",
+        primary: awakePrimaryAction(summary),
         menu: [
           "open-tab",
           "open-terminal",
@@ -1204,6 +1486,14 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
       };
   }
   return NO_ROW_ACTIONS;
+}
+
+/** An awake row's rest: Keep for an agent's sandbox, none for a setup build's, else Suspend. */
+export function awakePrimaryAction(
+  summary: SandboxSummary,
+): SandboxRowAction | null {
+  if (sandboxKeepOffered(summary)) return "keep";
+  return summary.burst ? null : "suspend";
 }
 
 const SANDBOX_ROW_ACTION_LABEL = {

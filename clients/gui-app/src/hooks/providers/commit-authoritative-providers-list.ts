@@ -55,7 +55,7 @@ export async function commitProvidersListPatch(args: {
   await invalidateProviderDependents(queryClient, hostId);
 }
 
-async function invalidateProviderDependents(
+export async function invalidateProviderDependents(
   queryClient: QueryClient,
   hostId: string,
 ): Promise<void> {

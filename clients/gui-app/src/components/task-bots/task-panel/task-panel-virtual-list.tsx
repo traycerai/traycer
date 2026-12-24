@@ -1,3 +1,7 @@
+import { use } from "react";
+import { Button } from "@/components/ui/button";
+import { AttentionContext } from "./task-attention";
+import type { AttentionItem } from "./task-attention";
 import {
   useCallback,
   useEffect,
@@ -253,10 +257,22 @@ export function TaskPanelVirtualList(props: {
   readonly arrange:
     | ((rows: ReadonlyArray<PanelMountedRow>) => ReactNode)
     | null;
+  /**
+   * Also given the element the rows are placed in, whose parent is the
+   * scroller; `null` when nothing else needs it.
+   */
+  readonly regionRef: ((element: HTMLDivElement | null) => void) | null;
 }): ReactNode {
   "use no memo";
-  const { rows, canFocusRow } = props;
-  const [region, setRegion] = useState<HTMLDivElement | null>(null);
+  const { rows, canFocusRow, regionRef } = props;
+  const [region, setRegionState] = useState<HTMLDivElement | null>(null);
+  const setRegion = useCallback(
+    (element: HTMLDivElement | null) => {
+      setRegionState(element);
+      regionRef?.(element);
+    },
+    [regionRef],
+  );
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const clearFocusedKey = useCallback((key: string): void => {
     setFocusedKey((current) => (current === key ? null : current));
@@ -771,6 +787,7 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
+  const edges = useAttentionEdges(rows, props.testId, virtualizer, margin);
   const mounted = items.map((item) => ({
     key: rows[item.index].key,
     node: (
@@ -809,9 +826,11 @@ export function TaskPanelVirtualList(props: {
         >
           <span data-panel-font-probe="" className="block h-[1rem] w-0" />
         </span>
+        {edges.top}
         {props.arrange === null
           ? mounted.map((row) => row.node)
           : props.arrange(mounted)}
+        {edges.bottom}
       </div>
     </VirtualRowPinContext.Provider>
   );
@@ -894,4 +913,84 @@ function VirtualPanelItem(props: {
       </OverlayAnchorHoldContext.Provider>
     </div>
   );
+}
+
+function AttentionEdge({
+  items,
+  top,
+}: {
+  items: readonly AttentionItem[];
+  top: number | null;
+}) {
+  const { open } = use(AttentionContext);
+  const item = items[0];
+  const label = items.every((entry) => entry.tone === "unread")
+    ? "unread"
+    : "need attention";
+  return (
+    <div
+      className="pointer-events-none sticky z-10 flex h-0 justify-center"
+      style={top === null ? { top: "100%" } : { top }}
+    >
+      <div
+        className={
+          top === null
+            ? "pointer-events-auto -translate-y-full h-fit"
+            : "pointer-events-auto h-fit"
+        }
+      >
+        <Button variant="outline" size="xs" onClick={() => open(item)}>
+          {top === null ? "↓" : "↑"} {items.length} {label}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function useAttentionEdges(
+  rows: readonly PanelVirtualRow[],
+  testId: string,
+  virtualizer: Virtualizer<HTMLElement, HTMLDivElement>,
+  margin: number,
+) {
+  "use no memo";
+  const attention = use(AttentionContext);
+  const indexed = useMemo(
+    () =>
+      testId !== "task-panel-bots" || attention.chats.size === 0
+        ? []
+        : rows.flatMap((row, index) => {
+            const item =
+              row.nodeId === null ? undefined : attention.chats.get(row.nodeId);
+            return item ? [{ index, item }] : [];
+          }),
+    [attention.chats, testId, rows],
+  );
+  const { above, below } = offscreenAttention(indexed, virtualizer, margin);
+  return {
+    top: above.length > 0 && (
+      <AttentionEdge items={above.reverse()} top={margin} />
+    ),
+    bottom: below.length > 0 && <AttentionEdge items={below} top={null} />,
+  };
+}
+
+function offscreenAttention(
+  indexed: readonly { index: number; item: AttentionItem }[],
+  virtualizer: Virtualizer<HTMLElement, HTMLDivElement>,
+  margin: number,
+) {
+  const above: AttentionItem[] = [];
+  const below: AttentionItem[] = [];
+  if ((virtualizer.scrollRect?.height ?? 0) > 0 && indexed.length > 0) {
+    const offset = virtualizer.scrollOffset ?? 0;
+    const height = virtualizer.scrollRect?.height ?? 0;
+    for (const { index, item } of indexed) {
+      const measurement = virtualizer.measurementsCache.at(index);
+      if (!measurement) continue;
+      if (measurement.end <= offset + margin) above.push(item);
+      else if (measurement.start >= offset + height) below.push(item);
+    }
+  }
+  return { above, below };
 }

@@ -22,6 +22,13 @@ import type {
   FocusTaskRow,
 } from "@/lib/home-focus/focus-model";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import { buildFocusTasks, focusAgentKey } from "@/lib/home-focus/focus-tasks";
+import {
+  makeEpicAgentActivity,
+  makeFocusAgentIdentity,
+} from "@/lib/home-focus/__tests__/fixtures";
+import { chatRecordsSlice } from "@/stores/epics/open-epic/projection-helpers";
+import { THREAD_FAMILY_RECORDS } from "@/stores/epics/open-epic/test-support/thread-family-records";
 import { ROW_CLASS } from "@/components/home-focus/home-focus-row-style";
 import { DEFAULT_EPIC_NODE_ICON_COLORS } from "@/lib/artifacts/node-display";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -143,7 +150,6 @@ function activationRow(
     payload: null,
     hostKind: "approval.requested",
     appLocalKind: null,
-    globalEntry: null,
     severity: "needs_action",
     outcome: null,
     resolvedAt: null,
@@ -256,6 +262,44 @@ function model(overrides: Partial<FocusModel>): FocusModel {
     },
     ...overrides,
   };
+}
+
+function projectedThreadFamilyTask(
+  activeIds: readonly string[],
+  turnIds: readonly string[],
+): FocusTaskRow {
+  const chats = chatRecordsSlice(THREAD_FAMILY_RECORDS, null, null);
+  const agentIdentities = new Map(
+    activeIds.map((chatId) => {
+      const chat = chats.byId[chatId];
+      return [
+        focusAgentKey("epic-thread-family", chatId),
+        makeFocusAgentIdentity({
+          title: chat.title,
+          parentId: chat.parentId,
+          hostId: chat.hostId,
+        }),
+      ] as const;
+    }),
+  );
+  const [task] = buildFocusTasks(
+    {
+      byEpic: new Map([
+        ["epic-thread-family", makeEpicAgentActivity(activeIds, turnIds)],
+      ]),
+      taskTitles: new Map<string, string>(),
+      mountedEpicIds: new Set(["epic-thread-family"]),
+      agentIdentities,
+      activityHostIds: new Map<string, string>(),
+      indicatorEpics: {},
+      promptEpicIds: new Set<string>(),
+      coldEpicHostIds: new Map<string, string>(),
+      activeHostId: "test-host",
+      reachableHostIds: new Set(["test-host"]),
+    },
+    [],
+  );
+  return task;
 }
 
 /** The element a row's tooltip is anchored to: `FocusStopButton` wraps its
@@ -1073,6 +1117,28 @@ describe("<HomeFocusView /> stop controls", () => {
       ),
     ).toEqual(["root", "other"]);
   });
+
+  it.each([
+    { activeIds: ["X", "Y"], expectedStops: ["X", "Y"] },
+    { activeIds: ["B", "Y"], expectedStops: ["B"] },
+  ])(
+    "stops the active roots for B → X → Y when active chats are $activeIds",
+    ({ activeIds, expectedStops }) => {
+      modelMock.value = model({
+        tasks: [projectedThreadFamilyTask(activeIds, activeIds)],
+      });
+      render(<HomeFocusView />, { wrapper: HostRuntime });
+
+      fireEvent.click(screen.getByTestId("home-focus-task-stop-all"));
+      fireEvent.click(screen.getByTestId("home-focus-stop-all-confirm"));
+
+      expect(
+        actionsMock.stopAgent.mock.calls.map(
+          (call: ReadonlyArray<{ agentId: string }>) => call[0].agentId,
+        ),
+      ).toEqual(expectedStops);
+    },
+  );
 
   it("cancels the stop-all dialog without calling anything", () => {
     modelMock.value = model({
@@ -2606,7 +2672,6 @@ describe("<HomeFocusView /> empty state", () => {
     fireEvent.click(screen.getByTestId("home-focus-empty-new-task"));
     expect(newTaskMock.startNewTask).toHaveBeenCalledWith({
       replace: false,
-      environmentId: null,
     });
     expect(tabNavigationMock.navigateToTabIntent).not.toHaveBeenCalled();
   });

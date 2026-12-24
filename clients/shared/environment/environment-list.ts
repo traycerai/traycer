@@ -1,5 +1,3 @@
-// Each authn read parses only the field the join reads: a host's `purgePending`
-// and the viewer's role.
 import { z } from "zod";
 import {
   enrichConfigurationList,
@@ -13,6 +11,7 @@ import type { EnvironmentDirectoryResult } from "../host-client/environment-dire
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
   EnvironmentCloudError,
+  errorBodyCode,
   environmentPath,
   NEEDS_CONNECTION_MESSAGE,
   parseSettings,
@@ -22,9 +21,11 @@ import {
 } from "./environment-cloud";
 import { authnOwnSeatSchema } from "./authn-environment-schemas";
 
-const hostReportsSchema = z.object({
-  hosts: z.array(z.object({ purgePending: z.boolean() })),
-});
+// Older authn ignores the view and answers with the full list.
+const hostCountSchema = z.union([
+  z.object({ count: z.number().int().nonnegative() }),
+  z.object({ hosts: z.array(z.object({ purgePending: z.boolean() })) }),
+]);
 
 export interface EnvironmentListTeam {
   readonly id: string;
@@ -52,6 +53,72 @@ export function environmentDirectoryRows(
   }
 }
 
+export type SettingsEnvironment = EnvironmentDescriptorV11 & {
+  /** Present only on servers with the aggregate read. */
+  readonly memberCount?: number | null;
+};
+
+const settingsSummarySchema = z.object({
+  version: z.literal(1),
+  summaries: z.array(
+    z.object({
+      environmentId: z.string().min(1),
+      hostCount: z.number().int().nonnegative(),
+      effectiveRole: z.enum(["owner", "admin", "editor", "viewer"]),
+      memberCount: z.number().int().nonnegative().nullable(),
+    }),
+  ),
+});
+
+/** Join only directory entries. An authoritative omission revokes a team. */
+export async function readSettingsEnvironmentList(
+  cloud: EnvironmentCloud,
+  directory: readonly EnvironmentDescriptor[],
+  teams: readonly EnvironmentListTeam[],
+  rowFailed: ConfigurationListFacts["rowFailed"],
+): Promise<SettingsEnvironment[]> {
+  if (directory.length === 0) return [];
+  const answer = await sendSettings(
+    cloud,
+    "GET",
+    "api/v3/environments/me/settings-summary",
+    null,
+  );
+  const code = errorBodyCode(answer.body);
+  if (
+    answer.status === 404 &&
+    (code === null || code === "FST_ERR_NOT_FOUND")
+  ) {
+    return readEnvironmentList(cloud, directory, teams, rowFailed);
+  }
+  const { summaries } = parseSettings(answer, settingsSummarySchema);
+  const byId = new Map(summaries.map((row) => [row.environmentId, row]));
+  if (byId.size !== summaries.length)
+    throw new EnvironmentCloudError("invalid", CLOUD_UNAVAILABLE_MESSAGE);
+  const handles = new Map(teams.map((team) => [team.id, team.slug]));
+  const result: SettingsEnvironment[] = [];
+  for (const entry of directory) {
+    const row = byId.get(entry.environmentId);
+    if (row === undefined) continue;
+    const personal = entry.ownerKind === "user";
+    if (personal !== (row.effectiveRole === "owner"))
+      throw new EnvironmentCloudError("invalid", CLOUD_UNAVAILABLE_MESSAGE);
+    const providerHandle = personal
+      ? null
+      : (handles.get(entry.ownerId) ?? null);
+    result.push({
+      ...entry,
+      kind: personal ? "personal" : "team",
+      effectiveRole:
+        !personal && providerHandle === null ? "viewer" : row.effectiveRole,
+      hostCount: row.hostCount,
+      memberCount: row.memberCount,
+      providerHandle,
+    });
+  }
+  return result;
+}
+
 export function readEnvironmentList(
   cloud: EnvironmentCloud,
   directory: readonly EnvironmentDescriptor[],
@@ -59,16 +126,18 @@ export function readEnvironmentList(
   rowFailed: ConfigurationListFacts["rowFailed"],
 ): Promise<EnvironmentDescriptorV11[]> {
   return enrichConfigurationList(directory, {
-    hosts: async (environmentId) =>
-      parseSettings(
+    hosts: async (environmentId) => {
+      const answer = parseSettings(
         await sendSettings(
           cloud,
           "GET",
-          `${environmentPath(environmentId)}/hosts`,
+          `${environmentPath(environmentId)}/hosts?view=count`,
           null,
         ),
-        hostReportsSchema,
-      ).hosts,
+        hostCountSchema,
+      );
+      return "count" in answer ? answer.count : answer.hosts;
+    },
     team: async (environment) => {
       // Organization routes name a team by its slug from the person's own account,
       // never the environment's id or label.

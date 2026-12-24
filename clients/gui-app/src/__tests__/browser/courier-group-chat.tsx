@@ -1,10 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
@@ -48,6 +46,7 @@ import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BOT'S GROUP CHAT, in real Chrome.
@@ -350,13 +349,8 @@ function conversationOnce(): ChatMessage[] {
   });
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -377,15 +371,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({
@@ -404,9 +396,7 @@ SESSION.store.setState({
   },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-group-chat",
@@ -434,7 +424,7 @@ function messageActionsInput(
     currentEpicId: EPIC_ID,
     node: { id: CHAT_ID, instanceId: INSTANCE_ID, name: BOT_NAME },
     chatTitle: null,
-    chatParentId: null,
+    forkParent: { kind: "known", parentId: null },
     messages: transcript,
     events: [],
     transcriptWindow: null,
@@ -481,6 +471,7 @@ function Conversation(): ReactNode {
   const { messageActionsFor } = useChatMessageActions(actionsInput);
   // What the chat tile provides, so a reply's quote draws as its strip.
   const quoteJump = useChatQuoteJumpValue({
+    memberName: () => null,
     enabled: true,
     jump: noop,
     messages,

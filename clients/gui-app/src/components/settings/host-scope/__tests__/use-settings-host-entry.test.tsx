@@ -23,7 +23,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -81,7 +81,6 @@ vi.mock(
         : harness.personalMembershipHostIds
       ).map((hostId) => ({ hostId, name: `Name ${hostId}` })),
       state: harness.membershipState,
-      collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
       readFailed: false,
@@ -92,7 +91,6 @@ vi.mock(
         state: "ready" as const,
         thisComputerUnread: false,
         readFailed: false,
-        collisions: [],
         retry: () => undefined,
       }),
       useHostsRunningConfiguration: membership,
@@ -242,11 +240,8 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 }));
 let entryClient: HostClient<HostRpcRegistry>;
 
-import {
-  hostScopeFixture,
-  hostScopeOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import {
   useHostScope,
   type SettingsHostScope,
@@ -322,6 +317,7 @@ function targetOption(
       kind === "sandbox"
         ? {
             state: "awake",
+            registryState: "awake",
             frozen: false,
             summary: null,
             ownerKind: "unknown",
@@ -548,7 +544,7 @@ describe("Settings entry host resolution", () => {
       isLocalMachine: false,
     };
     const { rendered, queryClient } = requestEntry(target);
-    const statusRead = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const statusRead = Promise.withResolvers<EnvironmentStatusResponseV14>();
     const queryKey = queryKeys.hostMethod<
       HostRpcRegistry,
       "environment.status"
@@ -1341,10 +1337,10 @@ describe("Settings entry host resolution", () => {
       const { rendered, queryClient } = requestEntry(target);
       const reads = {
         count: 0,
-        answer: null as EnvironmentStatusResponseV13 | null,
+        answer: null as EnvironmentStatusResponseV14 | null,
         hold: null as Promise<void> | null,
       };
-      const read = (): Promise<EnvironmentStatusResponseV13> =>
+      const read = (): Promise<EnvironmentStatusResponseV14> =>
         queryClient.fetchQuery(
           queryOptions({
             queryKey: queryKeys.hostMethod<
@@ -1616,7 +1612,7 @@ describe("Settings entry host resolution", () => {
       entryClient = makeClient();
       const target = targetOption("retained-status", "local");
       const { rendered, queryClient } = requestEntry(target);
-      const retry = Promise.withResolvers<EnvironmentStatusResponseV13>();
+      const retry = Promise.withResolvers<EnvironmentStatusResponseV14>();
       const oldStatus = environmentStatusFixture({});
       const queryKey = queryKeys.hostMethod<
         HostRpcRegistry,
@@ -1683,7 +1679,7 @@ describe("Settings entry host resolution", () => {
       const target = targetOption("offline-computer", "remote");
       const expected = await neverReadOfflineOutcome(target);
       const { rendered, queryClient } = requestEntry(target);
-      const retry = Promise.withResolvers<EnvironmentStatusResponseV13>();
+      const retry = Promise.withResolvers<EnvironmentStatusResponseV14>();
       const queryKey = queryKeys.hostMethod<
         HostRpcRegistry,
         "environment.status"
@@ -1853,22 +1849,12 @@ describe("Settings entry host resolution after a later pick in the sidebar", () 
     );
     render(
       <QueryClientProvider client={queryClient}>
-        <EnvironmentPicker
-          scope={hostScopeFixture({
-            hosts: [target, spare],
-            host: target,
-            activeHostId: "ambient",
-          })}
-        />
+        <EnvironmentsPage />
       </QueryClientProvider>,
     );
 
-    fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(screen.getByTestId("environment-picker-local-spare"));
+    fireEvent.click(screen.getByTestId("environments-row-local-spare"));
+    fireEvent.click(screen.getByTestId("environments-open-settings"));
     const sparePick = {
       kind: "local",
       hostId: "spare",

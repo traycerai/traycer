@@ -1,5 +1,6 @@
 import {
   connectorBindingWriteSchema,
+  type ConnectorBindingDetails,
   type ConnectorBindingRead,
   type ConnectorBindingWrite,
   type ConnectorBotKey,
@@ -10,7 +11,11 @@ import {
   type ConnectorProviderId,
 } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
+import { unnamedGitlabProject } from "@traycer/protocol/environment/gitlab-projects";
 
 const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "slack",
@@ -18,6 +23,9 @@ const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "teams",
   "discord",
 ]);
+
+/** The scope key, and the scope kind, of every place a service has. */
+export const ALL_SCOPE = "all";
 
 export type BotTriggerServiceAdvertisement = {
   readonly provider: ConnectorProviderId;
@@ -65,6 +73,7 @@ export type TriggerDraft = ConnectorBindingRead["triggers"][number];
 export type ExistingBindingDraft = {
   readonly bindingId: string;
   readonly baseUpdatedAt: string;
+  readonly paused: boolean;
   readonly scopeKey: string;
   readonly triggers: readonly TriggerDraft[];
   readonly removed: boolean;
@@ -92,7 +101,9 @@ export function visibleTriggerServices(
   return services.filter(
     (service) =>
       connectorProviderIdSchema.safeParse(service.provider).success &&
-      !CHANNEL_PROVIDERS.has(service.provider),
+      !CHANNEL_PROVIDERS.has(service.provider) &&
+      (service.provider === "webhook" ||
+        service.descriptor.triggers.some((def) => !def.addressesBot)),
   );
 }
 
@@ -113,6 +124,16 @@ export function bindingBelongsToCard(
     return binding.installKey === service.installKey;
   }
   return true;
+}
+
+export function serviceLabels(service: BotTriggerServiceAdvertisement) {
+  const provider = connectorProviderLabel(service.provider);
+  const account =
+    service.provider === "github"
+      ? connectorHeaderLabel(service.accountName ?? "")
+      : "";
+  const serviceName = account === "" ? provider : `${provider} (${account})`;
+  return { provider, account, serviceName };
 }
 
 /** Webhook has no Connectors row. Every other unconnected trigger service does. */
@@ -137,12 +158,29 @@ export function installReady(service: BotTriggerServiceAdvertisement): boolean {
   return service.connected && showsStoredTriggers(service);
 }
 
+/** Pause affects the whole row, including every event on older mixed rows. */
+export function canPauseBinding(
+  service: BotTriggerServiceAdvertisement,
+  triggers: readonly TriggerDraft[],
+): boolean {
+  return (
+    service.connected &&
+    triggers.length > 0 &&
+    triggers.every((trigger) =>
+      service.descriptor.triggers.some(
+        (def) => def.kind === trigger.kind && !def.addressesBot,
+      ),
+    )
+  );
+}
+
 export function draftFromBinding(
-  binding: ConnectorBindingRead,
+  binding: ConnectorBindingDetails,
 ): ExistingBindingDraft {
   return {
     bindingId: binding.id,
     baseUpdatedAt: binding.updatedAt,
+    paused: binding.paused,
     scopeKey: binding.scopeKey,
     triggers: binding.triggers.map((trigger) => ({
       kind: trigger.kind,
@@ -167,6 +205,13 @@ export function sameTriggers(
 }
 
 export function bindingDirty(
+  draft: ExistingBindingDraft,
+  binding: ConnectorBindingDetails,
+): boolean {
+  return draft.paused !== binding.paused || contentDirty(draft, binding);
+}
+
+export function contentDirty(
   draft: ExistingBindingDraft,
   binding: ConnectorBindingRead,
 ): boolean {
@@ -219,7 +264,14 @@ export function bindingWrite(
   triggers: readonly TriggerDraft[],
 ): ConnectorBindingWrite | null {
   const parsed = connectorBindingWriteSchema.safeParse({
-    ...binding,
+    id: binding.id,
+    provider: binding.provider,
+    installKey: binding.installKey,
+    taskId: binding.taskId,
+    botOwnerKey: binding.botOwnerKey,
+    botChatId: binding.botChatId,
+    createdByUserId: binding.createdByUserId,
+    createdAt: binding.createdAt,
     scopeKey,
     triggers: triggers.map((trigger) => ({
       kind: trigger.kind,
@@ -262,6 +314,41 @@ export function createBindingWrite(input: {
 export function shownLabel(label: string, fallback: string): string {
   const cleaned = connectorHeaderLabel(label);
   return cleaned.length > 0 ? cleaned : fallback;
+}
+
+/** What to call a place whose name can't be read. */
+export function unnamedPlace(provider: string, scopeKey: string): string {
+  const project =
+    provider === "gitlab" ? /^project:([0-9]+)$/u.exec(scopeKey) : null;
+  return project === null ? scopeKey : unnamedGitlabProject(project[1]);
+}
+
+const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
+  assigneeAccountIds: "Assignee account IDs",
+  toStatuses: "New status",
+  stateTypes: "State type",
+  urgencies: "Urgency",
+  levels: "Level",
+  rules: "Rule",
+  emoji: "Emoji",
+};
+
+export function triggerParameterLabel(key: string): string {
+  if (Object.hasOwn(TRIGGER_PARAMETER_LABELS, key)) {
+    return TRIGGER_PARAMETER_LABELS[key];
+  }
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length > 0)
+    .map((word, index) => formatParameterWord(word.toLowerCase(), index === 0));
+  return shownLabel(words.join(" "), "Filter");
+}
+
+function formatParameterWord(word: string, first: boolean): string {
+  if (word === "id") return "ID";
+  if (word === "ids") return "IDs";
+  return first ? word.charAt(0).toUpperCase() + word.slice(1) : word;
 }
 
 /**
@@ -323,6 +410,7 @@ export type BindingTouch =
   | {
       readonly removed: false;
       readonly scopeKey: string | null;
+      readonly paused: boolean | null;
       readonly kindsOff: readonly string[];
       readonly kindsOn: readonly string[];
       readonly parameters: Readonly<
@@ -340,7 +428,7 @@ export function touchAt(
 
 /** The row as shown: the read row, with the person's touches laid on it. */
 export function applyBindingTouch(
-  binding: ConnectorBindingRead,
+  binding: ConnectorBindingDetails,
   touch: BindingTouch | null,
 ): ExistingBindingDraft {
   const base = draftFromBinding(binding);
@@ -348,6 +436,7 @@ export function applyBindingTouch(
   if (touch.removed) return { ...base, removed: true };
   return {
     ...base,
+    paused: touch.paused ?? base.paused,
     scopeKey: touch.scopeKey === null ? base.scopeKey : touch.scopeKey,
     triggers: applyFieldTouch(base.triggers, touch),
     removed: false,
@@ -364,12 +453,6 @@ export function retouch(
   next: ExistingBindingDraft,
 ): BindingTouch | null {
   if (next.removed) return { removed: true };
-  if (
-    baseline.scopeKey === next.scopeKey &&
-    sameTriggers(baseline.triggers, next.triggers)
-  ) {
-    return null;
-  }
   const baseKinds = kindsOf(baseline.triggers);
   const nextKinds = kindsOf(next.triggers);
   const kindsOff: string[] = [];
@@ -390,6 +473,7 @@ export function retouch(
     if (Object.keys(touched).length > 0) parameters[kind] = touched;
   }
   if (
+    baseline.paused === next.paused &&
     kindsOff.length === 0 &&
     kindsOn.length === 0 &&
     Object.keys(parameters).length === 0 &&
@@ -399,6 +483,7 @@ export function retouch(
   }
   return {
     removed: false,
+    paused: next.paused === baseline.paused ? null : next.paused,
     scopeKey: next.scopeKey === baseline.scopeKey ? null : next.scopeKey,
     kindsOff,
     kindsOn,

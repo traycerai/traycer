@@ -5,15 +5,20 @@ import {
   type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
+import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  hasBorrowableRemoteSession,
+  subscribeRemoteSessionReadiness,
+} from "@traycer-clients/shared/host-transport/remote/index";
 import {
   HostRpcError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import type {
   ProviderId,
   ProvidersListResponse,
@@ -33,6 +38,7 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { servesOverLocalSocket } from "@/lib/host/host-messenger";
 import {
   cloudReadRefusedWithoutVerdict,
   cloudVerdictPreflight,
@@ -79,7 +85,7 @@ function watchProviderInventory(
   });
   function retireDeparted(): void {
     const entry = queryClient.getQueryState<
-      EnvironmentHostListResponseV12,
+      EnvironmentHostSummaries,
       HostRpcError
     >(inventoryKey);
     const current =
@@ -139,7 +145,7 @@ function reportReadError(
 }
 
 function isMember(
-  inventory: EnvironmentHostListResponseV12 | undefined,
+  inventory: EnvironmentHostSummaries | undefined,
   hostId: string,
   personal: boolean,
 ): boolean {
@@ -151,6 +157,48 @@ function isMember(
   );
 }
 
+/**
+ * The hosts among `hostIds` that answer without a new connection: one this
+ * window serves over its local socket, or one with a remote session already
+ * open to borrow.
+ */
+function useReadableWithoutDialing(
+  hostIds: readonly string[],
+): ReadonlySet<string> {
+  const hostClient = useHostBinding()?.hostClient ?? null;
+  const idsKey = hostIds.join("\n");
+  const subscribe = useCallback((onStoreChange: () => void) => {
+    const unsubscribeSessions = subscribeRemoteSessionReadiness(onStoreChange);
+    const unsubscribeRows = subscribeAnyHostRowChanged(onStoreChange);
+    return () => {
+      unsubscribeSessions();
+      unsubscribeRows();
+    };
+  }, []);
+  // A string stamp: `useSyncExternalStore` compares with `Object.is`.
+  const getStamp = useCallback(
+    () =>
+      idsKey
+        .split("\n")
+        .filter((hostId) => {
+          if (hostId.length === 0) return false;
+          const entry =
+            hostClient === null ? null : hostClient.resolveHostById(hostId);
+          return (
+            (entry !== null && servesOverLocalSocket(entry)) ||
+            hasBorrowableRemoteSession(hostId)
+          );
+        })
+        .join("\n"),
+    [hostClient, idsKey],
+  );
+  const stamp = useSyncExternalStore(subscribe, getStamp, getStamp);
+  return useMemo(
+    () => new Set(stamp.split("\n").filter((id) => id.length > 0)),
+    [stamp],
+  );
+}
+
 export interface EnvironmentProviderComputer {
   readonly hostId: string;
   readonly name: string;
@@ -158,6 +206,7 @@ export interface EnvironmentProviderComputer {
   readonly list: ProvidersListResponse | undefined;
   readonly query: {
     readonly isError: boolean;
+    readonly isFetching: boolean;
     readonly refetch: (() => Promise<unknown>) | null;
   };
   readonly authorizeWrite: (
@@ -171,7 +220,7 @@ export interface EnvironmentProviderComputer {
 }
 
 export function useEnvironmentProviderComputers(
-  inventory: UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>,
+  inventory: UseQueryResult<EnvironmentHostSummaries, HostRpcError>,
   scope: CloudProviderKeyScope,
   personal: boolean,
 ): readonly EnvironmentProviderComputer[] {
@@ -194,9 +243,9 @@ export function useEnvironmentProviderComputers(
   const inventoryHash = queryClient.defaultQueryOptions({
     queryKey: inventoryKey,
   }).queryHash;
-  const getMembership = (): EnvironmentHostListResponseV12 | undefined => {
+  const getMembership = (): EnvironmentHostSummaries | undefined => {
     const entry = queryClient.getQueryState<
-      EnvironmentHostListResponseV12,
+      EnvironmentHostSummaries,
       HostRpcError
     >(inventoryKey);
     return entry === undefined ? undefined : environmentReadData(entry);
@@ -216,8 +265,14 @@ export function useEnvironmentProviderComputers(
       ? environmentReadData(inventory)
       : undefined;
   const routes = new Set(connectable.hostIds);
+  // A sandbox is never read here, and no other host is dialed for it: only a
+  // computer this window already reaches without a new connection.
   const members = (environment?.hosts ?? []).filter(
-    (host) => !personal || !keepsPersonalLocalRow(host),
+    (host) =>
+      host.kind !== "sandbox" && (!personal || !keepsPersonalLocalRow(host)),
+  );
+  const reachable = useReadableWithoutDialing(
+    members.map((host) => host.hostId),
   );
   const names = members.map((host) =>
     hostNameFromLabel(host.hostLabel, host.hostId),
@@ -233,7 +288,7 @@ export function useEnvironmentProviderComputers(
           ? `${names[index]} (${host.hostId.slice(0, 8)})`
           : names[index],
       client: resolveNamedHostClient(binding, host.hostId),
-      routable: routes.has(host.hostId),
+      routable: routes.has(host.hostId) && reachable.has(host.hostId),
     }))
     .sort(
       (a, b) =>
@@ -358,6 +413,7 @@ export function useEnvironmentProviderComputers(
       list: refused ? undefined : report,
       query: {
         isError: query.isError || refused,
+        isFetching: query.isFetching,
         refetch: query.isEnabled ? query.refetch : null,
       },
       profilesReader: (providerId) => ({

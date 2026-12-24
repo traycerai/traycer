@@ -25,6 +25,7 @@ export function HostCard(props: { readonly failed: boolean }): ReactElement {
     kind: "sandbox",
     sandbox: {
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary: null,
       ownerKind: "unknown",

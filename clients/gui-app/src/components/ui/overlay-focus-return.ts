@@ -13,6 +13,19 @@ import { sameBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-gu
 
 type Focusable = HTMLElement | SVGElement;
 
+/**
+ * Where focus goes back to as an overlay over `opener` closes: the opener,
+ * or, while it is disabled, the nearest enclosing focus surface (a dialog's
+ * content, which Radix gives `tabindex="-1"`), so Tab resumes from there.
+ * `.focus()` on a disabled control is a silent no-op that would drop the
+ * keyboard on `document.body`. Null when there is no such surface.
+ */
+export function focusReturnTarget(opener: HTMLElement): HTMLElement | null {
+  return opener.matches(":disabled")
+    ? (opener.parentElement?.closest<HTMLElement>("[tabindex]") ?? null)
+    : opener;
+}
+
 /** Where focus goes back to when an overlay closes, nearest first. */
 interface ReturnTargets {
   readonly targets: Focusable[];

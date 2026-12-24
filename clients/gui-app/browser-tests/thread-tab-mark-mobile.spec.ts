@@ -44,7 +44,9 @@ declare global {
       readonly ready: true;
       readonly openTileIds: () => ReadonlyArray<string>;
       readonly createChatCount: () => number;
-      readonly createFailureHandled: () => boolean;
+      readonly draftTabNames: () => ReadonlyArray<string>;
+      readonly frontTileId: () => string | null;
+      readonly editFrontDraft: (text: string) => Promise<void>;
       readonly showFront: (tileId: string) => void;
     };
   }
@@ -171,40 +173,10 @@ function openTileIds(page: Page): Promise<ReadonlyArray<string> | undefined> {
   return page.evaluate(() => window.__threadMarkProbe?.openTileIds());
 }
 
-test("Add a bot in the drawer closes it when the unused bot is already in front", async ({
+test("Add a bot in the drawer closes it and opens a New bot draft tab, creating nothing on the host", async ({
   page,
 }) => {
-  await open(page, "?newbot=1");
-  const front = page.getByTestId("mobile-front-tab");
-  await expect(front).toContainText("New bot");
-  const tilesBefore = await openTileIds(page);
-
-  const drawer = await openDrawerAndAddBot(page);
-
-  await expect(drawer).toBeHidden();
-  await expect(front).toContainText("New bot");
-  expect(await openTileIds(page)).toEqual(tilesBefore);
-});
-
-test("Add a bot in the drawer brings an unused bot from behind to the front", async ({
-  page,
-}) => {
-  await open(page, "?newbot=1&front=thread-live");
-  const front = page.getByTestId("mobile-front-tab");
-  await expect(front).toContainText("Live thread");
-  const tilesBefore = await openTileIds(page);
-
-  const drawer = await openDrawerAndAddBot(page);
-
-  await expect(front).toContainText("New bot");
-  await expect(drawer).toBeHidden();
-  expect(await openTileIds(page)).toEqual(tilesBefore);
-});
-
-test("Add a bot in the drawer, with no unused bot, closes it once the host makes the bot", async ({
-  page,
-}) => {
-  await open(page, "?create=ok");
+  await open(page, "");
   const front = page.getByTestId("mobile-front-tab");
   await expect(front).toContainText("Live thread");
   const tilesBefore = await openTileIds(page);
@@ -212,43 +184,68 @@ test("Add a bot in the drawer, with no unused bot, closes it once the host makes
   const drawer = await openDrawerAndAddBot(page);
 
   await expect(drawer).toBeHidden();
+  await expect(front).toContainText("New bot");
+  expect(
+    await page.evaluate(() => window.__threadMarkProbe?.draftTabNames()),
+  ).toEqual(["New bot"]);
   expect(
     await page.evaluate(() => window.__threadMarkProbe?.createChatCount()),
-  ).toBe(1);
-  await expect(front).not.toContainText("Live thread");
-  const tilesAfter = await openTileIds(page);
-  expect(tilesAfter?.length).toBe((tilesBefore?.length ?? 0) + 1);
+  ).toBe(0);
+  expect((await openTileIds(page))?.length).toBe(
+    (tilesBefore?.length ?? 0) + 1,
+  );
 });
 
-for (const [create, how] of [
-  ["refuse", "fails the create"],
-  ["refuse-typed", "refuses the create"],
-] as const) {
-  test(`Add a bot in the drawer, with no unused bot, leaves it open when the host ${how}`, async ({
-    page,
-  }) => {
-    await open(page, `?create=${create}`);
-    const front = page.getByTestId("mobile-front-tab");
-    const tilesBefore = await openTileIds(page);
+test("Add a bot refocuses the empty draft and opens another after it has text", async ({
+  page,
+}) => {
+  await open(page, "");
+  const front = page.getByTestId("mobile-front-tab");
+  const firstDrawer = await openDrawerAndAddBot(page);
+  await expect(firstDrawer).toBeHidden();
+  await expect(front).toContainText("New bot");
+  const firstDraft = await page.evaluate(() =>
+    window.__threadMarkProbe?.frontTileId(),
+  );
+  expect(firstDraft).toEqual(expect.any(String));
+  const tilesWithFirstDraft = await openTileIds(page);
 
-    const drawer = await openDrawerAndAddBot(page);
+  await front.click();
+  await menuRow(page.getByTestId("mobile-open-tabs"), "Live thread").click();
+  await expect(front).toContainText("Live thread");
 
-    // The failure has been handled: the host was asked once and the bot's
-    // requested greeting is gone. A drawer closed by Add would by now be
-    // leaving, so its state, not its visibility, says it stayed.
-    await expect
-      .poll(() =>
-        page.evaluate(() => window.__threadMarkProbe?.createFailureHandled()),
-      )
-      .toBe(true);
-    expect(
-      await page.evaluate(() => window.__threadMarkProbe?.createChatCount()),
-    ).toBe(1);
-    await expect(drawer).toHaveAttribute("data-state", "open");
-    await expect(front).toContainText("Live thread");
-    expect(await openTileIds(page)).toEqual(tilesBefore);
-  });
-}
+  const secondDrawer = await openDrawerAndAddBot(page);
+  await expect(secondDrawer).toBeHidden();
+  await expect(front).toContainText("New bot");
+  expect(
+    await page.evaluate(() => window.__threadMarkProbe?.frontTileId()),
+  ).toBe(firstDraft);
+  expect(await openTileIds(page)).toEqual(tilesWithFirstDraft);
+
+  // This header fixture has no editor. Save the text through the draft tile's
+  // persistence entry point before pressing the same drawer action again.
+  await page.evaluate(() =>
+    window.__threadMarkProbe?.editFrontDraft("Keep this bot's prompt."),
+  );
+  const thirdDrawer = await openDrawerAndAddBot(page);
+  await expect(thirdDrawer).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__threadMarkProbe?.draftTabNames().length),
+    )
+    .toBe(2);
+  const secondDraft = await page.evaluate(() =>
+    window.__threadMarkProbe?.frontTileId(),
+  );
+  expect(secondDraft).not.toBe(firstDraft);
+  await expect(front).toContainText("New bot");
+  expect(await openTileIds(page)).toEqual(
+    expect.arrayContaining([firstDraft, secondDraft]),
+  );
+  expect(
+    await page.evaluate(() => window.__threadMarkProbe?.createChatCount()),
+  ).toBe(0);
+});
 
 test("the drawer's Detailed view switch acts on the thread in front, closes the drawer and hands focus back", async ({
   page,

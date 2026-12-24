@@ -1,4 +1,5 @@
 import { useMemo, useReducer } from "react";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import {
   useEpicBatchUpdateRoles,
   useEpicGrantAccess,
@@ -17,6 +18,7 @@ import {
 } from "@/hooks/epics/use-epic-collaborators-query";
 import { useEpicSendQueuedInvites } from "@/hooks/epic/use-epic-send-queued-invites-mutation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { taskSharesOnlyWithTeam } from "@/lib/chats/chat-sharing-ux";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import type { InviteCardProps } from "./invite-card";
 import type { TeamsAccessProps, PeopleWithAccessProps } from "./access-lists";
@@ -35,6 +37,9 @@ import {
 } from "@/lib/epic-collaborator-roles";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { useTaskMoveAvailable } from "@/hooks/task-move/use-task-move-calls";
+import { useTaskMoveTeams } from "@/hooks/task-move/use-task-move-teams";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import {
   buildExistingInviteIndex,
   formatInviteLabel,
@@ -114,6 +119,7 @@ export interface SharingRefreshProps {
 
 export interface SharingPanelController {
   readonly canInvitePeople: boolean;
+  readonly showAgentSharing: boolean;
   readonly showTeams: boolean;
   readonly inviteCardProps: InviteCardProps;
   readonly peopleHint: string;
@@ -138,10 +144,13 @@ export function useEpicSharingPanelController(
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const { isOwner, canInvitePeople } = buildSharingCapabilities({
-    currentRole,
-    cloudAuthorized,
-  });
+  const { isOwner, canInvitePeople: roleAllowsInvites } =
+    buildSharingCapabilities({
+      currentRole,
+      cloudAuthorized,
+    });
+  // A moving task's sharing is read-only until the move ends.
+  const moving = useTaskMoveFreeze(epicId) !== null;
   const shareableTeams = useEpicShareableTeams();
 
   // The Epic SESSION's client, and the mutations below moved with it: the
@@ -182,11 +191,20 @@ export function useEpicSharingPanelController(
   );
 
   const collaborators = collaboratorsQuery.data;
+  const teamOnly = taskSharesOnlyWithTeam(collaborators);
+  const { ownerWrites, canInvitePeople, canShareWithTeam } = sharingWrites({
+    isOwner,
+    roleAllowsInvites,
+    teamOnly,
+    moving,
+  });
   const directUsers = collaborators?.directUsers ?? EMPTY_DIRECT_USERS;
+  const move = useTaskMoveEntry(epicId, isOwner, collaborators);
   const { ownerTeam, teamRows, sharedTeamCount } = useTeamAccessRows(
     collaborators,
     shareableTeams,
-    isOwner,
+    canShareWithTeam,
+    move.teamIds,
   );
   const isLoading = computeIsLoading(collaboratorsQuery);
   const loadState = buildSharingAccessLoadState(
@@ -271,7 +289,7 @@ export function useEpicSharingPanelController(
     collaborator: EpicCollaboratorView,
     newRole: AssignableCollaboratorRole,
   ) => {
-    if (!isOwner) return;
+    if (!ownerWrites) return;
     if (!readCloudAuthorizedNow()) return;
     if (collaborator.userId === null) return;
     dispatch({
@@ -295,7 +313,7 @@ export function useEpicSharingPanelController(
   };
 
   const handleShareTeam = (team: TeamRow) => {
-    if (!isOwner) return;
+    if (!canShareWithTeam) return;
     if (!readCloudAuthorizedNow()) return;
     if (team.kind !== "unshared") return;
     dispatch({
@@ -327,7 +345,7 @@ export function useEpicSharingPanelController(
   };
 
   const handleRevokeConfirm = () => {
-    if (!isOwner) return;
+    if (!ownerWrites) return;
     // The dialog outlives the render that opened it; see `readCloudAuthorizedNow`.
     if (!readCloudAuthorizedNow()) return;
     const target = state.revokeTarget;
@@ -383,6 +401,7 @@ export function useEpicSharingPanelController(
 
   return {
     canInvitePeople,
+    showAgentSharing: !teamOnly,
     // `loadState === "unauthorized"` belongs here beside the other two
     // non-`ready` states, or the section that carries the "can't be checked"
     // message is hidden by the very condition that produces it: `teamRows` is
@@ -423,7 +442,7 @@ export function useEpicSharingPanelController(
       loadState,
       ownerTeam,
       collaborators: directUsers,
-      accessPermission: isOwner ? "owner" : "read_only",
+      accessPermission: ownerWrites ? "owner" : "read_only",
       directOwnerCount,
       batchUpdateRolesPending: batchUpdateRoles.isPending,
       pendingRoleUserId: getPendingRoleUserId(state.pendingAction),
@@ -435,6 +454,8 @@ export function useEpicSharingPanelController(
           target: { kind: "user", collaborator },
         });
       },
+      onMoveToOwnerTeam:
+        ownerTeam?.lent === true ? move.openFor(ownerTeam.teamId) : null,
     },
     teamHint: buildTeamHint({
       isLoading,
@@ -443,14 +464,19 @@ export function useEpicSharingPanelController(
       // The rows the Teams section offers: the unshared teams for an owner
       // (never the owning team), none for anyone else.
       availableCount: teamRows.length,
+      movable: move.teamIds.size > 0,
+      canShare: canShareWithTeam,
       cloudAuthorized,
     }),
     teamsProps: {
       loadState,
       rows: teamRows,
-      accessPermission: isOwner ? "owner" : "read_only",
+      accessPermission: ownerWrites ? "owner" : "read_only",
+      canShare: canShareWithTeam,
       pending: teamPending,
       onShareTeam: handleShareTeam,
+      movableTeamIds: move.teamIds,
+      onMoveTeam: (team) => move.openFor(team.teamId)?.(),
       onRevokeRequest: (team) => {
         if (team.kind !== "shared") return;
         dispatch({
@@ -526,7 +552,8 @@ function sharingPanelReducer(
 function useTeamAccessRows(
   collaborators: EpicCollaboratorsView | undefined,
   shareableTeams: ReadonlyArray<EpicShareableTeam>,
-  isOwner: boolean,
+  includeUnsharedTeams: boolean,
+  movableTeamIds: ReadonlySet<string>,
 ): {
   readonly ownerTeam: OwnerTeamRow | null;
   readonly teamRows: ReadonlyArray<TeamRow>;
@@ -540,13 +567,18 @@ function useTeamAccessRows(
   );
   const teamRows = useMemo(
     () =>
-      buildTeamRows(
-        teams,
-        shareableTeams,
-        isOwner,
-        ownerTeamView?.teamId ?? null,
-      ),
-    [isOwner, ownerTeamView, teams, shareableTeams],
+      buildTeamRows(teams, shareableTeams, {
+        includeUnsharedTeams,
+        movableTeamIds,
+        ownerTeamId: ownerTeamView?.teamId ?? null,
+      }),
+    [
+      includeUnsharedTeams,
+      movableTeamIds,
+      ownerTeamView,
+      teams,
+      shareableTeams,
+    ],
   );
   return { ownerTeam, teamRows, sharedTeamCount: teams.length };
 }
@@ -564,6 +596,50 @@ function buildOwnerTeamRow(
     name: team.teamName,
     avatarUrl: shareable?.avatarUrl ?? null,
     memberCount: team.members.length,
+    lent: team.role !== "owner",
+  };
+}
+
+/**
+ * "Move here" and the lent task's line: offered while the server offers
+ * moves and none is under way, to the task's owner for their own task and to
+ * an Admin for a team's task, for each team they hold an Admin or Editor
+ * seat in other than the one that owns it.
+ */
+function useTaskMoveEntry(
+  epicId: string,
+  isOwner: boolean,
+  collaborators: EpicCollaboratorsView | undefined,
+): {
+  readonly teamIds: ReadonlySet<string>;
+  readonly openFor: (teamId: string) => (() => void) | null;
+} {
+  const openOverview = useTaskMoveDialogStore((state) => state.openOverview);
+  const teams = useTaskMoveTeams(isOwner);
+  const ownerTeam = collaborators?.ownerTeam ?? null;
+  const owningTeamId =
+    ownerTeam !== null && ownerTeam.role === "owner" ? ownerTeam.teamId : null;
+  const mayMove =
+    isOwner && (owningTeamId === null ? true : teams.adminOf.has(owningTeamId));
+  const candidates = mayMove
+    ? teams.targets.filter((team) => team.teamId !== owningTeamId)
+    : [];
+  // Nothing is asked of the server for a person with no team to move to.
+  const available = useTaskMoveAvailable(candidates.length > 0 ? epicId : null);
+  const targets = available === true ? candidates : [];
+  return {
+    teamIds: new Set(targets.map((team) => team.teamId)),
+    openFor: (teamId) => {
+      const team = targets.find((candidate) => candidate.teamId === teamId);
+      if (team === undefined) return null;
+      return () =>
+        openOverview({
+          taskId: epicId,
+          taskTitle: null,
+          environmentId: team.environmentId,
+          teamName: team.name,
+        });
+    },
   };
 }
 
@@ -575,9 +651,13 @@ function buildOwnerTeamRow(
 function buildTeamRows(
   teams: ReadonlyArray<EpicTeamCollaboratorView>,
   shareableTeams: ReadonlyArray<EpicShareableTeam>,
-  includeUnsharedTeams: boolean,
-  ownerTeamId: string | null,
+  options: {
+    readonly includeUnsharedTeams: boolean;
+    readonly movableTeamIds: ReadonlySet<string>;
+    readonly ownerTeamId: string | null;
+  },
 ): ReadonlyArray<TeamRow> {
+  const { includeUnsharedTeams, movableTeamIds, ownerTeamId } = options;
   const teamsById = new Map(shareableTeams.map((team) => [team.teamId, team]));
   const sharedIds = new Set(teams.map((team) => team.teamId));
   if (ownerTeamId !== null) sharedIds.add(ownerTeamId);
@@ -594,17 +674,21 @@ function buildTeamRows(
         members: team.members,
       };
     }),
-    ...(includeUnsharedTeams
-      ? shareableTeams
-          .filter((team) => !sharedIds.has(team.teamId))
-          .map((team): TeamRow => ({
-            kind: "unshared",
-            key: `unshared-${team.teamId}`,
-            teamId: team.teamId,
-            name: team.slug,
-            avatarUrl: team.avatarUrl,
-          }))
-      : []),
+    // A team the task cannot be shared with still shows when it can be moved
+    // there, for "Move here" alone.
+    ...shareableTeams
+      .filter(
+        (team) =>
+          !sharedIds.has(team.teamId) &&
+          (includeUnsharedTeams || movableTeamIds.has(team.teamId)),
+      )
+      .map((team): TeamRow => ({
+        kind: "unshared",
+        key: `unshared-${team.teamId}`,
+        teamId: team.teamId,
+        name: team.slug,
+        avatarUrl: team.avatarUrl,
+      })),
   ];
 }
 
@@ -665,6 +749,9 @@ function buildTeamHint(input: {
   readonly isError: boolean;
   readonly sharedCount: number;
   readonly availableCount: number;
+  /** Some team row offers "Move here". */
+  readonly movable: boolean;
+  readonly canShare: boolean;
   readonly cloudAuthorized: boolean;
 }): string {
   const { sharedCount, availableCount, cloudAuthorized } = input;
@@ -678,7 +765,12 @@ function buildTeamHint(input: {
     const subject = sharedCount === 1 ? "team has" : "teams have";
     return `${sharedCount} ${subject} access.`;
   }
-  if (availableCount > 0) return "Share with one of your teams.";
+  if (availableCount > 0) {
+    if (!input.canShare) return "Move the task to one of your teams.";
+    return input.movable
+      ? "Share with one of your teams, or move the task to it."
+      : "Share with one of your teams.";
+  }
   return "No teams available.";
 }
 
@@ -748,4 +840,28 @@ function getPendingRevokeUserId(
 ): string | null {
   if (pendingAction?.kind !== "revoke-user") return null;
   return pendingAction.userId;
+}
+
+/**
+ * Which sharing writes are open now: an owner's role and access changes,
+ * invites, and sharing with a team. A task that shares only with its team
+ * takes neither invites nor more teams; a moving task takes no write at all.
+ */
+function sharingWrites(input: {
+  readonly isOwner: boolean;
+  readonly roleAllowsInvites: boolean;
+  readonly teamOnly: boolean;
+  readonly moving: boolean;
+}): {
+  readonly ownerWrites: boolean;
+  readonly canInvitePeople: boolean;
+  readonly canShareWithTeam: boolean;
+} {
+  const ownerWrites = input.isOwner && !input.moving;
+  return {
+    ownerWrites,
+    canInvitePeople:
+      input.roleAllowsInvites && !input.teamOnly && !input.moving,
+    canShareWithTeam: ownerWrites && !input.teamOnly,
+  };
 }

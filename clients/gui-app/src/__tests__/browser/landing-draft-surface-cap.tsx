@@ -1,4 +1,4 @@
-import { useEffect, type ReactElement, type ReactNode } from "react";
+import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { DndContext } from "@dnd-kit/core";
 import {
@@ -8,7 +8,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   MockRunnerHost,
   MockTraycerCli,
@@ -33,6 +33,7 @@ import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE START PAGE, DESKTOP AND PHONE, WITH ITS COLLAPSED TERMINAL PANEL.
@@ -73,9 +74,7 @@ const localHost = {
 
 const PLACEHOLDER_INSTANCE_ID = "landing-panel-row-scroll-placeholder";
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -113,28 +112,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
-export function SignedInFixture(props: {
-  readonly children: ReactNode;
-}): ReactElement {
-  const authStatus = useAuthStore((state) => state.status);
-  useEffect(() => {
-    if (authStatus === "signed-in") return;
-    useAuthStore.getState().setSignedIn(
-      {
-        userId: "landing-panel-row-scroll-user",
-        userName: "Row Scroll User",
-        email: "row-scroll@example.invalid",
-      },
-      {
-        userId: "landing-panel-row-scroll-user",
-        username: "Row Scroll User",
-      },
-      [],
-    );
-  }, [authStatus]);
-  return <>{props.children}</>;
-}
-
 /** The device's one Start Page in the strip, active, as `tab-recovery.tsx` seeds one. */
 function seedStartPage(): string {
   const draftIds = [useLandingDraftStore.getState().createDraft(null)];
@@ -162,6 +139,20 @@ function seedCollapsedPanelWithActiveTab(): void {
   useLandingPanelStore.getState().openPlaceholder(PLACEHOLDER_INSTANCE_ID, 0);
 }
 
+// Signed in before any draft is made: landing drafts are per account, and a
+// sign-in after the seeding below would reset them as an account change.
+useAuthStore.getState().setSignedIn(
+  {
+    userId: "landing-panel-row-scroll-user",
+    userName: "Row Scroll User",
+    email: "row-scroll@example.invalid",
+  },
+  {
+    userId: "landing-panel-row-scroll-user",
+    username: "Row Scroll User",
+  },
+  [],
+);
 seedStartPage();
 seedCollapsedPanelWithActiveTab();
 // 16px keeps 12.5rem at 200px and 15rem at 240px.
@@ -215,9 +206,7 @@ function buildRouter() {
             <WindowsBridgeContext.Provider value={windowsBridgeValue}>
               <ThemeProvider>
                 <TooltipProvider>
-                  <SignedInFixture>
-                    <AppSurface />
-                  </SignedInFixture>
+                  <AppSurface />
                 </TooltipProvider>
               </ThemeProvider>
             </WindowsBridgeContext.Provider>

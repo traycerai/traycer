@@ -66,16 +66,6 @@ import {
   UsageDialogSkeleton,
   UsageDialogUnavailable,
 } from "@/components/usage-analytics/usage-dialog-states";
-import { FactoryDashboard } from "@/components/factory-dashboard/factory-dashboard";
-import {
-  useEpicWorkDashboard,
-  type EpicWorkDashboard,
-} from "@/hooks/factory-dashboard/use-epic-work-dashboard";
-import {
-  usageDialogCopy,
-  usagePanelView,
-} from "@/lib/factory-dashboard/factory-dashboard-layout";
-
 export interface EpicUsageDialogProps {
   readonly epicId: string;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -116,7 +106,6 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   const { epicId, client, open, onOpenChange, chatTitles } = props;
   const hostId = client?.getActiveHostId() ?? null;
   const selectedSandboxId = props.selectedSandboxId ?? null;
-  const work = useEpicWorkDashboard({ client, hostId, epicId, open });
   const [windowDays, setWindowDays] =
     useState<UsageSummaryWindowDays>(DEFAULT_WINDOW_DAYS);
   // Held here rather than in the body: Radix unmounts `DialogContent` - and
@@ -124,11 +113,9 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   // there would silently reset on every reopen. This component outlives
   // that (it lives as long as its `EpicShell`), which is the same reason
   // the window selection above it is held here.
-  const [metricChoice, setMetric] = useState<UsageMetric | null>(null);
-  const [chartGroupByChoice, setChartGroupBy] =
-    useState<UsageChartGroupBy | null>(null);
-  const panel = usagePanelView({ work, metricChoice, chartGroupByChoice });
-  const copy = usageDialogCopy(work);
+  const [metric, setMetric] = useState<UsageMetric>("cost");
+  const [chartGroupBy, setChartGroupBy] =
+    useState<UsageChartGroupBy>("harness");
   const request = useMemo(
     () =>
       buildUsageSummaryRequest({
@@ -163,7 +150,6 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const exportReady = usageExportReady({
     selectedSandboxId,
-    panelShown: panel.shown,
     query,
   });
   const { pendingAction, copyImage, shareImage, downloadImage } =
@@ -198,8 +184,8 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
         data-testid="epic-usage-dialog"
       >
         <UsageDialogFrame
-          title={copy.title}
-          description={copy.description}
+          title="Usage"
+          description="Cost and token usage for this task."
           headerControls={
             <UsageWindowPicker
               windowDays={windowDays}
@@ -255,7 +241,6 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
           <EpicUsageContent
             epicId={epicId}
             hostId={hostId}
-            work={work}
             query={query}
             client={client}
             open={open}
@@ -263,9 +248,9 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
             onOverview={props.onSandboxOverview ?? null}
             windowDays={windowDays}
             onWindowDaysChange={changeWindowDays}
-            metric={panel.metric}
+            metric={metric}
             onMetricChange={setMetric}
-            chartGroupBy={panel.chartGroupBy}
+            chartGroupBy={chartGroupBy}
             onChartGroupByChange={setChartGroupBy}
             chatTitles={chatTitles}
           />
@@ -275,18 +260,12 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   );
 }
 
-/**
- * The image export captures the usage panel, so it is offered only while
- * that panel is on screen with facts to draw: not on a sandbox's page, and
- * not on an overview whose usage widget is a figure with its breakdowns shut.
- */
 function usageExportReady(input: {
   readonly selectedSandboxId: string | null;
-  readonly panelShown: boolean;
   readonly query: UsageSummaryQueryResult;
 }): boolean {
   const { query } = input;
-  if (input.selectedSandboxId !== null || !input.panelShown) return false;
+  if (input.selectedSandboxId !== null) return false;
   if (query.isLoading || query.error !== null) return false;
   return query.data !== undefined && query.data.summary.totals.factCount > 0;
 }
@@ -294,7 +273,6 @@ function usageExportReady(input: {
 interface EpicUsageContentProps {
   readonly epicId: string;
   readonly hostId: string | null;
-  readonly work: EpicWorkDashboard | null;
   readonly query: UsageSummaryQueryResult;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly open: boolean;
@@ -399,10 +377,9 @@ function EpicUsageContentBody(
       {...taskSandboxOverviewRows(props.taskData)}
     />
   );
-  const standaloneSandbox = props.work?.usageWidget === null;
   const usagePanel = (
     <div className="space-y-4">
-      {standaloneSandbox ? null : sandboxOverview}
+      {sandboxOverview}
       <EpicUsageDialogBody
         epicId={props.epicId}
         hostId={props.hostId}
@@ -428,10 +405,7 @@ function EpicUsageContentBody(
         />
       )}
       {id === null ? (
-        <>
-          {standaloneSandbox ? sandboxOverview : null}
-          <EpicUsageOverview {...props} usagePanel={usagePanel} />
-        </>
+        usagePanel
       ) : (
         <SandboxUsageDetail
           key={id}
@@ -449,37 +423,6 @@ function EpicUsageContentBody(
         />
       )}
     </div>
-  );
-}
-
-/**
- * The task's overview: its usage panel alone, or the work dashboard around it
- * where the host serves work metrics.
- */
-function EpicUsageOverview(
-  props: EpicUsageContentProps & { readonly usagePanel: ReactNode },
-): ReactNode {
-  const { work, query } = props;
-  if (work === null) return props.usagePanel;
-  return (
-    <FactoryDashboard
-      epicId={props.epicId}
-      hostId={props.hostId}
-      client={props.client}
-      open={props.open}
-      windowDays={props.windowDays}
-      config={work.config}
-      widgets={work.widgets}
-      itemsSupported={work.itemsSupported}
-      attentionSupported={work.attentionSupported}
-      readSupported={work.readSupported}
-      customSupported={work.customSupported}
-      usageData={query.isError ? undefined : query.data}
-      usageFailed={query.isError}
-      usagePanel={props.usagePanel}
-      usageBreakdownsOpen={work.usageBreakdownsOpen}
-      onUsageBreakdownsOpenChange={work.onUsageBreakdownsOpenChange}
-    />
   );
 }
 

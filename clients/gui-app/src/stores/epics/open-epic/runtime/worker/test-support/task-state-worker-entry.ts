@@ -44,13 +44,10 @@ installEpicRuntimeCore(
     const { laneSelection } = factories;
     return {
       ...factories,
-      laneSelection:
-        laneSelection === null
-          ? null
-          : {
-              ...laneSelection,
-              taskSelectedState: () => host.streams.hasStatusSelectionProof(),
-            },
+      laneSelection: {
+        ...laneSelection,
+        taskSelectedState: () => host.streams.hasStatusSelectionProof(),
+      },
     };
   },
 );

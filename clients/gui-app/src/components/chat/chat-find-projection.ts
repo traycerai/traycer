@@ -1,4 +1,4 @@
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import {
@@ -42,7 +42,10 @@ import {
 } from "@/stores/chats/assistant-turn-parts";
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
-import { artifactOperationVerb } from "@/lib/chat/artifact-operation-verb";
+import {
+  artifactOperationVerb,
+  skillOperationVerb,
+} from "@/lib/chat/artifact-operation-verb";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
 import {
   PLAN_PREVIEW_STEP_LIMIT,
@@ -55,6 +58,7 @@ import { normalizeSearchableText } from "@/lib/find-engine/searchable-text";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { isThinkingShown } from "@/stores/layout/layout-store";
+import type { DrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import type {
   ActivityGroupModel,
   ChatActivityTimelineItem,
@@ -136,6 +140,12 @@ interface ChatFindRendering {
    * carrying a part key there would send a hit to a row the list never built.
    */
   readonly splitLongTurns: boolean;
+  /**
+   * How a person's reply is drawn where its quote is a strip of the author and
+   * one line (`useDrawnReplyQuoteReader`); `null` where a quote is drawn whole
+   * in the message.
+   */
+  readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
 }
 
 const NO_PART_CUTS: readonly string[] = [];
@@ -194,6 +204,11 @@ export function markdownToChatSearchText(markdown: string): string {
 
 export function chatFindMessageContentUnitId(messageId: string): string {
   return `message:${messageId}:content`;
+}
+
+/** The strip of a reply's quote, above the message's own content. */
+export function chatFindReplyQuoteUnitId(messageId: string): string {
+  return `message:${messageId}:reply-quote`;
 }
 
 export function chatFindSegmentUnitId(segmentId: string): string {
@@ -337,7 +352,7 @@ function chatFindUnitsForMessage(
 
   // Every message Traycer sends the agent draws as a line that is
   // `data-find-skip`: a person's answer as the request's settled line, any
-  // other as "Told the agent".
+  // other in `TraycerNotices`.
   if (
     message.role === "user" &&
     message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID
@@ -367,6 +382,14 @@ function chatFindUnitsForMessage(
     return segmentSearchUnits(specialSegment, tileInstanceId, []);
   }
 
+  return personMessageSearchUnits(message, rendering);
+}
+
+/** A message drawn by `UserMessageBody` as its content, and a reply's quote above it. */
+function personMessageSearchUnits(
+  message: ChatMessageModel,
+  rendering: ChatFindRendering,
+): ReadonlyArray<ChatFindUnit> {
   // Every other user/system message renders its whole body as ONE anchor
   // (message:{id}:content) via UserMessageBody - never per-segment anchors. Its
   // `text` segments mirror that content, so also projecting them would
@@ -375,11 +398,21 @@ function chatFindUnitsForMessage(
   // The DISPLAY projection, not the clipboard one: find has to index the text
   // the DOM actually paints, or a `$`-written chip is unfindable by what it
   // reads as and findable by a `/name` the highlighter cannot locate.
+  // A reply's quote is drawn apart, one line of it: the rest of what it quotes
+  // is on screen only at the message it answers.
+  const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
+  const content = replyQuote?.rest ?? message.structuredContent;
   const contentText =
-    message.structuredContent === null
-      ? message.content
-      : composerDisplayPlainText(message.structuredContent);
+    content === null ? message.content : composerDisplayPlainText(content);
   return compactUnits([
+    replyQuote === null
+      ? null
+      : chatFindUnit({
+          unitId: chatFindReplyQuoteUnitId(message.id),
+          // On two lines, as the strip draws them: no match spans both.
+          text: [replyQuote.author, replyQuote.line].join("\n"),
+          owningChain: [],
+        }),
     chatFindUnit({
       unitId: chatFindMessageContentUnitId(message.id),
       text: contentText,
@@ -436,6 +469,8 @@ function timelineItemSearchUnits(
   if (item.kind === "segment") {
     return segmentSearchUnits(item.segment, tileInstanceId, []);
   }
+  // The sandbox card paints live state and is `data-find-skip`.
+  if (item.kind === "sandbox_group") return [];
   if (item.kind === "promoted_subagent") {
     const renderId = derivePromotedSubagentRenderId(item.segment.id);
     return subagentSegmentSearchUnits({
@@ -583,7 +618,7 @@ function segmentSearchUnits(
         text: markdownToChatSearchText(segment.agentMessageSend.message),
         // A message to the person is plain text, with no card to open.
         owningChain:
-          segment.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT
+          personMessageOf(segment) !== null
             ? parentChain
             : [
                 ...parentChain,
@@ -851,12 +886,14 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A stamped setup card paints live setup state and is `data-find-skip`.
   if (segment.sandboxSetupProposal !== undefined) return [];
   // The proposal card paints the catalogue name and is `data-find-skip`.
-  if (segment.connectorProposal !== undefined) return [];
+  if (
+    segment.connectorProposal !== undefined ||
+    segment.deferredTriggerProposal !== undefined ||
+    segment.triggerProposal !== undefined
+  )
+    return [];
   // So does a question card (`data-find-skip`): it folds and pages its fields.
   if (segment.request !== undefined) return [];
-  // The sandbox card paints live state from the app's list, never the call's
-  // text, and is `data-find-skip` too.
-  if (segment.sandbox !== undefined) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
@@ -865,7 +902,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [
       normalizeSearchableText(
         [
-          artifactOperationVerb(segment.skillChange.operation),
+          skillOperationVerb(segment.skillChange.operation),
           "skill",
           segment.skillChange.name,
         ].join(" "),
@@ -1048,6 +1085,7 @@ function subagentConversationSearchUnits(
     if (item.kind === "activity_group") {
       return activityGroupSearchUnits(item.group, tileInstanceId, bodyChain);
     }
+    if (item.kind === "sandbox_group") return [];
     if (item.kind === "promoted_subagent") {
       return subagentSegmentSearchUnits({
         segment: item.segment,

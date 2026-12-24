@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   afterEach,
   beforeEach,
@@ -142,10 +143,20 @@ const { invalidateDraftBlobConfirmations, putDraftBlobs } = vi.hoisted(() => ({
 // terms in that store's tests. Mocked at its facade leaf here so these tests
 // pin the WIRING - that the create hooks call it with the right facts on
 // success/error - without dragging in a live open-epic session.
-vi.mock("@/lib/chats/pending-chat-creations", () => ({
-  beginPendingChatCreation,
-  clearPendingChatCreation,
-}));
+vi.mock("@/lib/chats/pending-chat-creations", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/chats/pending-chat-creations")>();
+  return {
+    beginPendingChatCreation: (
+      epicId: string,
+      pending: Parameters<typeof actual.beginPendingChatCreation>[1],
+    ) => {
+      beginPendingChatCreation(epicId, pending);
+      actual.beginPendingChatCreation(epicId, pending);
+    },
+    clearPendingChatCreation,
+  };
+});
 vi.mock("@/lib/drafts/draft-blob-transport", () => ({
   currentDraftBlobOwnerId: () => "user-1",
   invalidateDraftBlobConfirmations,
@@ -185,6 +196,9 @@ interface CapturedMutationArgs {
     redispatch: () => Promise<CreateChatResponseV12>,
     press: WritePress,
   ) => Promise<CreateChatResponseV12>;
+  readonly dispatchSignalFor?: (
+    variables: PendingChatMutationInput,
+  ) => object | undefined;
 }
 
 const capturedMutations: Partial<Record<string, CapturedMutationArgs>> = {};
@@ -205,6 +219,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
   __getOpenEpicRegistryForTests,
@@ -573,7 +588,95 @@ describe("useEpicCreateChatForHostClient", () => {
       parentChatId: null,
       title: "",
       ownerUserId: "user-at-submit",
+      fromFork: false,
+      thread: undefined,
+      harnessId: undefined,
     });
+  });
+
+  it("files the create settings harness on the pending row", () => {
+    warmEpic("e2", []);
+    const handle = __getOpenEpicRegistryForTests().peek("e2");
+    if (handle === null) throw new Error("expected the task's session");
+    renderHook(() => useEpicCreateChatForHostClient(null), {
+      wrapper: makeWrapper(),
+    });
+    const opts = getCapturedMutation("epic.createChat").options as {
+      onSuccess: (
+        data: CreateChatResponse,
+        params: CreateChatMutationInput,
+        ctx: { hostId: string | null; ownerUserId: string | null },
+      ) => void;
+    };
+
+    opts.onSuccess(
+      { chatId: "settings-chat" },
+      {
+        hostId: "host-test",
+        epicId: "e2",
+        chatId: "settings-chat",
+        parentId: null,
+        title: "",
+        settings: { ...PRESTART_SETTINGS, harnessId: "codex" },
+      },
+      { hostId: "host-test", ownerUserId: "user-at-submit" },
+    );
+
+    expect(beginPendingChatCreation).toHaveBeenCalledWith(
+      "e2",
+      expect.objectContaining({ chatId: "settings-chat", harnessId: "codex" }),
+    );
+    expect(
+      handle.store.getState().chats.byId["settings-chat"].runSettingsSummary,
+    ).toBe("codex");
+    coolAllEpics();
+  });
+
+  it("uses the opening harness ahead of the create settings", () => {
+    warmEpic("e2", []);
+    const handle = __getOpenEpicRegistryForTests().peek("e2");
+    if (handle === null) throw new Error("expected the task's session");
+    renderHook(() => useEpicCreateChatForHostClient(null), {
+      wrapper: makeWrapper(),
+    });
+    const opts = getCapturedMutation("epic.createChat").options as {
+      onSuccess: (
+        data: CreateChatResponse,
+        params: CreateChatMutationInput,
+        ctx: { hostId: string | null; ownerUserId: string | null },
+      ) => void;
+    };
+
+    opts.onSuccess(
+      { chatId: "opening-chat" },
+      {
+        hostId: "host-test",
+        epicId: "e2",
+        chatId: "opening-chat",
+        parentId: null,
+        title: "",
+        settings: { ...PRESTART_SETTINGS, harnessId: "codex" },
+        initialMessage: {
+          messageId: "message-1",
+          clientActionId: "action-1",
+          content: { type: "doc", content: [] },
+          sender: { type: "user", userId: "user-at-submit" },
+          settings: { ...PRESTART_SETTINGS, harnessId: "claude" },
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+        },
+      },
+      { hostId: "host-test", ownerUserId: "user-at-submit" },
+    );
+
+    expect(beginPendingChatCreation).toHaveBeenCalledWith(
+      "e2",
+      expect.objectContaining({ chatId: "opening-chat", harnessId: "claude" }),
+    );
+    expect(
+      handle.store.getState().chats.byId["opening-chat"].runSettingsSummary,
+    ).toBe("claude");
+    coolAllEpics();
   });
 
   it("retains a created thread with its bot", () => {
@@ -789,6 +892,8 @@ function currentPress(): WritePress {
   return pressOf(true);
 }
 
+const pendingOwner = "user-1";
+
 function pendingCreateVariables(): PendingChatMutationInput {
   return {
     request: {
@@ -811,7 +916,7 @@ function pendingCreateVariables(): PendingChatMutationInput {
         messageId: "message-2",
         clientActionId: "action-2",
         content: hashOnlyAttachmentDoc("a".repeat(64)),
-        sender: { type: "user", userId: "user-1" },
+        sender: { type: "user", userId: pendingOwner },
         settings: {
           ultracode: false,
           harnessId: "codex",
@@ -941,16 +1046,20 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(invalidation).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
-  function mountPendingCreate(owner: string, hostUser: string) {
-    signInAs(owner);
+  function mountPendingCreate(hostUser: string) {
+    signInAs(pendingOwner);
     const { wrapper, queryClient } = makeWrapperWithClient();
     const dispatchHost = makeChatMutationClient(
-      "host-test",
+      pendingCreateVariables().request.hostId,
       queryClient,
       hostUser,
     );
     renderHook(
-      () => useEpicCreateChatForPendingSandbox(dispatchHost.requester, owner),
+      () =>
+        useEpicCreateChatForPendingSandbox(
+          dispatchHost.requester,
+          pendingOwner,
+        ),
       { wrapper },
     );
     const mutation = getCapturedMutation("epic.createChat");
@@ -960,6 +1069,18 @@ describe("useEpicCreateChatForPendingSandbox", () => {
       throw new Error("expected createChat mapVariables and response repair");
     }
     return { dispatchHost, mapVariables, resolveResponse };
+  }
+
+  function getCapturedMutationAfter(
+    mount: () => {
+      readonly resolveResponse: NonNullable<
+        CapturedMutationArgs["resolveResponse"]
+      >;
+    },
+  ) {
+    const { resolveResponse } = mount();
+    const { dispatchSignalFor } = getCapturedMutation("epic.createChat");
+    return { resolveResponse, dispatchSignalFor };
   }
 
   const MISSING_BYTES = {
@@ -972,16 +1093,13 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   };
 
   it("sends nothing while the dispatch host's context is another account's, though the owner is still the profile", () => {
-    const { mapVariables } = mountPendingCreate("user-1", "user-2");
+    const { mapVariables } = mountPendingCreate("user-2");
 
     expect(() => mapVariables(pendingCreateVariables())).toThrow(HostRpcError);
   });
 
   it("creates when the dispatch host's context is the owner's", async () => {
-    const { mapVariables, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { mapVariables, resolveResponse } = mountPendingCreate(pendingOwner);
     const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
 
     expect(() => mapVariables(pendingCreateVariables())).not.toThrow();
@@ -995,11 +1113,56 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(redispatch).toHaveBeenCalledTimes(1);
   });
 
-  it("does not report the terminal refusal after the requester leaves its queue owner while the viewer press remains live", async () => {
-    const { dispatchHost, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
+  it("re-uploads nothing and sends no second create once the claimed send is no longer current at the attachment redispatch", async () => {
+    const { resolveResponse } = mountPendingCreate(pendingOwner);
+    const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
+
+    await expect(
+      resolveResponse(
+        MISSING_BYTES,
+        { ...pendingCreateVariables(), issueCurrent: () => false },
+        redispatch,
+        currentPress(),
+      ),
+    ).rejects.toBeInstanceOf(HostRequestAbortedError);
+
+    expect(putDraftBlobs).not.toHaveBeenCalled();
+    expect(redispatch).not.toHaveBeenCalled();
+  });
+
+  it("gives the redispatched create a dispatch signal that is no longer current when the claimed send stops being current during the re-upload", async () => {
+    const mutation = getCapturedMutationAfter(() =>
+      mountPendingCreate(pendingOwner),
     );
+    let current = true;
+    const variables: PendingChatMutationInput = {
+      ...pendingCreateVariables(),
+      issueCurrent: () => current,
+    };
+    putDraftBlobs.mockImplementationOnce(() => {
+      current = false;
+      return Promise.resolve();
+    });
+    const redispatched: (object | undefined)[] = [];
+    const redispatch = vi.fn(() => {
+      redispatched.push(mutation.dispatchSignalFor?.(variables));
+      return Promise.resolve({ chatId: "chat-2" });
+    });
+
+    await mutation.resolveResponse(
+      MISSING_BYTES,
+      variables,
+      redispatch,
+      currentPress(),
+    );
+
+    expect(putDraftBlobs).toHaveBeenCalledTimes(1);
+    expect(redispatched).toHaveLength(1);
+    expect(hostDispatchIsCurrent(redispatched[0] ?? null)).toBe(false);
+  });
+
+  it("does not report the terminal refusal after the requester leaves its queue owner while the viewer press remains live", async () => {
+    const { dispatchHost, resolveResponse } = mountPendingCreate(pendingOwner);
     const upload = Promise.withResolvers<void>();
     const redispatchStarted = Promise.withResolvers<void>();
     const terminalResponse = Promise.withResolvers<CreateChatResponseV12>();
@@ -1023,7 +1186,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
 
     dispatchHost.signInAs("user-2");
     expect(dispatchHost.requester.getRequestContextUserId()).toBe("user-2");
-    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe(pendingOwner);
     expect(press.signIn?.isCurrent()).toBe(true);
     terminalResponse.resolve(MISSING_BYTES);
 
@@ -1032,10 +1195,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   });
 
   it("reports the terminal refusal when the requester remains its queue owner and the viewer press is live", async () => {
-    const { dispatchHost, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { dispatchHost, resolveResponse } = mountPendingCreate(pendingOwner);
     const upload = Promise.withResolvers<void>();
     const redispatchStarted = Promise.withResolvers<void>();
     const terminalResponse = Promise.withResolvers<CreateChatResponseV12>();
@@ -1057,8 +1217,8 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     upload.resolve();
     await redispatchStarted.promise;
 
-    expect(dispatchHost.requester.getRequestContextUserId()).toBe("user-1");
-    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    expect(dispatchHost.requester.getRequestContextUserId()).toBe(pendingOwner);
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe(pendingOwner);
     expect(press.signIn?.isCurrent()).toBe(true);
     terminalResponse.resolve(MISSING_BYTES);
 
@@ -1070,10 +1230,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   });
 
   it("does not resend after the upload when the host's context moved to another account meanwhile", async () => {
-    const { dispatchHost, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { dispatchHost, resolveResponse } = mountPendingCreate(pendingOwner);
     const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
     const upload = Promise.withResolvers<void>();
     putDraftBlobs.mockImplementationOnce(() => upload.promise);
@@ -1093,10 +1250,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   });
 
   it("uploads the images only on the press's own sign-in", async () => {
-    const { dispatchHost, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { dispatchHost, resolveResponse } = mountPendingCreate(pendingOwner);
     const uploads = () =>
       dispatchHost.messenger.calls.filter(
         (call) => call.method === "drafts.putBlob",

@@ -108,11 +108,27 @@ const MAX_TEST_WORKERS = Math.min(
 //   engine's readiness bump re-rendered it to the same answer.
 // - `use-header-tab-appearance`: it returns a new tab object per call unless
 //   compiled, so the strip's memoized tabs only skip a render when it is.
+// - `use-sandbox-list-query`: the compiler keyed each selector on its
+//   projection alone, so equal rows survived a viewer, service or activity
+//   change even though the selector's scope had changed.
+// - `use-sandbox-resources-query`: a new range inherited the prior range's
+//   five-minute cooldown when both missed the cache.
+// - `use-sandbox-settings-status` with `pending-sandbox-sends`: the settings
+//   episode read the setup stamp and the signed-in account at render, so a
+//   new admission, an outage or an account switch kept the receipt read
+//   before it; the dispatch row's setup guard, the watched row's stamp and a
+//   send's Cancel offer were cached on ids that do not change with them.
+// - `new-conversation-modal`: its staged Send check read the staged sandbox
+//   at render and kept the one there when the modal opened.
+// - `use-host-scope`: `renderedConfiguration` and `offeredHostReader` read
+//   store/viewer getters directly during render, so the compiled hook cached
+//   the initial unresolved configuration or viewer generation and
+//   `readHostAtDispatch` refused every host pick after it changed.
 // `workspace-file-tile`, `split-slot-chooser`, `resource-monitor-popover`,
 // `sidebar-artwork` and `dock-modes` read the same kind of source and are
 // correct as they stand; their cases hold that once they run compiled.
 const REACT_COMPILER_REGRESSION_FILES =
-  /[/\\](?:composer-prompt-editor|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run)\.(?:ts|tsx)$/;
+  /[/\\](?:composer-prompt-editor|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope)\.(?:ts|tsx)$/;
 
 // The compiler runs after the JSX transform, and the suite's transform is the
 // development one: `jsxDEV(..., this)` passes `this`, the compiler bails on
@@ -232,6 +248,12 @@ export default defineConfig({
     // after another file in the worker got a cached module and no `indexedDB`.
     // The worker reset cancels pending animation frames. Motion's frame batcher
     // must reset with them, since it keeps a latch for an already scheduled frame.
+    // It cancels pending timers too, and both editors keep one for the whole
+    // module: Tiptap's carets wait for one shared timeout, and the code editor
+    // counts the pause after typing on one shared interval. A file that ended
+    // with one pending left the next files without carets or outside changes.
+    // The collaboration extensions go with `y-tiptap`, whose plugin keys they
+    // share with the app.
     server: {
       deps: {
         inline: [
@@ -239,6 +261,8 @@ export default defineConfig({
           /[\\/]node_modules[\\/]sonner[\\/]/,
           /[\\/]node_modules[\\/]fake-indexeddb[\\/]/,
           /[\\/]node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/,
+          /[\\/]node_modules[\\/]@tiptap[\\/](?:y-tiptap|extension-collaboration|extension-collaboration-caret)[\\/]/,
+          /[\\/]node_modules[\\/]@uiw[\\/]react-codemirror[\\/]/,
         ],
       },
     },

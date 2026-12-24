@@ -26,14 +26,56 @@ import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gestu
 export class BrowserViewUserActivation {
   private readonly now: () => number;
   private readonly isRemoteDebuggingOn: () => boolean;
+  private readonly tileGestures = new WeakMap<
+    BrowserViewEntry,
+    { at: number; held: boolean }
+  >();
   private readonly activatedAt = new WeakMap<BrowserViewEntry, number>();
   private readonly activatedNavigations = new WeakSet<BrowserViewEntry>();
-  private readonly drivingCommands = new WeakMap<BrowserViewEntry, number>();
+  private readonly inFlight = new WeakMap<
+    BrowserViewEntry,
+    { command: number; viewport: number }
+  >();
   private reportingCommitOf: BrowserViewEntry | null = null;
 
   constructor(now: () => number, isRemoteDebuggingOn: () => boolean) {
     this.now = now;
     this.isRemoteDebuggingOn = isRemoteDebuggingOn;
+  }
+
+  // Opening a tile spends its own gesture. A click can resize the
+  // opener before the link opens, even when it never navigates the opener.
+  tileInput(entry: BrowserViewEntry, kind: "press" | "key"): void {
+    if (
+      this.isRemoteDebuggingOn() ||
+      (this.inFlight.get(entry)?.command ?? 0) > 0
+    )
+      return;
+    this.tileGestures.set(entry, { at: this.now(), held: kind === "press" });
+  }
+
+  endTilePress(entry: BrowserViewEntry, released: boolean): void {
+    // A long press activates on release too, unless its down was already
+    // spent or superseded by another input.
+    const gesture = this.tileGestures.get(entry);
+    if (!gesture?.held) return;
+    if (released) {
+      gesture.at = this.now();
+      gesture.held = false;
+    } else this.clearTileGesture(entry);
+  }
+
+  clearTileGesture(entry: BrowserViewEntry): void {
+    this.tileGestures.delete(entry);
+  }
+
+  takeTileActivation(entry: BrowserViewEntry): boolean {
+    const gesture = this.tileGestures.get(entry);
+    this.clearTileGesture(entry);
+    return (
+      gesture !== undefined &&
+      this.now() - gesture.at <= BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS
+    );
   }
 
   /**
@@ -54,23 +96,27 @@ export class BrowserViewUserActivation {
    * tile's chrome.
    */
   driven(entry: BrowserViewEntry): void {
+    this.clearTileGesture(entry);
     this.activatedAt.delete(entry);
   }
 
   /** Runs a host-relayed command that can act on `entry`'s guest. */
   async whileDriven<T>(
     entry: BrowserViewEntry,
+    cause: "viewport" | "command",
     run: () => Promise<T>,
   ): Promise<T> {
     this.activatedAt.delete(entry);
-    this.drivingCommands.set(entry, (this.drivingCommands.get(entry) ?? 0) + 1);
+    if (cause === "command") this.clearTileGesture(entry);
+    const active = this.inFlight.get(entry) ?? { command: 0, viewport: 0 };
+    active[cause]++;
+    this.inFlight.set(entry, active);
     try {
       return await run();
     } finally {
-      this.drivingCommands.set(
-        entry,
-        (this.drivingCommands.get(entry) ?? 1) - 1,
-      );
+      active[cause]--;
+      if (active.command === 0 && active.viewport === 0)
+        this.inFlight.delete(entry);
       this.activatedAt.delete(entry);
     }
   }
@@ -81,6 +127,7 @@ export class BrowserViewUserActivation {
    * second start behind it (a redirect hop, a scheduled navigation) is not.
    */
   navigationStarted(entry: BrowserViewEntry): void {
+    this.clearTileGesture(entry);
     const at = this.activatedAt.get(entry);
     this.activatedAt.delete(entry);
     if (
@@ -115,7 +162,7 @@ export class BrowserViewUserActivation {
   }
 
   private isDriven(entry: BrowserViewEntry): boolean {
-    return (this.drivingCommands.get(entry) ?? 0) > 0;
+    return this.inFlight.has(entry);
   }
 }
 
@@ -128,10 +175,21 @@ export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
   switch (command.kind) {
     case "cdpApplyTextEdit":
       return command.operation.kind !== "read";
+    case "cdpTouchMenuAction":
+      return (
+        command.action === "cut" ||
+        command.action === "paste" ||
+        command.action === "selectAll" ||
+        command.action === "clearSelection" ||
+        command.action === "openLink"
+      );
+    case "cdpDropTouchSelectionHandle":
+    case "cdpRefreshTouchSelection":
     case "cdpCaptureScreenshot":
     case "cdpGetFrameTree":
     case "cdpGetNavigationHistory":
     case "cdpDescribeNode":
+    case "cdpResolveClosedRoot":
     case "cdpReleaseObject":
       return false;
     default:

@@ -23,6 +23,7 @@ import type {
   BotSendReceipt,
   ChatRequestStamp,
   ExternalReplyStamp,
+  ToolCallPersonReaction,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatActiveTurn,
@@ -92,6 +93,8 @@ import {
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
+import { traycerToolName } from "@/lib/chat/traycer-tool-name";
+import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
   isTransientLiveAssistantMessageId,
@@ -130,7 +133,10 @@ import {
   singleSnapshotSourceBlockId,
 } from "@/lib/chat/snapshot-source-block-ids";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  personMessageOf,
+  personReactionOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildSetupCardRows,
   type SetupCardWindows,
@@ -258,6 +264,14 @@ export interface RenderedMessagesInput {
    * can trail the view by a round trip.
    */
   readonly withdrawnMessageId: string | null;
+  /**
+   * The opening the host's delivery view reports as `"started"`
+   * (`startedMessageDeliveryId`), or `null`. Once started, the host owns the
+   * row's lifecycle (including removal on edit or scrolling out of a windowed
+   * transcript), so an unconsumed handoff must not resurrect `opening.message`.
+   * Queued follow-ups remain unaffected.
+   */
+  readonly startedMessageId?: string | null;
   /**
    * A new task's first message while it is on its way (`selectOpeningHandoff`),
    * and the messages queued behind it, or `null`. Each is drawn until a copy
@@ -427,7 +441,10 @@ function externalReplyVersion(
 
 /** A request stamp lands, and settles, without a status change. */
 function requestStampVersion(
-  block: Extract<OpenContentBlock, { type: "approval" | "file_change" }>,
+  block: Extract<
+    OpenContentBlock,
+    { type: "tool_call" | "approval" | "file_change" }
+  >,
 ): number {
   // A record from before the stamp may hold no key at all.
   const stamp: unknown = block.request;
@@ -441,10 +458,12 @@ function requestStampVersion(
  * `agentMessageReceipt` as an ordinary row update that leaves the block's
  * status and timestamp alone. Without `blocksVersion` those are all
  * `turnSignature` sees, so a card would keep its cached sent segment; both
- * stamps are hashed here. A setup proposal stamp lands the same way and is
- * hashed too. Dismissing a connector proposal flips `dismissed` on the same
- * block without a status change, so that stamp is hashed too. Every other
- * tool call keeps the cheap `0`.
+ * stamps are hashed here. A setup proposal stamp, a trigger proposal stamp,
+ * and an async request stamp (`block.request`, which opens and settles without
+ * a status change) land the same way and are included too. Dismissing a
+ * connector proposal flips `dismissed` on the same block without a status
+ * change, so that stamp is hashed too. Every other tool call keeps the cheap
+ * `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -453,13 +472,17 @@ function toolCallBlockContentVersion(
   const receipt = absentAsNull(block.agentMessageReceipt);
   const proposal = block.sandboxSetupProposal;
   const connectorProposal = block.connectorProposal;
+  const triggerProposal =
+    block.triggerProposal ?? block.deferredTriggerProposal;
+  const requestVersion = requestStampVersion(block);
   if (
     delivery === null &&
     receipt === null &&
     proposal === undefined &&
-    connectorProposal === undefined
+    connectorProposal === undefined &&
+    triggerProposal === undefined
   ) {
-    return 0;
+    return requestVersion;
   }
   let hash = hashStringField(
     TURN_SIGNATURE_HASH_OFFSET,
@@ -471,6 +494,12 @@ function toolCallBlockContentVersion(
   }
   if (connectorProposal !== undefined) {
     hash = hashStringField(hash, JSON.stringify(connectorProposal));
+  }
+  if (triggerProposal !== undefined) {
+    hash = hashStringField(hash, JSON.stringify(triggerProposal));
+  }
+  if (requestVersion !== 0) {
+    hash = hashNumberField(hash, requestVersion);
   }
   return hash;
 }
@@ -1319,6 +1348,7 @@ export function useRenderedMessages(
   const waitingPersonSends = input.waitingPersonSends ?? NO_WAITING_SENDS;
   const unansweredSendIds = input.unansweredSendIds ?? NO_UNANSWERED_SEND_IDS;
   const withdrawnMessageId = input.withdrawnMessageId;
+  const startedMessageId = input.startedMessageId;
   const turnPauseAccounting = useMemo(
     () =>
       buildTurnPauseAccounting({
@@ -1466,9 +1496,10 @@ export function useRenderedMessages(
     return ids;
   }, [userMessagesById, input.pendingUserMessages, withdrawnMessageId]);
 
-  const activeTurnSteeredIdsKey = liveMergesIntoPersisted
-    ? activeTurnSteeredIdsContentKey(partition.activeTurn, liveAssistant)
-    : "";
+  const activeTurnSteeredIdsKey = activeTurnSteeredIdsContentKey(
+    partition.activeTurn,
+    liveAssistant,
+  );
   const activeTurnSteeredMessageIds = useMemo(
     (): ReadonlySet<string> =>
       new Set(
@@ -1736,6 +1767,11 @@ export function useRenderedMessages(
     const dedupedPending = shownPending.filter(
       (message) =>
         !persistedIds.has(message.id) &&
+        !(
+          openingId !== null &&
+          message.id === openingId &&
+          message.id === startedMessageId
+        ) &&
         (!queuedPromptMessageIds.has(message.id) ||
           (message.id === openingId && openingQueuedUndrawn)),
     );
@@ -1858,6 +1894,7 @@ export function useRenderedMessages(
     opening,
     openingId,
     withdrawnMessageId,
+    startedMessageId,
     activeRunState,
     activeTurnId,
     activeRunMeta,
@@ -1924,7 +1961,11 @@ function activePresentationMeta(
   const envCredentialVar = recorded?.envCredentialVar ?? null;
   const costUsd = recorded?.costUsd ?? null;
   if (envCredentialVar === null && costUsd === null) return resolved;
-  return { ...resolved, envCredentialVar, costUsd };
+  const costEstimated =
+    costUsd === null
+      ? resolved.costEstimated
+      : (recorded?.costEstimated ?? false);
+  return { ...resolved, envCredentialVar, costUsd, costEstimated };
 }
 
 function presentActiveRows(args: {
@@ -2425,6 +2466,7 @@ function pendingTurnMeta(
     envCredentialVar: null,
     // Cost is unknown until the turn completes; the pending/live footer omits it.
     costUsd: null,
+    costEstimated: false,
   };
 }
 
@@ -2513,6 +2555,7 @@ interface AssistantTurnAccumulator {
   envCredentialVar: string | null;
   /** Cumulative turn cost (USD) from the contributing record's final usage. */
   costUsd: number | null;
+  costEstimated: boolean;
   /** The bot announcement a channel's bot row is; `null` on every other turn. */
   announcement: BotAnnouncement | null;
   /** The choices a bot reply offers; `null` on every other turn. */
@@ -2674,9 +2717,9 @@ function sweepAssistantTurnCache(
 
 /**
  * Stable content key for the steered user ids nested inside the active turn
- * (its records plus the live blocks). Those user rows render inside the
- * turn's tail partition, so the settled walk must skip them exactly as if
- * the nesting turn were local. String-keyed so a plain text delta leaves the
+ * (its records, if any are held yet, plus the live blocks). Those user rows
+ * render inside the turn's own rows, so the settled walk must skip them exactly
+ * as if the nesting turn were local. String-keyed so a plain text delta leaves the
  * derived set referentially stable; only a newly landed steer (a rare,
  * discrete event) invalidates the settled head.
  */
@@ -3110,10 +3153,20 @@ function mergeBotRowFields(
 
 /** A tool block that is one of the bot's messages to the person. */
 function isPersonSendBlock(block: OpenContentBlock): boolean {
-  return (
-    block.type === "tool_call" &&
-    block.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
-  );
+  return block.type === "tool_call" && personMessageOf(block) !== null;
+}
+
+function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
+  readonly costUsd: number | null;
+  readonly costEstimated: boolean;
+} {
+  if (usage?.costUsd === undefined) {
+    return { costUsd: null, costEstimated: false };
+  }
+  return {
+    costUsd: usage.costUsd,
+    costEstimated: usage.costEstimated === true,
+  };
 }
 
 function addAssistantMessageToAccumulator(
@@ -3175,7 +3228,11 @@ function addAssistantMessageToAccumulator(
     // `costUsd` is cumulative-to-turn-end and lands on the completing record,
     // which may be processed after an earlier sibling. Take the LATEST non-null
     // (last-wins) so the final cumulative cost is not pinned to a stale partial.
-    existing.costUsd = message.usage?.costUsd ?? existing.costUsd;
+    const nextCost = recordedUsageCost(message.usage);
+    if (nextCost.costUsd !== null) {
+      existing.costUsd = nextCost.costUsd;
+      existing.costEstimated = nextCost.costEstimated;
+    }
     mergeBotRowFields(existing, message);
     existing.turnMessageIds = [
       ...(existing.turnMessageIds ?? [existing.messageId]),
@@ -3201,7 +3258,7 @@ function addAssistantMessageToAccumulator(
     reasoningEffort: message.reasoningEffort,
     serviceTier: message.serviceTier,
     envCredentialVar: message.envCredentialVar,
-    costUsd: message.usage?.costUsd ?? null,
+    ...recordedUsageCost(message.usage),
     announcement: null,
     options: null,
     question: null,
@@ -3621,16 +3678,19 @@ function renderAssistantTurnRows(
   );
   // Stamp the recovery-action anchor last: completion/run-state passes rebuild
   // row objects, so they must finish before its single owner is selected.
-  const completedRows = withTurnCompletion(
-    plan.split
-      ? attachRunStateToTrailingAssistantSlice(
-          visibleRows,
-          input,
-          plan,
-          rowIdByBlockId,
-        )
-      : visibleRows,
-    input,
+  const completedRows = withSavedReactionOrder(
+    withTurnCompletion(
+      plan.split
+        ? attachRunStateToTrailingAssistantSlice(
+            visibleRows,
+            input,
+            plan,
+            rowIdByBlockId,
+          )
+        : visibleRows,
+      input,
+    ),
+    blocks,
   );
   const { feedbackDraft } = input.acc;
   if (feedbackDraft === null) return withManualRungAnchor(completedRows);
@@ -3642,6 +3702,31 @@ function renderAssistantTurnRows(
     completedRows.map((row, index) =>
       index === firstAssistantIndex ? { ...row, feedbackDraft } : row,
     ),
+  );
+}
+
+/**
+ * Gives a turn's rows the bot's reactions in saved block order
+ * (`ChatMessage.savedReactions`) where the drawn order loses it: a reaction
+ * made inside a card is drawn at the card's place, in the card's row. A turn
+ * with none keeps its rows by reference: they are drawn in saved order.
+ */
+function withSavedReactionOrder(
+  rows: ReadonlyArray<ChatMessageModel>,
+  blocks: ReadonlyArray<OpenContentBlock>,
+): ReadonlyArray<ChatMessageModel> {
+  const savedReactions: ToolCallPersonReaction[] = [];
+  let insideCard = false;
+  for (const block of blocks) {
+    if (block.type !== "tool_call") continue;
+    const reaction = personReactionOf(block);
+    if (reaction === null) continue;
+    savedReactions.push(reaction);
+    if ((block.parentBlockId ?? null) !== null) insideCard = true;
+  }
+  if (!insideCard) return rows;
+  return rows.map((row) =>
+    row.role === "assistant" ? { ...row, savedReactions } : row,
   );
 }
 
@@ -3953,6 +4038,7 @@ function renderAssistantTurnSlice(
     ),
     envCredentialVar: input.acc.envCredentialVar,
     costUsd: input.acc.costUsd,
+    costEstimated: input.acc.costEstimated,
   };
   const visibleBlocks = input.blocks.filter(
     (block) =>
@@ -4707,6 +4793,7 @@ function renderLiveAssistant(
     // A live turn has no final cost yet; it surfaces once the turn completes
     // and re-renders via the persisted path. The live footer is suppressed.
     costUsd: null,
+    costEstimated: false,
     // An announcement, like a reply's options, is a host-written record,
     // never a streamed turn.
     announcement: null,
@@ -5964,8 +6051,10 @@ function toolCallSegment(
   return {
     kind: "tool",
     toolName: block.toolName,
-    inputSummary: block.inputSummary,
-    inputDetail: block.inputDetail,
+    ...skillCallDisplayInput(block.toolName, {
+      inputSummary: block.inputSummary,
+      inputDetail: block.inputDetail,
+    }),
     taskTodoItems: block.taskTodoItems,
     error: block.error,
     agentMessageSend: absentAsNull(block.agentMessageSend),
@@ -5997,6 +6086,12 @@ function toolCallSegment(
     ...(block.connectorProposal === undefined
       ? {}
       : { connectorProposal: block.connectorProposal }),
+    ...(block.deferredTriggerProposal === undefined
+      ? {}
+      : { deferredTriggerProposal: block.deferredTriggerProposal }),
+    ...(block.triggerProposal === undefined
+      ? {}
+      : { triggerProposal: block.triggerProposal }),
     ...toolCallSandboxField(block),
     ...(block.quotedPersonMessage === undefined
       ? {}
@@ -6075,7 +6170,13 @@ const BLOCK_HANDLERS: {
           ...parentIdField(block.parentBlockId),
         },
   tool_call: (block) =>
-    block.skillChange === undefined && isSkillChangeToolName(block.toolName)
+    (block.skillChange === undefined &&
+      isSkillChangeToolName(block.toolName)) ||
+    // The host stamps a separate card. Never render the agent's arguments
+    // as a second proposal alongside it.
+    (block.triggerProposal === undefined &&
+      block.deferredTriggerProposal === undefined &&
+      traycerToolName(block.toolName) === "traycer_propose_trigger")
       ? null
       : toolCallSegment(block),
   file_change: (block) => ({
@@ -6248,6 +6349,7 @@ const BLOCK_HANDLERS: {
             afterHash: block.afterHash ?? null,
           }
         : null,
+    changedAt: block.timestamp,
   }),
 };
 

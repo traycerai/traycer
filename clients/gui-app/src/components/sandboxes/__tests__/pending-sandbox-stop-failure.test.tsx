@@ -1,3 +1,4 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -27,13 +28,14 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 const SEND_ID = "pending-stop-credit";
 const SANDBOX_ID = "sandbox-pending-stop";
 const SANDBOX_HOST_ID = "host-pending-stop";
 const CHAT_ID = "existing-chat";
 const SURFACE = pendingSendSurfaceKey(SEND_ID);
-let restoreLock = (): void => undefined;
+let restoreLock: () => void;
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -172,24 +174,6 @@ function seedPendingMessage(): void {
   });
 }
 
-function installExclusiveSendLock(): () => void {
-  const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-  Object.defineProperty(navigator, "locks", {
-    configurable: true,
-    value: {
-      request: (
-        _name: string,
-        _options: LockOptions,
-        callback: () => Promise<void>,
-      ) => callback(),
-    },
-  });
-  return () => {
-    if (originalLocks === undefined) Reflect.deleteProperty(navigator, "locks");
-    else Object.defineProperty(navigator, "locks", originalLocks);
-  };
-}
-
 function renderPendingMessage(): void {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -219,14 +203,15 @@ function teamAllowanceRefusal(): Extract<
   };
 }
 
-beforeEach(() => {
-  restoreLock = (): void => undefined;
+beforeEach(async () => {
+  restoreLock = installFakeWebLocks().restore;
   localStorage.clear();
   sessionStorage.clear();
   mocks.binding = createFakeSandboxBinding();
   mocks.refreshHostFleet.mockReset();
   mocks.requestFleetRefresh.mockReset();
   signIn();
+  await useComposerDraftStore.persist.rehydrate();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
 });
@@ -247,7 +232,6 @@ describe("pending chat Stop failures", () => {
     binding.auth.runSandboxVerb
       .mockResolvedValueOnce(teamAllowanceRefusal())
       .mockResolvedValueOnce({ kind: "ok", settled: true, state: "stopped" });
-    restoreLock = installExclusiveSendLock();
     seedPendingMessage();
     renderPendingMessage();
 

@@ -51,7 +51,6 @@ function element(overrides: Record<string, unknown>): Record<string, unknown> {
     elementId: null,
     classNames: [],
     textPreview: "hi",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: BOX,
@@ -330,13 +329,13 @@ describe("canvas requests", () => {
     expect(tidRequest.params).toEqual({ tid: "hero", nonce: NONCE });
     harness.host.receive(
       respond(tidRequest, {
-        element: element({ inlineStyle: "display: none" }),
+        element: element({ textPreview: "by tid" }),
         nonce: NONCE,
       }),
     );
     await expect(byTid).resolves.toMatchObject({
       marker: 7,
-      inlineStyle: "display: none",
+      textPreview: "by tid",
     });
 
     const byMarker = harness.host.describeElement({ marker: 7 });
@@ -353,7 +352,7 @@ describe("canvas requests", () => {
     const malformed = harness.host.describeElement({ tid: "hero" });
     harness.host.receive(
       respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ inlineStyle: "s".repeat(16_001) }),
+        element: element({ textPreview: "p".repeat(201) }),
         nonce: NONCE,
       }),
     );
@@ -362,57 +361,6 @@ describe("canvas requests", () => {
     const silent = harness.host.describeElement({ tid: "hero" });
     await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
     await expect(silent).resolves.toBeNull();
-  });
-
-  it("resolves the complete markup a described element carries", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const markup = '<p class="lead">\n  Hello <em>there</em>\n</p>';
-    const answer = harness.host.describeElement({ tid: "hero" });
-    harness.host.receive(
-      respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ outerHtml: markup }),
-        nonce: NONCE,
-      }),
-    );
-    await expect(answer).resolves.toMatchObject({ outerHtml: markup });
-  });
-
-  it("still describes an element whose markup was too large to send", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const answer = harness.host.describeElement({ marker: 7 });
-    harness.host.receive(
-      respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ outerHtml: null }),
-        nonce: NONCE,
-      }),
-    );
-    const described = await answer;
-    expect(described).toMatchObject({ marker: 7 });
-    expect(described?.outerHtml ?? null).toBeNull();
-  });
-
-  it("resolves null for a described element whose markup exceeds 65536 bytes", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const answer = harness.host.describeElement({ tid: "hero" });
-    harness.host.receive(
-      respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ outerHtml: "a".repeat(65_537) }),
-        nonce: NONCE,
-      }),
-    );
-    await expect(answer).resolves.toBeNull();
-  });
-
-  it("resolves null for a described element whose markup is not a string", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const answer = harness.host.describeElement({ tid: "hero" });
-    harness.host.receive(
-      respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ outerHtml: 7 }),
-        nonce: NONCE,
-      }),
-    );
-    await expect(answer).resolves.toBeNull();
   });
 
   it("resolves the text snapshot a described element carries", async () => {
@@ -1243,10 +1191,6 @@ describe("canvas double-click", () => {
       { element: element({ generated: true }) },
     ],
     ["a string element", { element: "p" }],
-    [
-      "markup over 65536 bytes",
-      { element: element({ outerHtml: "a".repeat(65_537) }) },
-    ],
   ])("drops a double-click carrying %s", (_label, overrides) => {
     const harness = createHarness({ canvas: true, ready: true });
     harness.host.receive(doubleClick(overrides));

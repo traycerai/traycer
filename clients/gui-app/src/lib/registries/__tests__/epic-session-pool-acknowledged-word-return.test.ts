@@ -21,7 +21,7 @@ import {
 
 const START = "Doc B start.";
 const WORD = "keptbravo";
-const MINORS = { pool: 5, computer: 5 };
+const MINORS = { pool: 7, computer: 7 };
 
 let restore: (() => void) | null = null;
 let serial = 0;
@@ -45,8 +45,12 @@ function computerHistory(
   return paragraphBodyDoc(artifactId, paragraphs, clientId + 7777);
 }
 
-/** The computer's room takes the cloud room's copy of the word, under the cloud's own items. */
+/**
+ * The computer's room takes the cloud room's copy of the word, under the
+ * cloud's own items. Its record then names the word as the pool took it.
+ */
 async function cloudWordArrives(rig: ReleaseRig): Promise<void> {
+  rig.serversRecordWhatArrived("answered");
   await rig.computerEdits(
     (fragment) => {
       const paragraph = fragment.get(0);

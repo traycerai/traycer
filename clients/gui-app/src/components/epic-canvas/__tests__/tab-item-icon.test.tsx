@@ -1,7 +1,12 @@
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
+import type { HostNotificationsIndicatorState } from "@traycer/protocol/host/notifications/contracts";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
@@ -19,6 +24,7 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /**
@@ -29,8 +35,19 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 const EPIC_ID = "epic-tab-item-icon";
 const VIEWER_ID = "viewer";
 
+beforeEach(() => {
+  useAuthStore.setState({
+    profile: {
+      userId: VIEWER_ID,
+      userName: "Viewer",
+      email: "viewer@example.test",
+    },
+  });
+});
+
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({ profile: null });
   coolAllEpics();
   __resetAgentActivityStoreForTests();
 });
@@ -69,18 +86,40 @@ function chatTile(id: string): EpicCanvasTileRef {
 }
 
 function renderIcon(tab: EpicCanvasTileRef): HTMLElement {
+  return renderIconWithIndicator(tab, undefined);
+}
+
+function renderIconWithIndicator(
+  tab: EpicCanvasTileRef,
+  indicator: HostNotificationsIndicatorState | undefined,
+): HTMLElement {
   warmEpic(EPIC_ID, TASK_CHATS);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  const chatId = tab.type === "published-chat" ? tab.chatId : tab.id;
+  const hostIndicators =
+    indicator === undefined
+      ? { epics: {}, chats: {} }
+      : {
+          epics: {},
+          chats: { [chatId]: indicator },
+          byOriginHostId: {
+            "host-a": { epics: {}, chats: { [chatId]: indicator } },
+          },
+        };
   function Session(props: { readonly children: ReactNode }): ReactNode {
     return (
       <QueryClientProvider client={queryClient}>
-        <EpicSessionContext.Provider value={handle}>
-          {props.children}
-        </EpicSessionContext.Provider>
+        <NotificationIndicatorsContext
+          value={createNotificationIndicatorsStore(hostIndicators)}
+        >
+          <EpicSessionContext.Provider value={handle}>
+            {props.children}
+          </EpicSessionContext.Provider>
+        </NotificationIndicatorsContext>
       </QueryClientProvider>
     );
   }
@@ -141,11 +180,92 @@ describe("TabItemIcon for a chat tab", () => {
     ).not.toBeNull();
   });
 
-  it("draws the thread mark, no mascot, for a live thread tab", () => {
+  it("draws the thread mark, no mascot, for an idle live thread tab", () => {
     const icon = renderIcon(chatTile("thread-x"));
     expect(icon.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
     expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
   });
+
+  it("keeps the thread mark while live status is rendered after the title", () => {
+    const base: HostNotificationsIndicatorState = {
+      pendingFork: false,
+      pendingApproval: false,
+      pendingInterview: false,
+      unreadFailure: false,
+      unreadDone: false,
+      unreadCount: 0,
+    };
+
+    __setAgentActivityStateForTests(
+      { [EPIC_ID]: { working: ["thread-x"], turn: ["thread-x"] } },
+      "local",
+      "connected",
+    );
+    const working = renderIcon(chatTile("thread-x"));
+    expect(working.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
+    expect(
+      working.querySelector('[data-testid^="chat-tab-state-"]'),
+    ).toBeNull();
+    cleanup();
+    coolAllEpics();
+
+    __setAgentActivityStateForTests(
+      { [EPIC_ID]: { working: ["thread-x"], turn: [] } },
+      "local",
+      "connected",
+    );
+    const background = renderIcon(chatTile("thread-x"));
+    expect(
+      background.querySelector('[data-testid="thread-mark"]'),
+    ).not.toBeNull();
+    cleanup();
+    coolAllEpics();
+
+    __resetAgentActivityStoreForTests();
+    const approval = renderIconWithIndicator(chatTile("thread-x"), {
+      ...base,
+      pendingApproval: true,
+    });
+    expect(
+      approval.querySelector('[data-testid="thread-mark"]'),
+    ).not.toBeNull();
+    cleanup();
+    coolAllEpics();
+
+    const done = renderIconWithIndicator(chatTile("thread-x"), {
+      ...base,
+      unreadDone: true,
+    });
+    expect(done.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
+    cleanup();
+    coolAllEpics();
+
+    const failed = renderIconWithIndicator(chatTile("thread-x"), {
+      ...base,
+      unreadFailure: true,
+    });
+    expect(failed.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
+  });
+
+  it.each([
+    ["done", { unreadDone: true }],
+    ["failed", { unreadFailure: true }],
+  ])(
+    "draws the chat glyph, not a status glyph, for a %s chat whose row has not loaded",
+    (_name, state) => {
+      const icon = renderIconWithIndicator(chatTile("not-loaded"), {
+        pendingFork: false,
+        pendingApproval: false,
+        pendingInterview: false,
+        unreadFailure: false,
+        unreadDone: false,
+        unreadCount: 1,
+        ...state,
+      });
+      expect(icon.querySelector(".lucide-message-square")).not.toBeNull();
+      expect(icon.querySelector('[role="status"]')).toBeNull();
+    },
+  );
 
   it("draws no mascot for a tab of the same chat id on another host than the record's", () => {
     const icon = renderIcon(chatTileOn("bot-x", "host-b"));
@@ -183,18 +303,14 @@ describe("TabItemIcon for an agent", () => {
     ).not.toBeNull();
   });
 
-  it("shows the working spinner in place of the worker mark while the agent runs", () => {
+  it("keeps the worker mark while live status is rendered after the title", () => {
     __setAgentActivityStateForTests(
       { [EPIC_ID]: { working: ["agent-stated"], turn: ["agent-stated"] } },
       "local",
       "connected",
     );
     const icon = renderIcon(chatTile("agent-stated"));
-    expect(
-      icon.querySelector(
-        '[data-testid="chat-tab-spinner-activity-agent-stated"]',
-      ),
-    ).not.toBeNull();
-    expect(icon.querySelector('[data-testid="worker-mark"]')).toBeNull();
+    expect(icon.querySelector('[data-testid="worker-mark"]')).not.toBeNull();
+    expect(icon.querySelector('[data-testid^="chat-tab-state-"]')).toBeNull();
   });
 });

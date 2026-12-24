@@ -57,7 +57,11 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => "host-test",
 }));
 
-const BOX: ComposerMentionDropBox = { hostId: "host-test", chatId: null };
+const BOX: ComposerMentionDropBox = {
+  hostId: "host-test",
+  chatId: null,
+  mentionRoots: [],
+};
 
 function rowSource(nodeId: string): EpicCanvasDragSourceData {
   return {
@@ -68,6 +72,8 @@ function rowSource(nodeId: string): EpicCanvasDragSourceData {
     nodeId,
     ownerUserId: null,
     chatRow: false,
+    rowKind: null,
+    title: null,
     mentionOnly: false,
   };
 }

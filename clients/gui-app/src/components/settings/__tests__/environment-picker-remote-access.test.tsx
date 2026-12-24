@@ -68,7 +68,10 @@ vi.mock(
   },
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => app.statuses,
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: app.statuses,
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersions: (hostIds: readonly string[]) =>
@@ -98,21 +101,11 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
-import {
-  hostScopeFixture,
-  hostScopeOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -157,42 +150,28 @@ function announceLocalHost(hostId: string): void {
   });
 }
 
-/** Opens the menu with the picker mounted; Personal's row is read by `personalRow`. */
+/** Mounts EnvironmentsPage; Personal's preview hosts are read once the list answers. */
 function renderPicker(): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  const host = hostScopeOptionFixture({
-    hostId: WINDOW_HOST_ID,
-    name: "Window box",
-  });
   render(
     <QueryClientProvider client={queryClient}>
-      <EnvironmentPicker
-        scope={hostScopeFixture({
-          hosts: [host],
-          host,
-          activeHostId: WINDOW_HOST_ID,
-        })}
-      />
+      <EnvironmentsPage />
     </QueryClientProvider>,
   );
-  fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
-    button: 0,
-    ctrlKey: false,
-    pointerType: "mouse",
-  });
   return queryClient;
 }
 
 const personalRow = (): string =>
-  screen.getByTestId("environment-picker-personal").textContent;
+  screen.getByTestId("environments-row-personal").textContent;
 
-/** Personal's row once the list has answered and named a computer. */
+/** Personal's row once the list has answered and named at least one host. */
 async function namedPersonalRow(): Promise<string> {
   renderPicker();
   await waitFor(() => {
-    expect(personalRow()).not.toBe("Personalyour settings");
+    expect(personalRow()).not.toBe("PersonalCloud");
+    expect(personalRow()).not.toContain("no hosts yet");
   });
   return personalRow();
 }
@@ -232,21 +211,26 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out" });
 });
 
-describe("<EnvironmentPicker /> and a computer whose row says Remote access is off", () => {
+describe("<EnvironmentsPage /> and a computer whose row says Remote access is off", () => {
   it("names it under Personal like any other computer", async () => {
     announceLocalHost(WINDOW_HOST_ID);
     app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
-    expect(await namedPersonalRow()).toBe(
-      "Personalyour settings · on Studio Mac, Garage PC",
-    );
+    expect(await namedPersonalRow()).toContain("Cloud · 2 hosts");
+    expect(
+      screen.getByTestId("environments-preview-host-host-a").textContent,
+    ).toContain("Studio Mac");
+    expect(
+      screen.getByTestId("environments-preview-host-host-c").textContent,
+    ).toContain("Garage PC");
   });
 
   it("names it when it is the only computer running Personal", async () => {
     announceLocalHost(WINDOW_HOST_ID);
     app.hostRows = [authnRow(C, remoteOff)];
-    expect(await namedPersonalRow()).toBe(
-      "Personalyour settings · on Garage PC",
-    );
+    expect(await namedPersonalRow()).toContain("Cloud · 1 host");
+    expect(
+      screen.getByTestId("environments-preview-host-host-c").textContent,
+    ).toContain("Garage PC");
   });
 
   it("names a sandbox and a computer whose row carries no Remote access beside it", async () => {
@@ -259,8 +243,15 @@ describe("<EnvironmentPicker /> and a computer whose row says Remote access is o
       ),
       authnRow(C, remoteOff),
     ];
-    expect(await namedPersonalRow()).toBe(
-      "Personalyour settings · on Studio Mac, Build sandbox and 1 more",
-    );
+    expect(await namedPersonalRow()).toContain("Cloud · 3 hosts");
+    expect(
+      screen.getByTestId("environments-preview-host-host-a").textContent,
+    ).toContain("Studio Mac");
+    expect(
+      screen.getByTestId("environments-preview-host-sandbox-s").textContent,
+    ).toContain("Build sandbox");
+    expect(
+      screen.getByTestId("environments-preview-host-host-c").textContent,
+    ).toContain("Garage PC");
   });
 });

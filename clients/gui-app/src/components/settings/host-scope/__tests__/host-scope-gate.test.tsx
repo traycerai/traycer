@@ -13,6 +13,7 @@ vi.mock(
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: updateAction.update,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -391,6 +392,7 @@ describe("<HostScopeGate /> empty and failed states", () => {
               kind: "sandbox",
               sandbox: {
                 state: "stopped",
+                registryState: "stopped",
                 frozen: false,
                 summary: null,
                 teamOwned: false,

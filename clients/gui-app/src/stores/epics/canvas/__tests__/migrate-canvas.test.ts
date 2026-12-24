@@ -20,6 +20,7 @@ import {
 } from "@/stores/epics/canvas/migrate-canvas";
 import { serializeTileRef } from "@/stores/epics/canvas/tile-schema";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
+import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -31,6 +32,7 @@ import {
   GIT_FILE_B,
   SPEC_B,
   TICKET_C,
+  TEST_HOST_ID,
   expectCanvasInvariants,
   reachableInstanceIds,
 } from "./canvas-test-fixtures";
@@ -180,6 +182,88 @@ describe("parseEpicCanvasState", () => {
 });
 
 describe("parseEpicCanvasState current N-ary round-trip", () => {
+  it("restores long chat ids under their cloud id and leaves terminal ids alone", () => {
+    const phaseChatId =
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const cloudChatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const ordinaryChatId = "4b3d6e4a-3cc1-4f32-8ef3-8ed5b1666fc7";
+    const phaseChat = { ...CHAT_A, id: phaseChatId };
+    const ordinaryChat = {
+      ...CHAT_A,
+      id: ordinaryChatId,
+      instanceId: "inst-ordinary-chat",
+    };
+    const terminal = {
+      id: phaseChatId,
+      instanceId: "inst-terminal",
+      type: "terminal",
+      name: "Terminal",
+      hostId: TEST_HOST_ID,
+      cwd: "/repo",
+    };
+    const pane: TilePane = {
+      kind: "pane",
+      id: "pane-restored-chat-ids",
+      tabInstanceIds: [
+        phaseChat.instanceId,
+        ordinaryChat.instanceId,
+        terminal.instanceId,
+      ],
+      activeTabId: phaseChat.instanceId,
+      previewTabId: null,
+      activationHistory: [phaseChat.instanceId],
+    };
+
+    const restored = requireParse({
+      root: serializeTileNode(pane),
+      activePaneId: pane.id,
+      tilesByInstanceId: {
+        [phaseChat.instanceId]: ser(phaseChat),
+        [ordinaryChat.instanceId]: ser(ordinaryChat),
+        [terminal.instanceId]: terminal,
+      },
+      sizesByGroupId: {},
+    });
+
+    expect(restored.tilesByInstanceId[phaseChat.instanceId]?.id).toBe(
+      cloudChatId,
+    );
+    expect(restored.tilesByInstanceId[ordinaryChat.instanceId]?.id).toBe(
+      ordinaryChatId,
+    );
+    expect(restored.tilesByInstanceId[terminal.instanceId]?.id).toBe(
+      phaseChatId,
+    );
+    expectCanvasInvariants(restored);
+  });
+
+  it("restores a persisted agent conversation tab after a restart", () => {
+    const ref = makeAgentConversationTileRef({
+      epicId: "epic-restored-conversation",
+      fromChatId: "launch",
+      toChatId: "changelog",
+      name: "Launch lead ⇄ Changelog bot",
+    });
+    const pane: TilePane = {
+      kind: "pane",
+      id: "pane-conversation",
+      tabInstanceIds: [ref.instanceId],
+      activeTabId: ref.instanceId,
+      previewTabId: null,
+      activationHistory: [ref.instanceId],
+    };
+    const restored = requireParse(
+      serializeEpicCanvasState({
+        root: pane,
+        activePaneId: pane.id,
+        tilesByInstanceId: { [ref.instanceId]: ref },
+        sizesByGroupId: {},
+      }),
+    );
+
+    expect(restored.tilesByInstanceId[ref.instanceId]).toEqual(ref);
+  });
+
   it("round-trips a representative state (2 groups / 3 panes / preview / sizes)", () => {
     const paneA: TilePane = {
       kind: "pane",

@@ -57,9 +57,7 @@ describe("TaskListSectionHeading", () => {
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("dead");
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -75,9 +73,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -99,9 +95,7 @@ describe("TaskListSectionHeading", () => {
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("connecting");
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -118,9 +112,7 @@ describe("TaskListSectionHeading", () => {
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("restarting-expected");
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -136,9 +128,7 @@ describe("TaskListSectionHeading", () => {
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("ready");
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -154,9 +144,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -171,15 +159,13 @@ describe("TaskListSectionHeading", () => {
   it("names how many tabs the group holds, for a screen reader as words", () => {
     render(
       <TaskListSectionHeading
-        heading="Personal"
-        bucket="personal"
-        hostId={null}
+        heading={{ title: "Personal", kind: "personal", hostId: null }}
         count={3}
       />,
     );
 
     expect(screen.getByText("3")).toBeTruthy();
-    expect(screen.getByText("Personal, 3 open")).toBeTruthy();
+    expect(screen.getByText("Personal, 3")).toBeTruthy();
   });
 
   it("names a computer's group the host cannot answer for as one phrase: its name, its count, then why", () => {
@@ -189,14 +175,12 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
 
-    expect(screen.getByText("My Mac, 2 open, Unavailable")).toBeTruthy();
+    expect(screen.getByText("My Mac, 2, Unavailable")).toBeTruthy();
   });
 
   it("names a computer's group that answers as its name and count alone", () => {
@@ -206,14 +190,12 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
 
-    expect(screen.getByText("My Mac, 2 open")).toBeTruthy();
+    expect(screen.getByText("My Mac, 2")).toBeTruthy();
   });
 
   it("says nothing for a group that is no computer's, whatever the leases say", () => {
@@ -223,9 +205,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="Personal"
-        bucket="personal"
-        hostId={null}
+        heading={{ title: "Personal", kind: "personal", hostId: null }}
         count={2}
       />,
     );
@@ -242,13 +222,27 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
 
     expect(word()).toBeNull();
+  });
+
+  it.each([
+    { title: "Factories", kind: "factories" as const },
+    { title: "Tasks", kind: "tasks" as const },
+  ])("uses the $kind section heading and spoken count", ({ title, kind }) => {
+    render(
+      <TaskListSectionHeading
+        heading={{ title, kind, hostId: null }}
+        count={4}
+      />,
+    );
+
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByText("4")).toBeTruthy();
+    expect(screen.getByText(`${title}, 4`)).toBeTruthy();
   });
 });

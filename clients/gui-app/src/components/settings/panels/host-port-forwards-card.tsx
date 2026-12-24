@@ -28,6 +28,7 @@ import {
   usePortForwardCutLeaseFor,
   usePortForwardStopFor,
 } from "@/hooks/port-forward/use-port-forward-mutations";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 function connectionsLabel(open: number): string {
   return open === 1 ? "1 connection" : `${open} connections`;
@@ -66,6 +67,7 @@ export function HostPortForwardsCard(props: {
   readonly hosts: readonly HostScopeOption[];
 }): ReactNode {
   const { ports, hostName } = props;
+  const canEdit = useCanEditConfiguration();
   const stop = usePortForwardStopFor(props.client);
   const cut = usePortForwardCutLeaseFor(props.client);
   const [cutting, setCutting] = useState<HeldPortForwardLease | null>(null);
@@ -78,7 +80,9 @@ export function HostPortForwardsCard(props: {
   const listHasRows =
     ports.view.kind === "listed" &&
     ports.view.owned.length + ports.view.held.length > 0;
-  if (cutting !== null && !listHasRows && !cut.isPending) setCutting(null);
+  if (cutting !== null && (!listHasRows || !canEdit) && !cut.isPending) {
+    setCutting(null);
+  }
   const machine = (hostId: string): string => {
     if (hostId === props.hostId) return hostName;
     return (
@@ -99,7 +103,7 @@ export function HostPortForwardsCard(props: {
             machine={machine}
             thisHostId={props.hostId}
             pending={stoppingForwardId === forward.forwardId}
-            disabled={stop.isPending}
+            disabled={!canEdit || stop.isPending}
             onStop={() => {
               stop.mutate({ forwardId: forward.forwardId });
             }}
@@ -110,7 +114,7 @@ export function HostPortForwardsCard(props: {
             key={lease.leaseId}
             lease={lease}
             machine={machine}
-            disabled={cut.isPending}
+            disabled={!canEdit || cut.isPending}
             onCut={() => {
               setCutting(lease);
             }}
@@ -481,7 +485,7 @@ function OwnedForwardRow(props: {
   const shown = presentOwnedForward(forward, props.machine, props.thisHostId);
   return (
     <li
-      className="flex min-w-0 flex-wrap items-start gap-3 px-3 py-2"
+      className="flex min-w-0 flex-wrap items-start gap-3 px-5 py-3"
       data-testid={`host-port-forward-owned-${forward.forwardId}`}
       data-state={forward.state}
     >
@@ -544,7 +548,7 @@ function HeldLeaseRow(props: {
   const { lease, machine } = props;
   return (
     <li
-      className="flex min-w-0 flex-wrap items-start gap-3 px-3 py-2"
+      className="flex min-w-0 flex-wrap items-start gap-3 px-5 py-3"
       data-testid={`host-port-forward-held-${lease.leaseId}`}
     >
       <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { profile as profileFixture } from "@/components/chat/composer/__tests__/profile-rate-limit-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ProfileDropdown } from "../profile-dropdown";
+import { ProfileDropdownWithOpenHandle } from "../profile-dropdown";
 import type {
   ProfileDropdownUsageEntry,
   ProfileDropdownUsagePresentation,
@@ -68,7 +68,10 @@ function renderDropdown(input: {
   const profiles = [AMBIENT, WORK];
   return render(
     <TooltipProvider>
-      <ProfileDropdown
+      <ProfileDropdownWithOpenHandle
+        openHandle={null}
+        onManageProfiles={vi.fn()}
+        onSignInProfile={null}
         providerLabel="Antigravity"
         profiles={profiles}
         pin={resolveProfilePin(profiles, [], null)}

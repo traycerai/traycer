@@ -16,7 +16,9 @@ import {
   interviewDraftKey,
   surfaceHostSelectionKey,
   interviewDraftKeyPrefix,
+  historySearchKey,
   landingTerminalsKey,
+  landingDraftKey,
   openEpicKey,
   persistKey,
   readingPositionKeyPrefix,
@@ -37,6 +39,10 @@ describe("persist key builders — output-preserving against current source", ()
   it("emits the current localStorage key for each static store", () => {
     // Source: src/stores/onboarding/onboarding-store.ts
     expect(persistKey("onboarding")).toBe("traycer-gui-app:onboarding");
+    // Source: src/stores/settings/one-plan-move-store.ts
+    expect(persistKey("one-plan-kept-local")).toBe(
+      "traycer-gui-app:one-plan-kept-local",
+    );
     // Source: src/stores/command-palette/command-palette-store.ts
     expect(persistKey("command-palette")).toBe(
       "traycer-gui-app:command-palette",
@@ -78,7 +84,7 @@ describe("persist key builders — output-preserving against current source", ()
     expect(persistKey("left-panel")).toBe("traycer-gui-app:left-panel");
     // Source: src/stores/file-tree/file-tree-store.ts
     expect(persistKey("file-tree")).toBe("traycer-gui-app:file-tree");
-    // Source: src/stores/home/history-search-store.ts
+    // Base leaf; the store routes through `historySearchKey` below.
     expect(persistKey("history-search")).toBe("traycer-gui-app:history-search");
     // Source: src/stores/home/landing-draft-store.ts (leaf `draft`, NOT
     // `landing-draft`).
@@ -211,10 +217,17 @@ describe("persist key builders — output-preserving against current source", ()
       "traycer-gui-app:reading-position:u%2F1:",
     );
     // Source: src/lib/chats/delivery-restore-ack-persistence.ts
-    // (`deliveryRestoreAckKey`) - one marker per chat in its task,
-    // percent-encoded.
-    expect(deliveryRestoreAckKey("epic/1", "chat/1")).toBe(
-      "traycer-gui-app:delivery-restore-ack-by-task:epic%2F1:chat%2F1",
+    // (`deliveryRestoreAckKey`) - one marker per chat in its task on its host
+    // for its account, percent-encoded in that order.
+    expect(
+      deliveryRestoreAckKey({
+        accountId: "account/1",
+        hostId: "host/1",
+        epicId: "epic/1",
+        chatId: "chat/1",
+      }),
+    ).toBe(
+      "traycer-gui-app:delivery-restore-ack-by-task:account%2F1:host%2F1:epic%2F1:chat%2F1",
     );
   });
 
@@ -292,6 +305,17 @@ describe("persist key builders — output-preserving against current source", ()
     expect(scopeBucket(null)).toBe("anon");
     expect(scopeBucket("")).toBe("anon");
     expect(scopeBucket("a@b.com")).toBe("a@b.com");
+  });
+
+  it("scopes history search and landing drafts to an account", () => {
+    expect(historySearchKey("synthetic-user")).toBe(
+      "traycer-gui-app:history-search:synthetic-user",
+    );
+    expect(historySearchKey(null)).toBe("traycer-gui-app:history-search:anon");
+    expect(landingDraftKey("synthetic-user")).toBe(
+      "traycer-gui-app:draft:account:synthetic-user",
+    );
+    expect(landingDraftKey(null)).toBe("traycer-gui-app:draft:account:anon");
   });
 
   it("keeps open-epic segment order bucket-then-epicId", () => {

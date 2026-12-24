@@ -16,23 +16,25 @@ export function useCourierTouchLine(): boolean {
 }
 
 /**
- * Whether a bot's conversation keeps room beside its bubbles for their
- * actions: off a touch screen, in a conversation whose bubbles draw actions
- * (a bot's chat scope). It holds from the first paint whether a bubble's
- * actions show yet or not, so a bubble keeps its width when they appear.
+ * Whether a bot's conversation draws its bubbles for a pointer: off a touch
+ * screen, in a conversation whose bubbles draw actions (a bot's chat scope),
+ * where a bubble's actions show on its top edge while the pointer is on it.
+ * Its bubbles then keep the same 3rem free on the side away from their
+ * sender, the bot's and the person's alike (`COURIER_BOT_BUBBLE_WIDTH`,
+ * `COURIER_PERSON_BUBBLE_WIDTH`).
  */
-export function useCourierBesideActions(): boolean {
+export function useCourierPointerBubbles(): boolean {
   const touch = useCourierTouchLine();
   const scope = useCourierChatScope();
   return !touch && scope !== null;
 }
 
 /**
- * A bubble action's button size, as its line places it: `icon-sm` in the
- * strip beside the bubble, `icon-2xs` in the float on the bubble's bottom
- * edge, `icon-sm-touch` (a 44px target) on a touch screen.
+ * A bubble action's button size, as its line places it: `icon-xs` (24px) in
+ * the capsule on the bubble's top edge, `icon-sm-touch` (a 44px target) on a
+ * touch screen.
  */
-export type CourierActionSize = "icon-sm" | "icon-2xs" | "icon-sm-touch";
+export type CourierActionSize = "icon-xs" | "icon-sm-touch";
 
 /**
  * A touch screen's 44px target is its own hit area: the touch scopes' slop
@@ -58,7 +60,7 @@ export interface CourierActionLine {
 }
 
 export const CourierActionLineContext = createContext<CourierActionLine>({
-  size: "icon-sm",
+  size: "icon-xs",
   tooltipBoundary: null,
 });
 

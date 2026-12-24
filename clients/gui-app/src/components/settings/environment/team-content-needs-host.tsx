@@ -13,14 +13,12 @@ import { useConfigurationIsPersonal } from "./configuration-source";
 /** What a card needs a host for, as its line opens. */
 export type TeamHostNeed =
   | "guide"
-  | "skills"
   | "rate-limits"
   | "live-values"
   | "model-tiers";
 
 const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
   guide: "The guide needs",
-  skills: "Skills need",
   "rate-limits": "Rate limits need",
   "live-values": "Live values need",
   "model-tiers": "Model tiers need",
@@ -56,7 +54,7 @@ const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
 export function TeamContentNeedsHost(props: {
   readonly content: TeamHostNeed;
   readonly teamName: string;
-  readonly onPickHost: () => void;
+  readonly onPickHost: (() => void) | null;
 }): ReactNode {
   const scope = useTeamViewingHost();
   const personal = useConfigurationIsPersonal();
@@ -93,8 +91,10 @@ export function TeamContentNeedsHost(props: {
         reachable,
         // The switch's own answer, not a copy of its rule: `Pick one.` is
         // drawn exactly where a switch would have somewhere to go.
-        pickable: canSwitchViewingHost(scope),
-        onPickHost: props.onPickHost,
+        pickHost:
+          props.onPickHost !== null && canSwitchViewingHost(scope)
+            ? props.onPickHost
+            : null,
         onRetry: () => void scope.hosts.refetch(),
       })}
     </p>
@@ -110,9 +110,8 @@ function needsHostLine(state: {
   readonly listed: number;
   /** Whether any listed host can be reached at all. */
   readonly reachable: boolean;
-  /** Whether one of those is a host other than the one being viewed. */
-  readonly pickable: boolean;
-  readonly onPickHost: () => void;
+  /** Opens the picker, when it would offer a host other than the one being viewed. */
+  readonly pickHost: (() => void) | null;
   readonly onRetry: () => void;
 }): ReactNode {
   const retry = (
@@ -147,16 +146,11 @@ function needsHostLine(state: {
       {NEED_OPENING[state.content]} a host running {state.teamName}.
     </span>
   );
-  if (state.pickable) {
+  if (state.pickHost !== null) {
     return (
       <>
         {opening}
-        <Button
-          type="button"
-          variant="link"
-          size="sm"
-          onClick={state.onPickHost}
-        >
+        <Button type="button" variant="link" size="sm" onClick={state.pickHost}>
           Pick one.
         </Button>
       </>

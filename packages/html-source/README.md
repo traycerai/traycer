@@ -54,6 +54,16 @@ if (identified.ok) {
 | `findLiteralText(text, locator, quote)`               | First matching source range, or `null`; matches decoded text, then normalized whitespace, across inline descendants. |
 | `replaceRange(text, {start, end, replacement})`       | `{text, splices}`; low-level primitive without HTML semantics.                                                       |
 
+Every function that takes `text` and a locator also takes an `HtmlSource`, and a
+successful edit returns one as `after`. It reads its text once, on first use, so a
+caller with several steps passes it along instead of the text. `release()` lets go
+of the tree. `elementsAt(elements, start)` finds the elements of one start tag, and
+`locateAmong(matches)` applies the rules for an id to elements found by the caller.
+
+The tree is made for large boards. An element keeps only its offsets and its
+parent; `attrs`, ranges and text values are read from the source each time they are
+used. Keep them in a variable inside a loop.
+
 An element locator is `{kind: "position", startTagOffset, tagName}` or
 `{kind: "tid", tid}`. Tag names match without ASCII case distinctions. Duplicate
 ids on separate literal elements are ambiguous. Nodes inserted by HTML tree
@@ -75,14 +85,16 @@ implied body. Only authored markers on start tags represented in the tree can be
 stripped. This can make a generated element look literal in the UI; it does not
 authorize an edit. The host must still verify the file revision, tag at the
 requested offset, and uniqueness using the locator/edit APIs. In this example,
-the body locator at offset 1 refuses. No private parse5 parser hooks are used.
+the body locator at offset 1 refuses. The tree is built with parse5's own tree
+adapter interface, and long inline images are read in pieces with a subclass of its
+exported `Tokenizer`. No private parse5 parser hooks are used.
 
 Template contents appear in their element's `children`. Comments are represented explicitly so a
 text replacement cannot erase one by accident. Doctypes are left in the source.
 Attribute names are ASCII-lowercased; attribute and text values are decoded.
 Attribute `valueRange` excludes quotes and is `null` for valueless attributes.
 
-Every successful locator edit returns `{ok: true, text, splices, element}`.
+Every successful locator edit returns `{ok: true, text, splices, element, after}`.
 Refusals return `{ok: false, reason}` without changing anything; exported
 `EditMissReason` lists the reasons. Splices are ordered and non-overlapping, and
 are all relative to the input, **not** to an intermediate edit. Invalid primitive

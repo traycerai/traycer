@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { pinShortDateLocale } from "@/components/chat-search/__tests__/pin-short-date-locale";
@@ -36,6 +36,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   registeredTitles.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   coolAllEpics();
@@ -125,6 +126,7 @@ function renderView(
       results={results({})}
       loadingMore={false}
       loadMoreError={null}
+      indexing={false}
       messagesSearched
       onOpen={onOpen}
       onShowMoreChats={onShowMoreChats}
@@ -179,12 +181,39 @@ describe("ChatSearchResultsView: sections", () => {
     expect(screen.queryByRole("separator")).toBeNull();
   });
 
-  it("shows 'No chats match.' when both sections are empty", () => {
+  it("shows 'No agents match.' when both sections are empty", () => {
     renderView({ results: results({}) });
 
     expect(screen.getByText("No agents match.")).not.toBeNull();
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.queryByRole("separator")).toBeNull();
+  });
+});
+
+describe("ChatSearchResultsView: nothing found yet", () => {
+  it("says messages are still being added while the host indexes", () => {
+    renderView({ indexing: true });
+
+    expect(
+      screen.getByText(
+        "No agents match yet. Some messages are still being added to search.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("No agents match.")).toBeNull();
+  });
+
+  it("adds words to the dots of a show-more page that takes long", () => {
+    vi.useFakeTimers();
+    renderView({
+      results: results({ chatMatches: [chatMatch({ chatId: "c1" })] }),
+      loadingMore: true,
+    });
+
+    expect(screen.queryByText("Still searching…")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(screen.getByText("Still searching…")).toBeTruthy();
   });
 });
 
@@ -655,7 +684,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
       results: results({ chatMatches: [], chatNextCursor: "20" }),
     });
 
-    expect(screen.getByText("No matches on this page.")).toBeTruthy();
+    expect(screen.getByText("Nothing found so far.")).toBeTruthy();
     expect(screen.queryByText("No agents match.")).toBeNull();
     await userEvent.click(
       screen.getByRole("button", { name: "Show more agents" }),
@@ -672,7 +701,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
     expect(
       screen.getByRole("separator", { name: "Matches in messages" }),
     ).toBeTruthy();
-    expect(screen.getByText("No matches on this page.")).toBeTruthy();
+    expect(screen.getByText("Nothing found so far.")).toBeTruthy();
     await userEvent.click(
       screen.getByRole("button", { name: "Show more matches" }),
     );
@@ -691,7 +720,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
     });
 
     expect(screen.getByText("No agents match.")).toBeTruthy();
-    expect(screen.queryByText("No matches on this page.")).toBeNull();
+    expect(screen.queryByText("Nothing found so far.")).toBeNull();
     expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
   });
 });
@@ -858,7 +887,7 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
   }
 
   function openTask(epicId: string, rows: readonly ChatProjection[]): void {
-    const session = newEmptyEpicSession(epicId, "host-a");
+    const session = newEmptyEpicSession(epicId, "host-a").handle;
     session.store.setState({
       chats: {
         allIds: rows.map((row) => row.id),

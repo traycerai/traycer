@@ -108,15 +108,39 @@ function preparedContentMatches(
   );
 }
 
+/** A claim dispatch's own keys: its optional confirmed start is not one. */
+export function claimDispatchKeys(
+  dispatch: Readonly<Record<string, unknown>>,
+): string[] {
+  return Object.keys(dispatch).filter((key) => key !== "confirmedStart");
+}
+
+/** The start a claim confirmed: exactly its three finite numbers. */
+function confirmedStartShape(value: unknown): boolean {
+  return (
+    isFieldRecord(value) &&
+    Object.keys(value).length === 3 &&
+    ["lastTransitionAt", "stamp", "page"].every((key) =>
+      Number.isFinite(value[key]),
+    )
+  );
+}
+
 /**
  * A claim's dispatch: exactly `input`, `status` and `delivery`, or, once its
  * dispatch-phase wake was refused, exactly those with `status: "sending"`,
- * `blocker: "wake"` and an optional non-empty `wakeFailureCode`.
+ * `blocker: "wake"` and an optional non-empty `wakeFailureCode`. Either may
+ * carry the start whose settings the claim confirmed (`confirmedStart`).
  */
 function claimedDispatchShape(
   dispatch: Readonly<Record<string, unknown>>,
 ): boolean {
-  const keys = Object.keys(dispatch);
+  if (
+    Object.hasOwn(dispatch, "confirmedStart") &&
+    !confirmedStartShape(dispatch.confirmedStart)
+  )
+    return false;
+  const keys = claimDispatchKeys(dispatch);
   if (keys.length === 3)
     return keys.every(
       (key) => key === "input" || key === "status" || key === "delivery",

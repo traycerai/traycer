@@ -2,8 +2,10 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { matchesConnectorNamesRead } from "@/lib/query-keys/host-override-keys";
 
 const HOST_LIST_METHOD = "environment.host.list";
+const MCP_SERVERS_LIST_METHOD = "environment.configuration.mcpServers.list";
 
 /**
  * The account-wide read that carries the reader's role in each configuration.
@@ -45,7 +47,7 @@ export function hostListEnvironmentId(
  */
 export const CONFIGURATION_ITEM_READS = [
   "environment.configuration.items",
-  "environment.configuration.mcpServers.list",
+  MCP_SERVERS_LIST_METHOD,
   "environment.members",
   "environment.members.seats",
   "environment.plans.list",
@@ -91,9 +93,34 @@ export function invalidateConfigurationReads(
   environmentId: string,
   reads: ReadonlyArray<keyof HostRpcRegistry & string>,
 ): void {
-  void queryClient.invalidateQueries({
+  void refreshConfigurationReads(queryClient, environmentId, reads);
+}
+
+/** `invalidateConfigurationReads`, settling once the reads on screen have answered or failed. */
+export function refreshConfigurationReads(
+  queryClient: QueryClient,
+  environmentId: string,
+  reads: ReadonlyArray<keyof HostRpcRegistry & string>,
+): Promise<void> {
+  return queryClient.invalidateQueries({
     predicate: (query) =>
       configurationReadMatches(query.queryKey, environmentId, reads),
+  });
+}
+
+/** A first revision verifies item reads, without replacing a fresh directory or placement. */
+export function confirmInitialConfiguration(
+  queries: QueryClient,
+  environmentId: string,
+): void {
+  void queries.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      configurationReadMatches(queryKey, environmentId, REVISION_MOVED_READS) &&
+      !hostQueryKeys.matchesMethodOnAnyHost(
+        queryKey,
+        ENVIRONMENT_LIST_METHOD,
+      ) &&
+      !(hostListEnvironmentId(queryKey) !== null && queryKey.length === 5),
   });
 }
 
@@ -105,6 +132,8 @@ export function configurationReadMatches(
 ): boolean {
   return (
     (queryKey[0] === "cloud-provider-keys" && queryKey[3] === environmentId) ||
+    (reads.includes(MCP_SERVERS_LIST_METHOD) &&
+      matchesConnectorNamesRead(queryKey, environmentId)) ||
     hostQueryKeys.matchesMethodOnAnyHost(queryKey, ENVIRONMENT_LIST_METHOD) ||
     [HOST_LIST_METHOD, ...reads].some(
       (method) => readEnvironmentId(queryKey, method) === environmentId,
@@ -133,6 +162,18 @@ export function refreshComputerPlacementReads(
   queryClient: QueryClient,
   hostId: string | null,
 ): void {
+  // An invalidation joins a first read with no cached data. Its answer
+  // could predate execute, so cancel just this computer's old status first.
+  if (hostId !== null) {
+    void queryClient.cancelQueries({
+      queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+        hostId,
+        "environment.status",
+        {},
+      ),
+      exact: true,
+    });
+  }
   void queryClient.invalidateQueries({
     predicate: (query) =>
       matchesPlacementList(query.queryKey) ||

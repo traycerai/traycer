@@ -12,7 +12,10 @@
 import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
-import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
+import {
+  forgetPlaces,
+  journalKeys,
+} from "@/lib/persist/test-support/held-body-journal-reader";
 import {
   FIRST_ACCOUNT,
   line,
@@ -43,6 +46,7 @@ async function typeThroughAReturn(world: World): Promise<void> {
   await world.rig.type(world.edits.append(0, WORD_1));
   await world.rig.poolAnswers(undefined, undefined);
   await world.rig.poolLeaves();
+  world.rig.serversRecordWhatArrived("answered");
   await world.rig.computerSeeds({
     paragraphs: line(WORD_1),
     position: 72,
@@ -91,12 +95,15 @@ describe("kept words restored onto another computer's document", () => {
       );
     });
     const saved = first.rig.computerSaved();
+    first.rig.serversRecordWhatArrived("answered");
+    const { sessionRecords } = first.rig.transportSpy;
     endProcess();
 
     const second = await startWorld({
       name,
       userId: FIRST_ACCOUNT,
       makeBody: otherComputer(first, saved),
+      sessionRecords,
     });
 
     await waitFor(() =>
@@ -117,6 +124,8 @@ describe("kept words restored onto another computer's document", () => {
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeThroughAReturn(first);
     const saved = first.rig.computerSaved();
+    first.rig.serversRecordWhatArrived("answered");
+    const { sessionRecords } = first.rig.transportSpy;
     endProcess();
     const withTheirs = [`${saved[0]} zz`];
 
@@ -124,6 +133,7 @@ describe("kept words restored onto another computer's document", () => {
       name,
       userId: FIRST_ACCOUNT,
       makeBody: otherComputer(first, withTheirs),
+      sessionRecords,
     });
 
     await waitFor(() =>
@@ -132,5 +142,35 @@ describe("kept words restored onto another computer's document", () => {
     await second.rig.drive();
     expect(second.rig.snapshot().shown).toEqual(withTheirs);
     expect(writesToServers(second.rig)).toBe(0);
+  }, 20_000);
+
+  it("A line the writer replaced takes nothing from the same old line someone else added, where it may have been placed before the app closed", async () => {
+    const name = nextName();
+    const [old] = line();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await first.rig.type(first.edits.replace(0, old, "ask first"));
+    await waitFor(async () =>
+      expect((await journalKeys()).length).toBeGreaterThan(0),
+    );
+    // An older app kept it, which did not note where it placed an edit.
+    await forgetPlaces();
+    // The record says that it did not arrive in the document it was typed in.
+    first.rig.serversRecordWhatArrived("answered");
+    const { sessionRecords } = first.rig.transportSpy;
+    endProcess();
+
+    const second = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      makeBody: otherComputer(first, ["ask first", old]),
+      sessionRecords,
+    });
+
+    await waitFor(async () => {
+      await second.rig.drive();
+      expect(second.rig.snapshot()).toMatchObject({ held: null });
+      expect(second.rig.snapshot().shown).toContain(old);
+      expect(second.rig.snapshot().shown).toContain("ask first");
+    });
   }, 20_000);
 });

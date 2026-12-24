@@ -1,11 +1,9 @@
 import {
-  useContext,
   useState,
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import { Eye, EyeOff, Layers, Mic, PanelTop } from "lucide-react";
 import { toast } from "sonner";
@@ -347,8 +345,6 @@ export function LayoutRegionContextMenuWithItems(props: {
   readonly extraItems: ReactNode | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const readOnly = useContext(ChatStatusReadOnlyContext);
-  if (readOnly) return props.children;
   return (
     <ContextMenu>
       {/* `display: contents` generates no box, so the chrome this wraps keeps
@@ -412,8 +408,6 @@ export function LayoutClusterContextMenu(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [regionId, setRegionId] = useState<RegionId | null>(null);
-  const readOnly = useContext(ChatStatusReadOnlyContext);
-  if (readOnly) return props.children;
   return (
     <ContextMenu>
       <ContextMenuTrigger

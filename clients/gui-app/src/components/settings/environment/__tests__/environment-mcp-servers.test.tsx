@@ -15,7 +15,19 @@ import {
   openDetailsLine,
   openRemoveForGithub,
 } from "./environment-mcp-servers-test-support";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { Profiler } from "react";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  BotConnectorSettingsClient,
+  BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
@@ -36,9 +48,204 @@ import { authnMcpServer } from "./team-environment-cloud-handlers";
 import {
   mountSignedInTeamPage,
   poolSource,
+  TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
 
+class EnvironmentUsageClient implements BotConnectorSettingsClient {
+  readonly requests: string[] = [];
+  readonly gate = Promise.withResolvers<void>();
+  private readonly signInValue: BotConnectorSignIn = {
+    identity: TEAM_TEST_VIEWER,
+    session: 1,
+    credential: 1,
+  };
+
+  signIn(): BotConnectorSignIn {
+    return this.signInValue;
+  }
+
+  subscribe(_listener: () => void): () => void {
+    return () => undefined;
+  }
+
+  async send(
+    request: BotConnectorSettingsRequest,
+    _origin: BotConnectorSignIn,
+  ): Promise<BotConnectorSettingsResult> {
+    if (request.op !== "usage.list") return { kind: "not_found" };
+    this.requests.push(request.environmentId);
+    await this.gate.promise;
+    return { kind: "ok", answer: { op: "usage.list", usage: LINEAR_USAGE } };
+  }
+}
+
+const LINEAR_INSTALL = "963a86c6-6a78-47a2-aa2f-4a724769301a";
+const LINEAR_GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const LINEAR_USAGE: ConnectorUsageResponse = {
+  environmentId: "env-a",
+  installs: [
+    {
+      provider: "linear",
+      installKey: LINEAR_INSTALL,
+      ownershipGeneration: LINEAR_GENERATION,
+      complete: true,
+      total: 1,
+      bots: [
+        {
+          taskId: "linear-task",
+          botOwnerKey: "linear-owner",
+          botChatId: "linear-chat",
+          title: "Linear bot",
+        },
+      ],
+    },
+  ],
+};
+
 describe("The MCP servers page", () => {
+  it("shows usage loading for each committed row render and services-only refetch", async () => {
+    negotiateMethods(ALL_METHODS);
+    const usageClient = new EnvironmentUsageClient();
+    const servicesGate = Promise.withResolvers<void>();
+    let serviceReads = 0;
+    const linearService = {
+      catalogueId: "linear",
+      tools: null,
+      events: {
+        status: "connected" as const,
+        installs: [
+          {
+            id: LINEAR_INSTALL,
+            environmentId: "env-a",
+            provider: "linear",
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status: "connected" as const,
+            statusReason: null,
+          },
+        ],
+      },
+      actionSnapshot: {
+        tools: null,
+        install: {
+          installKey: LINEAR_INSTALL,
+          ownershipGeneration: LINEAR_GENERATION,
+          credentialRevision: 1,
+        },
+      },
+    };
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/connector-services",
+      async () => {
+        serviceReads += 1;
+        if (serviceReads > 1) await servicesGate.promise;
+        return {
+          status: 200,
+          text: JSON.stringify({ connectors: [linearService] }),
+        };
+      },
+    );
+    const committedRows: string[] = [];
+    const recordCommit = (): void => {
+      const row = screen.queryByText("Linear", { exact: true })?.closest("li");
+      if (row !== null && row !== undefined)
+        committedRows.push(row.textContent);
+    };
+    render(
+      <BotConnectorSettingsClientContext value={usageClient}>
+        <Profiler id="environment-mcp-servers" onRender={recordCommit}>
+          <EnvironmentMcpServersPage />
+        </Profiler>
+      </BotConnectorSettingsClientContext>,
+      { wrapper: harness.Wrapper },
+    );
+
+    try {
+      expect(
+        await screen.findByText("Loading bots…", { exact: true }),
+      ).toBeTruthy();
+      expect(usageClient.requests).toEqual(["env-a"]);
+      usageClient.gate.resolve();
+      expect(await screen.findByRole("button", { name: "1 bot" })).toBeTruthy();
+      expect(committedRows.some((text) => text.includes("Loading bots…"))).toBe(
+        true,
+      );
+      expect(committedRows.some((text) => text.includes("1 bot"))).toBe(true);
+      expect(committedRows.every((text) => !text.includes("Unknown"))).toBe(
+        true,
+      );
+
+      const servicesRefetch = harness.queryClient.invalidateQueries({
+        queryKey: connectorServicesEnvironmentKey("env-a"),
+      });
+      expect(
+        await screen.findByText("Loading bots…", { exact: true }),
+      ).toBeTruthy();
+      expect(usageClient.requests).toEqual(["env-a"]);
+
+      servicesGate.resolve();
+      await act(async () => servicesRefetch);
+      expect(await screen.findByRole("button", { name: "1 bot" })).toBeTruthy();
+      expect(usageClient.requests).toEqual(["env-a"]);
+    } finally {
+      usageClient.gate.resolve();
+      servicesGate.resolve();
+    }
+  });
+
+  it("waits for the services read before showing an empty search result", async () => {
+    negotiateMethods(ALL_METHODS);
+    let releaseServices = (): void => undefined;
+    const servicesGate = new Promise<void>((resolve) => {
+      releaseServices = resolve;
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/connector-services",
+      async () => {
+        await servicesGate;
+        return { status: 200, text: JSON.stringify({ connectors: [] }) };
+      },
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    try {
+      await waitFor(() => {
+        expect(
+          harness.cloudRequests.some(
+            (request) =>
+              request.method === "GET" &&
+              new URL(request.url).pathname ===
+                "/api/v3/environments/env-a/connector-services",
+          ),
+        ).toBe(true);
+      });
+      expect(screen.queryByText("No matches", { exact: true })).toBeNull();
+
+      expect(
+        screen.queryByRole("searchbox", { name: "Search connectors" }),
+      ).toBeNull();
+      releaseServices();
+      const search = await screen.findByRole("searchbox", {
+        name: "Search connectors",
+      });
+      await userEvent.type(search, "no-such-connector");
+      expect(
+        await screen.findByText("No matches", { exact: true }),
+      ).toBeTruthy();
+    } finally {
+      releaseServices();
+    }
+  });
+
   it("keeps Add custom beside Connectors, and Remove on each row", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
@@ -405,6 +612,65 @@ describe("The MCP servers page", () => {
     expect(
       await screen.findByText("http · disabled · no provider uses it"),
     ).toBeTruthy();
+  });
+
+  it("removes a server that was switched off with only the server DELETE, after the switch's PATCH and item DELETE", async () => {
+    negotiateMethods(ALL_METHODS);
+    let enabled = true;
+    let removed = false;
+    const item = { key: "github", revision: 4, toolToggles: {}, offFor: [] };
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
+        servers: () =>
+          removed
+            ? []
+            : [
+                declaredServer({
+                  serverId: "srv-1",
+                  name: "github",
+                  item: enabled ? item : null,
+                }),
+              ],
+        hostServers: [],
+      }),
+      "environment.configuration.items.delete": () => {
+        enabled = false;
+        return { outcome: "saved", revision: null };
+      },
+      "environment.configuration.mcpServers.delete": () => {
+        removed = true;
+        return { outcome: "saved", reason: null };
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByText("Enabled · http · all providers");
+    const fetchStart = harness.cloudRequests.length;
+
+    await userEvent.click(screen.getByRole("switch", { name: "github" }));
+    expect(
+      await screen.findByText("http · disabled · no provider uses it"),
+    ).toBeTruthy();
+    await openRemoveForGithub();
+    const remove = within(await screen.findByRole("dialog")).getByRole(
+      "button",
+      { name: "Remove server" },
+    );
+    await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+    await userEvent.click(remove);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("switch", { name: "github" })).toBeNull(),
+    );
+    expect(
+      authnWritesSince(harness, fetchStart).map(({ method, path }) => [
+        method,
+        path,
+      ]),
+    ).toEqual([
+      ["PATCH", "/api/v3/environments/env-a/mcp-servers/srv-1"],
+      ["DELETE", "/api/v3/environments/env-a/items/mcp_server"],
+      ["DELETE", "/api/v3/environments/env-a/mcp-servers/srv-1"],
+    ]);
   });
 
   it("keeps the server enabled when authn refuses its revision-guarded item DELETE", async () => {
@@ -1282,13 +1548,22 @@ describe("The MCP servers page", () => {
       });
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
+      const previews = () =>
+        harness.cloudRequests
+          .map((request) => new URL(request.url))
+          .filter((url) => url.pathname.endsWith("/secrets"));
+      await screen.findByRole("button", { name: "Remove github" });
+      expect(previews()).toHaveLength(0);
       await openRemoveForGithub();
       const dialog = await screen.findByRole("dialog");
 
       expect(within(dialog).getByText("Remove github?")).toBeTruthy();
       for (const line of lines) {
-        expect(within(dialog).getByText(line)).toBeTruthy();
+        expect(await within(dialog).findByText(line)).toBeTruthy();
       }
+      expect(previews().map((url) => url.searchParams.get("secretId"))).toEqual(
+        credential.kind === "none" ? [] : ["sec-1"],
+      );
       expect(within(dialog).queryByText(/Its secret/) === null).toBe(
         credential.kind === "none",
       );
@@ -1297,6 +1572,46 @@ describe("The MCP servers page", () => {
       ).toHaveLength(0);
     },
   );
+
+  it("blocks removal until a failed credential preview is retried", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(personalPoolSource(), {
+      ...handlers({
+        servers: () => [
+          declaredServer({
+            serverId: "srv-1",
+            name: "github",
+            credential: {
+              kind: "secret",
+              secretId: "sec-1",
+              secretName: null,
+              owned: false,
+            },
+          }),
+        ],
+        hostServers: [],
+      }),
+      "environment.secrets.list": () => ({
+        secrets: [OWNED_MCP_SECRET],
+        removed: [],
+      }),
+    });
+    const key = "GET /api/v3/environments/env-personal/secrets";
+    harness.cloudResponses.set(key, () => ({ status: 500, text: "{}" }));
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await openRemoveForGithub();
+    const dialog = within(await screen.findByRole("dialog"));
+    await dialog.findByText("Couldn't check this connector's credential.");
+    const remove = dialog.getByRole("button", { name: "Remove server" });
+    expect(remove).toHaveProperty("disabled", true);
+    harness.cloudResponses.delete(key);
+    await userEvent.click(dialog.getByRole("button", { name: "Retry" }));
+    await dialog.findByText(/was added with this server/);
+    expect(remove).toHaveProperty("disabled", false);
+    expect(
+      harness.paramsOf("environment.configuration.mcpServers.delete"),
+    ).toHaveLength(0);
+  });
 
   it("removes an owned credential with its server id and no separate secret delete", async () => {
     negotiateMethods(ALL_METHODS);
@@ -1326,7 +1641,7 @@ describe("The MCP servers page", () => {
     await openRemoveForGithub();
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText(
+      await within(dialog).findByText(
         "Its secret, MCP_SRV1_GitHub token, was added with this server and is deleted with it.",
       ),
     ).toBeTruthy();

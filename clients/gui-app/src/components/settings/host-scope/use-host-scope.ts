@@ -1,11 +1,14 @@
-import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
 import {
   servingComputerHostIdOf,
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
@@ -33,6 +36,7 @@ import {
   configurationOf,
   environmentPickValue,
   leavesWithConfiguration,
+  type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
@@ -137,6 +141,12 @@ export interface SettingsHostScope extends HostScope {
    * to place it (`hostRowDemotion`): no environment is known to run it.
    */
   readonly shownFromRow: boolean;
+  /**
+   * The saved Personal computer is listed by Personal and awaits its own
+   * status read (or retries a failed one): keep verified members selectable
+   * without marking or auto-picking another row in its place.
+   */
+  readonly waitingPersonalHost: boolean;
   /** The account's own lists have answered, and their newest read did not fail. */
   readonly accountListsAnswered: boolean;
 }
@@ -160,8 +170,13 @@ export function useHostScope(): SettingsHostScope {
   const selection = useSettingsHostScopeStore(
     (s) => s.hostByEnvironment[environmentPickValue(pick)] ?? null,
   );
-  const environmentPicked = useSettingsEnvironmentPickStore(
-    (s) => s.pick !== null,
+  const explicitPick = useSettingsEnvironmentPickStore((s) => s.pick);
+  const defaultPick = useSettingsEnvironmentPickStore((s) => s.defaultPick);
+  const defaultHostId = useSettingsEnvironmentPickStore((s) => s.defaultHostId);
+  const environmentPicked = explicitPick !== null;
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
   );
   const entry = useSettingsHostEntry();
   const configuration = configurationOf(pick);
@@ -180,6 +195,11 @@ export function useHostScope(): SettingsHostScope {
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
   }, [ready, pick, membership.hosts, options.hosts]);
+  const waitingPersonalHost = unreadSavedPersonalHostId(
+    pick,
+    selection,
+    membership.unreadListedHostId,
+  );
   const held = heldForConfirmation({
     selection,
     pick,
@@ -192,19 +212,22 @@ export function useHostScope(): SettingsHostScope {
     membership.retry();
     entry.retry();
   };
-  const mainOptions = heldOptions(
-    settingsMainOptions({
-      options,
-      members,
-      pendingHostId,
-      ready,
-      membershipState,
-      membershipReadFailed: configuration !== null && membership.readFailed,
-      entryFailed: entry.failed,
-      retryLists,
-    }),
-    held,
-    membership.readFailed,
+  const mainOptions = personalWaitOptions(
+    heldOptions(
+      settingsMainOptions({
+        options,
+        members,
+        pendingHostId,
+        ready,
+        membershipState,
+        membershipReadFailed: configuration !== null && membership.readFailed,
+        entryFailed: entry.failed,
+        retryLists,
+      }),
+      held,
+      membership.readFailed,
+    ),
+    waitingPersonalHost !== null,
   );
   const waited = findHostOption(
     options.hosts,
@@ -213,42 +236,29 @@ export function useHostScope(): SettingsHostScope {
       entryUndecided: entry.undecided,
       defaultResolved: entry.defaultResolved,
       pendingHostId,
+      waitingPersonalHost,
       pinned: selection !== null,
       environmentPicked,
       pick,
       activeHostId: servingHostId,
     }),
   );
-  const refusal = useHostReadRefusal(waited?.hostId ?? null);
-  useHoldNobodySignedInSession(waited?.hostId ?? null);
-  const demotion = hostRowDemotion({
-    host: waited,
-    readRefused: refusal.refused,
-    outdated: refusal.outdated,
-  });
-  const { nowMs } = options;
-  const fromRow = useMemo(
-    () =>
-      waited === null || demotion === null
-        ? null
-        : {
-            ...waited,
-            connectable: false,
-            health: hostRowHealth({
-              demotion,
-              health: waited.health,
-              item: waited.item,
-              nowMs,
-            }),
-          },
-    [waited, demotion, nowMs],
+  const { fromRow, retryEntryStatus } = useSettingsHostRow(
+    waited,
+    options.nowMs,
+    entry.retryStatus,
   );
   const hosts = useMemo(
     () => settingsRowHosts(fromRow, members, mainOptions.hosts),
     [fromRow, members, mainOptions.hosts],
   );
-  const liveHost = offeredHostReader(options, hosts);
-  const renderedConfiguration = settingsPickerConfiguration();
+  const liveHost = offeredHostReader(options, hosts, viewerGeneration);
+  const renderedConfiguration = formatSettingsPickerConfiguration(
+    explicitPick,
+    defaultPick,
+    defaultHostId,
+    servingHostId,
+  );
   const readHostAtDispatch = (hostId: string): HostScopeOption | null => {
     const store = useSettingsHostScopeStore.getState();
     if (
@@ -294,22 +304,32 @@ export function useHostScope(): SettingsHostScope {
     },
     fromRow === null ? mainOptions : { ...options, hosts, retryLists },
     readHostAtDispatch,
+    readsPageHost(configuration, ready),
   );
   return {
     ...scope,
-    retryEntryStatus: settingsScopeRetry(
-      demotion,
-      refusal.retryStatus,
-      entry.retryStatus,
-    ),
+    retryEntryStatus,
     activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
+    waitingPersonalHost: waitingPersonalHost !== null,
     ...accountFacts(options),
   };
+}
+
+function formatSettingsPickerConfiguration(
+  pick: EnvironmentPick | null,
+  defaultPick: EnvironmentPick,
+  defaultHostId: string | null,
+  servingHostId: string | null,
+): string {
+  return JSON.stringify([
+    environmentPickValue(pick ?? defaultPick),
+    pick === null ? [defaultHostId, servingHostId] : null,
+  ]);
 }
 
 // Read the same window-local pick stores at the click edge, ahead of React's
@@ -317,23 +337,20 @@ export function useHostScope(): SettingsHostScope {
 function settingsPickerConfiguration(): string {
   const { pick, defaultPick, defaultHostId } =
     useSettingsEnvironmentPickStore.getState();
-  return JSON.stringify([
-    environmentPickValue(pick ?? defaultPick),
-    pick === null
-      ? [
-          defaultHostId,
-          servingComputerHostIdOf(useSelectionAuthorityStore.getState()),
-        ]
-      : null,
-  ]);
+  return formatSettingsPickerConfiguration(
+    pick,
+    defaultPick,
+    defaultHostId,
+    servingComputerHostIdOf(useSelectionAuthorityStore.getState()),
+  );
 }
 
 /** The live inventory can withdraw a row but cannot expand the offered list. */
 function offeredHostReader(
   options: HostOptions,
   offered: readonly HostScopeOption[],
+  viewer: number,
 ): (hostId: string) => HostScopeOption | null {
-  const viewer = currentViewerGeneration();
   return (hostId) => {
     if (
       viewer !== currentViewerGeneration() ||
@@ -390,6 +407,22 @@ function heldForConfirmation(input: {
 }
 
 /**
+ * A saved Personal computer may be missing from the filtered list only
+ * because its own status is still unread. A real removal still offers Forget.
+ */
+function unreadSavedPersonalHostId(
+  pick: EnvironmentPick,
+  selection: SettingsHostSelection | null,
+  unreadListedHostId: string | null,
+): string | null {
+  return pick.kind === "personal" &&
+    selection !== null &&
+    selection.hostId === unreadListedHostId
+    ? selection.hostId
+    : null;
+}
+
+/**
  * Main's lists while the choice is held: no computer to show, waiting on the
  * list's answer, or the list's failure with its Retry once a read fails.
  */
@@ -405,6 +438,20 @@ function heldOptions(
     listsResolved: false,
     listsFailed: main.listsFailed || readFailed,
     isLoading: !readFailed,
+  };
+}
+
+/**
+ * Main's lists while a saved Personal computer awaits its own status: keep
+ * verified Personal members selectable while withholding a vanished verdict
+ * for the unread saved computer.
+ */
+function personalWaitOptions(main: HostOptions, waiting: boolean): HostOptions {
+  if (!waiting) return main;
+  return {
+    ...main,
+    listsResolved: false,
+    isLoading: main.isLoading || !main.listsFailed,
   };
 }
 
@@ -469,6 +516,50 @@ function chooseHost(
   useSettingsHostScopeStore.getState().selectHost(pick, host);
 }
 
+// A failed read leaves the directory row visible, but it must not create a
+// client. Mounting a live overview would immediately start the same read again.
+function useSettingsHostRow(
+  waited: HostScopeOption | null,
+  nowMs: number,
+  entryRetry: (() => void) | null,
+): {
+  readonly fromRow: HostScopeOption | null;
+  readonly retryEntryStatus: (() => void) | null;
+} {
+  const waitedHostId = waited?.hostId ?? null;
+  const refusal = useHostReadRefusal(waitedHostId);
+  useHoldNobodySignedInSession(waitedHostId);
+  const demotion = hostRowDemotion({
+    host: waited,
+    readRefused: refusal.refused,
+    outdated: refusal.outdated,
+  });
+  const fromRow = useMemo(
+    () =>
+      waited === null || demotion === null
+        ? null
+        : {
+            ...waited,
+            connectable: false,
+            health: hostRowHealth({
+              demotion,
+              health: waited.health,
+              item: waited.item,
+              nowMs,
+            }),
+          },
+    [waited, demotion, nowMs],
+  );
+  return {
+    fromRow,
+    retryEntryStatus: settingsScopeRetry(
+      demotion,
+      refusal.retryStatus,
+      entryRetry,
+    ),
+  };
+}
+
 /**
  * The status retry the scope offers: main's entry retry, or for a computer
  * shown from its row after a refused read, that computer's status read again.
@@ -485,7 +576,8 @@ function settingsScopeRetry(
 
 /**
  * The computer the Settings scope waits on and can already name: a pending
- * entry's, or the window's own while nothing is pinned, no environment was
+ * entry's, the saved Personal computer awaiting status, or the window's
+ * own while nothing is pinned, no environment was
  * picked and the default has not resolved. Only while main itself waits in
  * this render, by the entry's own outcome or the default this render knows: a
  * wait it ends (placed, abandoned, failed, defaulted) is never overridden,
@@ -496,6 +588,7 @@ function settingsWaitedHostId(input: {
   readonly entryUndecided: boolean;
   readonly defaultResolved: boolean;
   readonly pendingHostId: string | null;
+  readonly waitingPersonalHost: string | null;
   readonly pinned: boolean;
   readonly environmentPicked: boolean;
   readonly pick: EnvironmentPick;
@@ -504,6 +597,7 @@ function settingsWaitedHostId(input: {
   if (!input.mainWaiting) return null;
   if (input.pendingHostId !== null)
     return input.entryUndecided ? input.pendingHostId : null;
+  if (input.waitingPersonalHost !== null) return input.waitingPersonalHost;
   if (input.pinned || input.environmentPicked || input.defaultResolved)
     return null;
   return input.pick.kind === "unresolved" ? input.activeHostId : null;
@@ -585,11 +679,46 @@ export function useAccountHostScope(): HostScope {
  * wrongly.
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
+  return useOfferedHostScope(selection, useHostOptions());
+}
+
+/** A Still local preview has no saved Settings entry of its own to retry. */
+export function useStillLocalHostScope(
+  selection: HostScopeSelection,
+): SettingsHostScope {
   const options = useHostOptions();
+  const { fromRow, retryEntryStatus } = useSettingsHostRow(
+    findHostOption(options.hosts, selection.scopedHostId),
+    options.nowMs,
+    null,
+  );
+  const hosts = useMemo(
+    () => settingsRowHosts(fromRow, options.hosts, options.hosts),
+    [fromRow, options.hosts],
+  );
+  const scope = useOfferedHostScope(selection, { ...options, hosts });
+  return {
+    ...scope,
+    retryEntryStatus,
+    shownFromRow: fromRow !== null,
+    waitingPersonalHost: false,
+    ...accountFacts(options),
+  };
+}
+
+function useOfferedHostScope(
+  selection: HostScopeSelection,
+  options: HostOptions,
+): HostScope {
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+  );
   return useHostScopeWithOptions(
     selection,
     options,
-    offeredHostReader(options, options.hosts),
+    offeredHostReader(options, options.hosts, viewerGeneration),
+    true,
   );
 }
 
@@ -599,10 +728,30 @@ function useListedAway(host: HostScopeOption | null): boolean {
   return host !== null && hostReadsAway(host, lease);
 }
 
+/**
+ * Whether Settings' scope, with nothing chosen and no computer listed, reads
+ * the page's own host. A configuration that answered names its own
+ * computers: the window's computer, once it moved out, is not that page's
+ * host, and pinned there it read as removed from the account with nothing on
+ * the page leading away.
+ */
+function readsPageHost(
+  configuration: ConfigurationPick | null,
+  ready: boolean,
+): boolean {
+  return configuration === null || !ready;
+}
+
+/**
+ * `pageHostDefault`: with nothing selected, the scope reads the Settings
+ * page's own host (the computer that serves the app), else whatever
+ * `resolveScopedHost` resolves with nothing pinned.
+ */
 function useHostScopeWithOptions(
   selection: HostScopeSelection,
   options: HostOptions,
   readHostAtDispatch: HostScope["readHostAtDispatch"],
+  pageHostDefault: boolean,
 ): HostScope {
   const ambientClient = useHostClient();
   const { hosts, listsResolved, listsFailed, nowMs } = options;
@@ -610,7 +759,8 @@ function useHostScopeWithOptions(
   const { setScopedHostId, defaultsToFirstHost } = selection;
   const pageHostId = useSettingsDefaultHostId(null);
   const activeHostId = useEffectiveHostId();
-  const scopedHostId = selection.scopedHostId ?? pageHostId;
+  const scopedHostId =
+    selection.scopedHostId ?? (pageHostDefault ? pageHostId : null);
 
   // Still loading is not the same as gone, and a list that FAILED cannot prove
   // a host was removed. Both rules — and the reason the `vanished` verdict is

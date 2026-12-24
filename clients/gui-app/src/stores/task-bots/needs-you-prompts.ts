@@ -186,6 +186,78 @@ function liveAnswersFor(
     : (snapshot.byEpic.get(epicId) ?? NO_ANSWERS);
 }
 
+const reasonsByChat = weakMapMemoize(
+  (
+    answers: ReadonlyMap<string, LiveSessionAnswer>,
+  ): ReadonlyMap<string, NeedsYouReason | null> =>
+    new Map([...answers.values()].map((a) => [a.chatId, a.reason])),
+);
+
+const NO_LIVE_REASONS: ReadonlyMap<string, NeedsYouReason | null> = new Map();
+
+/**
+ * What waits on the person in each chat of task `epicId` that has a live
+ * session in this window, by chat id: the session's own reason, or `null`
+ * for nothing. A chat absent from it has no say. Empty while `enabled` is off.
+ */
+export function useLiveChatReasons(
+  epicId: string | null,
+  enabled: boolean,
+): ReadonlyMap<string, NeedsYouReason | null> {
+  const answers = useSyncExternalStore(
+    subscribeLiveAnswers,
+    () => (enabled && epicId !== null ? liveAnswersFor(epicId) : NO_ANSWERS),
+    () => NO_ANSWERS,
+  );
+  return answers.size === 0 ? NO_LIVE_REASONS : reasonsByChat(answers);
+}
+
+/**
+ * Whether a filed request's chat has a live session in this window, which
+ * answers for that chat itself: the one rule for whether a filed request
+ * still waits. A secret request rides no session, so its row stands.
+ */
+function answeredLive(
+  item: NeedsYouItem,
+  answers: ReadonlyMap<string, LiveSessionAnswer>,
+): boolean {
+  const epicId = needsYouItemEpicId(item);
+  const chatId = needsYouItemChatId(item);
+  return (
+    epicId !== null &&
+    chatId !== null &&
+    item.reason !== "secret" &&
+    answers.has(answerKey(epicId, chatId))
+  );
+}
+
+const keepWaiting = weakMapMemoize(
+  (
+    items: ReadonlyArray<NeedsYouItem>,
+    answers: ReadonlyMap<string, LiveSessionAnswer>,
+  ): ReadonlyArray<NeedsYouItem> =>
+    answers.size === 0
+      ? items
+      : items.filter((item) => !answeredLive(item, answers)),
+);
+
+/**
+ * `items` less the ones a live session in this window answers for, by the
+ * rule the pills count with (`useNeedsYouPrompts`), so a row's nested
+ * requests and its pill agree. `items` itself while `enabled` is off.
+ */
+export function useNeedsYouItemsStillWaiting(
+  items: ReadonlyArray<NeedsYouItem>,
+  enabled: boolean,
+): ReadonlyArray<NeedsYouItem> {
+  const answers = useSyncExternalStore(
+    subscribeLiveAnswers,
+    () => (enabled ? liveAnswersFor(null) : NO_ANSWERS),
+    () => NO_ANSWERS,
+  );
+  return keepWaiting(items, answers);
+}
+
 function needsYouPromptsOf(
   items: ReadonlyArray<NeedsYouItem>,
   answers: ReadonlyMap<string, LiveSessionAnswer>,
@@ -193,13 +265,12 @@ function needsYouPromptsOf(
   const prompts: NeedsYouPrompt[] = [];
   for (const item of items) {
     const epicId = needsYouItemEpicId(item);
-    if (epicId === null) continue;
-    const chatId = needsYouItemChatId(item);
-    const answered =
-      chatId !== null &&
-      item.reason !== "secret" &&
-      answers.has(answerKey(epicId, chatId));
-    if (!answered) prompts.push({ epicId, chatId, reason: item.reason });
+    if (epicId === null || answeredLive(item, answers)) continue;
+    prompts.push({
+      epicId,
+      chatId: needsYouItemChatId(item),
+      reason: item.reason,
+    });
   }
   for (const answer of answers.values()) {
     if (answer.reason === null) continue;

@@ -2,7 +2,11 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
-import { providersListQueryKey, queryKeys } from "@/lib/query-keys";
+import {
+  hostQueryKeys,
+  providersListQueryKey,
+  queryKeys,
+} from "@/lib/query-keys";
 import {
   __resetProviderRateLimitFetchesForTests,
   fetchProviderRateLimits,
@@ -126,5 +130,67 @@ describe("refetchProvidersListAfterRefresh", () => {
     expect(otherHostList.fetches()).toBe(0);
     list.dispose();
     otherHostList.dispose();
+  });
+
+  it("refetches environment-scoped native:null providers.list entries without disturbing native sub-queries", async () => {
+    const queryClient = new QueryClient();
+    const scope: ProviderRateLimitFetchScope = {
+      hostId: HOST_ID,
+      queryClient,
+      request: () =>
+        Promise.resolve({
+          totalTokens: 0,
+          remainingTokens: 0,
+          providerRateLimits: null,
+        }),
+    };
+    let envFetches = 0;
+    const envObserver = new QueryObserver(queryClient, {
+      queryKey: [
+        ...hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+          HOST_ID,
+          "providers.list",
+          { native: null, expectedEnvironmentId: "env-a" },
+        ),
+        '["viewer-1",1]',
+      ],
+      queryFn: () => {
+        envFetches += 1;
+        return Promise.resolve({ capturedAt: envFetches });
+      },
+      initialData: { capturedAt: 0 },
+      staleTime: Infinity,
+    });
+    const disposeEnv = envObserver.subscribe(() => undefined);
+
+    let nativeFetches = 0;
+    const nativeObserver = new QueryObserver(queryClient, {
+      queryKey: hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        HOST_ID,
+        "providers.list",
+        {
+          native: {
+            kind: "skills",
+            providerId: "claude-code",
+            scope: "global",
+            workspaceRoot: null,
+          },
+        },
+      ),
+      queryFn: () => {
+        nativeFetches += 1;
+        return Promise.resolve({ capturedAt: nativeFetches });
+      },
+      initialData: { capturedAt: 0 },
+      staleTime: Infinity,
+    });
+    const disposeNative = nativeObserver.subscribe(() => undefined);
+
+    await refetchProvidersListAfterRefresh(scope, [Promise.resolve()]);
+
+    expect(envFetches).toBe(1);
+    expect(nativeFetches).toBe(0);
+    disposeEnv();
+    disposeNative();
   });
 });

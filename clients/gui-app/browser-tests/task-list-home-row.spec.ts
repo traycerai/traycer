@@ -14,6 +14,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // divider and Home's tile. Where each of them sits, and how they look in both
 // themes, is real layout.
 
+/** Three open tasks in two environments, grouped by environment: two headings. */
+const GROUPED = "host=1&listing=mixed&group=environment";
+
 const DESKTOP = { width: 1280, height: 800 } as const;
 const THEMES = ["light", "dark"] as const;
 
@@ -69,28 +72,13 @@ async function background(locator: Locator): Promise<string> {
   return locator.evaluate((el) => getComputedStyle(el).backgroundColor);
 }
 
-/** Asserts Home's icon and label line up with the first heading's icon and name. */
-async function expectAlignedWithHeading(
-  home: Locator,
-  heading: Locator,
-): Promise<void> {
-  const homeIcon = await boxOf(home.locator("svg").first());
-  const homeLabel = await boxOf(home.getByText("Home", { exact: true }));
-  const headingIcon = await boxOf(
-    heading.locator("[aria-hidden] > svg").first(),
-  );
-  const headingName = await boxOf(heading.locator("p").first());
-  expect(Math.abs(homeIcon.x - headingIcon.x)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(homeLabel.x - headingName.x)).toBeLessThanOrEqual(0.5);
-}
-
 test.describe("desktop 1280", () => {
   test.use({ viewport: DESKTOP });
 
-  test("two sections: Home lines up with the headings, under the controls and above the first section", async ({
+  test("two sections: Home lines up with task titles, under the controls and above the first section", async ({
     page,
   }) => {
-    await openStrip(page, true, 3, "");
+    await openStrip(page, true, 3, GROUPED);
     await expect(headingButtons(page)).not.toHaveCount(0);
 
     const home = homeRow(page);
@@ -103,7 +91,14 @@ test.describe("desktop 1280", () => {
     expect(homeBox.y + homeBox.height).toBeLessThanOrEqual(
       firstSection.y + 0.5,
     );
-    await expectAlignedWithHeading(home, headingButtons(page).first());
+    const homeIcon = await boxOf(home.locator("svg").first());
+    const firstTaskTitle = await boxOf(
+      page
+        .locator("[data-task-list-row]")
+        .first()
+        .getByTestId("task-list-row-name"),
+    );
+    expect(Math.abs(homeIcon.x - firstTaskTitle.x)).toBeLessThanOrEqual(0.5);
   });
 
   test("two sections: Home's fill shows only while no task is in front", async ({
@@ -122,18 +117,18 @@ test.describe("desktop 1280", () => {
     expect(await background(home)).not.toBe(resting);
   });
 
-  test("one section: Home draws above the first task row with no overlap with the controls", async ({
+  test("the only section draws no line under its last task, and one once it is folded", async ({
     page,
   }) => {
-    await openStrip(page, true, 3, "host=1&listing=1&ticked=personal");
+    await openStrip(page, true, 3, "host=1&listing=1&group=environment");
+    const section = page.locator("[data-task-list-section]");
+    await expect(section).toHaveCount(1);
     await expect(page.locator("[data-task-list-row]")).toHaveCount(3);
-    await expect(headingButtons(page)).toHaveCount(0);
+    await expect(section).toHaveCSS("border-bottom-width", "0px");
 
-    const controls = await boxOf(page.getByTestId("side-strip-list-controls"));
-    const homeBox = await boxOf(homeRow(page));
-    const firstRow = await boxOf(page.locator("[data-task-list-row]").first());
-    expect(homeBox.y).toBeGreaterThanOrEqual(controls.y + controls.height);
-    expect(homeBox.y + homeBox.height).toBeLessThanOrEqual(firstRow.y + 0.5);
+    await headingButtons(page).click();
+    await expect(page.locator("[data-task-list-row]")).toHaveCount(0);
+    await expect(section).toHaveCSS("border-bottom-width", "1px");
   });
 
   test("collapsed rail: the divider, then Home's tile centred on the rail", async ({
@@ -171,7 +166,7 @@ test.describe("desktop 1280", () => {
       test("Home on: at rest, selected, hovered", async ({
         page,
       }, testInfo) => {
-        await openStrip(page, true, 3, "");
+        await openStrip(page, true, 3, GROUPED);
         await expect(headingButtons(page)).not.toHaveCount(0);
         await away(page);
         await shoot(page, testInfo, `home-on-rest-${colorScheme}`);
@@ -186,7 +181,7 @@ test.describe("desktop 1280", () => {
       });
 
       test("Home off", async ({ page }, testInfo) => {
-        await openStrip(page, false, 3, "");
+        await openStrip(page, false, 3, GROUPED);
         await expect(headingButtons(page)).not.toHaveCount(0);
         await expect(homeRow(page)).toHaveCount(0);
         await away(page);

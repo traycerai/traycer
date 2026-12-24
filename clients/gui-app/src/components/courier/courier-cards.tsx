@@ -1,5 +1,4 @@
-import type { CSSProperties, ReactNode, Ref } from "react";
-import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
+import type { ReactNode, Ref } from "react";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { cn } from "@/lib/utils";
 import {
@@ -17,28 +16,31 @@ import {
 export const COURIER_BOT_OUTLINE = "border border-input";
 
 /**
+ * The bot's bubble's corner. The next steps that stand under a bubble, outside
+ * it, take it too, so the bubble and its steps are one family of shapes.
+ */
+export const COURIER_BOT_CORNER = "rounded-4xl";
+
+/**
  * The bot's bubble: its corner, its outline and its inset. A message and a
  * request the agent raises are both drawn in it. Anything with a corner of its
  * own inside one (a control, an option, a command) is `rounded-sm`: the
  * bubble's 4xl less its py-3 inset, so the corners stay concentric.
+ *
+ * A template, not `cn()`: an exported call trips the lint's denied
+ * only-export-components rule, and these parts never conflict.
  */
-export const COURIER_BOT_BUBBLE = "rounded-4xl border border-input px-4 py-3";
+export const COURIER_BOT_BUBBLE = `${COURIER_BOT_CORNER} ${COURIER_BOT_OUTLINE} px-4 py-3`;
 export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**
- * A bubble's widest, off a touch screen, where its actions stand beside it:
- * the room the widest strip needs (`--courier-strip-room`, set from
- * `COURIER_STRIP_ROOM` on the bubble) is kept free in its column, down
- * to a 13rem reading width, and the bubble never exceeds its own cap (a share
- * of the column). It is the same from the first paint whatever shows, so the
- * actions showing never moves anything: room for every button a strip may
- * hold (`COURIER_STRIP_MOST_BUTTONS`), whether the message offers React or
- * Edit at the moment or not.
+ * A bubble's widest off a touch screen (`useCourierPointerBubbles`): its
+ * column less 3rem on the side away from its sender, the bot's and the
+ * person's alike, so a long message uses the room and still reads as standing
+ * on its sender's side. Its actions take no room: they show on its top edge.
  */
-export const COURIER_BOT_BUBBLE_WIDTH =
-  "max-w-[min(100%,max(13rem,calc(100%_-_var(--courier-strip-room))))]";
-export const COURIER_PERSON_BUBBLE_WIDTH =
-  "max-w-[min(86%,max(13rem,calc(100%_-_var(--courier-strip-room))))]";
+export const COURIER_BOT_BUBBLE_WIDTH = "max-w-[calc(100%_-_3rem)]";
+export const COURIER_PERSON_BUBBLE_WIDTH = "max-w-[calc(100%_-_3rem)]";
 
 /**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
@@ -49,20 +51,20 @@ export const COURIER_PERSON_BUBBLE_WIDTH =
  * Its text is set closer than the transcript's prose, and its inline code is
  * a tint inside the sentence (`[data-courier-bubble]` in `index.css`). The
  * chat's column is its measure: a long reply reaches the column's edge rather
- * than stopping at prose's own line cap, less the room the bot's actions stand
- * in beside its bubbles where they do (`besideActions`), which the greeting
- * keeps too so it is no wider than the bubbles under it. A bubble that
+ * than stopping at prose's own line cap, less the 3rem a pointer's bubbles
+ * keep free on their far side (`pointerBubbles`), which the greeting keeps
+ * too so it is no wider than the bubbles under it. A bubble that
  * `fills` takes the whole width of the box it stands in instead of its
  * text's: over next steps, so the bubble and its steps are one width.
  */
 export function CourierBotBubble(props: {
   readonly ref: Ref<HTMLDivElement> | null;
   readonly focusable: boolean;
-  readonly besideActions: boolean;
+  readonly pointerBubbles: boolean;
   readonly fills: boolean;
   readonly children: ReactNode;
 }) {
-  const { ref, focusable, besideActions, fills, children } = props;
+  const { ref, focusable, pointerBubbles, fills, children } = props;
   const touch = useCourierTouchLine();
   return (
     <div
@@ -71,11 +73,10 @@ export function CourierBotBubble(props: {
       data-courier-highlight-surface="bot"
       data-courier-bubble-box={focusable ? "" : undefined}
       tabIndex={focusable ? courierBubbleTabIndex(touch) : undefined}
-      style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
       className={cn(
         "relative min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         fills ? "w-full" : "w-fit",
-        besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+        pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
         COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show, as
         // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.

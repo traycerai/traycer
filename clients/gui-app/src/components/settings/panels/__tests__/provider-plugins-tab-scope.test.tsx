@@ -336,6 +336,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
     expect(pluginMocks.mutateCalls).toEqual([
       {
         providerId: "codex",
+        environmentId: null,
         scope: "project",
         workspaceRoot: "/Users/dev/app",
         account: null,
@@ -368,6 +369,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
     expect(pluginMocks.mutateCalls).toEqual([
       {
         providerId: "codex",
+        environmentId: null,
         scope: "project",
         workspaceRoot: "/Users/dev/app",
         account: null,

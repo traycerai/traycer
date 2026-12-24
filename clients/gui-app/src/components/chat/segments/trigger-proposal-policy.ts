@@ -1,0 +1,146 @@
+import type { ProposalConfirmation } from "./trigger-proposal-context";
+import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  validateTriggerProposal,
+  type ConnectorTriggerDescriptor,
+  type ConnectorTriggerDescriptors,
+} from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+
+type Account = ConnectorTriggerDescriptor["installs"][number];
+export type ProposalView =
+  | { readonly action: "none"; readonly status: string }
+  | { readonly action: "manage"; readonly status: string }
+  | { readonly action: "connect"; readonly status: string | null }
+  | {
+      readonly action: "allow";
+      readonly status: null;
+      readonly accounts: readonly Account[];
+      readonly requireChoice: boolean;
+    };
+
+interface ProposalRead {
+  readonly blockId: string;
+  readonly proposal: TriggerProposalStamp;
+  readonly list: BotBindingsList | undefined;
+  readonly descriptors: ConnectorTriggerDescriptors | undefined;
+  readonly confirmed: ProposalConfirmation | null;
+  readonly duplicateId: string | null;
+}
+
+export const NEW_PROPOSAL_NEEDED = "Ask the bot to propose this trigger again.";
+export const SCOPE_UNAVAILABLE =
+  "No longer available. Ask the bot to propose this trigger again.";
+
+export function eventTitle(kind: string) {
+  const words = kind.replace(/[._]/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+const unavailable: ProposalView = { action: "none", status: "Unavailable" };
+
+export function triggerProposalView(input: ProposalRead): ProposalView {
+  const { list } = input;
+  const decision = list?.proposalDecision;
+  if (list === undefined || decision === undefined) return unavailable;
+  switch (decision.state) {
+    case "bound": {
+      // A duplicate can have a manual origin or a different proposalRef.
+      const matches = list.bindings.filter(
+        (row) => row.id === decision.bindingId,
+      );
+      const binding = matches[0];
+      if (matches.length !== 1 || binding.createdAt !== decision.createdAt)
+        return unavailable;
+      if (binding.paused) return { action: "manage", status: "Paused" };
+      const duplicate =
+        binding.id === input.duplicateId ||
+        binding.origin === "manual" ||
+        (binding.originRef !== null &&
+          binding.originRef !== undefined &&
+          binding.originRef !== input.blockId);
+      return {
+        action: "manage",
+        status: duplicate ? "Already added" : "Trigger added",
+      };
+    }
+    case "removed":
+      return { action: "none", status: "Removed" };
+    case "disconnected":
+      return { action: "none", status: "Disconnected" };
+    case "unseen":
+      return unseenView(input);
+  }
+}
+
+function unseenView({
+  proposal,
+  descriptors,
+  confirmed,
+}: ProposalRead): ProposalView {
+  if (descriptors === undefined) return unavailable;
+  const provider = connectorCatalogueProvider(proposal.catalogueId);
+  const live = descriptors.providers.find(
+    (entry) => entry.provider === provider,
+  );
+  if (
+    !live ||
+    typeof validateTriggerProposal(proposal, descriptors) === "string"
+  )
+    return unavailable;
+  if (live.installs.length === 0 && provider !== "github")
+    return { action: "connect", status: null };
+  const snapshot = proposal.installSnapshot;
+  if (confirmed?.installKey === null)
+    return { action: "connect", status: "Connection changed" };
+
+  // A disconnected proposal needs its own Settings round trip even if the
+  // service was connected in another window. A connected proposal can
+  // never be redirected to a replacement installation.
+  const connectedHere = new Set(
+    confirmed === null ? [] : [confirmed.installKey],
+  );
+  const eligible =
+    snapshot.state === "connected"
+      ? new Set(snapshot.installKeys)
+      : connectedHere;
+  const chosen = confirmed?.github;
+  const accounts = live.installs.filter(
+    (row) =>
+      eligible.has(row.installKey) &&
+      (!chosen || row.installKey === chosen.installKey),
+  );
+  if (accounts.length > 0)
+    return {
+      action: "allow",
+      status: null,
+      accounts,
+      requireChoice: needsAccountChoice(
+        Boolean(chosen),
+        eligible.size,
+        live.installs.length,
+      ),
+    };
+  if (
+    snapshot.state === "connected" &&
+    live.installs.some((row) => connectedHere.has(row.installKey))
+  ) {
+    return { action: "none", status: NEW_PROPOSAL_NEEDED };
+  }
+  return {
+    action: "connect",
+    status:
+      snapshot.state === "connected" || confirmed !== null
+        ? "Connection changed"
+        : null,
+  };
+}
+
+function needsAccountChoice(
+  chosen: boolean,
+  eligible: number,
+  offered: number,
+) {
+  return !chosen && (eligible > 1 || offered > 1);
+}

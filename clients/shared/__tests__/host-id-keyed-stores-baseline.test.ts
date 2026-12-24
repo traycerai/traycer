@@ -160,6 +160,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
     },
+  "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The local operator's approved code for an interrupted pin file save. Recovery compares the durable key pair and current registry offer with that code before reporting success.",
+  },
+  "shared/host-client/host-key-pin.ts::changedStaticKeys": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "A single directory read records which registry rows failed the local static pin check so Settings can offer verification. The next read computes a fresh set.",
+  },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -194,6 +204,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
+    },
+  "desktop/src/electron-main/browser-view/debug/desktop-touch-frames.ts::touchEnabledSessions":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "The embedded pages of one tab whose debugger session has touch turned on, by that session's id; not a host or mint answer",
     },
   "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts::sessionsByElectronRequestId":
     {
@@ -325,6 +341,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Directory rows (registry rows and the local process row) by host id, not a host answer. It is built with the snapshot from `localEntry`, `remoteEntries` and `lastKnownLocalHostId`, and replaced when any of them is, so it never serves a row the current directory does not hold",
   },
+  "gui-app/src/lib/host/host-directory-service.ts::answeredSandboxNotes": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The control plane's answer to this person's destroy of a sandbox, written over that host's directory row; not a host process's answer. The first refresh started after the note retires it, and a commit under another identity drops it",
+  },
   "gui-app/src/lib/host/host-door-retry.ts::rebuildOwners": {
     class: "NOT-AN-ANSWER",
     reason: "Retry listeners; holds no answer",
@@ -360,6 +381,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "The remote sessions this window's return watch holds, one per computer the selection names, each with the owner identity and auth epoch it was built for: an entry is closed and dropped when its computer leaves the selection's return-watch list or the directory's dialable rows, when that identity or epoch changes, and on dispose. A session the app closed itself, with no fatal, is dropped at the next reconcile and rebuilt at once. The one fact it acts on, a held session's terminal fatal, is read from the session and is replaced when the directory moves",
+  },
+  "gui-app/src/lib/host/return-watch.ts::offline": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Host ids from dead offline leases in one selection snapshot. The return watch rebuilds this set on each reconciliation and consumes it synchronously to hold setup. No host or mint response is retained in it.",
   },
   "gui-app/src/lib/host/return-watch.ts::wanted": {
     class: "NOT-AN-ANSWER",
@@ -407,6 +433,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/auth/host-token-source.ts::tokens": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::table": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::forUser": { class: "RULING", ruling: "G3" },
+  "shared/epic-lanes/artifact-lane-adapter.ts::recordQuestions": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The questions one body connection is waiting on, keyed by their own request id. Each lane has its own map; an entry goes with its answer or its timer, and all of them when the connection drops or the lane closes, so none reaches another host process",
+  },
   "shared/host-client/host-binding-authority-registry.ts::bindings": {
     class: "NOT-AN-ANSWER",
     reason: "Directory rows (registry), not a host answer",

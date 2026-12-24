@@ -1138,8 +1138,7 @@ describe("an artifact row's menu and dialog without an index session, mounted wi
         <SidebarRowMoreMenuFrame
           nodeId={TARGET}
           label="Row actions"
-          className=""
-          size="icon-xs"
+          drawn={{ className: "", size: "icon-xs" }}
         >
           <ArtifactRowMenuItems input={INPUT} surface="dropdown" />
         </SidebarRowMoreMenuFrame>

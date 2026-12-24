@@ -44,11 +44,20 @@ import type {
 } from "@traycer-clients/shared/epic-lanes";
 import { createArtifactLaneAdapter } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import type { ArtifactSubscribeSeedOffer } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type {
+  ArtifactSeedCoverage,
+  ArtifactSubscribeSeedOffer,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  MAX_ARTIFACT_SESSION_RECORDS,
+  type ArtifactPlacing,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { laneBodyTranslationOf } from "./lane-body-translation";
+import { SESSION_RECORDS_WAIT_MS } from "./session-records";
 
 export interface EpicArtifactBodyLanesSources {
   readonly epicId: string;
@@ -80,17 +89,11 @@ export interface EpicArtifactBodyLanesSources {
     transition: ReplicaTransitionToken,
   ) => void;
   /**
-   * The host refuses `artifact.subscribe` outright.
-   *
-   * Not a per-body state and not a retry: it says the installed arm cannot
-   * render bodies at all, which is the one thing `@1` can always do. The
-   * consumer's answer is to fall back to legacy, so this is reported to the
-   * ARM rather than folded into an availability value - a body greying out
-   * would leave the epic on an arm that can never show a body again.
-   *
-   * Called once per refusing lane; the arm coalesces across tiles.
+   * A method refusal applies to the entire task. The runtime closes the
+   * lanes and publishes a typed incompatibility instead of leaving a single
+   * body unavailable.
    */
-  readonly onLaneUnsupported: () => void;
+  readonly onLaneUnsupported: (reason: FatalErrorDetails) => void;
 }
 
 export interface EpicArtifactBodyLanes {
@@ -165,12 +168,26 @@ export interface EpicArtifactBodyLanes {
    * done, `queued` means keep holding these bytes, and `dropped` means stop.
    * Collapsing them to a boolean is what turns "not yet" into "never".
    */
-  sendUpdate(artifactId: string, update: Uint8Array): SendOutcome;
+  sendUpdate(
+    artifactId: string,
+    update: Uint8Array,
+    placed: ArtifactPlacing | null,
+  ): SendOutcome;
   sendAwareness(artifactId: string, frame: Uint8Array): SendOutcome;
   setPublishedSeqDemand(
     artifactId: string,
     need: ArtifactPublishedSeqDemand | null,
   ): void;
+  /**
+   * What saved revisions hold of the documents in `sessions`, the oldest first,
+   * as the host says of `docGuid`, the one it serves. Empty when it says
+   * nothing in time.
+   */
+  readSessionRecords(
+    artifactId: string,
+    docGuid: string,
+    sessions: readonly string[],
+  ): Promise<readonly ArtifactSeedCoverage[]>;
   detachAll(reason: AdapterDetachReason): void;
   closeTransport(): void;
   openTransport(): void;
@@ -292,6 +309,15 @@ export function createEpicArtifactBodyLanes(
     open.delete(artifactId);
     lane.adapter.detach(reason);
     reportAttachment(artifactId, demand.has(artifactId) ? "reset" : "released");
+  }
+
+  /** Attaches a body anew, on a subscription of its own. */
+  function reopenLane(artifactId: string): void {
+    closeLane(artifactId, "superseded");
+    const authorityEpoch = readAuthorityEpoch();
+    if (!isDisposed() && authorityEpoch !== null && demand.has(artifactId)) {
+      openLane(artifactId, authorityEpoch, true);
+    }
   }
 
   function reportAttachment(
@@ -429,6 +455,10 @@ export function createEpicArtifactBodyLanes(
           event.code === "body-moved";
         onRoomEvent(translated.event, bodyMoved);
         if (open.get(artifactId) !== lane) return;
+        if (event.kind === "doc-placed-refused") {
+          reopenLane(artifactId);
+          return;
+        }
         if (event.kind === "doc-snapshot" && hasLiveBody(lane)) {
           reportAttachment(artifactId, "live");
           statePublishedSeqNeed(artifactId, lane);
@@ -478,8 +508,12 @@ export function createEpicArtifactBodyLanes(
           }
         }
         if (lane.transport === "open") statePublishedSeqNeed(artifactId, lane);
-        if (isMethodIncompatibleClose(status.closeReason)) {
-          onLaneUnsupported();
+        const reason = status.closeReason;
+        if (
+          reason?.kind === "fatalError" &&
+          isMethodIncompatibleClose(reason)
+        ) {
+          onLaneUnsupported(reason.details);
         }
       },
       requestReplacement: onReplacementRequested,
@@ -515,8 +549,9 @@ export function createEpicArtifactBodyLanes(
 
   return {
     ensureAttached(artifactId): void {
-      if (isDisposed()) return;
       demand.set(artifactId, (demand.get(artifactId) ?? 0) + 1);
+      // Each lease owns demand even while refusal prevents opening a socket.
+      if (isDisposed()) return;
       // A NEW DEMAND is a person asking, which is the one stimulus that beats a
       // standing refusal without waiting for an edge: it is the adapter's
       // "reattaches ... if it still wants the body" being exercised by an
@@ -556,11 +591,7 @@ export function createEpicArtifactBodyLanes(
       if (!open.has(artifactId)) return;
       // The stock ACK has no batch identifier. Retire the old callbacks
       // before serving another named batch while preserving holder counts.
-      closeLane(artifactId, "superseded");
-      const authorityEpoch = readAuthorityEpoch();
-      if (!isDisposed() && authorityEpoch !== null && demand.has(artifactId)) {
-        openLane(artifactId, authorityEpoch, true);
-      }
+      reopenLane(artifactId);
     },
 
     retireAfterPermissionLoss(artifactId): void {
@@ -672,7 +703,7 @@ export function createEpicArtifactBodyLanes(
 
     attachedArtifactIds: () => Array.from(open.keys()),
 
-    sendUpdate(artifactId, update): SendOutcome {
+    sendUpdate(artifactId, update, placed): SendOutcome {
       const lane = open.get(artifactId);
       if (lane === undefined) {
         return { kind: "queued", reason: "no-body-lane-for-artifact" };
@@ -693,6 +724,7 @@ export function createEpicArtifactBodyLanes(
         kind: "apply-update",
         docGuid: lane.docGuid,
         update,
+        placed,
       });
     },
 
@@ -705,6 +737,21 @@ export function createEpicArtifactBodyLanes(
       }
       publishedSeqDemands.set(artifactId, need);
       if (lane !== undefined) statePublishedSeqNeed(artifactId, lane);
+    },
+
+    async readSessionRecords(artifactId, docGuid, sessions) {
+      const lane = open.get(artifactId);
+      if (lane?.docGuid !== docGuid || sessions.length === 0) return [];
+      const answer = await lane.adapter.readSessionRecords({
+        docGuid,
+        sessions: sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS),
+        waitMs: SESSION_RECORDS_WAIT_MS,
+      });
+      return answer.flatMap((record) =>
+        record?.result === "record"
+          ? [{ docGuid: record.docGuid, snapshotBase64: record.snapshotBase64 }]
+          : [],
+      );
     },
 
     sendAwareness(artifactId, frame): SendOutcome {

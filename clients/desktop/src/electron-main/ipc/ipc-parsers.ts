@@ -225,9 +225,6 @@ export function parseUnsyncedSnapshot(value: unknown): UnsyncedEditsSnapshot {
       // Renderer, preload and main ship in one binary, so a row without it is
       // malformed rather than old, and the guard above drops it.
       unsyncable: entry.unsyncable,
-      ...(typeof entry.workRevision === "string"
-        ? { workRevision: entry.workRevision }
-        : {}),
     });
   }
   return out;
@@ -235,8 +232,6 @@ export function parseUnsyncedSnapshot(value: unknown): UnsyncedEditsSnapshot {
 
 interface ParsedFreshSnapshotResponse {
   readonly requestId: string;
-  readonly supportsExitFence: boolean;
-  readonly heldFenceId: string | undefined;
   readonly snapshot: UnsyncedEditsSnapshot;
 }
 
@@ -252,9 +247,6 @@ export function parseFreshSnapshotResponse(
   return {
     requestId: obj.requestId,
     snapshot,
-    supportsExitFence: obj.supportsExitFence === true,
-    heldFenceId:
-      typeof obj.heldFenceId === "string" ? obj.heldFenceId : undefined,
   };
 }
 
@@ -303,9 +295,17 @@ export function parseQuitDecisionResponse(
   if (!isPlainRecord(value)) return null;
   const requestId = parseRequestId(value.requestId);
   if (requestId === null) return null;
+  const rawRevision = value.snapshotRevision;
+  const snapshotRevision =
+    typeof rawRevision === "number" &&
+    Number.isInteger(rawRevision) &&
+    rawRevision >= 0
+      ? rawRevision
+      : undefined;
   return {
     requestId,
     decision: parseQuitDecision(value.decision),
+    ...(snapshotRevision === undefined ? {} : { snapshotRevision }),
   };
 }
 

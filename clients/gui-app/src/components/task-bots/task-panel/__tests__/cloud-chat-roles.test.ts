@@ -45,7 +45,6 @@ describe("cloudChatRoles for a row its computer has not labelled", () => {
   it("gives a row under a parent nothing states no role, so no list guesses a pane for it", () => {
     const roles = cloudChatRoles({
       rows: [row("no-role", { parentChatId: "parent-not-held" })],
-      statesKinds: true,
       heldParentKind: held({}),
       ownChatIds: [],
     });
@@ -56,7 +55,6 @@ describe("cloudChatRoles for a row its computer has not labelled", () => {
   it("gives a row whose held parent kind is unconfirmed no role either", () => {
     const roles = cloudChatRoles({
       rows: [row("pending", { parentChatId: "parent-not-held" })],
-      statesKinds: true,
       heldParentKind: held({ pending: "unconfirmed" }),
       ownChatIds: [],
     });
@@ -70,7 +68,6 @@ describe("cloudChatRoles for a row its computer has not labelled", () => {
         row("under-artifact", { parentChatId: "a" }),
         row("under-none", { parentChatId: "c" }),
       ],
-      statesKinds: true,
       heldParentKind: held({
         "under-artifact": "artifact",
         "under-none": "none",
@@ -85,7 +82,6 @@ describe("cloudChatRoles for a row its computer has not labelled", () => {
   it("reads a row under one of its owner's rows as that chat's agent, and a top-level one as a bot", () => {
     const roles = cloudChatRoles({
       rows: [row("top", {}), row("child", { parentChatId: "top" })],
-      statesKinds: true,
       heldParentKind: held({}),
       ownChatIds: [],
     });
@@ -94,23 +90,11 @@ describe("cloudChatRoles for a row its computer has not labelled", () => {
     expect(roles.get(keyOf("child"))).toBe("agent");
   });
 
-  it("gives a row from a list that states no kinds no role", () => {
-    const roles = cloudChatRoles({
-      rows: [row("top", {})],
-      statesKinds: false,
-      heldParentKind: held({}),
-      ownChatIds: [],
-    });
-
-    expect(roles.size).toBe(0);
-  });
-
   it("keeps the stated kind of a labelled row whatever its parent", () => {
     const roles = cloudChatRoles({
       rows: [
         row("stated", { chatKind: "bot", parentChatId: "parent-not-held" }),
       ],
-      statesKinds: true,
       heldParentKind: held({}),
       ownChatIds: [],
     });

@@ -1,4 +1,5 @@
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { EpicCreateIntentStep } from "@traycer/protocol/host/epic/unary-schemas";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { NewChatLaunch } from "@/lib/epics/new-chat-prestart";
 import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
@@ -45,7 +46,6 @@ export interface TaskLaunch extends TaskLaunchIds {
  * (`reserved`), then until its tab's own route is showing (`adopted`).
  */
 export interface TaskReservation extends TaskLaunchIds {
-  readonly detailedView: boolean;
   readonly draftId: string;
   readonly hostId: string;
   readonly userId: string | null;
@@ -103,7 +103,6 @@ export interface TaskReservationStores {
 
 /** What a press reserves: the destination and its first message's record. */
 export interface TaskBeginInput {
-  readonly detailedView: boolean;
   /** The draft's document, as the attempt will carry it. */
   readonly content: JsonContent;
   readonly hostId: string;
@@ -202,16 +201,6 @@ export function taskReservationsSnapshot(): ReadonlyMap<
   TaskReservation
 > {
   return taskReservations.getState();
-}
-
-/** The draft's choice applies before dispatch can save the chat's own view. */
-export function useReservedChatDetailedView(chatId: string): boolean | null {
-  return useStore(taskReservations, (reservations) => {
-    for (const task of reservations.values()) {
-      if (task.chatId === chatId) return task.detailedView;
-    }
-    return null;
-  });
 }
 
 /** The Send that opened `tabId`, until its tab's own route shows it. */
@@ -338,7 +327,6 @@ interface SentTask {
 }
 
 interface HeldReservation extends ReservedTask, SentTask {
-  readonly detailedView: boolean;
   readonly tab: EpicViewTab;
   readonly close: () => void;
   readonly saveHandoff: (ids: TaskLaunchIds) => boolean;
@@ -418,7 +406,6 @@ export class PendingTask {
   ): TaskReservation {
     return {
       ...reservation.ids,
-      detailedView: reservation.detailedView,
       draftId: this.draftId,
       hostId: reservation.hostId,
       userId: reservation.userId,
@@ -447,6 +434,14 @@ export class PendingTask {
     return () => {
       if (this.retryPress === retry) this.retryPress = null;
     };
+  }
+
+  settleOpening(epicId: string, unsent: JsonContent[]): void {
+    if (this.issued?.ids.epicId === epicId) {
+      this.issued = null;
+      this.dismiss();
+    }
+    if (unsent.length > 0) this.restoreText(unsent);
   }
 
   retry(): void {
@@ -493,7 +488,6 @@ export class PendingTask {
     this.shown = true;
     this.hold({
       ids,
-      detailedView: input.detailedView,
       hostId: input.hostId,
       userId: input.userId,
       content: input.content,
@@ -649,11 +643,49 @@ export class PendingTask {
     this.issued = null;
   }
 
-  refused(attempt: DraftSubmissionAttempt, kind: string): void {
+  /**
+   * The host accepted a durable create intent that is still waiting on a
+   * service, commit, or sign-in: keep the issued IDs and request intact for
+   * Retry without marking anything unmade.
+   */
+  pendingIntent(attempt: DraftSubmissionAttempt, message: string): void {
     if (this.attempt !== attempt) return;
+    this.view.setState({ deliveryError: message });
+  }
+
+  /**
+   * A durable create intent ended before committing a task and chat
+   * (`task-refused` or `abandoned`): nothing exists under these IDs.
+   */
+  terminalIntentFailure(
+    attempt: DraftSubmissionAttempt,
+    step: Extract<EpicCreateIntentStep, { kind: "task-refused" | "abandoned" }>,
+  ): void {
+    if (this.attempt !== attempt) return;
+    this.madeNothing(attempt);
+    this.view.setState({ deliveryError: step.message });
+  }
+
+  /** `message` is the host's own refusal, where it gave one. */
+  refused(
+    attempt: DraftSubmissionAttempt,
+    kind: string,
+    message: string | null,
+  ): void {
+    if (this.attempt !== attempt) return;
+    if (kind === "mismatch") {
+      // These IDs belong to the original. Return follow-ups without making
+      // the edited request eligible for Retry or another automatic handoff.
+      this.issued = null;
+      this.giveBack(false);
+      this.unmade = null;
+      this.hide();
+      return;
+    }
     this.madeNothing(attempt);
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });
+    else if (message !== null) this.view.setState({ deliveryError: message });
   }
 
   finish(attempt: DraftSubmissionAttempt): void {

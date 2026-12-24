@@ -98,21 +98,18 @@ export async function safelyOpenExternal(url: string): Promise<boolean> {
   try {
     parsed = new URL(url);
   } catch {
-    log.warn("[security] openExternal rejected: unparseable", { url });
+    log.warn("[security] openExternal rejected: unparseable");
     return false;
   }
   if (!ALLOWED_EXTERNAL_SCHEMES.has(parsed.protocol)) {
-    log.warn("[security] openExternal rejected: scheme", {
-      url,
-      scheme: parsed.protocol,
-    });
+    log.warn("[security] openExternal rejected: scheme");
     return false;
   }
   try {
     await shell.openExternal(url);
     return true;
-  } catch (err) {
-    log.error("[security] openExternal failed", { url, err });
+  } catch {
+    log.error("[security] openExternal failed");
     return false;
   }
 }
@@ -272,10 +269,7 @@ export function installNavigationGuard(webContents: WebContents): void {
     if (isAllowedNavigationOrigin(target.origin)) {
       return;
     }
-    log.warn("[security] navigation blocked", {
-      from: currentUrl,
-      to: navigationUrl,
-    });
+    log.warn("[security] navigation blocked");
     event.preventDefault();
     void safelyOpenExternal(navigationUrl);
   });

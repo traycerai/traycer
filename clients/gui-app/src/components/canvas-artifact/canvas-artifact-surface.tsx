@@ -1,18 +1,20 @@
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import { useCallback, useContext, useEffect, useMemo } from "react";
-import type { Awareness } from "y-protocols/awareness";
-import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { deriveCollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { Button } from "@/components/ui/button";
-import { useHostRecordsHubQuery } from "@/hooks/host/use-host-records-hub";
-import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { readDoorReason } from "@traycer/protocol/framework/door-reason";
+import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
+import {
+  allowsHostUpdateGuidance,
+  describeVersionSkew,
+} from "@/lib/host/version-skew-copy";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
-import { useEpicArtifactBodyAwareness } from "@/lib/epic-selectors";
 import { createArtifactByteCache } from "@/lib/sandbox/artifact-serving/artifact-byte-cache";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type {
@@ -31,11 +33,7 @@ import {
 } from "./canvas-surface-context";
 import { canvasDevice, liveBoardSlotBudget } from "./canvas-model";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import {
-  useCanvasLayout,
-  useCanvasLayoutDocument,
-  useRecordsCanvasLayout,
-} from "./use-canvas-layout";
+import { useRecordsCanvasLayout } from "./use-canvas-layout";
 
 export interface CanvasErrorAttachment extends CanvasPageError {
   readonly artifact: ArtifactProjection;
@@ -125,10 +123,8 @@ function LiveCanvasEditorBody({
   onAddError,
   boards,
   store,
-  awareness,
 }: LiveCanvasProps & {
   readonly store: CanvasLayoutStorePort | null;
-  readonly awareness: Awareness | null;
 }) {
   const profile = useAuthStore((state) => state.profile);
   const user = useMemo(
@@ -151,7 +147,6 @@ function LiveCanvasEditorBody({
       viewOnly={viewOnly}
       onAddError={onAddError}
       store={store}
-      awareness={awareness}
       user={user}
       sourceForBoard={sourceForBoard}
       boardFiles={boardFiles}
@@ -161,55 +156,75 @@ function LiveCanvasEditorBody({
     />
   );
 }
-function YjsCanvasSurface(props: LiveCanvasProps) {
-  const store = useCanvasLayout(props.artifactId);
-  const awareness = useEpicArtifactBodyAwareness(props.artifactId, undefined);
-  return (
-    <LiveCanvasEditorBody {...props} store={store} awareness={awareness} />
-  );
+function canvasOpenError(
+  reason: StreamCloseReason | null,
+  hostId: string | null,
+) {
+  if (reason?.kind === "fatalError") {
+    const { code, upgradeGuidance } = reason.details;
+    if (code === "INCOMPATIBLE") {
+      const skew = describeVersionSkew({
+        hostAppVersion: null,
+        clientAppVersion: null,
+        guidance: upgradeGuidance,
+      });
+      if (
+        skew.direction === "host-outdated" &&
+        !allowsHostUpdateGuidance(hostId)
+      )
+        return {
+          message: "This canvas isn’t available in the cloud yet.",
+          retry: false,
+        };
+      return { message: skew.title, retry: false };
+    }
+    const isRefused = code === "FORBIDDEN" || code === "EPIC_ACCESS_DENIED";
+    if (isRefused || code === "UNAUTHORIZED") {
+      const door = readDoorReason(reason.details.doorReason);
+      if (
+        reason.signInVerdict ||
+        door === "token_expired" ||
+        door === "session_revoked"
+      )
+        return { message: "Sign in again to open this canvas.", retry: false };
+      if (isRefused || door === "membership_removed")
+        return {
+          message: "You don’t have access to this canvas.",
+          retry: false,
+        };
+      return {
+        message:
+          "Couldn’t verify access to this canvas. Check your sign-in and try again.",
+        retry: true,
+      };
+    }
+  }
+  return { message: "Couldn’t open this canvas.", retry: true };
 }
-function RecordsCanvasSurface({
-  hostId,
-  ...props
-}: LiveCanvasProps & { readonly hostId: string }) {
-  const streamBinding = useSurfaceHostStreamBinding(hostId);
-  const store = useRecordsCanvasLayout(
-    streamBinding?.wsStreamClient ?? null,
-    props.epicId,
-    props.artifactId,
-  );
-  return <LiveCanvasEditorBody {...props} store={store} awareness={null} />;
-}
+
 function LiveCanvasSurface(props: LiveCanvasProps) {
-  const hostId = useTabHostId();
-  const status = useHostRecordsHubQuery(hostId);
-  const recordsHub = status.data?.recordsHub ?? null;
-  if (recordsHub === null) {
-    if (!status.isError) return null;
+  const hostId = useEpicSessionHostId();
+  const canvas = useRecordsCanvasLayout(props.epicId, props.artifactId);
+  if (canvas !== null && canvas.failure !== null) {
+    const failure = canvasOpenError(canvas.failure.reason, hostId);
     return (
       <div className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 px-4 text-center">
-        <p className="text-sm text-muted-foreground">
-          Couldn’t reach the host to open this canvas.
+        <p role="alert" className="text-sm text-muted-foreground">
+          {failure.message}
         </p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void status.refetch()}
-        >
-          Retry
-        </Button>
+        {failure.retry ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => canvas.store.reopenIfClosed()}
+          >
+            Retry
+          </Button>
+        ) : null}
       </div>
     );
   }
-  return recordsHub ? (
-    <RecordsCanvasSurface
-      key={`records:${props.artifactId}:${hostId}`}
-      hostId={hostId}
-      {...props}
-    />
-  ) : (
-    <YjsCanvasSurface key={`yjs:${props.artifactId}`} {...props} />
-  );
+  return <LiveCanvasEditorBody {...props} store={canvas?.store ?? null} />;
 }
 function FixtureCanvasSurface({
   artifactId,
@@ -224,7 +239,6 @@ function FixtureCanvasSurface({
   readonly artifact: ArtifactProjection;
   readonly fixture: CanvasArtifactFixture;
 }) {
-  const store = useCanvasLayoutDocument(fixture.doc, artifactId);
   const readSpan = useCachedBoardReader(fixture.readSpan);
   const frameEvents = useContext(CanvasFrameEventsContext);
   const manifest = artifact.head ?? null;
@@ -236,7 +250,7 @@ function FixtureCanvasSurface({
   });
   const { boardFiles, boardByteLengths } = useBoardFiles(manifest);
   const liveSlotBudget = useLiveBoardSlotBudget(artifactId);
-  return store === null ? null : (
+  return (
     <CanvasArtifactEditor
       key={artifactId}
       artifactId={artifactId}
@@ -244,8 +258,7 @@ function FixtureCanvasSurface({
       onAddError={(path, error) =>
         onAddError?.({ artifact, boardPath: path, ...error })
       }
-      store={store}
-      awareness={fixture.awareness}
+      store={fixture.store}
       user={fixture.user}
       sourceForBoard={sourceForBoard}
       boardFiles={boardFiles}
@@ -257,7 +270,7 @@ function FixtureCanvasSurface({
 }
 /**
  * A canvas whose boards are its projected head, mounted at its projected
- * folder and read through the tab's host.
+ * folder and read through the task's host.
  */
 function ProjectedCanvasSurface({
   epicId,
@@ -267,7 +280,7 @@ function ProjectedCanvasSurface({
   onAddError,
 }: CanvasArtifactSurfaceProps) {
   const artifacts = useEpicStore((state) => state.artifacts);
-  const client = useTabHostClient();
+  const client = useEpicSessionHostClient();
   const readSpan = useMemo(
     () =>
       createHostObjectReader({
@@ -303,8 +316,8 @@ function ProjectedCanvasSurface({
 }
 /**
  * A canvas whose boards are read from `boards`: on a task read through the
- * index lane, its content pin's head. Its layout is the tab host's, as on
- * any task.
+ * index lane, its content pin's head. Its layout is read from the task's
+ * host, as on any task.
  */
 export function IndexedCanvasArtifactSurface(props: {
   readonly epicId: string;

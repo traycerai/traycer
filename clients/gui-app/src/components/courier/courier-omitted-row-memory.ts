@@ -1,0 +1,283 @@
+import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { freshSpanNamesRow } from "@/components/chat/chat-follow-window-proof";
+import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
+import { exchangeChatIdsOf } from "@/components/courier/courier-transcript-projection";
+import {
+  courierGreetingEndRowId,
+  isBotGreetingRow,
+} from "@/lib/bots-in-tasks/bot-greeting-row";
+import {
+  isOldHistoryRow,
+  type OldHistoryCut,
+} from "@/lib/chat/old-history-cut";
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
+import {
+  skeletonOrdinalByRowId,
+  type OrdinalRange,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+
+/**
+ * Cap on remembered self-empty rows per mounted bot view, matching
+ * `ChatTranscriptRowHeightMemory`. Dropping an older entry only costs one
+ * reload if the reader returns to it.
+ */
+const MAX_REMEMBERED_OMITTED_ROWS = 4000;
+
+/**
+ * Remembers settled rows that the bot-view projection dropped on their own
+ * (`projectCourierTranscript` / `withholdPersonReactionRows`), keyed by row id
+ * and the skeleton `bodyDigest` observed on a fresh unfenced span.
+ *
+ * Without this memory, evicting a hidden tool-only assistant row drops its
+ * message out of `withheldRowIds` and resurrects it as an unloaded placeholder.
+ * At the bottom of a following bot chat, that placeholder shifts the viewport's
+ * visible range off the drawn chat rows, hydrates, vanishes again, and triggers
+ * an eviction/re-hydration livelock.
+ *
+ * Any change to the row's body or context updates `bodyDigest` or fences the
+ * row. A row hidden because it was exchanged with a chat outside
+ * `exchangePeers` reloads once that chat joins them, and only that row does.
+ *
+ * The remembered set outlives a new epoch and the void before it: rows are
+ * keyed by id, not ordinal, and a body that changed with the epoch has a new
+ * digest. Forgetting there would draw every evicted hidden row as a
+ * placeholder until it reloads.
+ */
+export interface CourierOmittedRowMemory {
+  observe(input: {
+    readonly transcript: TranscriptWindow | null;
+    readonly messages: readonly ChatMessage[];
+    readonly keptBeforeJoin: readonly ChatMessage[];
+    readonly exchangePeers: CourierExchangePeers;
+    readonly cut: OldHistoryCut | null;
+  }): void;
+  isOmitted(input: {
+    readonly entry: RowSkeletonEntry;
+    readonly transcript: TranscriptWindow | null;
+    readonly exchangePeers: CourierExchangePeers;
+  }): boolean;
+}
+
+function hasUnsettledCourierSegment(message: ChatMessage): boolean {
+  for (const segment of message.segments) {
+    if (segment.kind === "approval" && segment.decision === null) return true;
+    if (
+      segment.kind === "interview" &&
+      segment.status === "streaming" &&
+      !segment.forkedWithoutAnswer
+    ) {
+      return true;
+    }
+    if (
+      segment.kind === "tool" &&
+      segment.agentMessageSend !== null &&
+      segment.isStreaming
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function greetingBoundaryOrdinal(
+  transcript: TranscriptWindow,
+  ordinals: ReadonlyMap<string, number>,
+): number {
+  const opening = transcript.skeleton[0] ?? transcript.carriedSkeleton[0];
+  if (opening === undefined || !isBotGreetingMessageId(opening.rowId)) {
+    return -1;
+  }
+  const greetingEndRowId = courierGreetingEndRowId(transcript);
+  if (greetingEndRowId === null) return Number.POSITIVE_INFINITY;
+  return ordinals.get(greetingEndRowId) ?? Number.POSITIVE_INFINITY;
+}
+
+function freshRememberableEntry(input: {
+  readonly transcript: TranscriptWindow;
+  readonly ordinals: ReadonlyMap<string, number>;
+  readonly message: ChatMessage;
+  readonly greetingEndOrdinal: number;
+  readonly cut: OldHistoryCut | null;
+}): RowSkeletonEntry | null {
+  const { transcript, ordinals, message, greetingEndOrdinal, cut } = input;
+  if (isBotGreetingRow(message) || personReactionOfRow(message) !== null) {
+    return null;
+  }
+  if (cut !== null && isOldHistoryRow(cut, message)) return null;
+  const ordinal = ordinals.get(message.id);
+  if (ordinal === undefined || ordinal <= greetingEndOrdinal) return null;
+  const entry = transcript.skeleton[ordinal];
+  if (
+    entry === undefined ||
+    entry.rowId !== message.id ||
+    entry.personReaction === true
+  ) {
+    return null;
+  }
+  if (transcript.unavailableRowProofWithheld.get(ordinal) === entry.rowId) {
+    return null;
+  }
+  return freshSpanNamesRow(transcript, ordinal, entry.rowId) ? entry : null;
+}
+
+interface RememberedOmittedRow {
+  readonly bodyDigest: string;
+  /** The chats that would make the row drawn by joining `exchangePeers`. */
+  readonly undrawnChatIds: readonly string[];
+}
+
+function rememberOmittedRow(
+  rememberedByRowId: Map<string, RememberedOmittedRow>,
+  rowId: string,
+  row: RememberedOmittedRow,
+): void {
+  rememberedByRowId.delete(rowId);
+  rememberedByRowId.set(rowId, row);
+  while (rememberedByRowId.size > MAX_REMEMBERED_OMITTED_ROWS) {
+    const oldest = rememberedByRowId.keys().next();
+    if (oldest.done) break;
+    rememberedByRowId.delete(oldest.value);
+  }
+}
+
+export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
+  const rememberedByRowId = new Map<string, RememberedOmittedRow>();
+  let lastFencedMap: ReadonlyMap<number, string> | null = null;
+  let fencedRowIds: ReadonlySet<string> | null = null;
+  let lastWithheldMap: ReadonlyMap<number, string> | null = null;
+  let withheldProofRowIds: ReadonlySet<string> | null = null;
+
+  const isRowFenced = (
+    transcript: TranscriptWindow,
+    rowId: string,
+  ): boolean => {
+    if (transcript.passiveFollowBodyFences.size > 0) {
+      if (lastFencedMap !== transcript.passiveFollowBodyFences) {
+        lastFencedMap = transcript.passiveFollowBodyFences;
+        fencedRowIds = new Set(transcript.passiveFollowBodyFences.values());
+      }
+      if (fencedRowIds?.has(rowId) === true) return true;
+    }
+    if (transcript.unavailableRowProofWithheld.size > 0) {
+      if (lastWithheldMap !== transcript.unavailableRowProofWithheld) {
+        lastWithheldMap = transcript.unavailableRowProofWithheld;
+        withheldProofRowIds = new Set(
+          transcript.unavailableRowProofWithheld.values(),
+        );
+      }
+      if (withheldProofRowIds?.has(rowId) === true) return true;
+    }
+    return false;
+  };
+
+  return {
+    observe(input): void {
+      const { transcript, messages, keptBeforeJoin, exchangePeers, cut } =
+        input;
+      if (transcript === null || transcript.invalidated) return;
+      const keptIds = new Set(keptBeforeJoin.map((row) => row.id));
+      const ordinals = skeletonOrdinalByRowId(transcript.skeleton);
+      const greetingEndOrdinal = greetingBoundaryOrdinal(transcript, ordinals);
+
+      let inGreetingTurn = false;
+      for (const message of messages) {
+        if (message.role === "user") {
+          inGreetingTurn = isBotGreetingRow(message);
+        }
+        if (
+          keptIds.has(message.id) ||
+          message.runState !== null ||
+          hasUnsettledCourierSegment(message)
+        ) {
+          rememberedByRowId.delete(message.id);
+          continue;
+        }
+        if (
+          inGreetingTurn ||
+          (message.persistentMessageId !== null &&
+            isTransientLiveAssistantMessageId(message.persistentMessageId))
+        ) {
+          continue;
+        }
+        const entry = freshRememberableEntry({
+          transcript,
+          ordinals,
+          message,
+          greetingEndOrdinal,
+          cut,
+        });
+        if (entry === null) continue;
+        rememberOmittedRow(rememberedByRowId, entry.rowId, {
+          bodyDigest: entry.bodyDigest,
+          undrawnChatIds: exchangeChatIdsOf(message).filter(
+            (chatId) => !exchangePeers.has(chatId),
+          ),
+        });
+      }
+    },
+
+    isOmitted(input): boolean {
+      const { entry, transcript, exchangePeers } = input;
+      if (entry.personReaction === true) return false;
+      if (transcript === null) return false;
+      if (transcript.untrackedRetainedSiblingRows.has(entry.rowId)) {
+        return false;
+      }
+      if (isRowFenced(transcript, entry.rowId)) return false;
+      const remembered = rememberedByRowId.get(entry.rowId);
+      return (
+        remembered !== undefined &&
+        remembered.bodyDigest === entry.bodyDigest &&
+        !remembered.undrawnChatIds.some((chatId) => exchangePeers.has(chatId))
+      );
+    },
+  };
+}
+
+/**
+ * Keep contiguous hydrated trailing rows that only vanished by collapsing into
+ * a drawn neighbour (`joinCourierLinesAcrossRows` / `withoutHiddenRequestAnswers`)
+ * inside the visible eviction-protection range while the end of the list is
+ * visible. Stops at the first unhydrated ordinal so unloaded agent chatter is
+ * never dragged into hydration.
+ */
+export function extendVisibleOrdinalRangeForHydratedOmittedTail(input: {
+  readonly range: OrdinalRange | null;
+  readonly reachesListEnd: boolean;
+  readonly transcript: TranscriptWindow | null;
+  readonly dependentOmittedRowIds: ReadonlySet<string>;
+}): OrdinalRange | null {
+  const { range, reachesListEnd, transcript, dependentOmittedRowIds } = input;
+  if (
+    range === null ||
+    !reachesListEnd ||
+    transcript === null ||
+    dependentOmittedRowIds.size === 0
+  ) {
+    return range;
+  }
+  let extendedTo = range.toOrdinal;
+  for (
+    let ordinal = range.toOrdinal;
+    ordinal < transcript.rowCount;
+    ordinal += 1
+  ) {
+    const entry = transcript.skeleton[ordinal];
+    if (
+      entry === undefined ||
+      !freshSpanNamesRow(transcript, ordinal, entry.rowId)
+    ) {
+      break;
+    }
+    if (dependentOmittedRowIds.has(entry.rowId)) {
+      extendedTo = ordinal + 1;
+    }
+  }
+  return extendedTo === range.toOrdinal
+    ? range
+    : { fromOrdinal: range.fromOrdinal, toOrdinal: extendedTo };
+}

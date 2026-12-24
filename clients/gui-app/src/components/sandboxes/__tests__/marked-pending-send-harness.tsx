@@ -42,6 +42,7 @@ import {
   recordMapStorageKey,
   STORE_KEYS,
 } from "@/lib/persist/keys";
+import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import type { PreferenceAdmission } from "@/lib/persist/preference-storage";
 import type { PendingSandboxSendDispatch } from "@/stores/sandboxes/pending-sandbox-send-store";
 import type { StoppedSandboxSendReceipt } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
@@ -756,6 +757,9 @@ class FakeMain {
           input: dispatch.input,
           status: "sending",
           delivery: dispatch.delivery,
+          ...(dispatch.confirmedStart === undefined
+            ? {}
+            : { confirmedStart: dispatch.confirmedStart }),
         },
         retryHandledId: requestId,
         observationRequestedAt: at,
@@ -899,6 +903,10 @@ function presence(
   };
 }
 
+function claimDispatchKeys(dispatch: Record<string, unknown>): string[] {
+  return Object.keys(dispatch).filter((key) => key !== "confirmedStart");
+}
+
 /** main's wake failure: a plain sending dispatch now blocked on the wake. */
 function wakeFailed(
   raw: Record<string, unknown>,
@@ -908,7 +916,7 @@ function wakeFailed(
   if (
     !isRecord(dispatch) ||
     dispatch.status !== "sending" ||
-    Object.keys(dispatch).length !== 3
+    claimDispatchKeys(dispatch).length !== 3
   )
     return null;
   return {
@@ -948,15 +956,23 @@ function setPublishedBinding(binding: unknown): void {
     if (typeof listener === "function") Reflect.apply(listener, undefined, []);
 }
 
+const ACCOUNT_AUTH = {
+  captureLocalCredentialRemoval: () => ({ pending: null, outcome: "none" }),
+  isCommittedLocalIdentityAdmitted: (accountId: string): boolean =>
+    seam.admitted && accountId === seam.accountId,
+  localCredentialIssueCurrent: (): boolean => seam.admitted,
+};
+
 /** The window's host binding, as far as a give-back's authority reads it. */
 export function publishAccountBinding(): void {
+  setPublishedBinding({ auth: ACCOUNT_AUTH });
+}
+
+/** {@link publishAccountBinding}, with the directory a delivery reads. */
+export function publishDeliveryBinding(): void {
   setPublishedBinding({
-    auth: {
-      captureLocalCredentialRemoval: () => ({ pending: null, outcome: "none" }),
-      isCommittedLocalIdentityAdmitted: (accountId: string): boolean =>
-        seam.admitted && accountId === seam.accountId,
-      localCredentialIssueCurrent: (): boolean => seam.admitted,
-    },
+    auth: ACCOUNT_AUTH,
+    directory: { getLocalHostId: () => null },
   });
 }
 
@@ -994,16 +1010,18 @@ export const {
   SEEDED,
   SEND_ID,
   answerHost,
+  answerReadySettings,
   createChatCalls,
   deferred,
   mocks,
   mount,
   mountWithoutTask,
   seed,
+  settleAsyncWork,
   waitForCreateChats,
 } = fixture;
-const { NEW_TARGET, installImmediateExclusiveLocks, queueBehindForeignHolder } =
-  fixture;
+export const { NEW_TARGET, TEAM_TARGET } = fixture;
+const { installImmediateExclusiveLocks, queueBehindForeignHolder } = fixture;
 export const { pendingDispatchInFlight } = dispatchModule;
 export const { AGENT_CHAT_NOTICE } = chatSurfaces;
 export const { toast } = sonner;
@@ -1051,10 +1069,10 @@ export interface MarkedRow {
 let sequence = 0;
 
 /** The stage a handed send's create runs under: the sandbox is up, nothing failed. */
-function seedHandoffStage(id: string): void {
+function seedHandoffStage(id: string, target: StagedSandboxTarget): void {
   const surface = pendingSendSurfaceKey(id);
   const stages = useStagedSandboxStore.getState();
-  stages.stage(surface, NEW_TARGET);
+  stages.stage(surface, target);
   stages.begin(surface, false, Date.now() - 24_000, false);
   stages.report(surface, {
     ownerId: null,
@@ -1110,7 +1128,7 @@ export async function seedMarkedClaim(
       sentFromHostId: null,
     },
   };
-  seedHandoffStage(id);
+  seedHandoffStage(id, NEW_TARGET);
   const send = sendFixtures.pendingSend({
     id,
     landingSource: LANDING_SOURCE,
@@ -1182,12 +1200,13 @@ export function endLandingNeverIssued(row: MarkedRow): void {
  * claimed: the landing handoff still holds it unissued.
  */
 export function seedUnconfirmedMarked(): Promise<MarkedRow> {
-  return seedUnconfirmedMarkedAt(Date.now());
+  return seedUnconfirmedMarkedAt(Date.now(), NEW_TARGET);
 }
 
-/** {@link seedUnconfirmedMarked}, handed at `createdAt`. */
+/** {@link seedUnconfirmedMarked}, handed at `createdAt` with `target` staged. */
 export async function seedUnconfirmedMarkedAt(
   createdAt: number,
+  target: StagedSandboxTarget,
 ): Promise<MarkedRow> {
   sequence += 1;
   const id = `marked-send-${sequence}`;
@@ -1200,7 +1219,7 @@ export async function seedUnconfirmedMarkedAt(
     stageKey: stageKeyOf(id),
     retryKey: retryKeyOf(id),
   };
-  seedHandoffStage(id);
+  seedHandoffStage(id, target);
   // A refused stage is where the setup line offers its exits, Cancel included.
   useStagedSandboxStore
     .getState()
@@ -1211,6 +1230,10 @@ export async function seedUnconfirmedMarkedAt(
   landingReleases.set(id, ownershipModule.holdPendingSandboxLanding(id));
   const send = sendFixtures.pendingSend({
     id,
+    // The window remembers which tasks it attached to a team.
+    ...(target.configuration.kind === "team"
+      ? { epicId: `marked-epic-${sequence}` }
+      : {}),
     landingSource: LANDING_SOURCE,
     taskHostId: "task-host",
     sourceMirrorHostId: null,

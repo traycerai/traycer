@@ -1,23 +1,24 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   ACME_PLACE,
   PERSONAL_PLACE,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
+  chooseSkillMode,
   deletedSkill,
   environmentRow,
   findListRow,
   historyVersion,
-  levelPill,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButtons,
   noticeIsShown,
-  pickInPicker,
   searchBoxText,
   unmountSkillsPage,
   waitingChange,
@@ -86,7 +87,6 @@ function notesHistory(): SkillStoreShell {
         description: null,
         places: [WHOLE_ENVIRONMENT],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
     }),
   ];
@@ -97,9 +97,14 @@ function notesHistory(): SkillStoreShell {
   shell.addVersion("v1", { "SKILL.md": "first line\n" }, {});
   shell.addVersion("v2", { "SKILL.md": "second line\n" }, {});
   shell.onWrite = (operation) =>
-    operation.kind === "freeze"
-      ? answered({ outcome: "frozen", held: [] })
-      : answered({ outcome: "live" });
+    operation.kind === "set_mode"
+      ? answered({
+          outcome: "mode_set",
+          mode: operation.mode,
+          held: [],
+          released: [],
+        })
+      : answered({ outcome: "live", skillId: "notes", version: "v3" });
   return shell;
 }
 
@@ -161,16 +166,18 @@ describe("a second press in the same turn", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await findListRow("other"));
     const other = await screen.findByRole("dialog");
-    await user.click(within(other).getByRole("switch", { name: "Frozen" }));
+    chooseSkillMode(other, "frozen");
 
-    expect(shell.writes().map((write) => write.kind)).toEqual([
-      "restore",
-      "freeze",
-    ]);
+    await waitFor(() => {
+      expect(shell.writes().map((write) => write.kind)).toEqual([
+        "restore",
+        "set_mode",
+      ]);
+    });
 
     release();
     await findNotice("Restored");
-    await findNotice("Frozen");
+    await findNotice("Set to Frozen.");
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
     });
@@ -249,7 +256,6 @@ describe("an offline restore of a loaded version", () => {
           description: null,
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
-          usedInstead: null,
         },
       }),
     ];
@@ -377,92 +383,26 @@ function skillAt(
       description,
       places,
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
   });
 }
 
-/** The list top to bottom: a group's heading as its text, a row as its skill's name. */
-function drawnOrder(names: readonly string[]): string[] {
-  return Array.from(screen.getByLabelText("Skills").children).map((child) => {
-    if (child.tagName !== "BUTTON") return child.textContent;
-    const name = names.find((candidate) =>
-      child.textContent.startsWith(candidate),
-    );
-    if (name === undefined)
-      throw new Error(`unexpected row: ${child.textContent}`);
-    return name;
-  });
-}
-
-describe("search inside Bots", () => {
-  it("keeps a skill under every bot it belongs to, drops an empty group, and leaves the counts", async () => {
-    const shell = new SkillStoreShell();
-    const names = ["field-notes", "atlas-only", "quill-notes"];
-    shell.skills = [
-      skillAt(
-        "field-notes",
-        [BOT("Atlas", "chat-atlas"), BOT("Scribe", "chat-scribe")],
-        "Shared across bots",
-      ),
-      skillAt("atlas-only", [BOT("Atlas", "chat-atlas")], "Atlas ledger"),
-      skillAt("quill-notes", [BOT("Quill", "chat-quill")], "Quill ledger"),
-    ];
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await findListRow("field-notes");
-
-    expect(levelPill("All", 3).getAttribute("aria-pressed")).toBe("true");
-    expect(levelPill("Bots", 3)).toBeTruthy();
-    expect(levelPill("Tasks", 0)).toBeTruthy();
-
-    await user.click(levelPill("Bots", 3));
-    await user.type(
-      screen.getByRole("searchbox", { name: "Search skills" }),
-      "shared",
-    );
-
-    expect(drawnOrder(names)).toEqual([
-      "Atlas",
-      "field-notes",
-      "Scribe",
-      "field-notes",
-    ]);
-    expect(levelPill("All", 3)).toBeTruthy();
-    expect(levelPill("Bots", 3)).toBeTruthy();
-    expect(levelPill("Tasks", 0)).toBeTruthy();
-
-    await user.click(levelPill("All", 3));
-
-    expect(drawnOrder(names)).toEqual(["field-notes"]);
-    expect(levelPill("Bots", 3)).toBeTruthy();
-  });
-});
-
-describe("the search and the level", () => {
-  function twoSkills(): SkillStoreShell {
+describe("the search", () => {
+  it("is kept through Deleted", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       skillAt("notes", [WHOLE_ENVIRONMENT], "Team notes"),
       skillAt("scribe-skill", [BOT("Scribe", "chat-scribe")], "For Scribe"),
     ];
     shell.deleted = [deletedSkill({ skillId: "retired" })];
-    return shell;
-  }
-
-  it("keeps both through Deleted", async () => {
-    mountSkillsPage(twoSkills(), "team", "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await findListRow("notes");
     await user.type(
       screen.getByRole("searchbox", { name: "Search skills" }),
       "scribe",
     );
-    await user.click(levelPill("Bots", 1));
-    expect(drawnOrder(["notes", "scribe-skill"])).toEqual([
-      "Scribe",
-      "scribe-skill",
-    ]);
+    expect(screen.queryByRole("button", { name: /^notes/ })).toBeNull();
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     expect(await screen.findByText("retired")).toBeTruthy();
@@ -470,15 +410,16 @@ describe("the search and the level", () => {
     await user.click(screen.getByRole("tab", { name: /^Skills/ }));
 
     expect(searchBoxText()).toBe("scribe");
-    expect(levelPill("Bots", 1).getAttribute("aria-pressed")).toBe("true");
-    expect(drawnOrder(["notes", "scribe-skill"])).toEqual([
-      "Scribe",
-      "scribe-skill",
-    ]);
+    expect(await findListRow("scribe-skill")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^notes/ })).toBeNull();
   });
 
-  it("clears both when the page moves to another environment", async () => {
-    const shell = twoSkills();
+  it("clears when the page moves to another environment", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      skillAt("notes", [WHOLE_ENVIRONMENT], "Team notes"),
+      skillAt("scribe-skill", [BOT("Scribe", "chat-scribe")], "For Scribe"),
+    ];
     shell.places = [environmentRow(PERSONAL_PLACE), environmentRow(ACME_PLACE)];
     mountSkillsPage(shell, "team", "admin");
     shell.environmentId = null;
@@ -488,14 +429,14 @@ describe("the search and the level", () => {
       screen.getByRole("searchbox", { name: "Search skills" }),
       "no such skill",
     );
-    await user.click(levelPill("Bots", 1));
     expect(screen.getByText("No skills match.")).toBeTruthy();
 
-    await pickInPicker(user, "Acme", "Personal");
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
 
     expect(await findListRow("notes")).toBeTruthy();
     expect(searchBoxText()).toBe("");
-    expect(levelPill("All", 2).getAttribute("aria-pressed")).toBe("true");
   });
 });
 
@@ -509,14 +450,12 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
     listedSkill({
       skillId: "notes",
       shared: "v-gone",
-      frozen: false,
       inUse: {
         version: "w-back",
         name: "notes",
         description: null,
         places: [WHOLE_ENVIRONMENT],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
       waiting: [waitingChange({ version: "w-back", name: "notes" })],
       ...fields,
@@ -531,11 +470,9 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
   return shell;
 }
 
-async function openDecision(
-  user: UserEvent,
-  name: "Review" | "View",
-): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("button", { name }));
+async function openDecision(user: UserEvent): Promise<HTMLElement> {
+  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  await user.click(needsApprovalRowButtons(strip, false)[0]);
   const review = await screen.findByRole("dialog");
   await waitFor(() => {
     expect(diffLines().added).toContain("brought back");
@@ -548,7 +485,7 @@ describe("Accepting restores this skill", () => {
     mountSkillsPage(restoringProposal({}), "team", "admin");
     const user = userEvent.setup();
 
-    const review = await openDecision(user, "Review");
+    const review = await openDecision(user);
 
     const text = review.textContent;
     const useAt = text.indexOf("Already in use");
@@ -563,7 +500,7 @@ describe("Accepting restores this skill", () => {
       listedSkill({
         skillId: "brand-new",
         shared: null,
-        frozen: true,
+        mode: "supervised",
         inUse: null,
         waiting: [waitingChange({ version: "w-new", name: "brand-new" })],
       }),
@@ -575,9 +512,11 @@ describe("Accepting restores this skill", () => {
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(needsApprovalRowButtons(strip, false)[0]);
+    const review = await screen.findByRole("dialog");
 
-    const review = await openDecision(user, "Review");
-
+    expect(await within(review).findByText("brought back")).toBeTruthy();
     expect(within(review).queryByText(RESTORES)).toBeNull();
   });
 
@@ -587,14 +526,13 @@ describe("Accepting restores this skill", () => {
       listedSkill({
         skillId: "notes",
         shared: "v1",
-        frozen: true,
+        mode: "supervised",
         inUse: {
           version: "v1",
           name: "notes",
           description: null,
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
-          usedInstead: null,
         },
         waiting: [waitingChange({ version: "w-back", name: "notes" })],
       }),
@@ -608,7 +546,7 @@ describe("Accepting restores this skill", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const review = await openDecision(user, "Review");
+    const review = await openDecision(user);
 
     expect(within(review).queryByText(RESTORES)).toBeNull();
     expect(within(review).queryByText("Removes this skill.")).toBeNull();
@@ -620,14 +558,13 @@ describe("Accepting restores this skill", () => {
       listedSkill({
         skillId: "notes",
         shared: "v1",
-        frozen: true,
+        mode: "supervised",
         inUse: {
           version: "v1",
           name: "notes",
           description: null,
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
-          usedInstead: null,
         },
         waiting: [
           waitingChange({ version: "w-back", name: "notes", gone: true }),
@@ -638,18 +575,19 @@ describe("Accepting restores this skill", () => {
     goneVersion(shell, "w-back");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Review" }));
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 
     expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
     expect(within(review).queryByText(RESTORES)).toBeNull();
   });
 
-  it("does not show it to a member opening View", async () => {
+  it("does not show it to a member opening a waiting review", async () => {
     mountSkillsPage(restoringProposal({ reviewer: false }), "team", "editor");
     const user = userEvent.setup();
 
-    const review = await openDecision(user, "View");
+    const review = await openDecision(user);
 
     expect(within(review).queryByText(RESTORES)).toBeNull();
     expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();

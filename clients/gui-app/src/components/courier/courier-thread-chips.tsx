@@ -1,20 +1,22 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import { displayTitle } from "@/lib/display-title";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { Button } from "@/components/ui/button";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
-  threadDisplayTitle,
+  viewerThreadsAt,
   threadPreviewLine,
   threadPreviewTitle,
-  viewersThreadAt,
 } from "@/lib/bots-in-tasks/start-thread";
 import { cn } from "@/lib/utils";
 import {
@@ -50,31 +52,40 @@ const CHIP_ALIGN = {
 export function CourierThreadChip(props: {
   readonly scope: CourierChatScope;
   readonly anchorId: string;
-  /** The bubble's text, which names the thread until its first message does. */
-  readonly anchorText: string;
   readonly align: "start" | "end";
 }): ReactNode {
   const { scope, anchorId } = props;
-  const thread = useEpicStore(
-    useShallow((s) => {
-      const chat = viewersThreadAt(s.chats.byId, scope.botChatId, anchorId);
-      return chat === null
-        ? null
-        : {
-            id: chat.id,
-            title: chat.title,
-            hostId: chat.hostId ?? scope.hostId,
-          };
-    }),
+  const threads = useEpicStore(
+    useShallow((s) => viewerThreadsAt(s.chats.byId, scope.botChatId, anchorId)),
   );
+  return threads.map((thread) => (
+    <ThreadChip
+      key={thread.id}
+      thread={thread}
+      scope={scope}
+      align={props.align}
+    />
+  ));
+}
+
+function ThreadChip(props: {
+  thread: ChatProjection;
+  scope: CourierChatScope;
+  align: "start" | "end";
+}): ReactNode {
+  const { thread, scope } = props;
   const summary = useCourierThreadSummary({
-    hostId: thread?.hostId ?? null,
-    chatId: thread?.id ?? "",
+    hostId: thread.hostId,
+    chatId: thread.id,
   });
-  const inFront = useThreadInFront(scope.taskId, thread?.id ?? null);
-  if (thread === null) return null;
+  const inFront = useThreadInFront(scope.taskId, thread.id);
   const count = summary?.count ?? null;
   const side = CHIP_ALIGN[props.align];
+  const { setNodeRef, onPointerDown, cursorClass } = useTaskChatNameDrag({
+    chatId: thread.id,
+    hostId: thread.hostId,
+    jump: null,
+  });
   return (
     <div className={cn("flex w-full min-w-0 items-start", side.row)}>
       <span
@@ -85,20 +96,22 @@ export function CourierThreadChip(props: {
         )}
       />
       <Button
+        ref={setNodeRef}
+        onPointerDown={onPointerDown}
         type="button"
         variant="card-row"
         size="thread-chip"
-        className={cn("w-fit max-w-lg min-w-0 shrink", side.chip)}
+        className={cn("w-fit max-w-lg min-w-0 shrink", side.chip, cursorClass)}
         data-testid="courier-thread-chip"
         aria-current={inFront ? "true" : undefined}
         onClick={() => {
-          openThread(scope.taskId, thread.id);
+          openThread(scope.taskId, thread.id, null);
         }}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-2.5">
             <span className="min-w-0 truncate font-semibold text-foreground">
-              {threadDisplayTitle(thread.title, props.anchorText)}
+              {displayTitle(thread.title, "thread")}
             </span>
             <span className="flex shrink-0 items-center gap-0.5 text-ui-sm font-semibold text-info-foreground">
               {count === null || count === 0 ? null : messageCountLabel(count)}

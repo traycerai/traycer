@@ -90,6 +90,7 @@ import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-
 import {
   basePersistOptions,
   CURRENT_PERSIST_VERSION,
+  landingDraftKey,
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
@@ -99,6 +100,7 @@ import {
   landingDraftIsRetired,
   landingDraftMayRestore,
   landingDraftPresentation,
+  listedDraftsAllowedToRestore,
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
@@ -581,6 +583,8 @@ interface LandingDraftStoreState {
 }
 
 export const LANDING_DRAFT_PERSIST_KEY = persistKey(STORE_KEYS.landingDraft);
+let browserOwner = useAuthStore.getState().contextMetadata?.userId ?? null;
+let failedWriteOwner: string | null = null;
 const MAX_DRAFT_WORKSPACE_FOLDERS = 50;
 
 let projectedLandingLineage: LandingDraftLineage = {};
@@ -685,9 +689,9 @@ function isDeviceOnlyLandingDraft(draft: {
 /**
  * Whether a marker may be written on `draft`: only on a row the mirror never
  * took. A mirrored row is the host's, and the host's next copy of it replaces
- * the row whole, marker and all, so the environment a person chose for it
- * would be lost and what they add to it offered to that host. A New task or
- * New factory opened over a mirrored draft takes a fresh draft instead.
+ * the row whole, marker and all, so the marker would be lost and what the
+ * person adds to it offered to that host. A New task opened over a mirrored
+ * draft takes a fresh draft instead.
  */
 export function landingDraftMayTakeMarker(draft: {
   readonly adoption: LandingDraftAdoption;
@@ -828,12 +832,212 @@ function joinDeviceOnlyDrafts(
   });
 }
 
+function ownsBrowserBucket(name: string): boolean {
+  return (
+    localPersistenceEnabled &&
+    !applyingDesktopProjection &&
+    browserOwner !== null &&
+    name === landingDraftKey(browserOwner) &&
+    !accountPreferencesServedByMainProcess()
+  );
+}
+
+function readDraftEntry(name: string): string | null {
+  return joinDeviceOnlyDrafts(
+    window.localStorage.getItem(name),
+    window.localStorage.getItem(deviceOnlyDraftsKey(name)),
+  );
+}
+
+function entryRows(value: string | null): readonly unknown[] {
+  const parsed: unknown = value === null ? null : JSON.parse(value);
+  return isRecord(parsed) &&
+    isRecord(parsed.state) &&
+    Array.isArray(parsed.state.drafts)
+    ? parsed.state.drafts
+    : [];
+}
+
+function entryState(value: string | null): Record<string, unknown> {
+  const parsed: unknown = value === null ? null : JSON.parse(value);
+  return isRecord(parsed) && isRecord(parsed.state) ? parsed.state : {};
+}
+
+/**
+ * `own` with what the shared entry kept beside its rows: the host drafts it
+ * listed without a cached row, and its selection when that draft is adopted.
+ */
+function withSharedView(
+  own: string | null,
+  shared: string | null,
+  adopted: ReadonlySet<string | null>,
+): { readonly value: string; readonly carried: boolean } {
+  const into = entryState(own);
+  const from = entryState(shared);
+  const listed = (state: Record<string, unknown>): readonly unknown[] =>
+    Array.isArray(state.omittedDrafts) ? state.omittedDrafts : [];
+  const known = new Set([...entryRows(own), ...listed(into)].map(rowId));
+  const added = listed(from).filter((row) => !known.has(rowId(row)));
+  const pick = (key: string): unknown =>
+    into[key] ?? (adopted.has(rowId({ id: from[key] })) ? from[key] : null);
+  return {
+    value: JSON.stringify({
+      version: CURRENT_PERSIST_VERSION,
+      state: {
+        ...into,
+        omittedDrafts: [...listed(into), ...added],
+        activeDraftId: pick("activeDraftId"),
+        resumeDraftId: pick("resumeDraftId"),
+      },
+    }),
+    carried: added.length > 0,
+  };
+}
+
+/** The account a row names: its New task mark, else its returned sandbox's. */
+function rowAccount(row: unknown): unknown {
+  if (!isRecord(row)) return null;
+  const intro = isRecord(row.intro) ? row.intro.accountId : null;
+  const returned = isRecord(row.returnedSandbox)
+    ? row.returnedSandbox.userId
+    : null;
+  return intro ?? returned ?? null;
+}
+
+function writeDraftEntry(name: string, value: string): void {
+  const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
+  if (deviceOnly !== null) {
+    window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
+    window.localStorage.setItem(name, shared);
+    return;
+  }
+  window.localStorage.setItem(name, shared);
+  window.localStorage.removeItem(deviceOnlyDraftsKey(name));
+}
+
+function remainingSharedEntry(
+  sharedState: Record<string, unknown>,
+  left: readonly unknown[],
+): string {
+  const leftIds = new Set(left.map(rowId));
+  const keepId = (key: string): unknown => {
+    const id = rowId({ id: sharedState[key] });
+    return id !== null && leftIds.has(id) ? sharedState[key] : null;
+  };
+  return JSON.stringify({
+    version: CURRENT_PERSIST_VERSION,
+    state: {
+      ...sharedState,
+      drafts: left,
+      omittedDrafts: [],
+      activeDraftId: keepId("activeDraftId"),
+      resumeDraftId: keepId("resumeDraftId"),
+    },
+  });
+}
+
+function restoreStorageSlot(key: string, raw: string | null): void {
+  try {
+    if (raw === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, raw);
+  } catch {
+    // Best-effort rollback under full storage; throw the primary error below.
+  }
+}
+
+function rollbackOwnBucket(name: string, own: string | null): void {
+  try {
+    if (own !== null) {
+      writeDraftEntry(name, own);
+    } else {
+      window.localStorage.removeItem(name);
+      window.localStorage.removeItem(deviceOnlyDraftsKey(name));
+    }
+  } catch {
+    // Best-effort rollback under full storage; throw the primary error below.
+  }
+}
+
+function pendingCloseOmittedIds(
+  state: Record<string, unknown>,
+): readonly string[] {
+  if (!Array.isArray(state.omittedDrafts)) return [];
+  const ids: string[] = [];
+  for (const row of state.omittedDrafts) {
+    if (isRecord(row) && row.closed === "requested") {
+      const id = rowId(row);
+      if (id !== null) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+// Every account shared one entry before entries were per account. Its rows
+// with this account's mark or none land here by id before they leave it, so a
+// pass repeated or cut short between the writes makes no second copy.
+function adoptSharedLandingDrafts(name: string): void {
+  const shared = LANDING_DRAFT_PERSIST_KEY;
+  const sharedDeviceKey = deviceOnlyDraftsKey(shared);
+  const rawShared = window.localStorage.getItem(shared);
+  const rawSharedDevice = window.localStorage.getItem(sharedDeviceKey);
+  const sharedEntry = joinDeviceOnlyDrafts(rawShared, rawSharedDevice);
+  if (sharedEntry === null) return;
+  const rows = entryRows(sharedEntry);
+  const sharedState = entryState(sharedEntry);
+  const sharedOmitted = sharedState.omittedDrafts;
+  if (
+    rows.length === 0 &&
+    (!Array.isArray(sharedOmitted) || sharedOmitted.length === 0)
+  )
+    return;
+  const own = readDraftEntry(name);
+  const closingOmitted = pendingCloseOmittedIds(entryState(own));
+  const closingOmittedIds = new Set<string | null>(closingOmitted);
+  const held = new Set([...entryRows(own).map(rowId), ...closingOmitted]);
+  const taken = rows.filter((row) =>
+    [null, browserOwner].some((account) => account === rowAccount(row)),
+  );
+  const fresh = taken.filter((row) => !held.has(rowId(row)));
+  const adoptedIds = new Set(
+    taken.filter((row) => !closingOmittedIds.has(rowId(row))).map(rowId),
+  );
+  const view = withSharedView(own, sharedEntry, adoptedIds);
+  const merged = joinDeviceOnlyDrafts(view.value, JSON.stringify(fresh));
+  let wroteOwn = false;
+  if ((fresh.length > 0 || view.carried) && merged !== null) {
+    writeDraftEntry(name, merged);
+    wroteOwn = true;
+  }
+  const takenRows = new Set(taken);
+  const left = rows.filter((row) => !takenRows.has(row));
+  try {
+    if (left.length > 0) {
+      writeDraftEntry(shared, remainingSharedEntry(sharedState, left));
+    } else {
+      window.localStorage.removeItem(shared);
+      window.localStorage.removeItem(sharedDeviceKey);
+    }
+  } catch (error) {
+    if (wroteOwn) rollbackOwnBucket(name, own);
+    restoreStorageSlot(sharedDeviceKey, rawSharedDevice);
+    restoreStorageSlot(shared, rawShared);
+    throw error;
+  }
+}
+
 const landingDraftStorage: StateStorage = {
-  getItem: (name) =>
-    joinDeviceOnlyDrafts(
-      window.localStorage.getItem(name),
-      window.localStorage.getItem(deviceOnlyDraftsKey(name)),
-    ),
+  getItem: (name) => {
+    if (!ownsBrowserBucket(name)) return null;
+    try {
+      adoptSharedLandingDrafts(name);
+    } catch (error) {
+      // An unreadable shared entry must not keep this account's drafts away.
+      appLogger.warn("[landing-draft] shared drafts were not adopted", {
+        error: describeLogError(error),
+      });
+    }
+    return readDraftEntry(name);
+  },
   // Ordered to fail toward privacy and toward keeping text. Device-only rows
   // are written to their own key FIRST, and only then the shared key without
   // them: a failed private write leaves both keys as they were, so nothing
@@ -845,17 +1049,17 @@ const landingDraftStorage: StateStorage = {
   // private. A row leaves the private key only as its task lands, and that
   // landing deletes the row next.
   setItem: (name, value) => {
-    if (!localPersistenceEnabled) return;
-    const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
-    if (deviceOnly !== null) {
-      window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
-      window.localStorage.setItem(name, shared);
-      return;
+    if (!ownsBrowserBucket(name)) return;
+    try {
+      writeDraftEntry(name, value);
+      if (failedWriteOwner === browserOwner) failedWriteOwner = null;
+    } catch (error) {
+      failedWriteOwner = browserOwner;
+      throw error;
     }
-    window.localStorage.setItem(name, shared);
-    window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
   removeItem: (name) => {
+    if (!ownsBrowserBucket(name)) return;
     window.localStorage.removeItem(name);
     window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
@@ -1575,8 +1779,13 @@ function applyLandingDraftOwnershipChange(
 function readProjectedDrafts(
   snapshot: DesktopPerWindowSnapshot,
 ): ReadonlyArray<LandingDraftTab> {
+  const allowed = listedDraftsAllowedToRestore(
+    snapshot.landingDrafts.map(({ id }) => id),
+  );
+  const mayRestore = (draftId: string): boolean =>
+    allowed?.has(draftId) ?? landingDraftMayRestore(draftId);
   return snapshot.landingDrafts.flatMap((draft) => {
-    if (!landingDraftMayRestore(draft.id)) return [];
+    if (!mayRestore(draft.id)) return [];
     // T6: the desktop payload now carries real rich content (hash-only image
     // nodes, mentions, marks). A draft whose `content` fails the doc-shape
     // guard is dropped - strict, no fallback (no back-compat; dev feature).
@@ -1865,6 +2074,22 @@ const confirmingDrafts = new Set<string>();
 
 export function landingConfirmationInProgress(): boolean {
   return confirmingDrafts.size !== 0;
+}
+
+/**
+ * Places the task of a draft whose delivery `place` records. The sweep that
+ * delivery starts leaves this draft, and its tab, to `place`.
+ */
+export function placeConfirmedLandingDraft(
+  draftId: string,
+  place: () => void,
+): void {
+  confirmingDrafts.add(draftId);
+  try {
+    place();
+  } finally {
+    confirmingDrafts.delete(draftId);
+  }
 }
 
 /** The confirmation is for this row, its runtime and its ownership epoch. */
@@ -3045,7 +3270,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
       },
     }),
     {
-      ...basePersistOptions(LANDING_DRAFT_PERSIST_KEY),
+      ...basePersistOptions(landingDraftKey(browserOwner)),
       storage: createJSONStorage(() => landingDraftStorage),
       // Serialization boundary [Mechanism A]: persisted landing drafts NEVER
       // carry base64. The in-memory `drafts` array is canonical and DOES hold a
@@ -3151,12 +3376,22 @@ draftRuntimeRegistry.configure({
   },
 });
 
+// A full storage cannot save an account's last edits at a switch. They stay
+// in this tab under that account, out of the store, until it signs in again,
+// while still rooting any referenced landing image hashes against image GC.
+const unsavedByAccount = new Map<string, Partial<LandingDraftStoreState>>();
+
 // Same reasoning as the registry wiring above: `landing-image-budget.ts`
 // intentionally has no import back into this persisted source (it would
 // close a store → gc → budget → store cycle), so it reads drafts through
 // this registration instead.
 registerLandingDraftRootSource({
-  drafts: () => useLandingDraftStore.getState().drafts,
+  drafts: () => [
+    ...useLandingDraftStore.getState().drafts,
+    ...Array.from(unsavedByAccount.values()).flatMap(
+      (view) => view.drafts ?? [],
+    ),
+  ],
 });
 /**
  * Render-stable projection of the active draft for the landing-page shell
@@ -3409,27 +3644,85 @@ useLandingDraftStore.subscribe((state, previous) => {
   projectLandingDraftsToDesktop(state, previous);
 });
 
-// Which drafts are shown follows the signed-in account
-// (`landingDraftShownNow`): another account re-reads every draft, and the
-// Start Page lets go of an active draft it no longer shows.
-let shownToUserId = useAuthStore.getState().profile?.userId ?? null;
+// Browser storage and Zustand hydration are synchronous. Drain the old editor
+// against its own key, then reset without publishing an empty incoming bucket.
 useAuthStore.subscribe((auth) => {
-  const userId = auth.profile?.userId ?? null;
-  if (userId === shownToUserId) return;
-  shownToUserId = userId;
-  useLandingDraftStore.setState((state) => {
-    const active = state.drafts.find(
-      (draft) => draft.id === state.activeDraftId,
-    );
-    return {
-      drafts: [...state.drafts],
-      activeDraftId:
-        active !== undefined && !landingDraftIntroShown(active.intro, userId)
-          ? null
-          : state.activeDraftId,
-    };
-  });
+  const next = auth.contextMetadata?.userId ?? null;
+  if (
+    next === browserOwner ||
+    !localPersistenceEnabled ||
+    accountPreferencesServedByMainProcess()
+  )
+    return;
+  try {
+    draftRuntimeRegistry.teardown();
+  } catch (error) {
+    appLogger.warn("[landing-draft] outgoing editor could not be saved", {
+      error: describeLogError(error),
+    });
+  }
+  if (
+    browserOwner !== null &&
+    failedWriteOwner === browserOwner &&
+    !savedForAccount(browserOwner)
+  )
+    unsavedByAccount.set(browserOwner, landingDraftView());
+  failedWriteOwner = null;
+  resetLandingDraftsForAccountChange();
+  browserOwner = next;
+  useLandingDraftStore.persist.setOptions({ name: landingDraftKey(next) });
+  if (next !== null) restoreAccountBucket(next);
 });
+
+function hasSharedLandingEntry(): boolean {
+  return (
+    window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) !== null ||
+    window.localStorage.getItem(
+      deviceOnlyDraftsKey(LANDING_DRAFT_PERSIST_KEY),
+    ) !== null
+  );
+}
+
+function restoreAccountBucket(next: string): void {
+  const kept = unsavedByAccount.get(next);
+  if (kept === undefined) {
+    void useLandingDraftStore.persist.rehydrate();
+    return;
+  }
+  unsavedByAccount.delete(next);
+  try {
+    useLandingDraftStore.setState(kept);
+  } catch (error) {
+    appLogger.warn("[landing-draft] kept edits could not be saved", {
+      error: describeLogError(error),
+    });
+    return;
+  }
+  if (browserOwner === next && hasSharedLandingEntry())
+    void useLandingDraftStore.persist.rehydrate();
+}
+
+function landingDraftView(): Partial<LandingDraftStoreState> {
+  const { drafts, omittedDrafts, activeDraftId, resumeDraftId } =
+    useLandingDraftStore.getState();
+  return { drafts, omittedDrafts, activeDraftId, resumeDraftId };
+}
+
+function savedForAccount(owner: string): boolean {
+  const { partialize, version } = useLandingDraftStore.persist.getOptions();
+  try {
+    landingDraftStorage.setItem(
+      landingDraftKey(owner),
+      JSON.stringify({
+        state: partialize?.(useLandingDraftStore.getState()),
+        version,
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // A clear in any window empties this window's landing drafts, and the
 // subscription above removes them from the main process's copy of the window.
@@ -3443,12 +3736,16 @@ subscribeDraftsClear((revision) => {
 /** A fresh window's drafts and clear fence, for a test that shares this module. */
 export function resetLandingDraftsForTests(): void {
   landingClearFence = 0;
+  failedWriteOwner = null;
+  unsavedByAccount.clear();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
 }
 
 /** Retire the runtimes before they can project content from before the Clear. */
 function emptyForClear(revision: number): void {
   landingClearFence = revision;
+  failedWriteOwner = null;
+  unsavedByAccount.clear();
   appliedLandingRecoveries.clear();
   // Their runtimes go first, so none writes back what it held.
   draftRuntimeRegistry.clearAll();
@@ -3639,17 +3936,16 @@ function landingDraftIntroToDesktopValue(
 ): DesktopJsonValue {
   return {
     kind: intro.kind,
-    environment: {
-      id: intro.environment.id,
-      bucket: intro.environment.bucket,
-      ownerId: intro.environment.ownerId,
-      hostId: intro.environment.hostId,
-    },
     badgeColor: intro.badgeColor,
     openedAt: intro.openedAt,
     accountId: intro.accountId,
     hostId: intro.hostId,
-    ...(intro.provisional === true ? { provisional: true } : {}),
+    ...(intro.environment === undefined
+      ? {}
+      : { environment: toDesktopJsonValue(intro.environment) }),
+    ...(intro.provisional === undefined
+      ? {}
+      : { provisional: toDesktopJsonValue(intro.provisional) }),
   };
 }
 

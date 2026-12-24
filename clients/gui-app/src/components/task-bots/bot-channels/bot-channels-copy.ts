@@ -1,19 +1,11 @@
 import type { SlackChannelRefusal } from "@traycer/protocol/environment/connector-bot-settings";
-import type { ConnectorBotAudience } from "@traycer/protocol/environment/connector-bot-audience";
+import type { ConnectorBotWhoCanMessage } from "@traycer/protocol/environment/connector-bot-audience";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 
 /** Visible words of a bot's Channels section. */
 export const BOT_CHANNELS_COPY = {
   section: BOT_CONNECTION_COPY.channels,
-  connected: "Connected",
-  notConnected: "Not connected",
   connect: "Connect",
-  disconnect: "Disconnect",
-  connectors: "Open Connectors",
-  setup: (service: string) =>
-    `In Connectors, select Personal or this bot’s team. Set up ${service}, then return here to connect the bot.`,
-  connectHandle: "Select Connect to use this handle now.",
-  saveChanges: "Select Save to apply your changes to Channels.",
   handle: "Handle",
   channels: "Channels",
   remove: "Remove",
@@ -25,13 +17,14 @@ export const BOT_CHANNELS_COPY = {
   audience: BOT_CONNECTION_COPY.audience,
   loadFailed: "Couldn't load Channels.",
   retry: "Retry",
-  connectFailed: "Couldn't connect. Try again.",
-  disconnectFailed: "Couldn't disconnect. Try again.",
 } as const;
 
-export const AUDIENCE_LABELS: Readonly<Record<ConnectorBotAudience, string>> = {
+export const AUDIENCE_LABELS: Readonly<
+  Record<ConnectorBotWhoCanMessage, string>
+> = {
   bot_access: BOT_CONNECTION_COPY.botAccess,
   environment: BOT_CONNECTION_COPY.environmentAccess,
+  anyone: BOT_CONNECTION_COPY.anyoneAccess,
 };
 
 /** One line for each reason Slack refused a handle. */

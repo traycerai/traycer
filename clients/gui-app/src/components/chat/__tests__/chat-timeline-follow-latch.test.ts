@@ -754,6 +754,102 @@ describe("useChatTimelineFollowLatch", () => {
     },
   );
 
+  describe("a gesture begun in a slice without the chat tail", () => {
+    const gestures = [
+      "wheel",
+      "fling",
+      "recovery report",
+      "recovery read",
+      "restore report",
+    ] as const;
+    function reader(gesture: (typeof gestures)[number] | "drag") {
+      const node = shim.makeNode({
+        scrollTop: gesture === "drag" ? 1020 : 700,
+        scrollHeight: 1600,
+        clientHeight: 500,
+      });
+      const listRef = makeFakeListRef(node);
+      installTailBlockLayout(node, listRef);
+      const onFollowIntentChange = vi.fn();
+      let outside = true;
+      let held =
+        gesture === "recovery report" ||
+        gesture === "recovery read" ||
+        gesture === "restore report";
+      const { result } = renderHook(() =>
+        useChatTimelineFollowLatch(listRef, false, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+          isTailOutsideList: () => outside,
+          isReattachSuppressed: () => held && gesture !== "restore report",
+          isCorrectionSuppressed: () => held && gesture === "restore report",
+        }),
+      );
+      if (gesture === "fling" || gesture === "drag") {
+        fireTouch(node, "touchstart", 400);
+        fireTouch(node, "touchmove", 300);
+        shim.setGeometry(node, { scrollTop: gesture === "fling" ? 760 : 1100 });
+        fireNativeScroll(node);
+        if (gesture === "fling") fireTouch(node, "touchend", 300);
+      } else {
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: 600 }));
+      }
+      if (held) {
+        shim.setGeometry(node, { scrollTop: 1100 });
+        if (gesture === "recovery read") result.current.followEndIfPermitted();
+        else fireNativeScroll(node);
+      }
+
+      // The old last block stays mounted at the same position.
+      listRef.setRowTop("tail", 1500);
+      listRef.setRowSize("tail", 200);
+      outside = false;
+      held = false;
+      shim.setGeometry(node, { scrollHeight: 1800 });
+      return { node, listRef, result, onFollowIntentChange };
+    }
+
+    it.each(gestures)(
+      "does not follow at the former slice edge: %s",
+      (gesture) => {
+        const { node, listRef, result, onFollowIntentChange } = reader(gesture);
+        shim.setGeometry(node, { scrollTop: 1100 });
+        if (gesture !== "wheel" && gesture !== "fling")
+          result.current.followEndIfPermitted();
+        else fireNativeScroll(node);
+        expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+        expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+
+        if (gesture === "wheel")
+          node.dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
+        shim.setGeometry(node, { scrollTop: 1300 });
+        fireNativeScroll(node);
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      },
+    );
+
+    it("requires fresh finger movement when layout brings the tail to the old slice edge", () => {
+      const { node, result, onFollowIntentChange } = reader("drag");
+      shim.setGeometry(node, { scrollHeight: 1600 });
+      result.current.followEndIfPermitted();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+
+      shim.setGeometry(node, { scrollHeight: 1800 });
+      fireTouch(node, "touchmove", 100);
+      shim.setGeometry(node, { scrollTop: 1300 });
+      fireNativeScroll(node);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      fireTouch(node, "touchend", 100);
+    });
+
+    it("follows a single wheel that reaches the newly visible chat end", () => {
+      const { node, onFollowIntentChange } = reader("wheel");
+      shim.setGeometry(node, { scrollTop: 1300 });
+      fireNativeScroll(node);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    });
+  });
+
   it("follows when touch momentum reaches the live strict bottom after lift", () => {
     const { node, onFollowIntentChange } = flingTowardEnd();
     shim.setGeometry(node, { scrollTop: 1000 });

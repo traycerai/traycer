@@ -267,10 +267,13 @@ async function publishFork(
   const fork = new Y.Doc();
   fork.clientID = 44002;
   Y.applyUpdate(fork, seed.update);
-  edits.append(
-    0,
-    "peer",
-  )(fork.getXmlFragment(artifactBodyFragmentName(artifactId)));
+  const body = fork.getXmlFragment(artifactBodyFragmentName(artifactId));
+  edits.append(0, "peer")(body);
+  // A line break only the peer has keeps the two versions of the paragraph
+  // apart, so the person still sees the word and deletes it again.
+  const first = body.get(0);
+  if (!(first instanceof Y.XmlElement)) throw new Error("expected paragraph");
+  first.insert(first.length, [new Y.XmlElement("hardBreak")]);
   const forkUpdate = Y.encodeStateAsUpdate(fork);
   const forkSeed = {
     position: 91,

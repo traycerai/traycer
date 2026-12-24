@@ -23,14 +23,36 @@ vi.mock("@/stores/notifications/merged-notifications", async () => {
 
 vi.mock("@/lib/analytics", () => ({
   AnalyticsEvent: { NotificationCenterOpened: "NotificationCenterOpened" },
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
+  // `identify` and `reset` are what the auth store calls on signing in and out.
+  Analytics: {
+    getInstance: () => ({
+      track: () => undefined,
+      identify: () => true,
+      reset: () => undefined,
+    }),
+  },
   analyticsCountBucket: () => "none",
 }));
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import {
+  resetSkillBell,
+  seedSkillBell,
+  signInAsSkillBellUser,
+  SKILL_BELL_USER_ID,
+} from "./skill-bell-fixtures";
 
 describe("MobileNotificationsButton", () => {
   beforeEach(() => {
@@ -114,5 +136,93 @@ describe("MobileNotificationsButton", () => {
         "aria-label",
       ),
     ).toBe("Notifications, 1 notification needs attention");
+  });
+
+  describe("over waiting skill rows and changed-without-approval lines", () => {
+    beforeEach(() => {
+      useSettingsStore.setState({
+        notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+      });
+      signInAsSkillBellUser();
+    });
+    afterEach(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+      resetSkillBell();
+      useAuthStore.getState().setSignedOut();
+    });
+
+    it.each([
+      {
+        mix: "waiting rows only",
+        decisions: 1,
+        notices: 0,
+        failures: 0,
+        label: "Notifications, unread activity",
+        red: null,
+        quietDot: true,
+      },
+      {
+        mix: "waiting rows and failures",
+        decisions: 1,
+        notices: 0,
+        failures: 2,
+        label: "Notifications, 2 notifications need attention",
+        red: "2",
+        quietDot: false,
+      },
+      {
+        mix: "lines only",
+        decisions: 0,
+        notices: 2,
+        failures: 0,
+        label: "Notifications, unread activity",
+        red: null,
+        quietDot: true,
+      },
+      {
+        mix: "waiting rows, lines and a failure",
+        decisions: 1,
+        notices: 2,
+        failures: 1,
+        label: "Notifications, 1 notification needs attention",
+        red: "1",
+        quietDot: false,
+      },
+      {
+        mix: "none",
+        decisions: 0,
+        notices: 0,
+        failures: 0,
+        label: "Notifications",
+        red: null,
+        quietDot: false,
+      },
+    ])(
+      "$mix: says $label, no amber, red $red and a quiet dot $quietDot",
+      async ({ decisions, notices, failures, label, red, quietDot }) => {
+        seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
+        testState.bellState =
+          failures === 0
+            ? { kind: "clear" }
+            : { kind: "attention", count: failures };
+        render(<MobileNotificationsButton />);
+
+        const button = await screen.findByRole("button", { name: label });
+        // The phone counts no tasks, and no line makes a number.
+        expect(
+          within(button).queryByTestId("mobile-notifications-needs-you-badge"),
+        ).toBeNull();
+        const redBadge = within(button).queryByTestId(
+          "mobile-notifications-attention-badge",
+        );
+        expect(redBadge?.textContent ?? null).toBe(red);
+        expect(
+          within(button).queryByTestId("mobile-notifications-quiet-dot") !==
+            null,
+        ).toBe(quietDot);
+      },
+    );
   });
 });

@@ -26,8 +26,7 @@ import {
   resetAgentActivity,
 } from "@/__tests__/agent-activity-harness";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -162,23 +161,11 @@ function closeEpicTab(tabId: string): void {
   __syncEpicParkingOpenTabsForTests();
 }
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function buildParkableEpicHandle(epicId: string, dirty: boolean) {
   const base = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   let disposed = false;
@@ -189,12 +176,6 @@ function buildParkableEpicHandle(epicId: string, dirty: boolean) {
   return {
     handle: {
       ...base,
-      get doc() {
-        return base.doc;
-      },
-      get awareness() {
-        return base.awareness;
-      },
       get store() {
         return base.store;
       },
@@ -203,7 +184,6 @@ function buildParkableEpicHandle(epicId: string, dirty: boolean) {
         realDispose();
       },
       hotArtifactRoomIdsForTests: () => [],
-      ...INERT_ROOT_STATE_PORT,
     },
     get disposed() {
       return disposed;
@@ -349,10 +329,9 @@ const SEND_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-/** An outbound frame these tests read; `attention` carries no action id. */
-type ChatOwnerFrame = Exclude<
+type ChatOwnerFrame = Extract<
   ChatSubscribeClientFrame,
-  { readonly kind: "attention" }
+  { readonly clientActionId: string } | { readonly kind: "ping" }
 >;
 
 /**
@@ -385,7 +364,8 @@ function buildTestChatHandleWithFrames(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (frame.kind !== "attention") sent.push(frame);
+          if ("clientActionId" in frame || frame.kind === "ping")
+            sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
@@ -443,6 +423,9 @@ function emitOwnerChatSnapshot(
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,

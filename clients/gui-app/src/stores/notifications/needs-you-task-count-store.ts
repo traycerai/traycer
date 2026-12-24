@@ -1,6 +1,15 @@
+import { useMemo } from "react";
 import { create } from "zustand";
 import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
-import { useSkillReviewRequests } from "@/stores/notifications/skill-review-requests-store";
+import {
+  useNotificationBellState,
+  type NotificationBellState,
+} from "@/stores/notifications/merged-notifications";
+import { useSkillChangeLines } from "@/stores/notifications/skill-change-lines-store";
+import {
+  useBellSkillReviewRows,
+  WAITING_ROWS_IN_RECENT,
+} from "@/stores/notifications/skill-review-requests-store";
 
 /**
  * How many tasks need the person, counted as the window's tab strip sections
@@ -12,25 +21,44 @@ export const useNeedsYouTaskCountStore = create<{ readonly count: number }>(
 );
 
 /**
- * The notification surfaces' "needs you" count: the tasks, and each skill
- * change waiting for the person's decision, which no task holds. None while
- * Needs action is switched off on this device.
+ * The notification surfaces' amber count: the tasks needing the person. None
+ * while Needs action is switched off on this device.
  */
 export function useNotificationsNeedsYouCount(): number {
   const counted = useCountedNotificationSeverities().needs_action;
   const count = useNeedsYouTaskCountStore((state) => state.count);
-  const skillRequests = useSkillReviewNeedsYouCount();
-  return (counted ? count : 0) + skillRequests;
+  return counted ? count : 0;
 }
 
 /**
- * The skill changes waiting for the person's decision alone, as the phone's
- * bell counts what needs them. The phone has never counted tasks there: its
- * app icon, which the server also sets while the app is closed, carries the
- * red count alone. None while Needs action is switched off on this device.
+ * The bell's state with the skill news in it. The changed-without-approval
+ * lines and the unread waiting rows are unread activity like any other Recent
+ * row: the quiet dot, in no number. The lines are Info, so they light it only
+ * while Info is switched on on this device; waiting rows stay decisions and
+ * follow Needs action. With
+ * `WAITING_ROWS_IN_RECENT` off, an unread waiting row is one of Needs
+ * attention's rows instead, an environment's several skills or one skill's
+ * change, and adds one to the red count, as a notification there does. While
+ * the feed's own state is unknown the bell stays unknown: a mark from the
+ * skills alone would read as exact.
  */
-export function useSkillReviewNeedsYouCount(): number {
-  const counted = useCountedNotificationSeverities().needs_action;
-  const requests = useSkillReviewRequests().length;
-  return counted ? requests : 0;
+export function useBellState(): NotificationBellState {
+  const state = useNotificationBellState();
+  const { needs_action: counted, info: infoCounted } =
+    useCountedNotificationSeverities();
+  const unreadRows = useBellSkillReviewRows().unread.length;
+  const lines = useSkillChangeLines().length;
+  const attentionRows = WAITING_ROWS_IN_RECENT || !counted ? 0 : unreadRows;
+  const quietNews =
+    (infoCounted ? lines : 0) +
+    (WAITING_ROWS_IN_RECENT && counted ? unreadRows : 0);
+  return useMemo(() => {
+    if (state.kind === "unknown") return state;
+    if (attentionRows > 0) {
+      const notifications = state.kind === "attention" ? state.count : 0;
+      return { kind: "attention", count: notifications + attentionRows };
+    }
+    if (state.kind === "clear" && quietNews > 0) return { kind: "quietDot" };
+    return state;
+  }, [state, attentionRows, quietNews]);
 }

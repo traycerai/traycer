@@ -1,3 +1,4 @@
+import type { SkillActivitySince } from "@/lib/skill-store/skill-activity";
 import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
 
 /**
@@ -21,6 +22,17 @@ export const skillStoreQueryKeys = {
       "history",
       skillId,
     ] as const,
+  /** What changed after the person's seen moment, or over one of Activity's periods. */
+  activity: (
+    userId: string | null,
+    environmentId: string,
+    since: SkillActivitySince,
+  ) =>
+    [
+      ...skillStoreQueryKeys.changing(userId, environmentId),
+      "activity",
+      since.kind === "seen" ? "seen" : since.hours,
+    ] as const,
   /**
    * The list read that confirms one Review press (`reviewId`, the intent's
    * id). Outside `changing`, so no write's refresh drops it.
@@ -37,7 +49,10 @@ export const skillStoreQueryKeys = {
       "reviewConfirmation",
       reviewId,
     ] as const,
-  /** A version never changes once made. */
+  /**
+   * A version's text changes only while it waits, when a request about where
+   * the skill applies is given its source's new text.
+   */
   version: (
     userId: string | null,
     environmentId: string,
@@ -103,11 +118,40 @@ export function isSkillListOf(
   );
 }
 
+/** Whether `queryKey` is one of the person's activity reads, in any environment. */
+export function isSkillActivityOf(
+  userId: string | null,
+  queryKey: readonly unknown[],
+): boolean {
+  return (
+    queryKey[0] === "skillStore" &&
+    queryKey[1] === userId &&
+    queryKey[3] === "changing" &&
+    queryKey[4] === "activity"
+  );
+}
+
 export const skillStoreMutationKeys = {
+  /** Prefix matching any in-flight single-skill write across skills. */
+  anyWrite: () => ["skillStore.write"] as const,
   /** Every write on one skill, whichever control sent it: how the page knows one is on its way. */
-  onSkill: (skillId: string | null) => ["skillStore.write", skillId] as const,
+  onSkill: (skillId: string | null) =>
+    [...skillStoreMutationKeys.anyWrite(), skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
+  /** Prefix matching any in-flight bulk Accept/Decline across environments. */
+  anyBulkSettle: () => ["skillStore.bulkSettle"] as const,
+  /** Bulk Accept or Decline across selected waiting skills in one environment. */
+  bulkSettle: (environmentId: string) =>
+    [...skillStoreMutationKeys.anyBulkSettle(), environmentId] as const,
+  /** Every move of this person's seen moment, in any environment, whichever control sent it. */
+  seenBy: (userId: string | null) => ["skillStore.seen", userId] as const,
+  /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */
+  seen: (userId: string | null, from: string) =>
+    [...skillStoreMutationKeys.seenBy(userId), from] as const,
+  /** A change of how new skills start, by this person in this environment: the menu holds its choices while one is on its way, across a close and reopen. */
+  newSkills: (userId: string | null, environmentId: string) =>
+    ["skillStore.newSkills", userId, environmentId] as const,
   /** A bot's settings finding its row for Settings ▸ Skills. */
   browseBot: (taskId: string, chatId: string) =>
     ["skillStore.browseBot", taskId, chatId] as const,

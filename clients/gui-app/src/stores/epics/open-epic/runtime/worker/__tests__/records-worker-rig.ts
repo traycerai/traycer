@@ -292,7 +292,12 @@ export async function openRecordsWorkerWith(
   });
   // The port answers behind prior inbound stream frames on the same bridge.
   const settle = async (): Promise<void> => {
-    await handle.port.call("root/encode", {}, []);
+    await handle.port.call(
+      "body/session-records",
+      { artifactId: "settle", docGuid: "settle", sessions: [] },
+      [],
+    );
+    await new Promise((r) => setTimeout(r, 50));
     expect(faults).toEqual([]);
   };
   const sessions = (method: string) =>

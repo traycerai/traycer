@@ -88,6 +88,7 @@ const spies = vi.hoisted(() => ({
         url: string,
       ) => Promise<{ readonly sessionId: string; readonly tabId: string }>
     >(),
+  openBrowserTabOnWindow: vi.fn<BrowserSessionsState["openTabOnWindow"]>(),
   retryBrowserSessions: vi.fn(),
   retryTerminalBindings: vi.fn(),
   setBrowserPinSelection: vi.fn(),
@@ -173,6 +174,9 @@ const browserLifecycleMock = vi.hoisted<{
 const browserInventoryReadyMock = vi.hoisted<{ current: boolean }>(() => ({
   current: true,
 }));
+const browserAcceptanceMock = vi.hoisted<{
+  current: BrowserSessionsState["remoteDesktopAcceptance"];
+}>(() => ({ current: null }));
 
 function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
   const openTab: BrowserSessionsState["openTab"] = (sessionId, url) =>
@@ -188,10 +192,11 @@ function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
     lifecycle: browserLifecycleMock.current,
     inventoryReady: browserInventoryReadyMock.current,
     canMaterializeElectron: false,
-    remoteDesktopAcceptance: null,
+    remoteDesktopAcceptance: browserAcceptanceMock.current,
     remoteDesktopPlacementPending: false,
     reopenTabHere: null,
-    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    openTabOnWindow: (sessionId, tabId, url, desktopWindowId) =>
+      spies.openBrowserTabOnWindow(sessionId, tabId, url, desktopWindowId),
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");
     },
@@ -484,20 +489,6 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
     data: { flatRows: collaboratorsMock.current },
   }),
 }));
-// Whether the cloud list states each row's kind; off, an unlabelled row has
-// no role and stays an unclassified chat.
-const statesKindsMock = vi.hoisted<{ current: boolean }>(() => ({
-  current: false,
-}));
-vi.mock(
-  "@/lib/bots-in-tasks/unlabelled-cloud-chat",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
-    >()),
-    useCloudChatRowsStateKinds: () => statesKindsMock.current,
-  }),
-);
 const activityMock = vi.hoisted<{
   current: {
     working: ReadonlySet<string>;
@@ -581,9 +572,9 @@ function cloudChat(args: {
   readonly title: string | null;
   readonly publishedAt: number | null;
   readonly creatorUserId?: string | null;
+  readonly parentChatId?: string | null;
   readonly chatKind?: ChatKind;
   readonly threadOf?: string;
-  readonly parentChatId?: string;
   readonly createdAt?: number;
 }): CloudChatSummaryV13 {
   return {
@@ -1142,8 +1133,8 @@ afterEach(() => {
   });
   vi.clearAllMocks();
   spies.openBrowserTab.mockReset();
+  spies.openBrowserTabOnWindow.mockReset();
   cloudChatsMock.current = [];
-  statesKindsMock.current = false;
   cloudListMock.current = {
     isEnabled: true,
     isPending: false,
@@ -1168,6 +1159,7 @@ afterEach(() => {
   hostEntryOverride.current = null;
   browserLifecycleMock.current = "live";
   browserInventoryReadyMock.current = true;
+  browserAcceptanceMock.current = null;
   remoteHostAvailableMock.current = true;
   extraHostsMock.directory = [];
   extraHostsMock.options = [];
@@ -2080,7 +2072,6 @@ describe("Workers opener sub-page", () => {
   });
 
   it("lists a teammate's unlabelled chat whose parent kind nothing states as a plain chat in Workers, and in no Bots or Threads list", () => {
-    statesKindsMock.current = true;
     activeEpicProjectionMock.current = projectionOf(
       [localChat("host-bot", { title: "Host bot" })],
       EMPTY_PROJECTION.artifacts,
@@ -2126,12 +2117,13 @@ describe("Workers opener sub-page", () => {
     expect(lastTileOpen().ref.name.length).toBeGreaterThan(0);
   });
 
-  it("keeps cloud rows with no stated kind in Workers as legacy chats, and a stated worker as a worker", () => {
+  it("keeps unlabelled cloud rows under an artifact in Workers as legacy chats, and a stated worker as a worker", () => {
     cloudChatsMock.current = [
       cloudChat({
         chatId: "unlabelled",
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 1,
       }),
@@ -2207,6 +2199,7 @@ describe("Workers opener sub-page", () => {
         chatId: "remote-unstated",
         ownerUserId: "user-test",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 8,
       }),
@@ -2256,6 +2249,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "user-test",
         ownerHostId: "chat-host",
         title: null,
+        chatKind: "agent",
         publishedAt: 10,
       }),
       // Folds into local `c1` by chatId: not a second row.
@@ -2271,6 +2265,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-2",
         ownerHostId: "default-host",
         title: "Tied b",
+        chatKind: "agent",
         publishedAt: 20,
       }),
       cloudChat({
@@ -2278,6 +2273,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
         title: "Remote chat",
+        chatKind: "agent",
         publishedAt: 20,
       }),
     ];
@@ -2294,7 +2290,7 @@ describe("Workers opener sub-page", () => {
       idsOf(renderItems(useBotsOpenerItems)).filter((id) => id.endsWith(":c1")),
     ).toEqual(["open:chats:c1"]);
     const olderItem = itemOf(items, older);
-    expect(olderItem.label).toBe("Untitled chat");
+    expect(olderItem.label).toBe("Untitled worker");
     expect(olderItem.hostBadge).toBe("Other Mac");
     expect(olderItem.agentTreeRow).toMatchObject({
       nodeId: "cloud:user-test:older-remote",
@@ -2350,6 +2346,7 @@ describe("Workers opener sub-page", () => {
         creatorUserId: "user-test",
         ownerHostId: owner.hostId,
         title: "Creator chat",
+        chatKind: "agent",
         publishedAt: 10,
       }),
     ];
@@ -2380,6 +2377,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "gone-host",
         title: "Gone chat",
+        chatKind: "agent",
         publishedAt: 5,
       }),
     ];
@@ -2649,6 +2647,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary,
           ownerKind: "unknown",
@@ -2712,6 +2711,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: false,
           summary: sandboxSummaryFixture({
             hostId: "sleeping-host",
@@ -2762,6 +2762,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: false,
           summary: sandboxSummaryFixture({
             hostId: "sleeping-host",
@@ -2845,6 +2846,7 @@ describe("Terminals opener sub-page", () => {
         item,
         sandbox: {
           state: "released",
+          registryState: "released",
           frozen: false,
           summary: sandboxSummaryFixture({
             id: POD_ID,
@@ -3339,6 +3341,7 @@ describe("Browser opener sub-page", () => {
       kind: "sandbox",
       sandbox: {
         state: "suspended",
+        registryState: "suspended",
         frozen: false,
         summary: sandboxSummaryFixture({
           hostId: "team-browser-sandbox",
@@ -3363,6 +3366,7 @@ describe("Browser opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: true,
           summary: sandboxSummaryFixture({
             hostId: "frozen-host",
@@ -3562,6 +3566,7 @@ describe("Browser opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: true,
           summary: sandboxSummaryFixture({
             hostId: "linux-exact",
@@ -3826,6 +3831,7 @@ describe("Browser opener sub-page", () => {
       null,
       DEFAULT_BROWSER_TILE_URL,
     );
+    expect(spies.openBrowserTabOnWindow).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
     });
@@ -3838,6 +3844,41 @@ describe("Browser opener sub-page", () => {
       sessionId: "session-new",
       tabId: "tab-new",
       viewportPreset: DEFAULT_BROWSER_VIEWPORT_PRESET,
+    });
+  });
+
+  it("opens New browser on the accepted remote desktop window and places the tab it returns", async () => {
+    browserAcceptanceMock.current = {
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    };
+    spies.openBrowserTabOnWindow.mockResolvedValueOnce({
+      ok: true,
+      placement: "placed",
+      sessionId: "session-window",
+      tabId: "tab-window",
+      handoffToken: null,
+    });
+    const items = renderBrowserItems([]);
+
+    act(() => runById(items, "open:browser:new"));
+
+    expect(spies.openBrowserTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      DEFAULT_BROWSER_TILE_URL,
+      "win-1",
+    );
+    expect(spies.openBrowserTab).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
+    });
+    expect(lastTileOpen().ref).toMatchObject({
+      type: "browser-session",
+      hostId: "default-host",
+      sessionId: "session-window",
+      tabId: "tab-window",
     });
   });
 

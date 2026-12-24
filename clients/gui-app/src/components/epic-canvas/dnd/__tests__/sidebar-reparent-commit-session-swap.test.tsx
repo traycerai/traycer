@@ -11,8 +11,11 @@ import {
   replaceMountedEpicSession,
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
 import { registerEditableEpicSession } from "@/stores/epics/open-epic/test-support/editable-epic-session-fixture";
+import {
+  laneArtifactRecord,
+  NO_LANE_STATE_CHANGES,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const EPIC_ID = "epic-reparent-session-swap";
@@ -40,7 +43,7 @@ interface PendingMove {
  * queued and never answered, as when the computer cannot be reached.
  */
 async function dropMoveWithoutAnswer(): Promise<PendingMove> {
-  const { handle: session } = registerEditableEpicSession({
+  const { handle: session, lanes } = registerEditableEpicSession({
     epicId: EPIC_ID,
     title: "Synthetic task",
     userId: null,
@@ -48,8 +51,28 @@ async function dropMoveWithoutAnswer(): Promise<PendingMove> {
     writes: [],
     deferWriteCompletion: true,
   });
-  const parent = createArtifactInDocForTests(session.doc, "spec", null);
-  const child = createArtifactInDocForTests(session.doc, "spec", null);
+  const parent = "spec-parent";
+  const child = "spec-child";
+  lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: [
+      laneArtifactRecord({
+        id: parent,
+        kind: "spec",
+        title: "Parent",
+        parentId: null,
+        revision: 1,
+      }),
+      laneArtifactRecord({
+        id: child,
+        kind: "spec",
+        title: "Child",
+        parentId: null,
+        revision: 1,
+      }),
+    ],
+  });
+  await session.flush();
   // The queue's answer to the submission, which the commit may react to.
   const submissions: Promise<string | null>[] = [];
   const state = session.store.getState;

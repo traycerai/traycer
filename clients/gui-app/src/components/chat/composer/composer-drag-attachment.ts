@@ -8,7 +8,7 @@ import {
   ARTIFACT_TAB_DND_TYPE,
   BROWSER_TILE_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
@@ -51,26 +51,39 @@ import {
   sameChatIdentity,
   taskChatIdentity,
 } from "@/components/task-bots/chat-authority";
-import { getBasename } from "@/lib/path/cross-platform-path";
+import { getBasename, isAbsolutePath } from "@/lib/path/cross-platform-path";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { workspaceFileRefFromLinkPath } from "@/components/epic-canvas/workspace-file/workspace-file-link-ref";
 import {
   WORKSPACE_FILE_TAB_KIND,
+  isGitDiffTileRef,
+  isPrDiffTileRef,
   type EpicCanvasTileRef,
+  type GitDiffTileRef,
+  type PrDiffTileRef,
+  type SnapshotDiffTileRef,
+  type WorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
 
 /**
- * The message box a drop lands on: the host its chat runs on, and the chat
- * itself (`null` for a box with no chat yet).
+ * The message box a drop lands on: the host its chat runs on, the chat itself
+ * (`null` for a box with no chat yet), and the folders its @-menu offers files
+ * from.
  */
 export interface ComposerMentionDropBox {
   readonly hostId: string;
   readonly chatId: string | null;
+  readonly mentionRoots: ReadonlyArray<string>;
 }
 
 /**
  * An artifact the task holds, as the @-menu lists it. One it does not hold (a
  * chip in a message, say, for an artifact this window has not loaded) keeps
  * the name the source carries.
+ *
+ * An artifact belongs to the task, not to a computer: its source carries the
+ * host serving the task, which need not be the one the box's chat runs on, so
+ * no host is compared here.
  */
 function artifactMention(
   epicId: string,
@@ -149,7 +162,7 @@ function mentionedIndexArtifact(
 
 /**
  * A chat of the task, as the @-menu of the target's box names it. `null`
- * where that menu does not offer it: the box's own chat, and its own bot.
+ * where that menu does not offer it: the box's own chat.
  */
 function chatMention(
   epicId: string,
@@ -200,8 +213,8 @@ function draggedChatState(source: SidebarNodeDragData): OpenEpicState | null {
 
 /**
  * The one line a box shows while a dragged task panel row is over it that the
- * box's @-menu does not offer (`chatMentionableInBox`: the box's own chat, or
- * its own bot), naming the chat as that menu names it; `null` for every other
+ * box's @-menu does not offer (`chatMentionableInBox`: the box's own chat),
+ * naming the chat as that menu names it; `null` for every other
  * drop, and for a chat that is gone or no longer the one dragged.
  */
 export function chatMentionRefusal(
@@ -213,7 +226,7 @@ export function chatMentionRefusal(
   }
   const state = draggedChatState(source);
   if (state === null) return null;
-  if (chatMentionableInBox(state, source.nodeId, box.chatId)) return null;
+  if (chatMentionableInBox(source.nodeId, box.chatId)) return null;
   const entry = taskChatMentionEntry({
     state,
     epicId: source.epicId,
@@ -229,8 +242,7 @@ export function chatMentionRefusal(
 /**
  * A chat dragged from a task panel row: exactly what the box's @-menu
  * inserts for it, and nothing where that menu does not offer it or the chat
- * is no longer the one dragged. An artifact row: its artifact, on the box's
- * host only.
+ * is no longer the one dragged. An artifact row: its artifact.
  */
 function sidebarNodeMention(
   source: SidebarNodeDragData,
@@ -240,7 +252,6 @@ function sidebarNodeMention(
     if (draggedChatState(source) === null) return null;
     return chatMention(source.epicId, source.nodeId, target);
   }
-  if (source.hostId !== target.hostId) return null;
   const handle = getOpenEpicRegistry().peek(source.epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
@@ -258,8 +269,7 @@ function sidebarNodeMention(
     );
   }
   const record = epicTreeRecordForNodeId(state, source.nodeId, source.hostId);
-  if (record === null || record.hostId !== source.hostId) return null;
-  if (!isEpicArtifactKind(record.type)) return null;
+  if (record === null || !isEpicArtifactKind(record.type)) return null;
   return artifactMention(source.epicId, {
     id: record.id,
     type: record.type,
@@ -291,22 +301,63 @@ function pathMentionAttachment(args: {
   };
 }
 
-function gitDiffMention(
-  source: Extract<
-    EpicCanvasDragSourceData,
-    { readonly kind: typeof GIT_DIFF_TILE_DND_TYPE }
-  >,
-  targetHostId: string,
-): MentionAttachment | null {
-  if (source.tile.hostId !== targetHostId || source.tile.diff.kind !== "file") {
-    return null;
-  }
+function workspaceFileMention(ref: WorkspaceFileRef): FileMentionAttachment {
   return pathMentionAttachment({
     pathKind: "file",
-    workspacePath: source.tile.diff.runningDir,
-    relPath: source.tile.diff.filePath,
-    label: getBasename(source.tile.diff.filePath),
+    workspacePath: ref.workspacePath,
+    relPath: ref.filePath,
+    label: ref.name,
   });
+}
+
+function gitDiffMention(
+  tile: GitDiffTileRef,
+  targetHostId: string,
+): MentionAttachment | null {
+  if (tile.hostId !== targetHostId || tile.diff.kind !== "file") return null;
+  return pathMentionAttachment({
+    pathKind: "file",
+    workspacePath: tile.diff.runningDir,
+    relPath: tile.diff.filePath,
+    label: getBasename(tile.diff.filePath),
+  });
+}
+
+/**
+ * The file a chat changed, when it is in one of the box's folders; a relative
+ * path, which an imported chat can hold, does not say which folder it is in.
+ * Neither a diff of many files nor an artifact's diff (`snapshot-hash`) is one
+ * file the @-menu offers.
+ */
+function snapshotDiffMention(
+  tile: SnapshotDiffTileRef,
+  target: ComposerMentionDropBox,
+): MentionAttachment | null {
+  if ((tile.chatHostId ?? tile.hostId) !== target.hostId) return null;
+  if (
+    tile.diff.kind !== "snapshot-segment" &&
+    tile.diff.kind !== "snapshot-cumulative"
+  ) {
+    return null;
+  }
+  if (!isAbsolutePath(tile.diff.filePath)) return null;
+  const file = workspaceFileRefFromLinkPath(
+    target.hostId,
+    target.mentionRoots,
+    tile.diff.filePath,
+  );
+  return file === null ? null : workspaceFileMention(file);
+}
+
+/** The one file a diff is of; a diff of many files is no message context. */
+function diffMention(
+  tile: GitDiffTileRef | SnapshotDiffTileRef | PrDiffTileRef,
+  target: ComposerMentionDropBox,
+): MentionAttachment | null {
+  if (isPrDiffTileRef(tile)) return null;
+  return isGitDiffTileRef(tile)
+    ? gitDiffMention(tile, target.hostId)
+    : snapshotDiffMention(tile, target);
 }
 
 function activeAgentMention(
@@ -325,10 +376,8 @@ function chatArtifactMention(
     EpicCanvasDragSourceData,
     { readonly kind: typeof CHAT_ARTIFACT_DND_TYPE }
   >,
-  targetHostId: string,
 ): MentionAttachment | null {
   if (!isEpicArtifactKind(source.artifact.type)) return null;
-  if (source.artifact.hostId !== targetHostId) return null;
   return artifactMention(source.epicId, {
     id: source.artifact.id,
     type: source.artifact.type,
@@ -363,9 +412,9 @@ export function isOwnChatTab(
 }
 
 /**
- * A tab of the canvas: the chat, artifact or workspace file it shows, on the
- * box's host. A tab of anything else (a terminal, a browser, a diff, a pull
- * request) is not message context.
+ * A tab of the canvas: the artifact it shows, or the chat or workspace file it
+ * shows on the box's host. A tab of anything else (a terminal, a browser, a
+ * diff, a pull request) is not message context.
  */
 function canvasTabMention(
   source: CanvasTabDragData,
@@ -376,12 +425,7 @@ function canvasTabMention(
   switch (ref.type) {
     case WORKSPACE_FILE_TAB_KIND:
       if (ref.hostId !== target.hostId) return null;
-      return pathMentionAttachment({
-        pathKind: "file",
-        workspacePath: ref.workspacePath,
-        relPath: ref.filePath,
-        label: ref.name,
-      });
+      return workspaceFileMention(ref);
     case "chat":
       if (ref.hostId !== target.hostId) return null;
       return chatMention(source.epicId, ref.id, target);
@@ -392,7 +436,6 @@ function canvasTabMention(
     case "html":
     case "canvas":
     case "file":
-      if (ref.hostId !== target.hostId) return null;
       return artifactMention(source.epicId, {
         id: ref.id,
         type: ref.type,
@@ -423,12 +466,7 @@ export function mentionAttachmentFromDragSource(
       return sidebarNodeMention(source, target);
     case WORKSPACE_FILE_DND_TYPE:
       if (source.ref.hostId !== targetHostId) return null;
-      return pathMentionAttachment({
-        pathKind: "file",
-        workspacePath: source.ref.workspacePath,
-        relPath: source.ref.filePath,
-        label: source.ref.name,
-      });
+      return workspaceFileMention(source.ref);
     case WORKSPACE_FOLDER_DND_TYPE:
       if (source.hostId !== targetHostId) return null;
       return pathMentionAttachment({
@@ -437,10 +475,10 @@ export function mentionAttachmentFromDragSource(
         relPath: source.folderPath,
         label: source.name,
       });
-    case GIT_DIFF_TILE_DND_TYPE:
-      return gitDiffMention(source, targetHostId);
+    case DIFF_TILE_DND_TYPE:
+      return diffMention(source.tile, target);
     case CHAT_ARTIFACT_DND_TYPE:
-      return chatArtifactMention(source, targetHostId);
+      return chatArtifactMention(source);
     case ACTIVE_AGENT_DND_TYPE:
       return activeAgentMention(source, target);
     case ARTIFACT_TAB_DND_TYPE:

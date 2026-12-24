@@ -110,6 +110,7 @@
               "account/sign-in",
               "account/pricing",
               "account/teams",
+              "account/move-a-task",
               "account/mobile-app"
             ]
           },

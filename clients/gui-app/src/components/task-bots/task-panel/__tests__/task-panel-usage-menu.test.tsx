@@ -1,3 +1,11 @@
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import {
+  parseTileRef,
+  serializeTileRef,
+} from "@/stores/epics/canvas/tile-schema";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -7,13 +15,12 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -28,6 +35,13 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -36,6 +50,8 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   clearSandboxUsage,
   openSandboxUsage,
@@ -60,23 +76,77 @@ vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: () => null,
 }));
 
+const taskSandboxFixture: {
+  hosts: Array<{
+    readonly hostId: string;
+    readonly label: string;
+    readonly principal: { readonly kind: "user"; readonly id: string };
+    readonly reach: "same_principal";
+    readonly sandboxEnd: null;
+  }>;
+  sandboxes: SandboxSummary[];
+} = {
+  hosts: [],
+  sandboxes: [],
+};
+
 const hostClient = {
   createRequesterForHostId: (hostId: string) => ({
     ...hostClient,
     getActiveHostId: () => hostId,
   }),
   getActiveHostId: () => "host-test",
-  getActiveHost: () => null,
-  getRequestContextUserId: () => null,
+  getActiveHost: () =>
+    taskSandboxFixture.hosts.length > 0
+      ? { hostId: "host-test", websocketUrl: "ws://localhost:0" }
+      : null,
+  getRequestContextUserId: () =>
+    taskSandboxFixture.hosts.length > 0 ? VIEWER : null,
   onChange: () => () => undefined,
-  request: vi.fn(() => Promise.resolve({ tasks: [], hasMore: false })),
+  request: vi.fn((method: string) => {
+    if (method === "epic.listTaskHosts")
+      return Promise.resolve({ hosts: taskSandboxFixture.hosts });
+    if (method === "epic.listTasks")
+      return Promise.resolve({ tasks: [], hasMore: false });
+    return Promise.reject(
+      new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "Unmocked test method",
+        requestId: "test-req",
+        method,
+        fatalDetails: null,
+      }),
+    );
+  }),
+  requestWithSignal: (method: string) => hostClient.request(method),
+  requestWithOptions: (method: string) => hostClient.request(method),
+};
+
+const hostBinding = {
+  hostClient,
+  directory: null,
+  auth: {
+    listSandboxes: () =>
+      Promise.resolve({
+        kind: "ok" as const,
+        response: { sandboxes: taskSandboxFixture.sandboxes },
+      }),
+    getSandbox: (id: string) => {
+      const found = taskSandboxFixture.sandboxes.find((row) => row.id === id);
+      return Promise.resolve(
+        found === undefined
+          ? { kind: "not-found" as const }
+          : { kind: "ok" as const, sandbox: found },
+      );
+    },
+  },
 };
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => hostClient,
   useHostRuntimeClient: () => hostClient,
-  useHostBinding: () => ({ hostClient, directory: null }),
+  useHostBinding: () => hostBinding,
   useAuthService: () => ({
     revalidateCurrentContext: vi.fn(() => Promise.resolve({ kind: "valid" })),
   }),
@@ -137,8 +207,19 @@ vi.mock(
           canvas === undefined || canvas.root === null
             ? []
             : collectPanes(canvas.root);
+        const dashboard = Object.values(canvas?.tilesByInstanceId ?? {}).find(
+          (tile) => tile?.type === "dashboard",
+        );
         return (
           <div data-testid="tile-canvas-stub">
+            {dashboard?.type === "dashboard" ? (
+              <TabHostContext value={dashboard.hostId}>
+                <TaskDashboardTile
+                  epicId={dashboard.epicId}
+                  viewTabId={props.tabId}
+                />
+              </TabHostContext>
+            ) : null}
             {panes.map((pane) => (
               <div key={pane.id} data-testid="pane-stub" />
             ))}
@@ -234,72 +315,32 @@ const EPIC_ID = "epic-usage-request";
 const VIEWER = "viewer-1";
 const TAB_ID = "tab-usage-request";
 
-interface ControlledStream {
-  readonly callbacks: EpicStreamCallbacks;
-}
-
-interface ControlledStreams {
-  readonly streams: () => ReadonlyArray<ControlledStream>;
-}
-
-function buildMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Task",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-function buildSnapshot(): Uint8Array {
-  const donor = new Y.Doc();
-  const epic = donor.getMap("epic");
-  epic.set("title", "Task");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", new Y.Map<unknown>());
-  return Y.encodeStateAsUpdate(donor);
-}
-
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
-function installControlledFactory(): ControlledStreams {
-  const streams: ControlledStream[] = [];
+interface ControlledSession {
+  readonly driver: LaneSessionDriver;
+  readonly opened: () => number;
+}
+
+function installControlledFactory(): ControlledSession {
+  let opened = 0;
+  const driver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Task",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: () => {
+      opened += 1;
+    },
+  });
   previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
   __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: (_epicId, callbacks) => {
-        streams.push({ callbacks });
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        };
-      },
-      laneSelection: null,
-    }).createWorker(),
+    createInProcessEpicRuntimeWorker(driver.factories).createWorker(),
   );
-  return { streams: () => streams };
+  return { driver, opened: () => opened };
 }
 
 function signIn(userId: string): void {
@@ -332,15 +373,12 @@ function renderTask(children: ReactNode): void {
 }
 
 /** Lets the task's session take its snapshot, so the shell's body is drawn. */
-async function liveSession(controlled: ControlledStreams): Promise<void> {
+async function liveSession(controlled: ControlledSession): Promise<void> {
   await waitFor(() => {
-    expect(controlled.streams().length).toBeGreaterThan(0);
+    expect(controlled.opened()).toBeGreaterThan(0);
   });
   act(() => {
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled.streams()[0].callbacks.onSnapshot(buildMeta(), buildSnapshot());
+    controlled.driver.serve(laneTask({ title: "Task" }));
   });
   await screen.findAllByTestId("tile-canvas-stub");
 }
@@ -349,6 +387,8 @@ async function liveSession(controlled: ControlledStreams): Promise<void> {
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 beforeEach(() => {
+  taskSandboxFixture.hosts = [];
+  taskSandboxFixture.sandboxes = [];
   taskPanelLayout.reset();
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
@@ -364,6 +404,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useNewConversationModalOpenStore.getState().close();
+  useNewConversationModalStore.getState().resetForTests();
   clearSandboxUsage();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   __getOpenEpicRegistryForTests().disposeAll();
@@ -398,16 +440,46 @@ describe("the task panel's More menu, Usage", () => {
     });
   }
 
-  it("opens the task's Usage overview", async () => {
+  it("opens the task's Usage overview with task sandbox navigation", async () => {
+    taskSandboxFixture.hosts = [
+      {
+        hostId: "host-sandbox-2",
+        label: "Second box",
+        principal: { kind: "user", id: VIEWER },
+        reach: "same_principal",
+        sandboxEnd: null,
+      },
+    ];
+    taskSandboxFixture.sandboxes = [
+      sandboxSummaryFixture({
+        id: "sandbox-2",
+        hostId: "host-sandbox-2",
+        displayName: "Second box",
+        state: "suspended",
+      }),
+    ];
     await openUsageFromMenu();
 
-    // The overview the menu opens has no way back to itself to offer.
-    expect(screen.queryByRole("button", { name: /^Overview$/ })).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: /^Overview$/ })
+        .getAttribute("aria-current"),
+    ).toBe("page");
     expect(usageDialogs()).toHaveLength(1);
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Second box" }));
+    expect(
+      await screen.findByRole("heading", { name: "Second box" }),
+    ).not.toBeNull();
+    await waitFor(() => {
+      expect(usageDialogs()).toHaveLength(1);
+    });
   });
 
-  it("gives way to the request dialog when a sandbox is picked in it: that sandbox shown, one dialog, and Overview returns to the overview", async () => {
+  it("shows a picked sandbox in the menu's Usage dialog: one dialog, and Overview returns to the overview", async () => {
     await openUsageFromMenu();
 
     act(() => {
@@ -491,8 +563,133 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
   });
 
+  async function openDashboard() {
+    recordNegotiatedHostMethods("host-test", [
+      "host.usage.summary",
+      "host.factory.metrics",
+    ]);
+    await openMenu(true);
+    expect(screen.getByTestId("epic-usage-menu-item")).toBeDefined();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("menuitem", { name: "Dashboard" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Dashboard" }),
+    ).toBeDefined();
+    expect(usageDialogs()).toHaveLength(0);
+  }
+
+  it("opens Dashboard independently of Usage and places it in the current task tab", async () => {
+    await openDashboard();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Open as tile" }));
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    if (!canvas) throw new Error("Missing canvas");
+    const dashboard = Object.values(canvas.tilesByInstanceId).find(
+      (tile) => tile?.type === "dashboard",
+    );
+    if (!dashboard) throw new Error("Missing dashboard tile");
+    expect(parseTileRef(serializeTileRef(dashboard))).toEqual(dashboard);
+    const tile = await screen.findByTestId("task-dashboard-tile");
+    expect(tile.textContent).toContain("Daily deliveries");
+    const user = userEvent.setup();
+    const tool = within(tile).getByRole("button", {
+      name: "Comment on the dashboard or a widget",
+    });
+    await user.click(tool);
+    await user.click(within(tile).getByRole("heading", { name: "Dashboard" }));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(tool);
+    expect(tool.getAttribute("aria-pressed")).toBe("false");
+    await user.click(tool);
+    await user.click(
+      within(tile).getByRole("button", { name: "Whole dashboard" }),
+    );
+    await screen.findByRole("textbox", { name: "Requested changes" });
+    act(() => tool.focus());
+    expect(tool.getAttribute("aria-pressed")).toBe("true");
+    await user.click(tool);
+    expect(tool.getAttribute("aria-pressed")).toBe("false");
+    expect(
+      screen.queryByRole("textbox", { name: "Requested changes" }),
+    ).toBeNull();
+    await user.click(tool);
+    await user.click(
+      within(tile).getByRole("button", { name: "Whole dashboard" }),
+    );
+    await user.type(
+      await screen.findByRole("textbox", { name: "Requested changes" }),
+      "Add a chart",
+    );
+    await user.click(screen.getByRole("button", { name: "New bot" }));
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content?.content,
+    ).toMatchObject([
+      {
+        type: "blockquote",
+        content: [{ content: [{ text: "Task dashboard · 7 days" }] }],
+      },
+      { type: "paragraph", content: [{ text: "Add a chart" }] },
+    ]);
+    expect(
+      within(tile).queryByRole("button", { name: "Open as tile" }),
+    ).toBeNull();
+  });
+
+  it("quotes the selected dashboard widget and request into the new bot draft", async () => {
+    await openDashboard();
+    const user = userEvent.setup();
+    const tool = screen.getByRole("button", {
+      name: "Comment on the dashboard or a widget",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Comment on Daily deliveries" }),
+    ).toBeNull();
+    await user.click(tool);
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("button", { name: "Whole dashboard" }),
+    ).toBeNull();
+    await user.click(tool);
+    await user.click(
+      screen.getByRole("button", {
+        name: "Comment on Daily deliveries",
+      }),
+    );
+    await user.type(
+      await screen.findByRole("textbox", { name: "Requested changes" }),
+      "Only show reviews",
+    );
+    await user.click(screen.getByRole("button", { name: "New bot" }));
+    expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
+      epicId: EPIC_ID,
+      tabId: TAB_ID,
+    });
+    const content =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content;
+    expect(content?.content).toMatchObject([
+      {
+        type: "blockquote",
+        content: [
+          {
+            content: [
+              {
+                text: "Task dashboard · Daily deliveries (widget ID: firstDeliveries) · 7 days",
+              },
+            ],
+          },
+        ],
+      },
+      { type: "paragraph", content: [{ text: "Only show reviews" }] },
+    ]);
+  });
+
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {
     const menu = await openMenu(true);
+    expect(screen.queryByTestId("task-dashboard-menu-item")).toBeNull();
 
     expect(separators(menu)).toHaveLength(1);
     expect(separators(menu)[0].nextElementSibling).toBe(

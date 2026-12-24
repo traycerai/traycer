@@ -1,3 +1,4 @@
+import { antigravityOpenedBrowser } from "@traycer-clients/shared/providers/antigravity-login";
 import { useEffect, useRef } from "react";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { shouldAutoOpenLoginUrl } from "@/components/providers/provider-signin-availability";
@@ -9,16 +10,35 @@ export function openBrowserLabel(autoOpen: boolean): string {
 
 /**
  * Opens `loginUrl` once per URL when the GUI is the side that should open
- * the browser. Returns whether that auto-open ran (or will run) so the
- * button copy can say "again".
+ * the browser. An AGY desktop attempt already opened its own consent tab.
  */
-export function useAutoOpenLoginUrl(
-  isLocalHost: boolean,
-  loginCapability: ProviderCliState["loginCapability"] | undefined,
-  loginUrl: string | null,
-  onOpen: (url: string) => void,
-): boolean {
-  const autoOpen = shouldAutoOpenLoginUrl(isLocalHost, loginCapability);
+export function useAutoOpenLoginUrl({
+  isLocalHost,
+  loginCapability,
+  loginUrl,
+  codePaste,
+  onOpen,
+}: {
+  readonly isLocalHost: boolean;
+  readonly loginCapability: ProviderCliState["loginCapability"] | undefined;
+  readonly loginUrl: string | null;
+  readonly codePaste: {
+    readonly providerId: ProviderCliState["providerId"];
+    readonly enabled: boolean;
+  };
+  readonly onOpen: (url: string) => void;
+}): {
+  readonly autoOpen: boolean;
+  readonly antigravityCode: "fallback" | "required" | null;
+} {
+  const openedByCli = antigravityOpenedBrowser(
+    codePaste.providerId,
+    codePaste.enabled,
+    loginUrl,
+  );
+  const autoOpen =
+    !(isLocalHost && openedByCli) &&
+    shouldAutoOpenLoginUrl(isLocalHost, loginCapability);
   const openedUrlRef = useRef<string | null>(null);
   useEffect(() => {
     if (!autoOpen || loginUrl === null) return;
@@ -26,5 +46,12 @@ export function useAutoOpenLoginUrl(
     openedUrlRef.current = loginUrl;
     onOpen(loginUrl);
   }, [autoOpen, loginUrl, onOpen]);
-  return autoOpen;
+  if (openedByCli) return { autoOpen, antigravityCode: "fallback" };
+  return {
+    autoOpen,
+    antigravityCode:
+      codePaste.enabled && codePaste.providerId === "antigravity"
+        ? "required"
+        : null,
+  };
 }

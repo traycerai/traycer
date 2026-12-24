@@ -14,18 +14,100 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
 export const HOST_OVERVIEW = defineSettingsSection("host", {
   page: {
     availableWhen: alwaysAvailable,
-    label: "Overview",
-    description: "The selected host's status, version, and installation.",
+    label: "Hosts",
+    description: "Hosts, their settings, updates, and maintenance.",
     // The header's words: it is drawn over every tab, so a result for any of
     // them opens the page on whichever tab it is already showing.
     keywords: [
+      "hosts",
       "host",
+      "overview",
       "status",
       "restart",
       "rename",
       "computer",
+      "sandbox",
       "server",
       "connection",
+      "differs",
+      "override",
+    ],
+  },
+  overviewTab: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Overview",
+    description: "Status, settings links, and installation for this host.",
+    breadcrumb: "Hosts",
+    availableWhen: alwaysAvailable,
+    keywords: [],
+  },
+  providersTab: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Providers",
+    description: "Provider settings that differ on this host.",
+    breadcrumb: "Hosts",
+    availableWhen: alwaysAvailable,
+    keywords: ["cli path", "provider override"],
+  },
+  variablesTab: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Variables & shell",
+    description: "Variables and shell overrides on this host.",
+    breadcrumb: "Hosts",
+    availableWhen: alwaysAvailable,
+    keywords: ["host variables", "host shell"],
+  },
+  worktreesTab: {
+    kind: "group",
+    search: { anchor: "host-overview-tab-worktrees" },
+    label: "Worktrees",
+    description: "Traycer-created worktrees on this host.",
+    breadcrumb: "Hosts",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "worktree",
+      "worktrees",
+      "git",
+      "branch",
+      "checkout",
+      "clone",
+      "repo",
+      "repository",
+      "prune",
+      "delete",
+      "setup script",
+      "teardown",
+      "disk space",
+    ],
+  },
+  diagnosticsTab: {
+    kind: "group",
+    search: { anchor: "host-overview-tab-diagnostics" },
+    label: "Diagnostics",
+    description: "Log verbosity and recent log output for this host.",
+    breadcrumb: "Hosts",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "diagnostics",
+      "host logs",
+      "logs",
+      "debug",
+      "verbose",
+      "troubleshoot",
+      "host",
+      "cli",
+      "support",
+      "log file",
+      "log detail",
+      "log level",
+      "cli log level",
+      "host log level",
+      "verbosity",
+      "trace",
+      "logging",
     ],
   },
   settingsRow: {
@@ -79,7 +161,7 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     label: "Updates",
     description:
       "The running version, checking for updates, auto-update, and installing a specific version.",
-    breadcrumb: "Overview",
+    breadcrumb: "Hosts",
     availableWhen: alwaysAvailable,
     keywords: [
       "version",
@@ -118,12 +200,13 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
   simulatorsTab: {
     kind: "group",
     search: { anchor: "host-overview-tab-simulators" },
-    label: "Mobile simulators",
+    label: "Simulators",
     description:
       "The mobile simulators this host can run, for you and for agents, and the simulator tools.",
-    breadcrumb: "Overview",
+    breadcrumb: "Hosts",
     availableWhen: alwaysAvailable,
     keywords: [
+      "mobile simulators",
       "simulator",
       "emulator",
       "iOS",
@@ -141,7 +224,7 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     search: { anchor: "host-overview-tab-data" },
     label: "Data",
     description:
-      "Importing work, migration, and the history this host keeps on its disk.",
+      "Importing work, migration, and file edit snapshots on this host.",
     breadcrumb: "Overview",
     availableWhen: alwaysAvailable,
     keywords: [
@@ -152,9 +235,6 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
       "migrate",
       "transfer",
       "cloud",
-      "version history",
-      "artifact history",
-      "retention",
       "file edit snapshots",
       "snapshots",
       "undo",
@@ -187,43 +267,6 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
       "remove from account",
       "unlink",
     ],
-  },
-  versionHistory: {
-    kind: "group",
-    search: { contributesTo: "page" },
-    label: "Version history",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  captureVersions: {
-    kind: "row",
-    group: "versionHistory",
-    search: { contributesTo: "page" },
-    label: "Capture versions",
-    description: "Save restorable observations of artifact edits on this host.",
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  retention: {
-    kind: "row",
-    group: "versionHistory",
-    search: { contributesTo: "page" },
-    label: "Retention",
-    description: "History is pruned when any per-artifact limit is reached.",
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  clearVersionHistory: {
-    kind: "row",
-    group: "versionHistory",
-    search: { contributesTo: "page" },
-    label: "Clear version history",
-    description:
-      "Remove every saved artifact version from this host. Undo for agent turns is unaffected.",
-    availableWhen: alwaysAvailable,
-    keywords: [],
   },
   dataAndMigration: {
     kind: "group",
@@ -464,23 +507,25 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
 });
 
 /**
- * The page's tabs, in order. The page opens on Installation.
+ * The host's nine permanent tabs, in order. The page opens on Overview.
  * An open intent can also name a retired tab with a replacement below.
  */
 export const HOST_OVERVIEW_TABS = [
-  "installation",
+  "overview",
   "updates",
-  "data",
+  "providers",
+  "variables",
+  "worktrees",
   "ports",
-  "secrets",
-  "costs",
   "simulators",
+  "data",
+  "diagnostics",
 ] as const;
 
 export type HostOverviewTab = (typeof HOST_OVERVIEW_TABS)[number];
 
 /** The tab the page opens on. */
-export const DEFAULT_HOST_OVERVIEW_TAB: HostOverviewTab = "installation";
+export const DEFAULT_HOST_OVERVIEW_TAB: HostOverviewTab = "overview";
 
 export function isHostOverviewTab(
   value: string | null,
@@ -489,20 +534,18 @@ export function isHostOverviewTab(
 }
 
 /**
- * Tab names the page no longer has, and the tab that now answers each. Status
- * was folded away: its update card, the account's wait and the offline notice
- * sit above the tab bar, and its update answer leads Updates. A link that
- * still names it asked for the version and the update, so it lands on Updates
- * rather than being ignored. Sandbox was folded into Installation: its facts
- * are the first group there, and its grants and ledger are Secrets and Costs.
- * Access and setup is gone: its setup progress and Retry sit on the Overview
- * row, and a link to it lands on Installation.
+ * Tab names the page no longer has as separate tabs, and the tab that now
+ * answers each. Status routes to Updates; Installation, Secrets, Costs,
+ * Sandbox and Access live on Overview.
  */
 const RETIRED_HOST_OVERVIEW_TABS: ReadonlyMap<string, HostOverviewTab> =
   new Map([
+    ["installation", "overview"],
+    ["secrets", "overview"],
+    ["costs", "overview"],
     ["status", "updates"],
-    ["sandbox", "installation"],
-    ["access", "installation"],
+    ["sandbox", "overview"],
+    ["access", "overview"],
   ]);
 
 /**
@@ -517,26 +560,32 @@ export function hostOverviewTabForIntent(
   return RETIRED_HOST_OVERVIEW_TABS.get(value) ?? null;
 }
 
-/** The tab-trigger group each tab anchors on. */
+/** The tab-trigger group each tab draws and anchors on. */
 export const HOST_OVERVIEW_TAB_GROUPS = {
-  installation: HOST_OVERVIEW.definitions.installationTab,
+  overview: HOST_OVERVIEW.definitions.overviewTab,
   updates: HOST_OVERVIEW.definitions.updatesTab,
-  data: HOST_OVERVIEW.definitions.dataTab,
+  providers: HOST_OVERVIEW.definitions.providersTab,
+  variables: HOST_OVERVIEW.definitions.variablesTab,
+  worktrees: HOST_OVERVIEW.definitions.worktreesTab,
   ports: HOST_OVERVIEW.definitions.portsTab,
-  secrets: HOST_OVERVIEW.definitions.secretsTab,
-  costs: HOST_OVERVIEW.definitions.costsTab,
   simulators: HOST_OVERVIEW.definitions.simulatorsTab,
+  data: HOST_OVERVIEW.definitions.dataTab,
+  diagnostics: HOST_OVERVIEW.definitions.diagnosticsTab,
 } as const;
 
 /**
  * The tab a settings-search landing opens: a tab trigger's anchor names its
- * tab. `null` for any other anchor, and for a page result, which opens the
- * page on whichever tab it is already showing.
+ * tab, and the Installation anchor inside Overview opens Overview.
+ * `null` for any other anchor, and for a page result, which opens the page on
+ * whichever tab it is already showing.
  */
 export function hostOverviewTabForAnchor(
   anchor: string | null,
 ): HostOverviewTab | null {
   if (anchor === null) return null;
+  if (anchor === HOST_OVERVIEW.definitions.installationTab.anchor) {
+    return "overview";
+  }
   return (
     HOST_OVERVIEW_TABS.find(
       (tab) => HOST_OVERVIEW_TAB_GROUPS[tab].anchor === anchor,

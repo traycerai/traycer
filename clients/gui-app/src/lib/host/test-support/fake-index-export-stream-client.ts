@@ -31,7 +31,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream
 import {
   ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
   type ArtifactSubscribeOpenRequestV10,
-  type ArtifactSubscribeOpenRequestV17,
+  type ArtifactSubscribeOpenRequestV19,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   EPIC_INDEX_EXPORT_WINDOW,
@@ -153,7 +153,7 @@ export interface FakeBodyRead {
   readonly artifactId: string;
   readonly request:
     | ArtifactSubscribeOpenRequestV10
-    | ArtifactSubscribeOpenRequestV17;
+    | ArtifactSubscribeOpenRequestV19;
   readonly version: SchemaVersion;
   readonly closed: boolean;
   /** How many reads of this artifact opened before this one. */

@@ -1,5 +1,6 @@
 import {
   applyDraftEntryOperation,
+  recordOwnerlessClaim,
   type DraftEntryOperation,
 } from "@traycer-clients/shared/draft-entry-operations";
 import type {
@@ -14,11 +15,11 @@ import {
 } from "@traycer-clients/shared/preference-field-edits";
 import {
   addToDeviceList,
-  changeEnvironmentTick,
   DEVICE_PREFERENCE_LISTS,
   removeFromDeviceList,
 } from "./device-preference-lists";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { applyThemeLibraryOperation } from "@/lib/themes/theme-library-operations";
 import {
   addWorkspaceFolders,
@@ -145,15 +146,28 @@ function isThemeOperation(
   return operation.kind.startsWith("theme-");
 }
 
+function currentDeviceList(
+  state: PreferenceFieldRecord,
+  listName: ListOperation["list"],
+  field: string,
+): readonly DevicePreferenceListItem[] {
+  if (!Array.isArray(state[field])) {
+    if (listName === "notification-categories") {
+      return [...ALL_NOTIFICATION_CATEGORIES];
+    }
+    if (listName === "notification-severities") {
+      return [...ALL_NOTIFICATION_SEVERITIES];
+    }
+  }
+  return listOf(state[field]);
+}
+
 function applyListOperation(
   state: PreferenceFieldRecord,
   operation: ListOperation,
 ): StateResult {
   const { field } = DEVICE_PREFERENCE_LISTS[operation.list];
-  const list =
-    operation.list === "notification-categories" && !Array.isArray(state[field])
-      ? [...ALL_NOTIFICATION_CATEGORIES]
-      : listOf(state[field]);
+  const list = currentDeviceList(state, operation.list, field);
   switch (operation.kind) {
     case "list-add": {
       const added = addToDeviceList(list, operation.item, operation.list);
@@ -191,21 +205,11 @@ function applyRecordOperation(
   operation: Exclude<StateOperation, ListOperation>,
 ): StateResult {
   switch (operation.kind) {
-    case "environment-tick":
-      return withFields(state, {
-        excludedEnvironmentIds: changeEnvironmentTick(
-          listOf(state.excludedEnvironmentIds).filter(
-            (item) => typeof item === "string",
-          ),
-          operation.id,
-          operation.ticked,
-          operation.visibleIds,
-        ),
-      });
     case "notification-filters-reset":
       return withFields(state, {
         unreadOnly: false,
         categories: [...ALL_NOTIFICATION_CATEGORIES],
+        severities: [...ALL_NOTIFICATION_SEVERITIES],
       });
     case "workspace-folders-add":
       return withFields(state, {
@@ -298,7 +302,10 @@ function applyRecordOperation(
 function isDraftOperation(
   operation: DevicePreferenceOperation,
 ): operation is DraftEntryOperation {
-  return operation.kind === "draft-fences-move";
+  return (
+    operation.kind === "draft-fences-move" ||
+    operation.kind === "drafts-claim-ownerless"
+  );
 }
 
 function isListOperation(
@@ -318,6 +325,31 @@ function applyToState(
 
 function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function applyDraftDeviceOperation(
+  record: PreferenceFieldRecord | null,
+  version: number,
+  operation: Extract<
+    DevicePreferenceOperation,
+    {
+      readonly kind:
+        | "draft-entry-if-missing"
+        | "draft-fences-move"
+        | "drafts-claim-ownerless";
+    }
+  >,
+): PreferenceOperationOutcome {
+  if (operation.kind === "drafts-claim-ownerless") {
+    const existing = recordOwnerlessClaim(record);
+    if (existing !== null && existing !== operation.owner) {
+      return { kind: "refused", reason: CLAIM_TAKEN };
+    }
+  }
+  const next = applyDraftEntryOperation(record, operation);
+  return next === null
+    ? { kind: "unchanged" }
+    : { kind: "applied", record: { ...next, version } };
 }
 
 /**
@@ -343,10 +375,7 @@ export function applyDevicePreferenceOperation(
     typeof record?.version === "number" ? record.version : version;
   if (current > version) return { kind: "refused", reason: "newer-record" };
   if (isDraftOperation(operation)) {
-    const next = applyDraftEntryOperation(record, operation);
-    return next === null
-      ? { kind: "unchanged" }
-      : { kind: "applied", record: { ...next, version } };
+    return applyDraftDeviceOperation(record, version, operation);
   }
   const state = isFieldRecord(record?.state) ? record.state : {};
   const result = applyToState(state, operation);

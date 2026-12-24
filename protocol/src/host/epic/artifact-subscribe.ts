@@ -711,12 +711,276 @@ export const artifactSubscribeV16 = defineStreamRpcContract({
   clientFrameSchema: artifactSubscribeClientFrameSchemaV16,
 });
 
-// ─── `artifact.subscribe@1.7` - the identity guard ─────────────────────────
+// ─── `artifact.subscribe@1.7` - additive: records of earlier documents ────
+//
+// A client whose answers were lost may still hold edits made in a document
+// the server no longer serves. `@1.7` lets it name those documents and ask
+// how much of each a saved revision holds. The question is a frame of its
+// own, not part of the open request: a client may read held edits from disk,
+// or take them over from another window, while the subscription is open.
+//
+// Only a readable `record` proves anything. `none`, an entry that is missing
+// or unreadable, and no answer at all prove nothing, and the client then keeps
+// the edits: text that stands twice can be deleted, lost text cannot be
+// restored. The negotiated minor alone does not promise an answer.
+//
+// The server alone decides whether a record fits: it names only edits that the
+// document it serves on this subscription already took in. No position crosses
+// the wire, since a client and the revision chain number revisions differently.
+// An answer counts only for the document it names, on the subscription that
+// asked; a client that gets another document asks again.
+
+export const ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR = 7;
+
+/** How many documents one question may name. */
+export const MAX_ARTIFACT_SESSION_RECORDS = 16;
+
+const sessionRecordsRequestIdSchema = lazySchema(() =>
+  z.string().min(1).max(128),
+);
+
+/** Asks what saved revisions hold of the documents in `sessions`. */
+const artifactSubscribeNeedSessionRecordsFrameSchemaV17 = lazySchema(() =>
+  z.object({
+    kind: z.literal("needSessionRecords"),
+    ...artifactSubscribeAddressFields,
+    /** The document the client holds now. */
+    docGuid: z.string().min(1),
+    /** The client's own name for this question, repeated in its answer. */
+    requestId: sessionRecordsRequestIdSchema,
+    /** The documents the held edits were made in, as `doc` frames named them. */
+    sessions: z
+      .array(artifactSeedCoverageSchema.shape.docGuid)
+      .min(1)
+      .max(MAX_ARTIFACT_SESSION_RECORDS),
+    ...epicLaneTextFrameFields,
+  }),
+);
+
+export const artifactSubscribeClientFrameSchemaV17 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...artifactSubscribeClientFrameSchemaV16.options,
+    artifactSubscribeNeedSessionRecordsFrameSchemaV17,
+  ]),
+);
+export type ArtifactSubscribeClientFrameV17 = z.infer<
+  typeof artifactSubscribeClientFrameSchemaV17
+>;
+
+const artifactSessionRecordSchema = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    z.object({
+      result: z.literal("record"),
+      docGuid: artifactSeedCoverageSchema.shape.docGuid,
+      /** The edits of `docGuid` that the served document took in. */
+      snapshotBase64: artifactSeedCoverageSchema.shape.snapshotBase64,
+    }),
+    /** Searched to the first revision, and no usable record found. */
+    z.object({
+      result: z.literal("none"),
+      docGuid: artifactSeedCoverageSchema.shape.docGuid,
+    }),
+  ]),
+);
+export type ArtifactSessionRecord = z.infer<typeof artifactSessionRecordSchema>;
+
+/** The one answer to a `needSessionRecords`. */
+const artifactSubscribeSessionRecordsFrameSchemaV17 = lazySchema(() =>
+  z.object({
+    kind: z.literal("sessionRecords"),
+    ...epicLaneEpochFrameFields,
+    ...artifactSubscribeAddressFields,
+    /** Both from the question. */
+    docGuid: z.string().min(1),
+    requestId: sessionRecordsRequestIdSchema,
+    /**
+     * A document the search could not settle is missing here. An entry this
+     * reader cannot read is `null`, and leaves the others usable.
+     */
+    records: z
+      .array(artifactSessionRecordSchema.nullable().catch(null))
+      .max(MAX_ARTIFACT_SESSION_RECORDS),
+    ...epicLaneTextFrameFields,
+  }),
+);
+
+export const artifactSubscribeServerFrameSchemaV17 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...artifactSubscribeServerFrameSchemaV15.options,
+    artifactSubscribeSessionRecordsFrameSchemaV17,
+  ]),
+);
+export type ArtifactSubscribeServerFrameV17 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV17
+>;
+
+export const artifactSubscribeV17 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV17,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV17,
+});
+
+// ─── `artifact.subscribe@1.8` - additive: what a window placed again ──────
+//
+// A client whose document moved to another server places its unsaved edits
+// again, as new edits of the document that server serves. A server that later
+// meets the same edits in another copy could only compare words. `@1.8` lets
+// the client say, in the message that places them, how far its edits of each
+// earlier document are saved or placed here.
+//
+// The statement and the edits are one message, so neither arrives alone. The
+// message names the position of the copy the client placed them on. A server
+// that has taken in another server's revision since refuses the whole message
+// with `placedRefused`: part of the edits may have come in with that revision.
+// It then applies nothing more from this subscription, and the client opens
+// the document anew and places what is still missing.
+//
+// A server below `@1.8` reads the message as an ordinary edit.
+//
+// `@1.8` also lets a server say that nothing of an earlier document has
+// arrived, which `none` leaves open. For that the client names the last
+// position it had been told when it typed the first edit it still holds: no
+// revision at or below it can hold one of them. `nothing` is only ever an
+// answer to a question that named that position.
+
+export const ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR = 8;
+
+/** How much one snapshot of placed edits may take. A larger one is left out. */
+export const MAX_ARTIFACT_PLACED_SNAPSHOT_BASE64_CHARS = 2_800;
+
+const placedIdSchema = lazySchema(() => z.string().min(1).max(128));
+
+export const artifactPlacingSchema = lazySchema(() =>
+  z.object({
+    /** The client's own name for this placing, repeated in a refusal. */
+    placedId: placedIdSchema,
+    /** The chain position of the copy the edits were placed on. */
+    onPublishedSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    /**
+     * For each earlier document, the edits this client made in it that are
+     * saved or placed here. A snapshot names only the client's own Yjs ids,
+     * each from its first edit on without a gap, and only deletions the client
+     * carried out itself. A document it cannot say that of is left out.
+     */
+    sessions: z
+      .array(
+        z.object({
+          docGuid: artifactSeedCoverageSchema.shape.docGuid,
+          snapshotBase64:
+            artifactSeedCoverageSchema.shape.snapshotBase64.refine(
+              (value) =>
+                value.length <= MAX_ARTIFACT_PLACED_SNAPSHOT_BASE64_CHARS,
+            ),
+        }),
+      )
+      .min(1)
+      .max(MAX_ARTIFACT_SESSION_RECORDS)
+      .refine(
+        (sessions) =>
+          new Set(sessions.map(({ docGuid }) => docGuid)).size ===
+          sessions.length,
+      ),
+  }),
+);
+export type ArtifactPlacing = z.infer<typeof artifactPlacingSchema>;
+
+export const artifactSubscribeClientFrameSchemaV18 = lazySchema(() => {
+  const [applyUpdate, ...others] =
+    artifactSubscribeClientFrameSchemaV17.options;
+  return z.discriminatedUnion("kind", [
+    applyUpdate.extend({
+      /** Only on the message that places edits of earlier documents. */
+      placed: artifactPlacingSchema.optional(),
+    }),
+    artifactSubscribeNeedSessionRecordsFrameSchemaV17.extend({
+      /**
+       * The `publishedSeq` the client had been told when the first of all its
+       * held edits was typed. Absent when it does not know one.
+       */
+      heldSince: publishedSeqSchema,
+    }),
+    ...others.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeNeedSessionRecordsFrameSchemaV17
+      > => option !== artifactSubscribeNeedSessionRecordsFrameSchemaV17,
+    ),
+  ]);
+});
+export type ArtifactSubscribeClientFrameV18 = z.infer<
+  typeof artifactSubscribeClientFrameSchemaV18
+>;
+
+export const artifactSessionRecordSchemaV18 = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    ...artifactSessionRecordSchema.options,
+    /** The document the client holds has none of its held edits of `docGuid`. */
+    z.object({
+      result: z.literal("nothing"),
+      docGuid: artifactSeedCoverageSchema.shape.docGuid,
+    }),
+  ]),
+);
+export type ArtifactSessionRecordV18 = z.infer<
+  typeof artifactSessionRecordSchemaV18
+>;
+
+export const artifactSubscribeServerFrameSchemaV18 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeSessionRecordsFrameSchemaV17.extend({
+      /** As in `@1.7`. `nothing` only where the question named `heldSince`. */
+      records: z
+        .array(artifactSessionRecordSchemaV18.nullable().catch(null))
+        .max(MAX_ARTIFACT_SESSION_RECORDS),
+    }),
+    ...artifactSubscribeServerFrameSchemaV17.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeSessionRecordsFrameSchemaV17
+      > => option !== artifactSubscribeSessionRecordsFrameSchemaV17,
+    ),
+    /** A placing the server did not take, nor anything sent after it. */
+    z.object({
+      kind: z.literal("placedRefused"),
+      ...epicLaneEpochFrameFields,
+      ...artifactSubscribeAddressFields,
+      /** Both from the refused message. */
+      docGuid: z.string().min(1),
+      placedId: placedIdSchema,
+      ...epicLaneTextFrameFields,
+    }),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV18 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV18
+>;
+
+export const artifactSubscribeV18 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV18,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
+});
+
+// ─── `artifact.subscribe@1.9` - the identity guard ─────────────────────────
 //
 // A guarded read binds the open to one incarnation of the artifact.
-// `@1.7` carries the guard on the open and adds the code that refuses it.
+// `@1.9` carries the guard on the open and adds the code that refuses it.
 //
-// @1.0-@1.6 stay installed and FROZEN: a peer below `@1.7` neither reads the
+// @1.0-@1.8 stay installed and FROZEN: a peer below `@1.9` neither reads the
 // guard nor sends the code.
 
 /**
@@ -725,14 +989,14 @@ export const artifactSubscribeV16 = defineStreamRpcContract({
  * subscription that negotiated at least this minor; a producer sends the code
  * only there.
  */
-export const ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR = 7;
+export const ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR = 9;
 
 /**
- * `@1.0`'s open and the guard. The key is required from `@1.7`: an open that
+ * `@1.0`'s open and the guard. The key is required from `@1.9`: an open that
  * reaches the server without it was dropped by a relay parsing an earlier
  * minor, and is refused rather than served unguarded.
  *
- * - `null` - an ordinary open, served exactly as below `@1.7`.
+ * - `null` - an ordinary open, served exactly as below `@1.9`.
  * - a guard - the body is served only while the artifact at `artifactId` is
  *   the incarnation the guard names:
  *   - The serving computer checks the guard before it sends anything for the
@@ -755,13 +1019,13 @@ export const ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR = 7;
  * never taken from a subscription opened without that guard, the app's own
  * open tiles included.
  */
-export const artifactSubscribeOpenRequestSchemaV17 = lazySchema(() =>
+export const artifactSubscribeOpenRequestSchemaV19 = lazySchema(() =>
   artifactSubscribeOpenRequestSchemaV10.extend({
     identityGuard: epicIndexIdentityGuardSchema.nullable(),
   }),
 );
-export type ArtifactSubscribeOpenRequestV17 = z.infer<
-  typeof artifactSubscribeOpenRequestSchemaV17
+export type ArtifactSubscribeOpenRequestV19 = z.infer<
+  typeof artifactSubscribeOpenRequestSchemaV19
 >;
 
 /**
@@ -773,19 +1037,19 @@ export type ArtifactSubscribeOpenRequestV17 = z.infer<
  *   read skips this body; reattaching with the same guard is never served
  *   the replacement.
  */
-export const artifactSubscribeUnavailableCodeSchemaV17 = lazySchema(() =>
+export const artifactSubscribeUnavailableCodeSchemaV19 = lazySchema(() =>
   z.enum([
     ...artifactSubscribeUnavailableCodeSchemaV12.options,
     "identityChanged",
   ]),
 );
-export type ArtifactSubscribeUnavailableCodeV17 = z.infer<
-  typeof artifactSubscribeUnavailableCodeSchemaV17
+export type ArtifactSubscribeUnavailableCodeV19 = z.infer<
+  typeof artifactSubscribeUnavailableCodeSchemaV19
 >;
 
 function refineIdentityChangedIsTerminal(
   frame: {
-    readonly code: ArtifactSubscribeUnavailableCodeV17;
+    readonly code: ArtifactSubscribeUnavailableCodeV19;
     readonly terminal: boolean;
   },
   ctx: z.RefinementCtx,
@@ -798,12 +1062,12 @@ function refineIdentityChangedIsTerminal(
   });
 }
 
-export const artifactSubscribeServerFrameSchemaV17 = lazySchema(() =>
+export const artifactSubscribeServerFrameSchemaV19 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     artifactSubscribeUnavailableFrameSchemaV10
-      .extend({ code: artifactSubscribeUnavailableCodeSchemaV17 })
+      .extend({ code: artifactSubscribeUnavailableCodeSchemaV19 })
       .superRefine(refineIdentityChangedIsTerminal),
-    ...artifactSubscribeServerFrameSchemaV15.options.filter(
+    ...artifactSubscribeServerFrameSchemaV18.options.filter(
       (
         option,
       ): option is Exclude<
@@ -813,17 +1077,17 @@ export const artifactSubscribeServerFrameSchemaV17 = lazySchema(() =>
     ),
   ]),
 );
-export type ArtifactSubscribeServerFrameV17 = z.infer<
-  typeof artifactSubscribeServerFrameSchemaV17
+export type ArtifactSubscribeServerFrameV19 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV19
 >;
 
-export const artifactSubscribeV17 = defineStreamRpcContract({
+export const artifactSubscribeV19 = defineStreamRpcContract({
   method: "artifact.subscribe",
   schemaVersion: {
     major: 1,
     minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
   },
-  openRequestSchema: artifactSubscribeOpenRequestSchemaV17,
-  serverFrameSchema: artifactSubscribeServerFrameSchemaV17,
-  clientFrameSchema: artifactSubscribeClientFrameSchemaV16,
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV19,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV19,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
 });

@@ -6,7 +6,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { ThisComputer } from "@/components/settings/move/this-computer";
 import { useMoveAskHoldsAnnouncements } from "@/components/settings/move/use-move-ask-holds-announcements";
 import {
@@ -15,6 +15,10 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import {
+  openMoveDialog,
+  useOnePlanMoveStore,
+} from "@/stores/settings/one-plan-move-store";
 
 const HOST_ID = "local-host";
 
@@ -22,6 +26,11 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   useMoveSheetStore.getState().closeSheet();
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
   useOnboardingStore.setState({ moveInvitationAnswered: false });
   activeComputer = { hostId: null, hostName: "this computer", client: null };
 });
@@ -53,7 +62,7 @@ let activeComputer: ThisComputer = {
   client: null,
 };
 
-function computerAnswering(status: EnvironmentStatusResponseV13): ThisComputer {
+function computerAnswering(status: EnvironmentStatusResponseV14): ThisComputer {
   const { client } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: { "environment.status": () => status },
@@ -93,6 +102,31 @@ describe("useMoveAskHoldsAnnouncements", () => {
       });
     });
     expect(hold.current()).toBe(true);
+  });
+
+  it("holds announcements while the one-plan move dialog has an open request and releases when closed", async () => {
+    const moved = computerAnswering(
+      environmentStatusFixture({
+        principal: { kind: "personal" },
+        planes: { records: "moved", broker: "moved", room: "moved" },
+      }),
+    );
+    const hold = renderHold(moved, true);
+    await waitFor(() => expect(hold.current()).toBe(false));
+
+    act(() => {
+      openMoveDialog({
+        hostId: HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+    });
+    expect(hold.current()).toBe(true);
+
+    act(() => {
+      useOnePlanMoveStore.getState().close();
+    });
+    expect(hold.current()).toBe(false);
   });
 
   it("holds while this computer's move status is pending", () => {

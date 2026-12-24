@@ -2,7 +2,7 @@ import {
   draftTestWritePress,
   withDraftTestRequestMethods,
 } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
@@ -29,7 +29,19 @@ import {
   pendingLandingDraftDeleteHostId,
   resetLandingDraftRetirementsForTests,
 } from "@/lib/drafts/landing-draft-retirement";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
+import { siblingComposerEdit } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { storedPhoneComposerDraftId } from "@/lib/persist/phone-draft-journal";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  EMPTY_COMPOSER_DRAFT,
+  pendingSubmittedDraftDeletesForHost,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
 import {
   adoptLandingDraft,
@@ -110,6 +122,15 @@ function mountSession(log: HostLog) {
   });
 }
 
+beforeEach(() => {
+  // Landing retirement receipts are kept per account, so start each case clean.
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+});
+
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
@@ -118,7 +139,9 @@ afterEach(() => {
   });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  // Reset while still signed in: a reset reaches only the current account's receipts.
   resetLandingDraftRetirementsForTests();
+  useAuthStore.getState().setSignedOut();
 });
 
 describe("interview host binding", () => {
@@ -212,7 +235,10 @@ describe("submitComposerDraft", () => {
     expect(readDraft().content).not.toEqual(typed("accepted steer"));
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
-    ).toEqual({ hostId: HOST_ID, retract: false });
+    ).toMatchObject({
+      hostId: HOST_ID,
+      retract: false,
+    });
 
     releaseDraftMirrorSession(HOST_ID);
     mountSession(log);
@@ -373,6 +399,58 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
     expect(log.deletes).toEqual([]);
   });
 
+  it.each([
+    { origin: "own", edited: false },
+    { origin: "own", edited: true },
+    { origin: "replica", edited: false },
+    { origin: "replica", edited: true },
+  ] as const)(
+    "retires only the submitted $origin ID after the grant (sibling edited: $edited)",
+    async ({ origin, edited }) => {
+      const log: ForeignSubmitLog = {
+        retracts: [],
+        deletes: [],
+        retractFailures: 0,
+      };
+      await mountTabHostSession(TAB_HOST, log).refresh();
+      bindComposerDraftHost(ADDRESS, TAB_HOST);
+      const draftId = "sibling-submit-row";
+      await applyForeignComposerDocument({
+        draftId,
+        ownerHostId: origin === "own" ? TAB_HOST : "host-owner",
+        origin,
+      });
+      const { rowKey, bytes } = siblingComposerEdit(ADDRESS, draftId);
+      const locks = installFakeWebLocks();
+      const release = locks.holdGrants();
+      try {
+        const submitting = submitComposerDraft(ADDRESS);
+        if (edited) window.localStorage.setItem(rowKey, bytes);
+        expect([log.deletes, log.retracts]).toEqual([[], []]);
+        release();
+        await submitting;
+        expect(log.deletes).toEqual(origin === "own" ? [draftId] : []);
+        expect(log.retracts).toEqual(origin === "replica" ? [draftId] : []);
+
+        const savedId = storedPhoneComposerDraftId(
+          "user-1",
+          chatDraftKey(ADDRESS),
+        );
+        if (edited) {
+          expect(readDraft().content).toEqual(typed("sibling edit"));
+          expect(readDraftId()).not.toBe(draftId);
+          expect(savedId).toBe(readDraftId());
+        } else {
+          expect(readDraft().content).toEqual(EMPTY_COMPOSER_DRAFT.content);
+          expect(savedId).toBeNull();
+        }
+      } finally {
+        release();
+        locks.restore();
+      }
+    },
+  );
+
   it("a failed retract stays pending and is retried by the session", async () => {
     const log: ForeignSubmitLog = {
       retracts: [],
@@ -394,7 +472,10 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
     await vi.waitFor(() => {
       expect(
         useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
-      ).toEqual({ hostId: TAB_HOST, retract: true });
+      ).toMatchObject({
+        hostId: TAB_HOST,
+        retract: true,
+      });
     });
     expect(log.retracts).toEqual([]);
 
@@ -594,6 +675,65 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    { name: "a foreign row", fork: false },
+    { name: "an unacknowledged fork", fork: true },
+  ])(
+    "$name: a refused save keeps its retracts off the host until a later edit persists them",
+    async ({ fork }) => {
+      const log: ForeignSubmitLog = {
+        retracts: [],
+        deletes: [],
+        retractFailures: 0,
+      };
+      mountTabHostSession(TAB_HOST, log);
+      bindComposerDraftHost(ADDRESS, TAB_HOST);
+      await applyForeignComposerDocument({
+        draftId: "ancestor-row",
+        ownerHostId: "host-owner",
+        origin: "replica",
+      });
+      if (fork) useComposerDraftStore.getState().detachDraftIdentity(ADDRESS);
+
+      const locks = installFakeWebLocks();
+      const allow = locks.refuseRequests();
+      try {
+        await submitComposerDraft(ADDRESS);
+        expect(await pendingPhoneDraftWrite("ancestor-row")).toBe(false);
+        expect(
+          Object.keys(
+            useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
+          ),
+        ).toContain("ancestor-row");
+
+        releaseDraftMirrorSession(TAB_HOST);
+        await mountTabHostSession(TAB_HOST, log).refresh();
+        expect(pendingSubmittedDraftDeletesForHost(TAB_HOST)).toEqual([]);
+        expect([log.retracts, log.deletes]).toEqual([[], []]);
+        // A mounted session could drain the receipt as soon as the edit saves.
+        releaseDraftMirrorSession(TAB_HOST);
+        allow();
+
+        const saved = Promise.withResolvers<void>();
+        afterPhoneDraftSave("ancestor-row", saved.resolve);
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(ADDRESS, typed("typed after"), null);
+        await saved.promise;
+        expect(
+          pendingSubmittedDraftDeletesForHost(TAB_HOST).map(
+            ({ draftId }) => draftId,
+          ),
+        ).toContain("ancestor-row");
+
+        await mountTabHostSession(TAB_HOST, log).refresh();
+        expect(log.retracts).toContain("ancestor-row");
+      } finally {
+        locks.restore();
+      }
+    },
+  );
+
   it("a failed ancestor retract stays pending under the ancestor id", async () => {
     const log: ForeignSubmitLog = {
       retracts: [],
@@ -623,7 +763,10 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
         useComposerDraftStore.getState().pendingSubmittedDraftDeletes[
           "ancestor-row-retry"
         ],
-      ).toEqual({ hostId: TAB_HOST, retract: true });
+      ).toMatchObject({
+        hostId: TAB_HOST,
+        retract: true,
+      });
     });
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[freshId],

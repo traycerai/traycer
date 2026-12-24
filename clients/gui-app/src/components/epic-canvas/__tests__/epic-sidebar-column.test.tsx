@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -28,14 +27,19 @@ import {
   MIN_SIDEBAR_WIDTH_PX,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  silentLaneFactories,
+  type LanePermissionRole,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   registerInitialChatHandoff,
@@ -141,86 +145,42 @@ const KEYBINDING_ROUTER: KeybindingRouter = {
   canGoForward: () => false,
 };
 
-// A REAL per-Epic store handle on a no-op stream client (the same factory
-// shape `test-epic-session-harness.ts` installs, minus the snapshot frame):
-// honestly typed with zero casts. The column only checks handle presence and
-// the session-bound selectors are mocked above, so no snapshot ever needs to
-// arrive on this stream.
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
+// A REAL per-Epic store handle on silent lanes: the column only checks handle
+// presence and the session-bound selectors are mocked above, so no snapshot
+// ever needs to arrive.
 function buildSessionHandle(epicId: string): OpenedStoreForTest {
   return openStoreForTest({
     epicId: epicId,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
 function buildEditableTitleSession(
   writes: EpicWriteCommandIntent[],
-  permissionRole: SnapshotMetaEpic["permissionRole"],
+  permissionRole: LanePermissionRole,
 ): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (id, callbacks, options) => {
-    captured.value = callbacks;
-    return noopStreamClientFactory(id, callbacks, options);
-  };
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Header Task",
+        permissionRole,
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand: (_commandId, intent) => {
       writes.push(intent);
       return Promise.resolve({ hostId: "test-host" });
     },
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onConnectionStatus("open", null, false, null);
-  captured.value.onSnapshot(
-    {
-      schemaVersion: "1.0",
-      epicLight: {
-        id: EPIC_ID,
-        title: "Header Task",
-        initialUserPrompt: "",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "open",
-        createdAt: 0,
-        updatedAt: 0,
-        createdBy: "fixture",
-        version: "1",
-      },
-      permissionRole,
-      repos: [],
-      workspaces: [],
-      repoMapping: [],
-      workspaceFolders: [],
-      unresolvedRepos: [],
-      hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-    },
-    Y.encodeStateAsUpdate(new Y.Doc()),
-  );
+  lanes.serve(laneTask({ title: "Header Task", permissionRole }));
   __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
   return handle;
 }
@@ -1364,7 +1324,10 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
       true,
     );
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
 
     renderColumnWithSession(handle);
 
@@ -1385,7 +1348,7 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(screen.queryByTestId("epic-sidebar-task-header-rename")).toBeNull();
   });
 
-  it("keeps a sent task's pencil drawn enabled while its role has not followed the snapshot", () => {
+  it("never draws a sent task's pencil enabled while its role is pending, and enables it when the role arrives", () => {
     const handle = buildEditableTitleSession([], null);
     useAuthStore.setState({
       status: "signed-in",
@@ -1420,10 +1383,16 @@ describe("<EpicSidebarColumn /> panel task header", () => {
 
     renderColumnWithSession(handle);
 
-    expect(
-      screen.getByTestId("epic-sidebar-task-header-rename").dataset
-        .retainEnabledAppearance,
-    ).toBe("true");
+    const pending = screen.getByTestId("epic-sidebar-task-header-rename");
+    expect(pending).toHaveProperty("disabled", true);
+    expect(pending.dataset.retainEnabledAppearance).toBeUndefined();
+
+    act(() => {
+      handle.store.setState({ permissionRole: "owner" });
+    });
+    const granted = screen.getByTestId("epic-sidebar-task-header-rename");
+    expect(granted).toHaveProperty("disabled", false);
+    expect(granted.dataset.retainEnabledAppearance).toBeUndefined();
   });
 
   it("keeps an open panel title draft when a queued task-title write makes the field busy", async () => {

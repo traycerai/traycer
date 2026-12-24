@@ -2,6 +2,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
@@ -124,15 +127,25 @@ export function createMirroredDraftDeliveryHarness() {
       await import("@/stores/chats/__tests__/chat-session-test-support");
     const session = chat.createLegacyChatSessionHarness(identity);
     cleanup.push(() => session.handle.dispose());
+    const composer = await import("@/stores/composer/composer-draft-store");
+    const interview = await import("@/stores/composer/interview-draft-store");
+    const landingDrafts = await import("@/stores/home/landing-draft-store");
+    const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+    await main.flush();
+    await Promise.resolve();
+    await Promise.resolve();
+    await main.flush();
+    await Promise.resolve();
+    await Promise.resolve();
     return {
       landingSends,
       session,
       chat,
       port,
-      composer: await import("@/stores/composer/composer-draft-store"),
-      interview: await import("@/stores/composer/interview-draft-store"),
-      landingDrafts: await import("@/stores/home/landing-draft-store"),
-      mirror: await import("@/lib/drafts/draft-mirror-coordinator"),
+      composer,
+      interview,
+      landingDrafts,
+      mirror,
     };
   }
 
@@ -167,6 +180,50 @@ export function dispatchCaptured(first: Renderer) {
   });
   if (dispatched === null) throw new Error("expected a chat send");
   return dispatched.messageId;
+}
+
+/** The host withdraws the opening `messageId` before it started, handing `restore` back. */
+export function withdrawOpening(
+  renderer: Renderer,
+  messageId: string,
+  restore: JsonContent,
+): void {
+  renderer.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "withdrawn",
+        code: "MESSAGE_START_INTERRUPTED",
+        reason: "The opening message was not sent. Retry when ready.",
+        missingHashes: [],
+        restore: { content: restore },
+        restoreClaimed: false,
+      },
+      worktreeIntent: null,
+    },
+  });
+}
+
+/** The host's `setup.failed` for `messageId`, in a workspace. */
+export function setupFailedEvent(messageId: string): ChatEvent {
+  return {
+    eventId: `setup-failed-${messageId}`,
+    type: "setup.failed",
+    timestamp: 5,
+    clientActionId: null,
+    actor: null,
+    message: null,
+    turnId: null,
+    messageId,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "error",
+    metadata: { workspacePath: "/repo", setupExitCode: 2 },
+  };
 }
 
 export function holdComposerProjections(
@@ -346,6 +403,6 @@ export async function savedLease(
   main: Parameters<typeof savedComposerState>[0],
 ) {
   return (await savedComposerState(main)).draftSlotsByAddress[
-    chatDraftKey(address)
+    stampDraftKey(target.accountId, chatDraftKey(address))
   ];
 }

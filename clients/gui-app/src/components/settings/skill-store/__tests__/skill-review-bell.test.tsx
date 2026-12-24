@@ -38,12 +38,21 @@ import {
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import {
   skillReviewFeedId,
   useSkillReviewRequests,
   useSkillReviewRequestsStore,
 } from "@/stores/notifications/skill-review-requests-store";
-import { byBot, listedSkill, waitingChange } from "./skill-store-test-support";
+import { HOTFIX_TASK, RELEASE_TASK } from "./skill-list-world";
+import {
+  byBot,
+  listedSkill,
+  waitingChange,
+  type ListedSkill as WireSkill,
+  type Place,
+  type WaitingChange as WireChange,
+} from "./skill-store-test-support";
 
 // The directory hook, the reader and the page list stay real. The cloud viewer
 // id is the account the directory refuses to read without.
@@ -110,7 +119,6 @@ function proposal(
       description: null,
       places: [{ kind: "environment" }],
       changedAt: at,
-      usedInstead: null,
     },
     waiting: [waitingChange({ version, name, at, by: byBot("Scribe") })],
   }) as ListedSkill;
@@ -212,7 +220,10 @@ function listResult(answer: ListAnswer): SkillsRequestResult {
   return {
     kind: "answered",
     status: 200,
-    text: JSON.stringify({ skills: answer.skills }),
+    text: JSON.stringify({
+      newSkillsMode: "self_evolving",
+      skills: answer.skills,
+    }),
   };
 }
 
@@ -227,7 +238,8 @@ function installSkills(harness: TeamPageHarness): void {
     // A round left running by the previous test must not count as this one.
     if (mine !== session) return { kind: "no_response" };
     if (route === "write") {
-      writes.push(operationOf(body));
+      const operation = operationOf(body);
+      writes.push(operation);
       if (holdWrites) {
         await new Promise<void>((resolve) => {
           heldWrites.push(resolve);
@@ -236,7 +248,7 @@ function installSkills(harness: TeamPageHarness): void {
       return {
         kind: "answered",
         status: 200,
-        text: JSON.stringify({ outcome: "live" }),
+        text: JSON.stringify({ outcome: "live", skillId: operation.skillId }),
       };
     }
     if (route !== "list") return { kind: "answered", status: 404, text: null };
@@ -331,7 +343,13 @@ function ReviewBell(props: {
             key={skillReviewFeedId(request)}
             aria-label={`${skillName(request.skill)} ${request.change.version} ${request.configurationId}`}
           >
-            <SkillReviewItem request={request} onReview={() => undefined} />
+            <SkillReviewItem
+              request={request}
+              read={false}
+              isMarkingRead={false}
+              onMarkRead={() => undefined}
+              onReview={() => undefined}
+            />
           </li>
         ))}
       </ul>
@@ -374,7 +392,7 @@ function AcceptChange(props: {
       type="button"
       onClick={() => {
         const change = props.skill.waiting[0];
-        settle.mutate({ choice: "accept", change });
+        settle.mutate({ choice: "accept", change, mode: null });
       }}
     >
       Accept
@@ -405,7 +423,11 @@ afterEach(() => {
   __setBrowserDocumentHiddenForTests(false);
   __resetDocumentVisibilitySubscribersForTests();
   viewer.current = "";
-  useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillReviewRequestsStore.setState(
+    useSkillReviewRequestsStore.getInitialState(),
+    true,
+  );
+  useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   signOut();
 });
 
@@ -567,7 +589,6 @@ describe("the bell's skill requests", () => {
         description: null,
         places: [{ kind: "environment" }],
         changedAt: 2_000,
-        usedInstead: null,
       },
       waiting: [
         waitingChange({
@@ -606,7 +627,11 @@ describe("the bell's skill requests", () => {
       screen.getByRole("listitem", { name: "Draft w-old env-team" }),
     ).toBeTruthy();
     expect(screen.queryByText("Quiet")).toBeNull();
-    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(3);
+    // Each row's one button is named by its title: no Review button beside it.
+    expect(
+      screen.getAllByRole("button", { name: /^(Notes|Draft)$/ }),
+    ).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
   it("shows the bell's list on the Skills page while that page's own read is still out", async () => {
@@ -882,6 +907,178 @@ describe("the bell's skill requests", () => {
     expect(
       listCalls.filter((call) => call.environmentId === TEAM),
     ).toHaveLength(1);
+  });
+});
+
+describe("the bell row's line for a waiting change", () => {
+  /** What a plain edit changes of the shared version, as the server says it. */
+  const CHANGES_ITS_TEXT = { text: true, places: false };
+
+  /** A skill in use on the team's whole environment, with one change waiting on it from the bot Scribe. */
+  function waitingFromScribe(
+    name: string,
+    change: Partial<WireChange>,
+    skill: Partial<WireSkill>,
+  ): ListedSkill {
+    return listedSkill({
+      skillId: name,
+      shared: "v1",
+      inUse: {
+        version: "v1",
+        name,
+        description: null,
+        places: [{ kind: "environment" }],
+        changedAt: 1_000,
+      },
+      waiting: [
+        waitingChange({
+          version: `w-${name}`,
+          name,
+          at: 2_000,
+          by: byBot("Scribe"),
+          ...change,
+        }),
+      ],
+      ...skill,
+    }) as ListedSkill;
+  }
+
+  /** The bell's rows once the real reader has read the team's list. */
+  async function rowsFor(
+    skills: readonly ListedSkill[],
+  ): Promise<readonly HTMLElement[]> {
+    lists.set(TEAM, { kind: "skills", skills });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), LIST_ONLY);
+    await waitFor(() => expect(needsYouItems()).toHaveLength(skills.length));
+    return needsYouItems();
+  }
+
+  it.each([
+    {
+      what: "a change of its text",
+      change: { changes: { text: true, places: false } },
+      skill: {},
+      line: "Change · Scribe",
+    },
+    {
+      what: "a change of where it applies alone",
+      change: { changes: { text: false, places: true } },
+      skill: {},
+      line: "Where it applies · Scribe",
+    },
+    {
+      what: "a change of its text and where it applies",
+      change: { changes: { text: true, places: true } },
+      skill: {},
+      line: "Change · Scribe",
+    },
+    {
+      what: "a change of neither",
+      change: { changes: { text: false, places: false } },
+      skill: {},
+      line: "Change · Scribe",
+    },
+    {
+      what: "a skill nobody has shared",
+      change: { changes: { text: true, places: true } },
+      skill: { shared: null, inUse: null },
+      line: "New skill · Scribe",
+    },
+    {
+      what: "a removal that reads as a change of where it applies",
+      change: { gone: true, changes: { text: false, places: true } },
+      skill: {},
+      line: "Removal · Scribe",
+    },
+    {
+      what: "an update from the repository it was imported from",
+      change: {
+        by: { person: null, bot: null, source: "acme/skills" },
+        changes: { text: true, places: false },
+      },
+      skill: {},
+      line: "Update · acme/skills",
+    },
+  ])("says $line for $what", async ({ change, skill, line }) => {
+    const [row] = await rowsFor([waitingFromScribe("notes", change, skill)]);
+
+    expect(within(row).getByText(line)).toBeTruthy();
+  });
+
+  it("says Change · Scribe for an answer that does not say what the change changes", async () => {
+    const [row] = await rowsFor([waitingFromScribe("notes", {}, {})]);
+
+    expect(within(row).getByText("Change · Scribe")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      what: "named task",
+      place: { kind: "factory", taskId: "task-1", name: "Release 2.1" },
+      line: "Change · Scribe · in Release 2.1",
+    },
+    {
+      what: "task its name is not given for",
+      place: { kind: "factory", taskId: "task-1", name: null },
+      line: "Change · Scribe · in a task",
+    },
+    {
+      what: "named bot",
+      place: {
+        kind: "bot",
+        chatId: "chat-1",
+        taskId: "task-1",
+        name: "Docs bot",
+      },
+      line: "Change · Scribe · for Docs bot",
+    },
+    {
+      what: "bot its name is not given for",
+      place: { kind: "bot", chatId: "chat-1", taskId: "task-1", name: null },
+      line: "Change · Scribe · for a bot",
+    },
+  ] satisfies readonly {
+    readonly what: string;
+    readonly place: Place;
+    readonly line: string;
+  }[])(
+    "says $line when the change applies only to one $what",
+    async ({ place, line }) => {
+      const [row] = await rowsFor([
+        waitingFromScribe(
+          "notes",
+          { places: [place], changes: CHANGES_ITS_TEXT },
+          {},
+        ),
+      ]);
+
+      expect(within(row).getByText(line)).toBeTruthy();
+    },
+  );
+
+  it("adds no place when the change applies to the environment, to Everywhere or to several places", async () => {
+    const rows = await rowsFor([
+      waitingFromScribe(
+        "environment-wide",
+        { places: [{ kind: "environment" }], changes: CHANGES_ITS_TEXT },
+        {},
+      ),
+      waitingFromScribe(
+        "everywhere",
+        { places: [{ kind: "all_users" }], changes: CHANGES_ITS_TEXT },
+        {},
+      ),
+      waitingFromScribe(
+        "several",
+        { places: [RELEASE_TASK, HOTFIX_TASK], changes: CHANGES_ITS_TEXT },
+        {},
+      ),
+    ]);
+
+    for (const row of rows) {
+      expect(within(row).getByText("Change · Scribe")).toBeTruthy();
+    }
   });
 });
 

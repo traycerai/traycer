@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import {
   NEEDS_PERMISSION_MESSAGE,
   type EnvironmentCloud,
@@ -27,6 +28,7 @@ import {
   readSettingsItemRows,
   readSettingsSaveHost,
 } from "@traycer-clients/shared/environment/settings-save-target";
+import { canonicalEnvOverrideKey } from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { settingValueSchema } from "@traycer/protocol/host/environment/settings-proposals";
 import {
@@ -68,12 +70,18 @@ import {
   signedInViewer,
 } from "@/hooks/environment/use-save-notice";
 import {
+  useCanEditConfiguration,
+  useConfigurationSource,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
+import {
   useSettingsSaveEditor,
   type SaveLedger,
 } from "@/providers/settings-save-editor-context";
 
 /**
- * On a computer running Personal, writes the save to the service instead of
+ * On a computer running Personal — or a pack policy save initiated from a
+ * Personal or Team environment page — writes the save to the service instead of
  * the computer. Not followed on any host but the requester's; not sent once
  * the pressed sign-in ended.
  */
@@ -169,8 +177,8 @@ function liveRowAt(
   rows: readonly AuthnItemRow[],
   os: EnvironmentOs | null,
 ): AuthnItemRow | undefined {
-  return os === null
-    ? rows.find((row) => row.os === null || row.os === "any")
+  return isAllOs(os)
+    ? rows.find((row) => isAllOs(row.os))
     : rows.find((row) => row.os === os);
 }
 
@@ -184,6 +192,8 @@ interface SaveScope {
   readonly ledger: SaveLedger;
   /** The host runs the person's own environment, which takes its saves from the service. */
   readonly runsPersonal: boolean;
+  /** True when a pack policy save originated from an editable Personal or Team pool page. */
+  readonly fromPoolPage: boolean;
   readonly handOver: EnvironmentHandOver;
   /** The requester host, which names the item of an act only it can name. */
   readonly client: HostClient<HostRpcRegistry>;
@@ -262,10 +272,14 @@ function rowsReader(
   queryClient: QueryClient,
   reads: EditBaseScope,
 ): (kind: string, key: string) => Promise<AuthnItemRow[]> {
-  return async (kind, key) =>
-    (await queryClient.fetchQuery(saveItemsQuery(reads, kind))).filter(
-      (row) => row.key === key,
-    );
+  return async (kind, key) => {
+    const rows = await queryClient.fetchQuery(saveItemsQuery(reads, kind));
+    if (kind !== "env_override") {
+      return rows.filter((row) => row.key === key);
+    }
+    const canonical = canonicalEnvOverrideKey(key);
+    return rows.filter((row) => canonicalEnvOverrideKey(row.key) === canonical);
+  };
 }
 
 async function followPress(
@@ -278,26 +292,64 @@ async function followPress(
   if (scope.runsPersonal && isComputerNamedSave(save)) {
     return followNamedItem(scope, operation, save);
   }
-  return followSave(scope, operation, save).catch(() => NOTHING_TO_FOLLOW);
+  return followSave(scope, operation, save).catch((error: unknown) => {
+    if (scope.fromPoolPage) {
+      return {
+        kind: "refused",
+        error:
+          error instanceof HostRpcError
+            ? error
+            : new HostRpcError({
+                code: "RPC_ERROR",
+                message: "Couldn't read these settings. Nothing was saved.",
+                requestId: "",
+                method: save.method,
+                fatalDetails: null,
+              }),
+      };
+    }
+    return NOTHING_TO_FOLLOW;
+  });
 }
 
-/** Any other computer is sent the save: a team's takes it, or refuses it. */
+function isSameWriteScope(
+  address: { readonly kind: string; readonly key: string } | null,
+  edit: SettingsItemEdit,
+): boolean {
+  if (address === null || address.kind !== edit.kind) return false;
+  if (address.key === edit.key) return true;
+  return (
+    edit.kind === "env_override" &&
+    canonicalEnvOverrideKey(address.key) === canonicalEnvOverrideKey(edit.key)
+  );
+}
+
+/** Any other computer is sent the save directly unless this is an editable pool-page pack save. */
 async function followSave(
   scope: SaveScope,
   operation: SaveOperation,
   save: SettingsSave,
 ): Promise<PendingSettingsSave> {
-  if (!scope.runsPersonal) return NOTHING_TO_FOLLOW;
+  if (!scope.runsPersonal && !scope.fromPoolPage) return NOTHING_TO_FOLLOW;
   const { queryClient, environmentId, hostId } = scope;
   const reads = saveReads(scope, operation);
   const rowsOf = rowsReader(queryClient, reads);
   const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
-  if (host === null) return NOTHING_TO_FOLLOW;
+  if (host === null) {
+    return scope.fromPoolPage
+      ? { kind: "refused", error: computerLeft(save.method) }
+      : NOTHING_TO_FOLLOW;
+  }
   const address = settingsSaveBaseAddress(save);
   const baseRows =
     address === null ? [] : await rowsOf(address.kind, address.key);
   const base: SettingsSaveBase = {
-    rows: baseRows.map((row) => ({ os: row.os, value: row.value })),
+    rows: baseRows.map((row) => ({
+      os: row.os,
+      value: row.value,
+      key: row.key,
+      revision: row.revision,
+    })),
     hostOs: host.hostOs,
   };
   const mapping = settingsSaveItemEdit(save, base);
@@ -305,10 +357,10 @@ async function followSave(
     return unchangedOnService(environmentId, save, base, baseRows);
   }
   const { edit } = mapping;
-  const editRows =
-    address?.kind === edit.kind && address.key === edit.key
-      ? baseRows
-      : await rowsOf(edit.kind, edit.key);
+  const scopeRows = isSameWriteScope(address, edit)
+    ? baseRows
+    : await rowsOf(edit.kind, edit.key);
+  const editRows = scopeRows.filter((row) => row.key === edit.key);
   // Nothing is written for a press whose sign-in has ended.
   if (!operation.cloud.onOriginSignIn()) {
     return { kind: "abandoned", method: save.method };
@@ -464,9 +516,13 @@ function unchangedOnService(
 ): PendingSettingsSave {
   const unchanged = settingsSaveUnchangedPut(save, base);
   if (unchanged === null) return NOTHING_TO_FOLLOW;
+  const matchedRows =
+    unchanged.kind === "env_override"
+      ? baseRows.filter((row) => row.key === unchanged.key)
+      : baseRows;
   const saved: ServiceSave = {
     environmentId,
-    revision: liveRowAt(baseRows, unchanged.os)?.revision ?? null,
+    revision: liveRowAt(matchedRows, unchanged.os)?.revision ?? null,
   };
   return { kind: "service", write: () => Promise.resolve(saved) };
 }
@@ -575,22 +631,62 @@ function refusedServiceSave(
   });
 }
 
+function resolvePoolSaveTarget(
+  configurationSource: ConfigurationSource,
+  canEditConfiguration: boolean,
+  kinds: readonly string[],
+): {
+  readonly poolReadOnly: boolean;
+  readonly poolEnvironmentId: string | null;
+  readonly readHostEnvironment: boolean;
+} {
+  if (configurationSource.kind !== "pool") {
+    return {
+      poolReadOnly: false,
+      poolEnvironmentId: null,
+      readHostEnvironment: true,
+    };
+  }
+  if (!canEditConfiguration) {
+    return {
+      poolReadOnly: true,
+      poolEnvironmentId: null,
+      readHostEnvironment: false,
+    };
+  }
+  const poolEnvironmentId = kinds.includes("pack_policy")
+    ? configurationSource.environmentId
+    : null;
+  return {
+    poolReadOnly: false,
+    poolEnvironmentId,
+    readHostEnvironment: poolEnvironmentId === null,
+  };
+}
+
 function useSaveScope(
   client: HostClient<HostRpcRegistry> | null,
   kinds: readonly string[],
 ): SaveScope | null {
   const { session, ledger } = useSettingsSaveEditor();
+  const configurationSource = useConfigurationSource();
+  const canEditConfiguration = useCanEditConfiguration();
   const hostId = useRequesterHostId(client);
+  const { poolReadOnly, poolEnvironmentId, readHostEnvironment } =
+    resolvePoolSaveTarget(configurationSource, canEditConfiguration, kinds);
   const environmentRead = useEnvironmentHostReadQuery(
     client,
     hostId,
-    client !== null,
+    client !== null && readHostEnvironment,
   );
   const environment =
-    environmentRead.kind === "binding"
+    readHostEnvironment && environmentRead.kind === "binding"
       ? (environmentRead.query.data?.environment ?? null)
       : null;
-  const environmentId = environment?.environmentId ?? null;
+  const environmentId = poolReadOnly
+    ? null
+    : (poolEnvironmentId ?? environment?.environmentId ?? null);
+  const fromPoolPage = poolEnvironmentId !== null;
   const runsPersonal = environment?.ownerKind === "user";
   const handOver = useEnvironmentHandOver();
   const viewerId = useCloudChatViewerId();
@@ -613,6 +709,7 @@ function useSaveScope(
             session,
             ledger,
             runsPersonal,
+            fromPoolPage,
             handOver,
             client,
           },
@@ -625,6 +722,7 @@ function useSaveScope(
       session,
       ledger,
       runsPersonal,
+      fromPoolPage,
       handOver,
       client,
     ],

@@ -55,7 +55,7 @@ import type { ArtifactAttachmentReadClient } from "@/lib/attachments/artifact-at
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import {
   resetArtifactAttachmentHostSupport,
-  resetEpicImageFetcherArmAbort,
+  resetEpicImageFetcherIdentity,
 } from "@/lib/attachments/use-attachment-blob-src";
 import { IMAGE_UNAVAILABLE_GRACE_MS } from "@/lib/attachments/use-image-blob-url";
 import {
@@ -317,9 +317,6 @@ function createBodyRig(): BodyRig {
     epicId: EPIC_ID,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -647,7 +644,7 @@ describe("a ticket image on its own computer, through the real tile", () => {
     donors.clear();
     hostClientRef.current = null;
     imageBlobCache.clear();
-    resetEpicImageFetcherArmAbort();
+    resetEpicImageFetcherIdentity();
     vi.useRealTimers();
     if (originalCreate === undefined) {
       Reflect.deleteProperty(URL, "createObjectURL");
@@ -850,17 +847,17 @@ describe("a ticket image on its own computer, through the real tile", () => {
     expect(imageState()).toBe("shown");
   });
 
-  it("guard: a security-epoch reset rebinds the body, and the image asks at once", async () => {
+  it("guard: a changed role keeps the body bound, and the image still arrives", async () => {
     const host = createHost(false);
     const { rig } = await openTile(host);
     await advance(3 * 60_000);
     expect(imageState()).toBe("unavailable");
-    host.land();
 
     await rig.statusReports(EPOCH, 2);
-    await rig.seedDoc(NODE.id, "guid-1");
-    await rig.bodyStreamOpened(NODE.id);
-    await advance(1_000);
+    expect(rig.adaptersOpened(NODE.id)).toBe(1);
+    expect(imageState()).toBe("unavailable");
+    host.land();
+    await advance(61_000);
 
     expect(imageState()).toBe("shown");
   });

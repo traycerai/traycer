@@ -18,12 +18,15 @@ import {
   EPIC_CANVAS_DND_SOURCE_TYPES,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
+  TASK_BOT_ORDER_DROP_TARGET_TYPE,
+  isBotOrderOnlySource,
   isRecord,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropPreview,
   type EpicCanvasLeftPanelRailDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import type { HeaderTabDragData } from "@/components/layout/tabs/header-tab-dnd";
+import type { TaskCounts } from "@/components/layout/tabs/side-strip/count-ping";
 import type { HeaderTabAppearance, TabRef } from "@/stores/tabs/types";
 import type {
   DropPosition,
@@ -39,6 +42,22 @@ import {
 export interface HeaderTabDragGhost {
   readonly appearance: HeaderTabAppearance | null;
   readonly indicatorState: NotificationIndicatorState;
+  /**
+   * The counts the source tile showed as the drag began, read under its
+   * strip's per-chat scopes, which the overlay is outside of; `null` for a
+   * source that draws none.
+   */
+  readonly tileCounts: TaskCounts | null;
+}
+
+/**
+ * A ghost as its draggable attaches it: the tile's counts are a box the tile
+ * keeps current, read once, at drag start, by {@link readHeaderTabDragGhost}.
+ */
+export interface HeaderTabDragGhostSource {
+  readonly appearance: HeaderTabAppearance | null;
+  readonly indicatorState: NotificationIndicatorState;
+  readonly tileCounts: { readonly current: TaskCounts | null };
 }
 
 // Exactly `HeaderTabAppearance`'s fields. This guard once checked a richer
@@ -55,13 +74,31 @@ function isHeaderTabAppearance(value: unknown): value is HeaderTabAppearance {
   );
 }
 
+function isCountReading(
+  value: unknown,
+): value is { readonly count: number; readonly counted: boolean } {
+  return (
+    isRecord(value) &&
+    typeof value.count === "number" &&
+    typeof value.counted === "boolean"
+  );
+}
+
+function readTileCounts(value: unknown): TaskCounts | null {
+  if (!isRecord(value) || !isRecord(value.current)) return null;
+  const { needsYou, failed } = value.current;
+  return {
+    needsYou: isCountReading(needsYou) ? needsYou : null,
+    failed: isCountReading(failed) ? failed : null,
+  };
+}
+
 function isNotificationIndicatorState(
   value: unknown,
 ): value is NotificationIndicatorState {
   if (!isRecord(value)) return false;
   return (
     typeof value.unreadFailure === "boolean" &&
-    typeof value.pendingFork === "boolean" &&
     typeof value.pendingApproval === "boolean" &&
     typeof value.pendingInterview === "boolean" &&
     typeof value.unreadDone === "boolean"
@@ -80,12 +117,13 @@ export function readHeaderTabDragGhost(
   value: unknown,
 ): HeaderTabDragGhost | null {
   if (!isRecord(value) || !isRecord(value.ghost)) return null;
-  const { appearance, indicatorState } = value.ghost;
+  const { appearance, indicatorState, tileCounts } = value.ghost;
   return {
     appearance: isHeaderTabAppearance(appearance) ? appearance : null,
     indicatorState: isNotificationIndicatorState(indicatorState)
       ? indicatorState
       : EMPTY_NOTIFICATION_INDICATOR_STATE,
+    tileCounts: readTileCounts(tileCounts),
   };
 }
 
@@ -137,7 +175,23 @@ function matchingEpicCanvasDropPreviewEqual(
 ): boolean {
   return (
     matchingArtifactDropPreviewEqual(left, right) ||
-    matchingLeftPanelDropPreviewEqual(left, right)
+    matchingLeftPanelDropPreviewEqual(left, right) ||
+    matchingBotOrderDropPreviewEqual(left, right)
+  );
+}
+
+function matchingBotOrderDropPreviewEqual(
+  left: NonNullable<EpicCanvasDropPreview>,
+  right: NonNullable<EpicCanvasDropPreview>,
+): boolean {
+  return (
+    left.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    right.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    left.viewTabId === right.viewTabId &&
+    left.listId === right.listId &&
+    left.before === right.before &&
+    left.lineRowKey === right.lineRowKey &&
+    left.lineEdge === right.lineEdge
   );
 }
 
@@ -542,6 +596,7 @@ function isCanvasOpenableSource(
 ): boolean {
   if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly)
     return false;
+  if (isBotOrderOnlySource(source)) return false;
   return source !== null && EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind);
 }
 
@@ -711,4 +766,67 @@ export function useSidebarReparentRootActive(
       s.reparentRootViewTabId === viewTabId &&
       s.reparentRootPanelId === panelId,
   );
+}
+
+/**
+ * Whether a bot row of the Bots list of `epicId` in view tab `viewTabId` is
+ * being dragged: one of the person's own, or a teammate's. Re-renders on
+ * drag start and end only.
+ */
+export function useTaskBotRowDragActive(
+  viewTabId: string,
+  epicId: string,
+): boolean {
+  return useEpicDndStore((s) => {
+    const source = s.activeSource;
+    return (
+      source?.kind === SIDEBAR_NODE_DND_TYPE &&
+      (source.rowKind === "bot" || source.rowKind === "teammate-bot") &&
+      source.viewTabId === viewTabId &&
+      source.epicId === epicId
+    );
+  });
+}
+
+/**
+ * The edge of the row `rowKey` of the mounted Bots list `listId` that the
+ * reorder line is drawn on, `null` while it is drawn elsewhere or not at all.
+ * Each row reads its own, so a move of the line re-renders the row it left
+ * and the row it reached, and a second list of the same task draws nothing.
+ */
+export function useTaskBotOrderLineEdge(
+  listId: string,
+  rowKey: string,
+): "top" | "bottom" | "inside" | null {
+  return useEpicDndStore((s) =>
+    s.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    s.dropPreview.listId === listId &&
+    s.dropPreview.lineRowKey === rowKey
+      ? s.dropPreview.lineEdge
+      : null,
+  );
+}
+
+/**
+ * Who announces it when the drag in flight is cancelled (Escape): the Bots
+ * list a reorder-capable row was dragged from, claimed by that row as its
+ * drag starts. One gesture, one announcer, wherever the pointer is.
+ */
+let dragCancelAnnouncer: (() => void) | null = null;
+
+/** Claims the cancellation of the drag in flight for `announce`. */
+export function claimDragCancel(announce: () => void): void {
+  dragCancelAnnouncer = announce;
+}
+
+/** The drag in flight was cancelled: its announcer, if any, says so once. */
+export function dragCancelled(): void {
+  const announce = dragCancelAnnouncer;
+  dragCancelAnnouncer = null;
+  announce?.();
+}
+
+/** The drag ended: no announcer outlives it. */
+export function forgetDragCancel(): void {
+  dragCancelAnnouncer = null;
 }

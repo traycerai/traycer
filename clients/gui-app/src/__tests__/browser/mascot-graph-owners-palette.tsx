@@ -1,11 +1,10 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { ReactFlowProvider, type NodeProps } from "@xyflow/react";
-import * as Y from "yjs";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { PrOwnerRef } from "@traycer/protocol/host/pr-schemas";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
   CommandPaletteShell,
   RootView,
@@ -61,6 +60,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE MARKS ON THE GRAPH, PR OWNERS, BROWSER DRIVERS AND THE PALETTE, in real
@@ -111,12 +111,7 @@ const PLANNER_LOOK: ChatAppearance = {
 const params = new URLSearchParams(window.location.search);
 const PALETTE = params.get("mode") === "palette";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-const META: SnapshotMetaEpic = {
-  schemaVersion: "1.0",
+const META: EarlyMetaEpic = {
   epicLight: {
     id: EPIC_ID,
     title: "Task",
@@ -137,14 +132,12 @@ const META: SnapshotMetaEpic = {
   repoMapping: [],
   workspaceFolders: [],
   unresolvedRepos: [],
-  hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
 };
 
 const SESSION: OpenedStoreForTest = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: META,
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: META,
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -689,9 +682,7 @@ function PaletteOpener(): ReactNode {
   return <CommandPaletteShell ctx={PALETTE_CTX} RootList={BotsRootList} />;
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",

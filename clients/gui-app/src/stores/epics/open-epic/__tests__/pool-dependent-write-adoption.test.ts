@@ -62,7 +62,6 @@ function swapPoolSession(
       {
         hostStamp: null,
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
         poolRecovery: true,
       },
     ),

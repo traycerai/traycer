@@ -96,10 +96,7 @@ import {
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStreamClient,
-} from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   __resetEpicParkingForTests,
   isEpicParked,
@@ -132,24 +129,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 const setupWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
 let workerFactoryBeforeTest: (() => RuntimeWorkerLike) | null = null;
 
-function installStreamFactory(factory: EpicStreamClientFactory): void {
+function installSilentLaneSessions(): void {
   __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: factory,
-      laneSelection: null,
-    }).createWorker(),
+    createInProcessEpicRuntimeWorker(silentLaneFactories()).createWorker(),
   );
-}
-
-function noopStreamFactory(): OpenEpicStreamClient {
-  return {
-    applyUpdate: () => undefined,
-    awareness: () => undefined,
-    applyArtifactRoomUpdate: () => undefined,
-    artifactRoomAwareness: () => undefined,
-    retryMigration: () => undefined,
-    close: () => undefined,
-  };
 }
 
 function resetCanvasStore(): void {
@@ -324,7 +307,7 @@ describe("renderer parking draft-guard pins", () => {
     // activity plane has answered at least once - without this every park
     // attempt refuses forever, not because of the draft guard.
     __setAgentActivityPlaneAnsweringForTests();
-    installStreamFactory(() => noopStreamFactory());
+    installSilentLaneSessions();
   });
 
   afterEach(() => {
@@ -795,7 +778,7 @@ describe("renderer parking draft-guard pins - editing a saved comment (P1)", () 
     setDesktopEpicOwnershipBridge(null);
     resetAuth("signed-in", "alice@example.com");
     __setAgentActivityPlaneAnsweringForTests();
-    installStreamFactory(() => noopStreamFactory());
+    installSilentLaneSessions();
   });
 
   afterEach(() => {

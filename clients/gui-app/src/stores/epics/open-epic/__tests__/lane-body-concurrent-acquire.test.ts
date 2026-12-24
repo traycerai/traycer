@@ -137,9 +137,6 @@ function createConcurrentRig(): ConcurrentRig {
     epicId: "epic-concurrent-acquire",
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,

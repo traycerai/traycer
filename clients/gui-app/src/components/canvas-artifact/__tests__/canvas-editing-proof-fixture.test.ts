@@ -5,10 +5,6 @@ import {
   readRootCustomProperties,
 } from "@traycer/html-source";
 import {
-  openCanvasLayout,
-  readCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
-import {
   CANVAS_PROOF_EPIC_ID,
   createCanvasEditingProofFixture,
   createCanvasEditingProofStore,
@@ -23,8 +19,8 @@ const LABELS = [
   "Welcome",
   "Links",
   "Page error",
-  "Theme tweaks",
-  "Image swap",
+  "Theme variables",
+  "Image",
   "Script-changed text",
   "Generated content",
 ] as const;
@@ -37,20 +33,12 @@ function editing(): CanvasEditingProofFixture {
   return fixture;
 }
 
-function original(): CanvasProofFixture {
-  const fixture = createCanvasProofFixture();
-  created.push(fixture);
-  return fixture;
-}
-
 afterEach(() => {
   for (const fixture of created.splice(0)) fixture.dispose();
 });
 
-function layoutOf(fixture: CanvasProofFixture) {
-  return readCanvasLayout(
-    openCanvasLayout(fixture.binding.doc, fixture.artifact.id),
-  );
+function layoutOf(fixture: CanvasEditingProofFixture) {
+  return fixture.binding.store.getLatestLayout();
 }
 
 function boardPath(index: number): string {
@@ -58,7 +46,7 @@ function boardPath(index: number): string {
 }
 
 async function sourceOf(
-  fixture: CanvasProofFixture,
+  fixture: Pick<CanvasProofFixture, "artifact" | "binding">,
   path: string,
 ): Promise<string> {
   const entry = fixture.artifact.head?.files[path];
@@ -95,15 +83,11 @@ async function runBoard(html: string) {
 describe("the editing proof keeps the original proof's canvas", () => {
   it("has the same twelve boards, in the same places, pages and order", () => {
     const wrapped = layoutOf(editing());
-    const base = layoutOf(original());
+    const base = createCanvasProofFixture().layout;
 
     expect(Object.keys(wrapped.boards)).toHaveLength(12);
     expect(wrapped.order).toEqual(base.order);
-    // Each document stamps its own client into the ordering tokens, so compare
-    // the pages as a person sees them: which, named what, in what order.
-    expect(wrapped.pages.map((page) => [page.id, page.name])).toEqual(
-      base.pages.map((page) => [page.id, page.name]),
-    );
+    expect(wrapped.pages).toEqual(base.pages);
     for (const path of wrapped.order) {
       const { x, y, w, h, page, is_interactive } = wrapped.boards[path];
       expect({ x, y, w, h, page, is_interactive }).toEqual({
@@ -119,18 +103,19 @@ describe("the editing proof keeps the original proof's canvas", () => {
 
   it("keeps the notes, including the image note and its asset", () => {
     const wrapped = editing();
-    expect(layoutOf(wrapped).notes).toEqual(layoutOf(original()).notes);
+    expect(layoutOf(wrapped).notes).toEqual(
+      createCanvasProofFixture().layout.notes,
+    );
     expect(wrapped.artifact.head?.files["assets/image.svg"]).toBeDefined();
   });
 
   it("keeps the original artifact's identity and the same set of files", () => {
     const wrapped = editing();
-    const base = original();
+    const base = createCanvasProofFixture();
     expect(wrapped.artifact.id).toBe(base.artifact.id);
     expect(Object.keys(wrapped.artifact.head?.files ?? {}).sort()).toEqual(
       Object.keys(base.artifact.head?.files ?? {}).sort(),
     );
-    expect(wrapped.binding.doc).not.toBe(base.binding.doc);
   });
 });
 
@@ -144,7 +129,7 @@ describe("the editing proof's labelled boards", () => {
 
   it("leaves the other five boards' titles as they were", () => {
     const wrapped = layoutOf(editing());
-    const base = layoutOf(original());
+    const base = createCanvasProofFixture().layout;
     for (const path of wrapped.order.slice(7))
       expect(wrapped.boards[path].title).toBe(base.boards[path].title);
   });
@@ -173,7 +158,7 @@ describe("the editing proof's labelled boards", () => {
 
   it("serves the other boards from the original proof, unchanged", async () => {
     const fixture = editing();
-    const base = original();
+    const base = createCanvasProofFixture();
     const unlabelled = Array.from(
       { length: 12 - LABELS.length },
       (_unused, offset) => LABELS.length + offset,
@@ -246,7 +231,7 @@ describe("each labelled board demonstrates what its label says", () => {
     board.close();
   });
 
-  it("Theme tweaks exposes its three root custom properties", async () => {
+  it("Theme variables exposes its three root custom properties", async () => {
     const result = readRootCustomProperties(
       await sourceOf(editing(), boardPath(3)),
     );
@@ -258,7 +243,7 @@ describe("each labelled board demonstrates what its label says", () => {
     ]);
   });
 
-  it("Theme tweaks uses those properties on the sample", async () => {
+  it("Theme variables uses those properties on the sample", async () => {
     const board = await runBoard(await sourceOf(editing(), boardPath(3)));
     expect(board.document.getElementById("theme-sample")).not.toBeNull();
     expect(board.document.querySelector("style")?.textContent).toContain(
@@ -267,7 +252,7 @@ describe("each labelled board demonstrates what its label says", () => {
     board.close();
   });
 
-  it("Image swap has an image with a durable id, pointing at the shared asset", async () => {
+  it("Image has an image with a durable id, pointing at the shared asset", async () => {
     const fixture = editing();
     const board = await runBoard(await sourceOf(fixture, boardPath(4)));
     const image = board.document.querySelector("img[data-tid='proof-image']");
@@ -442,7 +427,7 @@ describe("createCanvasEditingProofStore", () => {
     const after = store.getSnapshot();
     expect(after).not.toBeNull();
     expect(after).not.toBe(before);
-    expect(after?.binding.doc).not.toBe(before?.binding.doc);
+    expect(after?.binding.store).not.toBe(before?.binding.store);
     second();
   });
 

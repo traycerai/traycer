@@ -39,7 +39,6 @@ import {
   type LandingPlacementRefusal,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { LandingComposerAttachmentStrip } from "@/components/home/composer/landing-composer";
-import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
 // Type-only, so it is erased before `vi.hoisted` runs and cannot re-enter the
 // module this file mocks.
@@ -49,14 +48,16 @@ import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { refuseViewStorage } from "@/stores/courier/__tests__/refuse-view-storage";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -64,12 +65,9 @@ import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import {
-  LANDING_DRAFT_PERSIST_KEY,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
-import { useIntroDraftOwner } from "@/components/task-bots/intro-drafts";
 import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -633,7 +631,7 @@ describe("useLandingComposerActions", () => {
   }
 
   it("puts the new task's first chat in Detailed view when new bots default to it", async () => {
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const queryClient = newLandingQueryClient();
     const { result } = mountLanding(queryClient);
 
@@ -643,23 +641,26 @@ describe("useLandingComposerActions", () => {
     });
 
     expect(viewOfFoldedChat()).toBe(true);
+    expect(
+      localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView)),
+    ).toBeNull();
 
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     queryClient.clear();
   });
 
-  it("gives the first chat the view shown when Send was pressed, though the default changes while the restored image's bytes are read", async () => {
+  it("follows the default changed while the restored image's bytes are read", async () => {
     setSingleWorkspace();
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     const imageGate = deferred<Uint8Array | undefined>();
     imageStoreMocks.getImageBytes.mockReturnValue(imageGate.promise);
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const queryClient = newLandingQueryClient();
     const { result } = mountLanding(queryClient);
 
     pressSend(result, editorHandleForHashImage("hash-restored", "restored"));
     expect(epicCreateSent()).toBe(false);
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     await act(async () => {
       imageGate.resolve(HELLO_BYTES);
       await imageGate.promise;
@@ -668,12 +669,15 @@ describe("useLandingComposerActions", () => {
       expect(epicCreateSent()).toBe(true);
     });
 
-    expect(viewOfFoldedChat()).toBe(true);
+    expect(viewOfFoldedChat()).toBe(false);
+    expect(
+      localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView)),
+    ).toBeNull();
     queryClient.clear();
   });
 
   it("still sends the task when this device's storage refuses the view's records", async () => {
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const allowWrites = refuseViewStorage();
     const queryClient = newLandingQueryClient();
     try {
@@ -690,7 +694,7 @@ describe("useLandingComposerActions", () => {
     } finally {
       allowWrites();
     }
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     queryClient.clear();
   });
 
@@ -2748,6 +2752,64 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
+  it("opens the created task when the draft's model changes between Send and the create's answer", async () => {
+    const initialSettings = buildChatRunSettings(defaultToolbar());
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-model-changed", initialSettings);
+    const draftRef = { kind: "draft" as const, id: draftId };
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+      activeItemId: tabItemId(draftRef),
+      systemTabs: { history: null, settings: null },
+      stripOrder: [draftRef],
+    });
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some(
+          (call) => call[0] === "epic.create",
+        ),
+      ).toBe(true);
+    });
+    act(() => {
+      useLandingDraftStore.getState().setDraftSettings(draftId, {
+        ...initialSettings,
+        model: "gpt-5",
+      });
+    });
+    createGate.resolve({ roomInfo: null });
+
+    await waitFor(() => {
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+    });
+    expect(toast.info).not.toHaveBeenCalledWith(
+      "Task created in the background.",
+    );
+    queryClient.clear();
+  });
+
   it.each([{ outcome: "resolves" }, { outcome: "rejects" }])(
     "frees a setup-fix draft edited while its file is prepared once the preparation $outcome, and sends no create",
     async ({ outcome }) => {
@@ -3430,20 +3492,11 @@ describe("useLandingComposerActions", () => {
   describe("the list's New task draft", () => {
     const TASK_INTRO: LandingDraftIntro = {
       kind: "task",
-      environment: {
-        id: "personal",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
       badgeColor: null,
       openedAt: 7,
       accountId: "user-landing",
       hostId: TEST_HOST_ID,
     };
-    /** What the composer itself would send were the draft not marked. */
-    const COMPOSER_TEAM = { teamId: "team-acme", slug: "acme" };
-
     function markedDraft(
       id: string,
       intro: LandingDraftIntro,
@@ -3474,8 +3527,8 @@ describe("useLandingComposerActions", () => {
     /** A new window reads the drafts this one stored, under both their keys. */
     async function reloadDrafts(): Promise<void> {
       const keys = [
-        LANDING_DRAFT_PERSIST_KEY,
-        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        browserLandingDraftKey(),
+        `${browserLandingDraftKey()}:device-only`,
       ];
       const stored = keys.flatMap((key) => {
         const value = window.localStorage.getItem(key);
@@ -3490,7 +3543,7 @@ describe("useLandingComposerActions", () => {
 
     /** What a build that still started factories stored: the marker's kind and colour. */
     function saveIntroAsFactory(): void {
-      const key = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+      const key = `${browserLandingDraftKey()}:device-only`;
       const stored: unknown = JSON.parse(
         window.localStorage.getItem(key) ?? "null",
       );
@@ -3514,30 +3567,24 @@ describe("useLandingComposerActions", () => {
       );
     }
 
-    function renderActions(draftId: string, queryClient: QueryClient) {
+    function renderActions(queryClient: QueryClient) {
       return renderHook(
-        () => ({
-          actions: useLandingComposerActions(useTestPlacementTarget()),
-          owner: useIntroDraftOwner(draftId, COMPOSER_TEAM),
-        }),
+        () => useLandingComposerActions(useTestPlacementTarget()),
         { wrapper: queryClientWrapper(queryClient) },
       );
     }
 
     function submitDraft(
-      current: {
-        readonly actions: LandingComposerActions;
-        readonly owner: LandingOwnerTeam | null;
-      },
+      actions: LandingComposerActions,
       draftId: string,
       prompt: string,
     ): void {
       act(() => {
-        current.actions.submit({
+        actions.submit({
           draftId,
           editor: editorHandleForPrompt(prompt),
           slashCatalog: null,
-          owner: current.owner,
+          owner: null,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -3568,7 +3615,7 @@ describe("useLandingComposerActions", () => {
       );
     });
 
-    it("sends a draft saved as a New factory, closed and restored by a reload, as a new task under Personal with no greeting", async () => {
+    it("sends a draft saved as a New factory, closed and restored by a reload, as a new task with no greeting", async () => {
       const draftId = markedDraft(
         "draft-factory",
         TASK_INTRO,
@@ -3582,7 +3629,7 @@ describe("useLandingComposerActions", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
-      const { result } = renderActions(draftId, queryClient);
+      const { result } = renderActions(queryClient);
 
       submitDraft(result.current, draftId, "Build the release factory");
 
@@ -3590,7 +3637,6 @@ describe("useLandingComposerActions", () => {
         expect(createPayload()).toBeDefined();
       });
       const payload = createPayload();
-      // Personal, whatever owner the composer itself holds.
       expect(isRecord(payload) ? payload.owner : "absent").toBeNull();
       const epicId = epicIdFromCreateEpicPayload(payload);
       const chatId = foldedChatIdFromCreateEpicPayload(payload);
@@ -3615,7 +3661,7 @@ describe("useLandingComposerActions", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
-      const { result } = renderActions(draftId, queryClient);
+      const { result } = renderActions(queryClient);
       submitDraft(result.current, draftId, "Plan it");
       await waitFor(() => {
         expect(createPayload()).toBeDefined();
@@ -3650,7 +3696,7 @@ describe("useLandingComposerActions", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
-      const { result } = renderActions(draftId, queryClient);
+      const { result } = renderActions(queryClient);
       submitDraft(result.current, draftId, "Plan it");
       await waitFor(() => {
         expect(createPayload()).toBeDefined();
@@ -3683,96 +3729,23 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     });
 
-    it("keeps the provisional team on the create handoff when the directory has not answered at Send", async () => {
-      const draftId = markedDraft(
-        "draft-team",
-        {
-          ...TASK_INTRO,
-          provisional: true,
-          environment: {
-            id: "env-acme",
-            bucket: "team",
-            ownerId: "team-acme",
-            hostId: null,
-          },
-        },
-        "Plan it",
-      );
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const { result } = renderActions(draftId, queryClient);
-      submitDraft(result.current, draftId, "Plan it");
-      await waitFor(() => expect(hasDraft(draftId)).toBe(false));
-      const epicId = epicIdFromCreateEpicPayload(createPayload());
-      if (epicId === null) throw new Error("expected an epic id");
-      const target = { teamId: "team-acme", environmentId: "env-acme" };
-      expect(
-        useHostLocalTasksStore.getState().syncingTasks.get(epicId),
-      ).toMatchObject({
-        hostId: TEST_HOST_ID,
-        teamId: target.teamId,
-      });
-      expect(
-        useHostLocalTasksStore.getState().teamEnvironmentIds.get(target.teamId),
-      ).toBe(target.environmentId);
-      expect(
-        Object.values(useInitialChatHandoffStore.getState().handoffs),
-      ).toContainEqual(
-        expect.objectContaining({ epicId, taskEnvironment: target }),
-      );
-      queryClient.clear();
-    });
-
-    it("does not record an explicitly computer-only task as syncing", async () => {
-      const draftId = markedDraft(
-        "draft-local",
-        {
-          ...TASK_INTRO,
-          environment: {
-            id: `local:${TEST_HOST_ID}`,
-            bucket: "local",
-            ownerId: null,
-            hostId: TEST_HOST_ID,
-          },
-        },
-        "Plan it",
-      );
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const { result } = renderActions(draftId, queryClient);
-      submitDraft(result.current, draftId, "Plan it");
-      await waitFor(() => expect(hasDraft(draftId)).toBe(false));
-      const epicId = epicIdFromCreateEpicPayload(createPayload());
-      if (epicId === null) throw new Error("expected an epic id");
-      expect(useHostLocalTasksStore.getState().syncingTasks.has(epicId)).toBe(
-        false,
-      );
-      const handoff = Object.values(
-        useInitialChatHandoffStore.getState().handoffs,
-      ).find((entry) => entry.epicId === epicId);
-      expect(handoff).toBeDefined();
-      expect(handoff).not.toHaveProperty("taskEnvironment");
-      queryClient.clear();
-    });
-
     it("never stores a landed draft, or its text, among the shared drafts", async () => {
       const prompt = "Plan the private launch";
       const draftId = markedDraft("draft-private-landing", TASK_INTRO, prompt);
       const sharedWrites: string[] = [];
       const setItem = Storage.prototype.setItem.bind(window.localStorage);
+      const draftStorageKey = browserLandingDraftKey();
       const spy = vi
         .spyOn(Storage.prototype, "setItem")
         .mockImplementation((key, value) => {
-          if (key === LANDING_DRAFT_PERSIST_KEY) sharedWrites.push(value);
+          if (key === draftStorageKey) sharedWrites.push(value);
           setItem(key, value);
         });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
       try {
-        const { result } = renderActions(draftId, queryClient);
+        const { result } = renderActions(queryClient);
         submitDraft(result.current, draftId, prompt);
         await waitFor(() => {
           expect(createPayload()).toBeDefined();
@@ -3817,7 +3790,7 @@ describe("useLandingComposerActions", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
-      const { result } = renderActions(draftId, queryClient);
+      const { result } = renderActions(queryClient);
 
       submitDraft(result.current, draftId, "Plan it");
 
@@ -3845,7 +3818,7 @@ describe("useLandingComposerActions", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
-      const { result } = renderActions(draftId, queryClient);
+      const { result } = renderActions(queryClient);
 
       submitDraft(result.current, draftId, "Plan it");
 
@@ -3875,7 +3848,7 @@ describe("useLandingComposerActions", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
-      const { result } = renderActions(draftId, queryClient);
+      const { result } = renderActions(queryClient);
       submitDraft(result.current, draftId, "Plan it");
       await waitFor(() => {
         expect(createPayload()).toBeDefined();

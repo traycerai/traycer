@@ -22,14 +22,14 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useOptionalHostClient } from "@/lib/host";
 import { useProvidersSetSelection } from "@/hooks/providers/use-providers-set-selection-mutation";
 import { useProvidersAddCustomPath } from "@/hooks/providers/use-providers-add-custom-path-mutation";
 import { useProvidersRemoveCustomPath } from "@/hooks/providers/use-providers-remove-custom-path-mutation";
 import { useProvidersDetectVersion } from "@/hooks/providers/use-providers-detect-version-query";
 import { useProvidersEnsurePack } from "@/hooks/providers/use-providers-ensure-pack-mutation";
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { providersSetSelectionMovesChats } from "@/lib/chat/opencode-line";
 import {
   providerPackBlocksExecution,
   providerPackPreparingForProvider,
@@ -44,6 +44,7 @@ import {
   ARIA_DISABLED_TRIGGER_CLASS,
   resolveDisabledPresentation,
 } from "@/lib/disabled-presentation";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { ProviderPackVersionManagerPanel } from "./provider-pack-version-manager-panel";
 import {
   ANTIGRAVITY_CLI_MIN_VERSION,
@@ -170,7 +171,9 @@ const PROVIDER_INSTALL_GUIDE_URL: Record<ProviderId, string | null> = {
   kimi: null,
   copilot: null,
   kilocode: null,
-  // The one URL `@ampcode/cli`'s own README publishes.
+  // Amp is managed (the `amp` pack), so this empty state only appears if the
+  // managed binary is missing on this machine; the one URL `@ampcode/cli`'s
+  // own README publishes.
   amp: "https://ampcode.com/manual",
   devin: null,
   pi: null,
@@ -336,8 +339,8 @@ function managedLineRowsFor(args: {
         packId: entry.packId,
         managedVersions: entry.managedVersions,
         managedVersionsUnavailable: entry.managedVersionsUnavailable,
-        // The provider-level macOS verdict describes the provider's own pack,
-        // which is line 1's.
+        // The provider-level macOS verdict describes the provider's own
+        // pack, which is line 1's.
         macosRequirement: entry.line === 1 ? args.state.macosRequirement : null,
       }),
     }));
@@ -354,9 +357,8 @@ function isManagedLineSelected(
 }
 
 /**
- * How a pick behaves on this provider's rows: `linesMoveChats` where the host's
- * `providers.setSelection` is at 2.3 and the provider shows Managed lines
- * (OpenCode), and the row's `chatsFollow`.
+ * How a pick behaves on this provider's rows: `linesMoveChats` where the
+ * provider shows Managed lines (OpenCode), and the row's `chatsFollow`.
  */
 type ManagedPickMode = {
   readonly linesMoveChats: boolean;
@@ -411,12 +413,9 @@ function isFollowedRow(
 /** The caption under the Managed rows. */
 function managedLinesCaption(
   selection: ProviderSelection,
-  managedPick: ManagedPickMode,
+  chatsFollow: boolean,
 ): string {
-  if (!managedPick.linesMoveChats) {
-    return "New agents use the Managed line you pick; existing agents keep the line they started on.";
-  }
-  if (selectionFollowed(selection, managedPick.chatsFollow)) {
+  if (selectionFollowed(selection, chatsFollow)) {
     return "Your agents use the line you pick, including existing ones from their next message.";
   }
   switch (selection.kind) {
@@ -459,11 +458,10 @@ function candidateAreaFor(args: {
  * empty table is a terminal state that owes the user a sentence and, where one
  * exists, a link - not a bare header with no rows under it.
  *
- * This used to be hermes-only, by id. Amp and cursor joined the host's set
- * (their SDKs spawn their own copies, so Traycer vendors neither) and would
- * otherwise have rendered that bare table - which for amp is exactly the dead
- * end this whole change is about: MCP add/remove/auth silently gone, and the
- * one screen that could explain it saying nothing.
+ * This used to be hermes-only, by id. Cursor joined the host's set (its SDK
+ * spawns its own copy, so Traycer vendors none) and would otherwise have
+ * rendered that bare table: MCP add/remove/auth silently gone, and the one
+ * screen that could explain it saying nothing.
  *
  * Extracted for the same reason as `CandidateNotices`: it keeps the section
  * below orchestration, and keeps this anchor's RunnerHost branch out of that
@@ -620,6 +618,7 @@ export function ProviderCliCandidatesSection({
   // it now renders a reason rather than hiding, and would confidently tell a
   // perfectly capable host it is too old for the moments before its handshake
   // lands.
+  const canEdit = useCanEditConfiguration();
   const supportsVersionManager = useProviderPackVersionManagerSupport(hostId);
   const {
     antigravityCliActive,
@@ -630,10 +629,7 @@ export function ProviderCliCandidatesSection({
     state,
     useAntigravityCliPickerSupport(hostId),
   );
-  const effectiveAdding = adding && customPathSupported;
-  const setSelectionMovesChats = providersSetSelectionMovesChats(
-    useHostMethodSchemaVersion(hostId, "providers.setSelection"),
-  );
+  const effectiveAdding = canEdit && adding && customPathSupported;
   const focusDraftInput = useCallback((node: HTMLInputElement | null): void => {
     node?.focus();
   }, []);
@@ -651,13 +647,13 @@ export function ProviderCliCandidatesSection({
   });
 
   const onSelect = (selection: ProviderSelection): void => {
-    if (setSelection.isPending) return;
+    if (!canEdit || setSelection.isPending) return;
     if (selection.kind === "custom" && !customPathSupported) return;
     setSelection.mutate({ providerId, selection });
   };
 
   const onSaveCustom = (): void => {
-    if (!customPathSupported) return;
+    if (!canEdit || !customPathSupported) return;
     const trimmed = draftPath.trim();
     if (trimmed.length === 0 || addCustom.isPending) return;
     addCustom.mutate(
@@ -699,7 +695,7 @@ export function ProviderCliCandidatesSection({
   // and the protocol is explicit that `candidates` must not be trusted until
   // it settles ("A pending row always carries `available: false` semantically"
   // — provider-schemas). An empty interim list is therefore not evidence of
-  // absence: for the PATH-only providers (amp, cursor) this pane would tell
+  // absence: for the PATH-only providers (cursor, hermes) this pane would tell
   // people to install a binary the in-flight probe is about to find, and offer
   // an install guide for a CLI they already have.
   const managedLines = managedLineRowsFor({
@@ -708,7 +704,7 @@ export function ProviderCliCandidatesSection({
     supportsVersionManager,
   });
   const managedPick: ManagedPickMode = {
-    linesMoveChats: setSelectionMovesChats && managedLines.length > 0,
+    linesMoveChats: managedLines.length > 0,
     chatsFollow: state.chatsFollow === true,
   };
   const candidateArea = candidateAreaFor({
@@ -717,12 +713,14 @@ export function ProviderCliCandidatesSection({
     candidateCount: cliConfig.candidates.length,
   });
 
+  const canAddCustomPath = canEdit && customPathSupported;
+
   return (
     <>
       <CandidateAreaContent
         area={candidateArea}
         providerId={providerId}
-        customPathSupported={customPathSupported}
+        customPathSupported={canAddCustomPath}
         macosRequirement={state.macosRequirement}
         table={{
           candidates: cliConfig.candidates,
@@ -737,11 +735,18 @@ export function ProviderCliCandidatesSection({
           radioName,
           selection: cliConfig.selected,
           managedPick,
-          busy: setSelection.isPending || removeCustom.isPending,
+          canEdit,
+          busy: !canEdit || setSelection.isPending || removeCustom.isPending,
           onSelect,
-          onRetryPack: () => ensurePack.mutate(retryPackRequest),
+          onRetryPack: () => {
+            if (!canEdit) return;
+            ensurePack.mutate(retryPackRequest);
+          },
           retryingPack: ensurePack.isPending,
-          onRemove: (path) => removeCustom.mutate({ providerId, path }),
+          onRemove: (path) => {
+            if (!canEdit) return;
+            removeCustom.mutate({ providerId, path });
+          },
           // The Version cell IS the control. It carries the reason too, so an
           // unavailable pack still has somewhere to say why.
           versionMenu: versionManagerData,
@@ -762,11 +767,11 @@ export function ProviderCliCandidatesSection({
       />
       {managedLines.length === 0 ? null : (
         <p className="mt-2 text-ui-xs text-muted-foreground">
-          {managedLinesCaption(cliConfig.selected, managedPick)}
+          {managedLinesCaption(cliConfig.selected, managedPick.chatsFollow)}
         </p>
       )}
       <AddCustomPathButton
-        hidden={effectiveAdding}
+        hidden={effectiveAdding || !canEdit}
         heldReason={customPathHeldReason}
         onClick={() => setAdding(true)}
       />
@@ -787,6 +792,7 @@ type CandidateTableProps = {
   readonly radioName: string;
   readonly selection: ProviderSelection;
   readonly managedPick: ManagedPickMode;
+  readonly canEdit: boolean;
   readonly busy: boolean;
   readonly onSelect: (selection: ProviderSelection) => void;
   readonly onRetryPack: () => void;
@@ -886,6 +892,7 @@ function CandidateTable({
   radioName,
   selection,
   managedPick,
+  canEdit,
   busy,
   onSelect,
   onRetryPack,
@@ -941,15 +948,12 @@ function CandidateTable({
           radioName={radioName}
           selection={selection}
           selected={isManagedLineSelected(selection, row.line)}
-          checked={
-            managedPick.linesMoveChats
-              ? isFollowedRow(
-                  selection,
-                  { kind: "bundled", line: row.line },
-                  managedPick.chatsFollow,
-                )
-              : isManagedLineSelected(selection, row.line)
-          }
+          checked={isFollowedRow(
+            selection,
+            { kind: "bundled", line: row.line },
+            managedPick.chatsFollow,
+          )}
+          canEdit={canEdit}
           busy={busy}
           onSelect={onSelect}
           onRetryPack={onRetryPack}
@@ -988,6 +992,7 @@ function CandidateTable({
                   )
                 : isSelected(selection, candidate)
             }
+            canEdit={canEdit}
             busy={busy}
             onSelect={onSelect}
             onRetryPack={onRetryPack}
@@ -1141,6 +1146,7 @@ function CandidateRow({
   selection,
   selected,
   checked,
+  canEdit,
   busy,
   onSelect,
   onRetryPack,
@@ -1172,6 +1178,7 @@ function CandidateRow({
   readonly selected: boolean;
   /** Whether this row's radio is checked. */
   readonly checked: boolean;
+  readonly canEdit: boolean;
   readonly busy: boolean;
   readonly onSelect: (selection: ProviderSelection) => void;
   readonly onRetryPack: () => void;
@@ -1228,6 +1235,7 @@ function CandidateRow({
       />
       <CandidateRowActions
         candidate={candidate}
+        canEdit={canEdit}
         busy={busy}
         onRemove={onRemove}
         versionMenu={versionMenu}
@@ -1235,6 +1243,7 @@ function CandidateRow({
       />
       <RowStatusLine
         status={presentation.status}
+        canEdit={canEdit}
         onRetry={onRetryPack}
         retrying={retryingPack}
       />
@@ -1487,6 +1496,8 @@ function VersionMenuTrigger({
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
     null,
   );
+  const hostClient = useOptionalHostClient();
+  const insets = useSafeAreaCollisionPadding();
   return (
     <Popover
       onOpenChange={(next) => {
@@ -1503,7 +1514,7 @@ function VersionMenuTrigger({
           ref={triggerRef}
           type="button"
           aria-label={`${data.packDisplayName} version`}
-          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="flex size-6 items-center justify-center rounded-md border border-border/60 bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           <ChevronDown className="size-3.5" aria-hidden="true" />
         </button>
@@ -1513,7 +1524,16 @@ function VersionMenuTrigger({
         align="end"
         container={dialogContainer ?? undefined}
         collisionBoundary={dialogContainer ?? undefined}
-        collisionPadding={8}
+        collisionPadding={
+          dialogContainer !== null
+            ? 8
+            : {
+                top: Math.max(8, insets.top),
+                right: Math.max(8, insets.right),
+                bottom: Math.max(8, insets.bottom),
+                left: Math.max(8, insets.left),
+              }
+        }
         // Bounded in BOTH axes and clamped to Radix's available height inside
         // the dialog collision boundary, because passing an unprefixed `max-h-*`
         // displaces `PopoverContent`'s own available-height cap. The panel
@@ -1538,6 +1558,8 @@ function VersionMenuTrigger({
             refusedVersions={data.refusedVersions}
             runningMacos={data.runningMacos}
             hostId={hostId}
+            client={hostClient}
+            environmentPin={null}
           />
         )}
       </PopoverContent>
@@ -1553,18 +1575,21 @@ function VersionMenuTrigger({
  */
 function CandidateRowActions({
   candidate,
+  canEdit,
   busy,
   onRemove,
   versionMenu,
   versionMenuHostId,
 }: {
   readonly candidate: ProviderCliCandidate;
+  readonly canEdit: boolean;
   readonly busy: boolean;
   readonly onRemove: (path: string) => void;
   readonly versionMenu: VersionManagerPanelData | null;
   readonly versionMenuHostId: string | null;
 }): ReactNode {
   if (candidate.kind === "custom") {
+    if (!canEdit) return <span className="flex items-center justify-center" />;
     return (
       <span className="flex items-center justify-center">
         <button
@@ -1794,10 +1819,12 @@ function bundledPathLabel(
  */
 function RowStatusLine({
   status,
+  canEdit,
   onRetry,
   retrying,
 }: {
   readonly status: RowStatus | null;
+  readonly canEdit: boolean;
   readonly onRetry: () => void;
   readonly retrying: boolean;
 }): ReactNode {
@@ -1869,7 +1896,7 @@ function RowStatusLine({
           decides whether a retry is worth attempting - four of the eight
           reasons are terminal and say so. There is room for it here. */}
       <span className="min-w-0">{status.text}</span>
-      {status.kind === "install-failed" && status.retryable ? (
+      {canEdit && status.kind === "install-failed" && status.retryable ? (
         <button
           type="button"
           disabled={retrying}

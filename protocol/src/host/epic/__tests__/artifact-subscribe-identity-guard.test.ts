@@ -3,7 +3,7 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import {
   ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
   artifactSubscribeV15,
-  artifactSubscribeV17,
+  artifactSubscribeV19,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 const open = {
@@ -22,15 +22,15 @@ const unavailable = {
   terminal: true,
 } as const;
 
-describe("artifact.subscribe@1.7", () => {
-  const openRequest = artifactSubscribeV17.openRequestSchema;
+describe("artifact.subscribe@1.9", () => {
+  const openRequest = artifactSubscribeV19.openRequestSchema;
 
   it("is the registry's latest line", () => {
     const line = hostStreamRpcRegistry["artifact.subscribe"][1];
     expect(line.latestMinor).toBe(ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR);
     expect(
       line.versions[ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR].contract,
-    ).toBe(artifactSubscribeV17);
+    ).toBe(artifactSubscribeV19);
   });
 
   it("opens unguarded with a null guard, or guarded with a string", () => {
@@ -55,7 +55,7 @@ describe("artifact.subscribe@1.7", () => {
   });
 
   it("states identityChanged only as terminal, while another code may still be transient", () => {
-    const schema = artifactSubscribeV17.serverFrameSchema;
+    const schema = artifactSubscribeV19.serverFrameSchema;
     expect(schema.safeParse({ ...unavailable, terminal: false }).success).toBe(
       false,
     );
@@ -70,7 +70,7 @@ describe("artifact.subscribe@1.7", () => {
 
   it("states identityChanged as a reason a body is unavailable, which @1.5 does not know", () => {
     expect(
-      artifactSubscribeV17.serverFrameSchema.safeParse(unavailable).success,
+      artifactSubscribeV19.serverFrameSchema.safeParse(unavailable).success,
     ).toBe(true);
     expect(
       artifactSubscribeV15.serverFrameSchema.safeParse(unavailable).success,

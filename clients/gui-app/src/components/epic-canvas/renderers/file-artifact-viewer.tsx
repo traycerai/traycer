@@ -62,6 +62,18 @@ function isTooLargeForPreview(
   );
 }
 
+/**
+ * The host lists a file whose contents have not arrived as an empty one of no
+ * known type that is still to be sent.
+ */
+function contentsNotArrived(object: EpicIndexLocalObjectRef): boolean {
+  return (
+    object.byteLength === 0 &&
+    object.status === "queued" &&
+    object.mediaType === "application/octet-stream"
+  );
+}
+
 function previewFallbackMessage(
   tooLargeForPreview: boolean,
   kind: ArtifactFileViewer | null,
@@ -125,6 +137,7 @@ function readsPreview(
 }
 
 export function FileArtifactViewer(props: {
+  readonly scrollInstanceId?: string;
   readonly epicId: string;
   readonly hostId: string;
   readonly name: string;
@@ -142,7 +155,8 @@ export function FileArtifactViewer(props: {
 }) {
   const { object, name } = props;
   const viewerUserId = useCloudChatViewerId();
-  const kind = artifactFileViewer(name, object.mediaType);
+  const notArrived = contentsNotArrived(object);
+  const kind = notArrived ? null : artifactFileViewer(name, object.mediaType);
   const mediaKind = kind === "audio" || kind === "video" ? kind : null;
   const tooLargeForPreview = isTooLargeForPreview(kind, object.byteLength);
   const fileSave = useFileSaveHost();
@@ -335,6 +349,7 @@ export function FileArtifactViewer(props: {
           <FileContent
             key={object.sha256}
             blob={query.data}
+            scrollInstanceId={props.scrollInstanceId}
             totalBytes={object.byteLength}
             kind={kind}
             name={name}
@@ -344,10 +359,12 @@ export function FileArtifactViewer(props: {
           <FileArtifactStatusFallback
             name={name}
             actions={actions}
-            isError={
-              query.isError ||
-              (access === "refused" && query.data === undefined)
-            }
+            isError={fallbackShowsError(
+              query.isError,
+              notArrived,
+              access,
+              query.data !== undefined,
+            )}
             tooLargeForPreview={tooLargeForPreview}
             kind={kind}
             onRetry={() => {
@@ -359,6 +376,19 @@ export function FileArtifactViewer(props: {
         ))}
     </div>
   );
+}
+
+/**
+ * Whether the fallback shows the file as failed: its read failed, its
+ * contents never arrived, or its answer refuses it with nothing read.
+ */
+function fallbackShowsError(
+  readFailed: boolean,
+  notArrived: boolean,
+  access: "send" | "wait" | "refused",
+  hasBytes: boolean,
+): boolean {
+  return readFailed || notArrived || (access === "refused" && !hasBytes);
 }
 
 /** A signal that ends when the viewer unmounts; `null` before it mounts. */
@@ -518,6 +548,7 @@ async function requestAddress(
 }
 
 function FileContent(props: {
+  readonly scrollInstanceId?: string;
   readonly blob: Blob;
   readonly totalBytes: number;
   readonly kind: ArtifactFileViewer;
@@ -543,7 +574,13 @@ function FileContent(props: {
       onRenderFailure: fail,
       onUnavailable: fail,
     };
-    if (kind === "pdf") return <PdfPreviewLazy {...commonProps} />;
+    if (kind === "pdf")
+      return (
+        <PdfPreviewLazy
+          {...commonProps}
+          scrollInstanceId={props.scrollInstanceId}
+        />
+      );
     if (kind === "docx") return <DocxPreviewLazy {...commonProps} />;
     return <PptxPreviewLazy {...commonProps} />;
   }

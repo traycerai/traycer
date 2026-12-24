@@ -4,22 +4,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV113,
 } from "@traycer/protocol/host/notifications/contracts";
-import {
-  createNotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  type NotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
 import {
   __resetAppLocalNotificationsStoreForTests,
   useAppLocalNotificationsStore,
@@ -33,17 +27,13 @@ import {
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
-  globalFeedId,
   useAttentionNotificationIds,
   useMergedNotificationRow,
   useMergedNotificationsActions,
   type MergedNotificationRow,
   type MergedNotificationsActions,
 } from "@/stores/notifications/merged-notifications";
-import {
-  __resetNotificationsStoreForTests,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
+import { collabInviteRow } from "./collab-invite-row-fixture";
 
 const hostRequestMock = vi.hoisted(() =>
   vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
@@ -81,14 +71,11 @@ const floorsRequested = vi.hoisted<{ readonly calls: unknown[] }>(() => ({
 }));
 
 interface StubHostClient {
-  readonly request: typeof hostRequestMock;
+  readonly request: (method: string, params: unknown) => Promise<unknown>;
   readonly getActiveHostId: () => string | null;
   /**
    * The spine resolves a host id into a client (redesign P4.2); production
-   * calls this instead of reading a bound host off the client itself. This
-   * fixture has exactly one host, so the requester IS the client - what
-   * matters is that the method EXISTS, since a stub missing it takes the
-   * subject down at first render rather than failing an assertion.
+   * calls this instead of reading a bound host off the client itself.
    */
   readonly createRequesterForHostId: (hostId: string | null) => StubHostClient;
   /**
@@ -324,10 +311,17 @@ function cloudDone(
   };
 }
 
+/** `reset` keeps the reads still owed, which outlive a stream session. */
+function resetCloudStore(): void {
+  const store = useCloudNotificationsStore.getState();
+  store.dropOccurrenceReads(Object.keys(store.occurrenceReads));
+  store.reset();
+}
+
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPending(
   entryId: string,
-): HostNotificationsCloudFeedRowV112 {
+): HostNotificationsCloudFeedRowV113 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -351,18 +345,6 @@ function cloudReviewPending(
     },
     presentation: { epicTitle: null, chatTitle: null },
   };
-}
-
-function seedGlobal(entries: ReadonlyArray<NotificationEntry>): void {
-  const document = useNotificationsStore.getState().doc;
-  const notifications = document.getArray<NotificationRoomEntryMap>(
-    NOTIFICATIONS_ARRAY_KEY,
-  );
-  document.transact(() => {
-    for (const entry of entries) {
-      notifications.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
 }
 
 function applyHostSnapshot(
@@ -404,11 +386,27 @@ function demoteToUnverified(): void {
     );
 }
 
+/** The computer each request reached, in order. */
+const requestedHostIds: string[] = [];
+
 function bindHostClient(): void {
+  hostBindingState.current = {
+    hostClient: stubHostClient(mockLocalHostEntry.hostId),
+  };
+}
+
+function stubHostClient(hostId: string): StubHostClient {
+  const request: StubHostClient["request"] = (method, params) => {
+    requestedHostIds.push(hostId);
+    return hostRequestMock(method, params);
+  };
   const hostClient: StubHostClient = {
-    request: hostRequestMock,
-    getActiveHostId: () => mockLocalHostEntry.hostId,
-    createRequesterForHostId: () => hostClient,
+    request,
+    getActiveHostId: () => hostId,
+    createRequesterForHostId: (requestedHostId) =>
+      requestedHostId === null || requestedHostId === hostId
+        ? hostClient
+        : stubHostClient(requestedHostId),
     // Stands in for the transport's own check, which answers the floor from
     // the handshake of the connection carrying the frame rather than from
     // anything the render observed. `ws-rpc-client.test.ts` pins that the real
@@ -429,15 +427,22 @@ function bindHostClient(): void {
         requirement.version.minor;
       if (negotiated < requirement.version.minor) {
         return Promise.reject(
-          new Error(
-            `host does not serve ${requirement.method}@${requirement.version.major}.${requirement.version.minor}`,
-          ),
+          new HostMethodVersionUnsatisfiedError({
+            requirement,
+            negotiated: {
+              major: requirement.version.major,
+              minor: negotiated,
+            },
+            requestId: "req-floor-refused",
+            method,
+            hostId,
+          }),
         );
       }
-      return hostRequestMock(method, params);
+      return request(method, params);
     },
   };
-  hostBindingState.current = { hostClient };
+  return hostClient;
 }
 
 function defaultHostRequest(method: string): Promise<unknown> {
@@ -531,9 +536,8 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
     signInForActions();
     vi.mocked(toastFromHostError).mockClear();
     vi.mocked(toast.error).mockClear();
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
-    useCloudNotificationsStore.getState().reset();
+    resetCloudStore();
     // An opened session for the signed-in account owns the rows seeded below.
     useCloudNotificationsStore.setState({ accountId: "user-actions" });
     __resetAppLocalNotificationsStoreForTests();
@@ -608,10 +612,6 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
   });
 
   it("withholds whole-origin host writes in local mode once the verdict is withdrawn", async () => {
-    // A host below the partition floors: its feed is whole-origin, cloud-home
-    // replicas beside the local rows, and no `home` selector reaches it. A
-    // marker set on it by an `unverified` session becomes a cloud write
-    // deferred past the withheld verdict once the origin replicates.
     bindHostClient();
     notificationFeedMode.value = "local";
     applyHostSnapshot(
@@ -706,8 +706,8 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
       { wrapper: createWrapper() },
     );
 
-    // The host `markAllRead` would carry `home: "local"` to a host that may
-    // come back below the floor and strip it; the gesture waits instead.
+    // The selector-bearing bulk call waits until the host's method version is
+    // known while the negotiated feed mode is still settling.
     act(() => {
       result.current.markAllAsRead();
     });
@@ -996,12 +996,11 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     signInForActions();
     vi.mocked(toastFromHostError).mockClear();
     vi.mocked(toast.error).mockClear();
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     // The feed version is monotonic within a session, so a snapshot below the
     // one already applied is dropped as a stale frame. Leaking it across tests
     // would silently swallow the next test's seed.
-    useCloudNotificationsStore.getState().reset();
+    resetCloudStore();
     // An opened session for the signed-in account owns the rows seeded below.
     useCloudNotificationsStore.setState({ accountId: "user-actions" });
     __resetAppLocalNotificationsStoreForTests();
@@ -1239,27 +1238,103 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       ["Mark all read", "host.notifications.markAllRead"],
       ["Clear all", "host.notifications.clearAll"],
     ] as const)(
-      "re-asks that host's indicator cache after %s",
+      "%s reaches both delta origins while a second device keeps the account lane serving",
       async (gesture, method) => {
         const { queryClient, originKey, wrapper } = seedOriginOutage();
-
+        const host = useHostNotificationsStore.getState();
+        useHostNotificationsStore.setState({
+          copyReport: 7,
+          deltaReader: true,
+        });
+        const mainHostId = mockLocalHostEntry.hostId;
+        const acceptedHostIds: string[] = [];
+        // Each computer's rows change only by the write that reached it.
+        const redeliver = (): void => {
+          const rows = (hostId: string, id: string) => {
+            const accepted = acceptedHostIds.includes(hostId);
+            if (accepted && gesture === "Clear all") return [];
+            return [hostDone(id, 100, accepted ? 200 : null)];
+          };
+          const delta = { patches: [], hiddenIds: [], copyVersion: 7 };
+          host.applyCopyDelta({ ...delta, rows: rows(mainHostId, "a-done") });
+          host.applyOriginCopyDelta(ORIGIN, {
+            ...delta,
+            rows: rows(ORIGIN, "b-done"),
+          });
+        };
+        redeliver();
+        // A serving sibling makes home=local empty on both hosts. A scoped
+        // request succeeds but writes nothing to the copy delta.
+        hostRequestMock.mockImplementation((name, params) => {
+          if (
+            name === method &&
+            isRecord(params) &&
+            !("home" in params) &&
+            typeof params.beforeUpdatedAt === "number" &&
+            params.beforeUpdatedAt >= 100
+          ) {
+            acceptedHostIds.push(...requestedHostIds.slice(-1));
+          }
+          return defaultHostRequest(name);
+        });
         const { result } = renderHook(() => useMergedNotificationsActions(), {
           wrapper,
         });
-
-        act(() => {
+        const press = () => {
           if (gesture === "Mark all read") result.current.markAllAsRead();
           else result.current.clearAll();
-        });
+        };
+        const floor = { method, version: { major: 1, minor: 1 } };
+        negotiatedMinors.byMethod.set(method, 0);
+        act(press);
+        await waitFor(() =>
+          expect(floorsRequested.calls).toEqual([floor, floor]),
+        );
+        // The main computer's refusal is told; the other computer's is not.
+        await waitFor(() =>
+          expect(vi.mocked(toast.error).mock.calls).toEqual([
+            [
+              gesture === "Mark all read"
+                ? "Couldn't mark notifications as read."
+                : "Couldn't clear notifications.",
+            ],
+          ]),
+        );
+        expect(
+          hostRequestMock.mock.calls.filter(([name]) => name === method),
+        ).toEqual([]);
+        expect(
+          useHostNotificationsStore.getState().byId["a-done"]?.readAt,
+        ).toBeNull();
+        expect(
+          useHostNotificationsStore.getState().otherOrigins[ORIGIN].byId[
+            "b-done"
+          ]?.readAt,
+        ).toBeNull();
 
+        negotiatedMinors.byMethod.set(method, 1);
+        act(press);
         await waitFor(() => {
-          expect(
-            hostRequestMock.mock.calls.filter((call) => call[0] === method),
-          ).toHaveLength(2);
           expect(queryClient.getQueryState(originKey)?.isInvalidated).toBe(
             true,
           );
+          expect(
+            hostRequestMock.mock.calls.filter(([name]) => name === method),
+          ).toHaveLength(2);
         });
+        expect(acceptedHostIds.toSorted()).toEqual(
+          [mainHostId, ORIGIN].toSorted(),
+        );
+        expect(floorsRequested.calls).toEqual([floor, floor, floor, floor]);
+        act(redeliver);
+        const current = useHostNotificationsStore.getState();
+        const after = [
+          current.byId["a-done"],
+          current.otherOrigins[ORIGIN].byId["b-done"],
+        ];
+        if (gesture === "Clear all")
+          expect(after).toEqual([undefined, undefined]);
+        else expect(after.map((row) => row.readAt)).toEqual([200, 200]);
       },
     );
   });
@@ -1455,58 +1530,15 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       String(call[0]).startsWith("host.notifications.cloudFeed."),
     );
     expect(cloudCalls).toEqual([]);
-    // Not even marked read locally: an optimistic read the write never sent
-    // would be a lie the next snapshot reverts.
-    expect(
-      useCloudNotificationsStore.getState().rows[
-        cloudNotificationFeedId("entry-a")
-      ]?.entry.readAt,
-    ).toBeNull();
-  });
-
-  it("does not write the Notifications room after the session is demoted to unverified", async () => {
-    // The room is account-backed Yjs state. Its stream closes on verdict
-    // loss, but the replica stays rendered, and a local transaction made now
-    // is an offline delta the reopen reconciles upstream - a cloud write the
-    // withdrawn verdict never authorized. Every room mutation re-reads the
-    // verdict at dispatch, like the cloud-feed legs above.
-    bindHostClient();
-    notificationFeedMode.value = "cloud";
-    seedGlobal([
-      {
-        id: "epic-invite",
-        createdAt: 2,
-        readAt: null,
-        event: {
-          kind: NOTIFICATION_EVENT_TYPES.INVITED,
-          epicId: "epic-1",
-          actorName: "Alice",
-        },
-      },
+    // The reads are kept, to go out once the session holds a verdict again.
+    const cloudState = useCloudNotificationsStore.getState();
+    expect(Object.keys(cloudState.occurrenceReads)).toEqual([
+      "entry-a",
+      "entry-b",
     ]);
-    const { result } = renderHook(
-      () => ({
-        actions: useMergedNotificationsActions(),
-        row: useMergedNotificationRow(globalFeedId("epic-invite")),
-      }),
-      { wrapper: createWrapper() },
-    );
-    const captured = result.current.row;
-    if (captured === null) throw new Error("expected global row");
-
-    demoteToUnverified();
-    act(() => {
-      result.current.actions.markAsRead(captured);
-      result.current.actions.markAllAsRead();
-      result.current.actions.clearAll();
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    const entries = useNotificationsStore.getState().entries;
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.readAt).toBeNull();
+    expect(
+      Object.values(cloudState.rows).map((row) => typeof row?.entry.readAt),
+    ).toEqual(["number", "number"]);
   });
 
   it("captures clear-all at the observed version while a newer entry survives", async () => {
@@ -1617,9 +1649,8 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       { wrapper: createWrapper() },
     );
 
-    // The host `clearAll` would carry `home: "local"` to a host that may come
-    // back below `@1.1` and STRIP it - a whole-origin delete wearing the shape
-    // of a partitioned one. The gesture waits instead.
+    // The selector-bearing bulk call waits until the host's method version is
+    // known while the negotiated feed mode is still settling.
     act(() => {
       result.current.clearAll();
     });
@@ -1748,6 +1779,53 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
+  it("keeps local-mode rows unchanged when markAllRead is below 1.1, then marks the whole origin when it recovers", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "local";
+    applyHostSnapshot([hostPrompt("local-mark-floor-entry", 200, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    negotiatedMinors.byMethod.set("host.notifications.markAllRead", 0);
+    act(() => {
+      result.current.markAllAsRead();
+    });
+    await waitFor(() => {
+      expect(floorsRequested.calls).toEqual([
+        {
+          method: "host.notifications.markAllRead",
+          version: { major: 1, minor: 1 },
+        },
+      ]);
+    });
+    expect(
+      hostRequestMock.mock.calls.some(
+        (call) => call[0] === "host.notifications.markAllRead",
+      ),
+    ).toBe(false);
+    expect(
+      useHostNotificationsStore.getState().byId["local-mark-floor-entry"]
+        ?.readAt,
+    ).toBeNull();
+
+    negotiatedMinors.byMethod.set("host.notifications.markAllRead", 1);
+    act(() => {
+      result.current.markAllAsRead();
+    });
+    await waitFor(() => {
+      expect(markAllReadCallParams().beforeUpdatedAt).toBeTypeOf("number");
+    });
+    expect(
+      hostRequestMock.mock.calls.find(
+        (call) => call[0] === "host.notifications.markAllRead",
+      )?.[1],
+    ).not.toHaveProperty("home");
+  });
+
   it("refuses a selector-bearing page at DISPATCH on a SAME-MAJOR list rollback", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
@@ -1814,7 +1892,7 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
-  it("claims no dispatch floor for a whole-origin clear, which every peer serves", async () => {
+  it("refuses a local-mode clear at dispatch when the host is below clearAll@1.1", async () => {
     bindHostClient();
     notificationFeedMode.value = "local";
     applyHostSnapshot([hostDone("no-floor-entry", 1, null)], {
@@ -1825,20 +1903,28 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       wrapper: createWrapper(),
     });
 
-    // Below the floor, and it does not matter: local mode sends no `home`, so
-    // there is no selector for an older peer to strip and nothing to refuse.
-    // Claiming a floor here would break clear-all against every host that
-    // never needed the minor.
+    // The host remains in local feed mode; only the method minor changes.
     negotiatedMinors.byMethod.set("host.notifications.clearAll", 0);
 
     act(() => {
       result.current.clearAll();
     });
     await waitFor(() => {
-      expect(clearAllRawParams()).toHaveProperty("beforeUpdatedAt");
+      expect(floorsRequested.calls).toEqual([
+        {
+          method: "host.notifications.clearAll",
+          version: { major: 1, minor: 1 },
+        },
+      ]);
     });
-    expect(clearAllRawParams()).not.toHaveProperty("home");
-    expect(floorsRequested.calls).toHaveLength(0);
+    expect(
+      hostRequestMock.mock.calls.some(
+        (call) => call[0] === "host.notifications.clearAll",
+      ),
+    ).toBe(false);
+    expect(
+      useHostNotificationsStore.getState().byId["no-floor-entry"],
+    ).toBeDefined();
   });
 
   it("quotes the newest version to clear-all even when the rendered feed did not change", async () => {
@@ -1878,7 +1964,7 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
-  it("retains an optimistic read marker until a later snapshot reconciles an unavailable command", async () => {
+  it("keeps a read the cloud could not take until a later send applies it", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
     hostRequestMock.mockImplementation((method: string) => {
@@ -1908,13 +1994,10 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
 
     await waitFor(() => {
       expect(
-        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
-          "entry-a"
-        ],
-      ).toBeUndefined();
+        useCloudNotificationsStore.getState().occurrenceReads["entry-a"],
+      ).toMatchObject({ accountId: "user-actions", delivery: "pending" });
     });
-    // A write refusal never degrades the read stream's connectionState, and
-    // the painted optimistic marker stays until a later snapshot reconciles.
+    // A write refusal never degrades the read stream's connectionState.
     expect(useCloudNotificationsStore.getState().connectionState).toBe(
       "connected",
     );
@@ -1932,7 +2015,71 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
         version: 11,
       });
     });
-    expect(result.current.row?.readAt).toBeNull();
+    expect(result.current.row?.readAt).toBeTypeOf("number");
+    expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(0);
+
+    act(() => {
+      const store = useCloudNotificationsStore.getState();
+      store.observeOccurrenceDelivery("served");
+      const attempt = store.beginOccurrenceReadAttempt("entry-a");
+      if (attempt === null) throw new Error("expected a kept read to send");
+      store.finishOccurrenceReadAttempt({
+        entryId: "entry-a",
+        attempt,
+        applied: true,
+      });
+    });
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+    expect(
+      useCloudNotificationsStore.getState().mutationOverlay.entryReads,
+    ).toEqual({});
+  });
+
+  it.each([
+    {
+      name: "is refused",
+      answer: (): Promise<unknown> =>
+        Promise.resolve({ status: "unavailable", version: null }),
+    },
+    {
+      name: "fails",
+      answer: (): Promise<unknown> =>
+        Promise.reject(new Error("transient write failure")),
+    },
+  ])("keeps every read of a mark-all that $name", async ({ answer }) => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markAllRead"
+        ? answer()
+        : defaultHostRequest(method),
+    );
+    const snapshot = {
+      rows: [cloudDone("entry-a", 1, null), cloudDone("entry-b", 2, null)],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+    };
+    useCloudNotificationsStore
+      .getState()
+      .applySnapshot({ ...snapshot, version: 10 });
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markAllAsRead();
+    });
+
+    await waitFor(() => {
+      expect(
+        Object.keys(useCloudNotificationsStore.getState().occurrenceReads),
+      ).toEqual(["entry-a", "entry-b"]);
+    });
+    act(() => {
+      useCloudNotificationsStore
+        .getState()
+        .applySnapshot({ ...snapshot, version: 11 });
+    });
+    expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(0);
   });
 
   it("does not acknowledge a retained v1 row while cloud is authoritative", () => {
@@ -2170,26 +2317,21 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
-  it("marks Notifications-room collaboration rows read alongside the cloud feed", async () => {
+  it("marks cloud invitations read alongside the cloud feed", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudDone("entry-a", 1, null)],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      rows: [
+        cloudDone("entry-a", 1, null),
+        collabInviteRow({
+          entryId: "epic-invite",
+          epicId: "epic-1",
+          readAt: null,
+        }),
+      ],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
       version: 10,
     });
-    seedGlobal([
-      {
-        id: "epic-invite",
-        createdAt: 2,
-        readAt: null,
-        event: {
-          kind: NOTIFICATION_EVENT_TYPES.INVITED,
-          epicId: "epic-1",
-          actorName: "Alice",
-        },
-      },
-    ]);
     const { result } = renderHook(() => useMergedNotificationsActions(), {
       wrapper: createWrapper(),
     });
@@ -2198,23 +2340,28 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       result.current.markAllAsRead();
     });
 
-    expect(useNotificationsStore.getState().entries[0]?.readAt).toBeTypeOf(
-      "number",
-    );
     await waitFor(() => {
       expect(hostRequestMock).toHaveBeenCalledWith(
         "host.notifications.cloudFeed.markAllRead",
         { observedVersion: 10 },
       );
     });
+    expect(
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId("epic-invite")
+      ]?.entry.readAt,
+    ).toBeTypeOf("number");
   });
 
-  it("marks renderer-local failures read without mutating a reconnecting cloud feed", () => {
+  it("marks every listed row read over a reconnecting cloud feed, except one the cloud ends", () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudDone("entry-a", 1, null)],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      rows: [
+        cloudDone("entry-a", 1, null),
+        cloudReviewPending("review-pending"),
+      ],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
       version: 10,
     });
     useCloudNotificationsStore.getState().setConnectionState("reconnecting");
@@ -2240,6 +2387,9 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       useAppLocalNotificationsStore.getState().byId["terminal-crash"].readAt,
     ).toBeTypeOf("number");
     expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(1);
+    expect(
+      Object.keys(useCloudNotificationsStore.getState().occurrenceReads),
+    ).toEqual(["entry-a"]);
     expect(hostRequestMock).not.toHaveBeenCalled();
   });
 

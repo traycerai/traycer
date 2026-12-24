@@ -37,7 +37,8 @@ export function useEnvironmentStatusModel(scope: HostScope): {
     [hosts],
   );
   const hostIds = useMemo(() => hosts.map((host) => host.hostId), [hosts]);
-  const statuses = useRegisteredHostEnvironmentStatuses(hosts);
+  const { statuses, failedHostIds } =
+    useRegisteredHostEnvironmentStatuses(hosts);
   const versions = useHostNegotiatedMethodVersions(
     hostIds,
     "environment.status",
@@ -59,13 +60,23 @@ export function useEnvironmentStatusModel(scope: HostScope): {
       environmentPickerModel({
         hosts: computers,
         statuses,
+        failedHostIds,
         versions,
         windowHostId,
         running,
         accountHosts: scope.hosts,
         leases,
       }),
-    [computers, statuses, versions, windowHostId, running, scope.hosts, leases],
+    [
+      computers,
+      statuses,
+      failedHostIds,
+      versions,
+      windowHostId,
+      running,
+      scope.hosts,
+      leases,
+    ],
   );
   return { picker, statuses };
 }

@@ -102,7 +102,7 @@ function reactionRow(): Message {
 
 describe("the chat tile's reactions", () => {
   it("draws a person's reaction row as a mark under the bot's bubble it names, and no row", async () => {
-    await openTile(undefined, PLAIN);
+    await openTile({ version: 1, state: "new" }, PLAIN);
     emitMessages([
       opening(),
       botSend(),
@@ -124,7 +124,7 @@ describe("the chat tile's reactions", () => {
   });
 
   it("hands no bubble a new reactions value for a token streamed elsewhere", async () => {
-    await openTile(undefined, PLAIN);
+    await openTile({ version: 1, state: "new" }, PLAIN);
     emitMessages([opening(), botSend(), reactionRow(), laterTurn("Working")]);
     await settleLegendList();
     await screen.findByRole("img", { name: /reacted with heart/u });

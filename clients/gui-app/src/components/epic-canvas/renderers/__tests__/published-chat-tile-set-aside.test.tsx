@@ -30,7 +30,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 afterEach(coolAllEpics);
 
 // The task holds no row for the copy's chat here, so it is named as an agent.
@@ -39,6 +39,13 @@ const SET_ASIDE_NOTICE =
 const ANY_SET_ASIDE_NOTICE =
   /^This (agent|bot|thread) couldn't be updated to the new version\./;
 const NAMED = [{ ownerUserId: NODE.ownerUserId, chatId: NODE.chatId }];
+const NAMED_UNCHECKED = [
+  {
+    ownerUserId: NODE.ownerUserId,
+    chatId: NODE.chatId,
+    reason: "no-evidence" as const,
+  },
+];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -46,7 +53,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -141,7 +148,11 @@ describe("the published copy of a chat set aside", () => {
 
   it.each([
     ["being updated", { kindlessAreUpdating: true }, NODE.ownerHostId] as const,
-    ["not checked", { uncheckedChatIds: NAMED }, NODE.ownerHostId] as const,
+    [
+      "not checked",
+      { uncheckedChatIds: NAMED_UNCHECKED },
+      NODE.ownerHostId,
+    ] as const,
     [
       "set aside, read through a session bound to another host",
       { setAsideChatIds: NAMED },

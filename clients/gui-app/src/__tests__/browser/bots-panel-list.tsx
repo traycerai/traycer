@@ -9,7 +9,6 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   type ChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
-import { QueryClient } from "@tanstack/react-query";
 import {
   createNotificationIndicatorsStore,
   NotificationIndicatorsContext,
@@ -17,9 +16,8 @@ import {
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import * as Y from "yjs";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -35,6 +33,7 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   EpicSessionContext,
@@ -42,7 +41,17 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import {
+  chatRecordsSlice,
+  projectTreeSlice,
+} from "@/stores/epics/open-epic/projection-helpers";
+import type {
+  ArtifactProjection,
+  ArtifactsSlice,
+  ChatsSlice,
+  HeldChatRecordRow,
+} from "@/stores/epics/open-epic/types";
+import { THREAD_FAMILY_RECORDS } from "@/stores/epics/open-epic/test-support/thread-family-records";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -54,6 +63,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE BOTS PANEL, in real Chrome: the real `EpicSidebarColumn` on its Bots
@@ -65,6 +75,11 @@ import "@/index.css";
  * agent-activity store is seeded as a host's state frame leaves it.
  * `window.__botsPanelProbe` sets the task's archive view and which workers
  * have an unread failure.
+ *
+ * `?pending=` picks what waits on the person: `none`; `all`, two unread
+ * replies, a worker's failure and a bot's approval; or `hidden`, an unread
+ * archived thread and 24 unread workers, none of which the unfiltered list
+ * draws.
  */
 interface BotsPanelProbe {
   readonly ready: true;
@@ -86,11 +101,10 @@ declare global {
 useSettingsStore.getState().setTheme("dark");
 const EPIC_ID = "bots-panel-epic";
 const HOST_ID = "bots-panel-host";
+const VIEWER_ID = "bots-panel-viewer";
 const NOW = Date.now();
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
@@ -124,8 +138,34 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
 
 const NEEDS_YOU_CHAT = "wp-anchor-check";
 
+const PENDING = new URLSearchParams(window.location.search).get("pending");
+/** Workers that join an unread archived thread, all unread. */
+const HIDDEN_WORKERS = Array.from(
+  { length: PENDING === "hidden" ? 24 : 0 },
+  (_, index) => `wp-hidden-${String(index)}`,
+);
+
 /** The workers with an unread failure; the probe changes it. */
-let failedChatIds: ReadonlySet<string> = new Set(["wp-glossary"]);
+let failedChatIds: ReadonlySet<string> = new Set(
+  PENDING === null || PENDING === "all" ? ["wp-glossary"] : [],
+);
+
+/**
+ * `?unread=1`: the bot "Docs writer", one of whose workers failed, and the
+ * thread "Rollout timing question" each hold a message to the person they
+ * have not read.
+ */
+const UNREAD_CHAT_IDS: ReadonlySet<string> = unreadChatIds();
+
+function unreadChatIds(): ReadonlySet<string> {
+  if (PENDING === "hidden") {
+    return new Set(["wp-old-thread", ...HIDDEN_WORKERS]);
+  }
+  const unread = new URLSearchParams(window.location.search).get("unread");
+  return PENDING === "all" || unread === "1"
+    ? new Set(["wp-docs-bot", "wp-thread"])
+    : new Set();
+}
 
 function indicatorAnswer() {
   const flags = (chatId: string) => ({
@@ -133,13 +173,13 @@ function indicatorAnswer() {
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: failedChatIds.has(chatId),
-    unreadDone: false,
+    unreadDone: UNREAD_CHAT_IDS.has(chatId),
     unreadCount: 1,
   });
   return {
     epics: {},
     chats: Object.fromEntries(
-      [NEEDS_YOU_CHAT, ...failedChatIds].map((chatId) => [
+      [NEEDS_YOU_CHAT, ...failedChatIds, ...UNREAD_CHAT_IDS].map((chatId) => [
         chatId,
         flags(chatId),
       ]),
@@ -173,13 +213,8 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS },
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -200,7 +235,6 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -208,7 +242,7 @@ function makeMeta(): SnapshotMetaEpic {
 // owner and no starter, so each counts as theirs through the viewer owning it.
 useAuthStore.setState({
   profile: {
-    userId: "bots-panel-viewer",
+    userId: VIEWER_ID,
     userName: "Person",
     email: "person@example.com",
   },
@@ -217,8 +251,7 @@ useAuthStore.setState({
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -445,9 +478,86 @@ const BASE_CHATS = [
     age: 400,
     archived: true,
   }),
+  ...(PENDING === "hidden"
+    ? [
+        chat({
+          id: "wp-old-thread",
+          title: "Write tests for the exporter",
+          kind: "thread",
+          parentId: "wp-release-bot",
+          age: 10,
+          archived: true,
+        }),
+      ]
+    : []),
+  ...HIDDEN_WORKERS.map((id, index) =>
+    chat({
+      id,
+      title: `Exporter check ${String(index + 1)}`,
+      kind: "agent",
+      parentId: "wp-release-bot",
+      age: 20 + index,
+    }),
+  ),
 ];
 
-const CHATS = BASE_CHATS;
+const NESTED_CASE = (() => {
+  const value = new URLSearchParams(window.location.search).get("nested");
+  return value === "active" || value === "archived" || value === "deleted"
+    ? value
+    : null;
+})();
+
+const NESTED_FAMILY_ROWS: ReadonlyArray<HeldChatRecordRow> =
+  NESTED_CASE === null
+    ? []
+    : THREAD_FAMILY_RECORDS.slice(0, 3)
+        .filter((row) => NESTED_CASE !== "deleted" || row.chatId !== "X")
+        .map((row) => {
+          let title: string;
+          let createdAt: number;
+          switch (row.chatId) {
+            case "B":
+              title = "Nested family bot";
+              createdAt = NOW - 30_000;
+              break;
+            case "X":
+              title = "Origin thread X";
+              createdAt = NOW - 20_000;
+              break;
+            default:
+              title = "Nested thread Y";
+              createdAt = NOW - 10_000;
+          }
+          return {
+            ...row,
+            title,
+            ownerUserId: VIEWER_ID,
+            originHostId: HOST_ID,
+            createdAt,
+            updatedAt: createdAt,
+            archived: row.chatId === "X" && NESTED_CASE === "archived",
+            archivedAt:
+              row.chatId === "X" && NESTED_CASE === "archived"
+                ? createdAt
+                : null,
+          };
+        });
+
+const nestedChats = chatRecordsSlice(NESTED_FAMILY_ROWS, VIEWER_ID, null);
+const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> = [
+  ...BASE_CHATS,
+  ...Object.values(nestedChats.byId),
+];
+const CHATS_SLICE: ChatsSlice = {
+  allIds: CHATS.map((chat) => chat.id),
+  byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
+};
+const ARTIFACTS_SLICE: ArtifactsSlice = {
+  allIds: ARTIFACTS.map((entry) => entry.id),
+  byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
+};
+const TREE = projectTreeSlice(ARTIFACTS_SLICE, CHATS_SLICE);
 
 const WORKING = new Set([
   "wp-changelog",
@@ -471,64 +581,42 @@ useAgentActivityStore.setState((state) => {
   return { byHost: next };
 });
 
-interface TreeEntry {
-  readonly id: string;
-  readonly parentId: string | null;
-  readonly title: string;
-  readonly type: "chat" | "spec";
-  readonly createdAt: number;
-  readonly updatedAt: number;
-}
-
-// The Artifacts and Agents panels' trees read the tree index, which the
-// projector derives from the task's documents: the plain artifacts and the
-// chats, each under its parent.
-const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
-  ...ARTIFACTS.map((entry): TreeEntry => ({
-    id: entry.id,
-    parentId: entry.parentId,
-    title: entry.title,
-    type: "spec",
-    createdAt: entry.createdAt,
-    updatedAt: entry.updatedAt,
-  })),
-  ...CHATS.map((chat): TreeEntry => ({
-    id: chat.id,
-    parentId: chat.parentId,
-    title: chat.title,
-    type: "chat",
-    createdAt: chat.createdAt,
-    updatedAt: chat.updatedAt,
-  })),
-];
-
-function childIdsOf(parentId: string | null): ReadonlyArray<string> {
-  return TREE_ENTRIES.filter((entry) => entry.parentId === parentId).map(
-    (entry) => entry.id,
-  );
-}
-
 SESSION.store.setState({
-  tree: {
-    rootIds: childIdsOf(null),
-    childrenByParent: Object.fromEntries(
-      TREE_ENTRIES.filter((entry) => childIdsOf(entry.id).length > 0).map(
-        (entry) => [entry.id, childIdsOf(entry.id)],
-      ),
-    ),
-    nodeById: Object.fromEntries(
-      TREE_ENTRIES.map((entry) => [entry.id, { ...entry, status: null }]),
-    ),
-  },
-  artifacts: {
-    allIds: ARTIFACTS.map((entry) => entry.id),
-    byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
-  },
-  chats: {
-    allIds: CHATS.map((chat) => chat.id),
-    byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
-  },
+  tree: TREE,
+  artifacts: ARTIFACTS_SLICE,
+  chats: CHATS_SLICE,
 });
+
+if (PENDING === "all")
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: {
+      entries: [
+        {
+          id: "bots-panel-approval",
+          updatedAt: NOW,
+          readAt: null,
+          kind: "approval.requested",
+          sourceRef: "bots-panel-approval",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: EPIC_ID,
+          chatId: "wp-release-bot",
+          payload: {
+            kind: "approval",
+            epicId: EPIC_ID,
+            chatId: "wp-release-bot",
+            chatTitle: "Release helper",
+            taskTitle: "Task",
+            approvalId: "bots-panel-approval",
+          },
+        },
+      ],
+      nextCursor: null,
+    },
+    summary: { unreadCount: 1, attentionCount: 0 },
+  });
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.

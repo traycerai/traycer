@@ -1,3 +1,4 @@
+import { AttentionDot } from "@/components/task-bots/task-panel/attention-dot";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { railContentWidthPx } from "@/lib/layout/rail-content-width";
 import {
@@ -815,7 +816,10 @@ export function RailButton(props: RailButtonProps) {
             {...handleListeners}
             className="flex size-full items-center justify-center"
           >
-            <LeftPanelRailIcon panelId={panelId} hidden={false} />
+            <span className="relative">
+              <LeftPanelRailIcon panelId={panelId} hidden={false} />
+              <AttentionDot panelId={panelId} />
+            </span>
             {active ? (
               <DropLine
                 orientation={orientation}

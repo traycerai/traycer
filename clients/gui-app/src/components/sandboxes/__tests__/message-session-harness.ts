@@ -1,4 +1,7 @@
 import type {
+  ChatAccessVerdict,
+  ChatPublicationFact,
+  ChatRoleFact,
   ChatRunSettings,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -18,6 +21,19 @@ export interface MessageSessionHarness {
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatSubscribeClientFrame[];
   openAsOwner(): void;
+  openWithSnapshotVerdict(
+    role: "owner" | "viewer",
+    chatRole: ChatRoleFact,
+    accessVerdict: ChatAccessVerdict,
+    publication: ChatPublicationFact,
+  ): void;
+  changeAccessPublication(
+    chatRole: ChatRoleFact,
+    accessVerdict: ChatAccessVerdict,
+    publication: ChatPublicationFact,
+  ): void;
+  emitConnectionOpen(): void;
+  reconnect(): void;
   acknowledgeSend(clientActionId: string): void;
   startDelivery(messageId: string): void;
   rejectSend(clientActionId: string, reason: string, code: string | null): void;
@@ -50,6 +66,7 @@ export function createMessageSessionHarness(input: {
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
+        accessPublicationProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
@@ -61,50 +78,91 @@ export function createMessageSessionHarness(input: {
     if (callbacks === null) throw new Error("the session opened no stream");
     return callbacks;
   }
+  const emitSnapshot = (
+    role: "owner" | "viewer",
+    chatRole: ChatRoleFact,
+    accessVerdict: ChatAccessVerdict,
+    publication: ChatPublicationFact,
+  ): void => {
+    live().onConnectionStatus("open", null, null, null);
+    live().onSnapshot({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      epicId: input.epicId,
+      chatId: input.chatId,
+      snapshot: {
+        chat: {
+          id: input.chatId,
+          parentId: null,
+          userId: input.userId,
+          hostId: input.hostId,
+          title: "Existing chat",
+          createdAt: 1,
+          updatedAt: 1,
+          isTitleEditedByUser: false,
+          settings: input.settings,
+          activeSessionChain: null,
+          claudePendingWakes: [],
+          messages: [],
+          events: [],
+          archivedAt: null,
+          pinnedUserProviderHandle: null,
+        },
+        access: {
+          role,
+          ownerUserId: input.userId,
+          canAct: role === "owner",
+        },
+        chatRole,
+        accessVerdict,
+        publication,
+        queue: { status: "idle", items: [] },
+        runStatus: "idle",
+        activeTurn: null,
+        pendingApprovals: [],
+        pendingInterviews: [],
+        pendingRequests: [],
+        worktreeBinding: null,
+        missingWorktreePaths: [],
+        pendingFileEditApprovals: [],
+        accumulatedFileChanges: [],
+        managedCommands: [],
+        heldUpdates: [],
+        portForwards: [],
+      },
+    });
+  };
   return {
     handle,
     sent,
     openAsOwner: () => {
-      live().onConnectionStatus("open", null, null, null);
-      live().onSnapshot({
-        kind: "snapshot",
+      emitSnapshot(
+        "owner",
+        { kind: "bot" },
+        { kind: "allowed" },
+        { kind: "published" },
+      );
+    },
+    openWithSnapshotVerdict: (role, chatRole, accessVerdict, publication) => {
+      emitSnapshot(role, chatRole, accessVerdict, publication);
+    },
+    changeAccessPublication: (chatRole, accessVerdict, publication) => {
+      live().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
         hasBinaryPayload: false,
         epicId: input.epicId,
         chatId: input.chatId,
-        snapshot: {
-          chat: {
-            id: input.chatId,
-            parentId: null,
-            userId: input.userId,
-            hostId: input.hostId,
-            title: "Existing chat",
-            createdAt: 1,
-            updatedAt: 1,
-            isTitleEditedByUser: false,
-            settings: input.settings,
-            activeSessionChain: null,
-            claudePendingWakes: [],
-            messages: [],
-            events: [],
-            archivedAt: null,
-            pinnedUserProviderHandle: null,
-          },
-          access: { role: "owner", ownerUserId: input.userId, canAct: true },
-          queue: { status: "idle", items: [] },
-          runStatus: "idle",
-          activeTurn: null,
-          pendingApprovals: [],
-          pendingInterviews: [],
-          pendingRequests: [],
-          worktreeBinding: null,
-          missingWorktreePaths: [],
-          pendingFileEditApprovals: [],
-          accumulatedFileChanges: [],
-          managedCommands: [],
-          heldUpdates: [],
-          portForwards: [],
-        },
+        chatRole,
+        accessVerdict,
+        publication,
       });
+    },
+    emitConnectionOpen: () => {
+      live().onConnectionStatus("open", null, null, null);
+    },
+    reconnect: () => {
+      live().onConnectionStatus("reconnecting", null, null, null);
+      live().onConnectionStatus("open", null, null, null);
     },
     startDelivery: (messageId) => {
       live().onMessageDeliveryChanged({

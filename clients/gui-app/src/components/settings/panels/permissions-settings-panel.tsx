@@ -55,7 +55,6 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { EnvironmentHostBinding } from "@/components/settings/environment/environment-host-binding";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
-import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import {
@@ -644,7 +643,6 @@ function HostPermissionsSettingsPanel(props: {
         >
           <div className="flex flex-col gap-6">
             {teamPolicy ? <EnvironmentPolicy /> : null}
-            <TeamMessageReview />
             {props.accountRules
               ? gated(
                   <RulesTab

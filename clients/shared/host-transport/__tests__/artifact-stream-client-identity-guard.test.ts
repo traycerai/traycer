@@ -90,6 +90,8 @@ function openArtifact(
       onAwareness: () => {},
       onUnavailable: () => {},
       onBodySync: () => {},
+      onSessionRecords: () => {},
+      onPlacedRefused: () => {},
       onConnectionStatus: () => {},
     },
   });

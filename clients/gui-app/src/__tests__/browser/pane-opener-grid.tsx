@@ -1,6 +1,5 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import * as Y from "yjs";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domMax } from "motion/react";
 import { DndContext } from "@dnd-kit/core";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -14,7 +13,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
@@ -45,6 +44,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE PANE OPENER'S CATEGORIZED GRID, in real Chrome, in either theme.
@@ -141,8 +141,6 @@ useAuthStore.setState({
   contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
 });
 
-// The cloud list answers at the minor that states each chat's kind, so a row
-// with no kind is read by its position; recovery needs all three methods at 2.
 recordNegotiatedHostManifest(HOST_ID, {
   ...manifestOf(BRANCH_COMPUTER_METHODS, {
     "epic.listCloudChats": { major: 1, minor: 3 },
@@ -337,13 +335,8 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
     : []),
 ];
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -364,7 +357,6 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -372,8 +364,7 @@ const SESSION = openFixtureSessionAtHost(
   {
     epicId: EPIC_ID,
     userId: null,
-    meta: makeMeta(),
-    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+    context: makeMeta(),
   },
   HOST_ID,
 );
@@ -474,9 +465,7 @@ const router: KeybindingRouter = {
   canGoForward: () => false,
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "https://auth.traycer.invalid/sign-in",
   authnBaseUrl: "http://127.0.0.1:1",

@@ -8,6 +8,8 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { focusReturnTarget } from "@/components/ui/overlay-focus-return";
+import { cn } from "@/lib/utils";
 
 export interface ConfirmDestructiveDialogProps {
   children?: ReactNode;
@@ -25,7 +27,13 @@ export interface ConfirmDestructiveDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
-  /** Text, or text with an inline link; it reads as one paragraph. */
+  /**
+   * Text, or text with an inline link; it reads as one paragraph.
+   *
+   * `null` with no cascade summary, no blocked reason to show and no children
+   * is a question its title asks in full: the dialog is then the title and
+   * the buttons, with no paragraph and nothing naming one as its description.
+   */
   description: ReactNode;
   /** Optional cascade summary inlined into the description. Omit when no descendants. */
   cascadeSummary: string | null;
@@ -74,6 +82,16 @@ export interface ConfirmDestructiveDialogProps {
   onConfirm: () => void;
 }
 
+/** Whether the dialog has nothing to draw between its title and its buttons. */
+function asksInTitleAlone(props: ConfirmDestructiveDialogProps): boolean {
+  return (
+    props.description === null &&
+    props.cascadeSummary === null &&
+    (props.blockedReason === null || props.blockedReason.length === 0) &&
+    (props.children === undefined || props.children === null)
+  );
+}
+
 export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
   const {
     open,
@@ -87,6 +105,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
     onConfirm,
   } = props;
   const closeLocked = isPending && props.dismissableWhilePending !== true;
+  const titleOnly = asksInTitleAlone(props);
 
   /**
    * The control the dialog was opened FROM, so Escape and Cancel have somewhere
@@ -143,7 +162,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           // Radix runs this handler from a `setTimeout(0)`, so it fires AFTER
           // the commit in which the confirmed action re-rendered. A caller that
           // focuses something itself on that render (`repo-branch-prefix-section`
-          // does, and so does `fallback-danger-zone`) would have it stolen back
+          // does) would have it stolen back
           // a tick later - except that the reason such a caller needs its own
           // mechanism at all is that its confirmed action REPLACED the subtree
           // holding the opener. So the opener is detached exactly when the
@@ -155,16 +174,10 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           // outcome.
           if (opener === null || !opener.isConnected) return;
           // A caller that keeps this dialog dismissable while its action
-          // runs disables the opener for that window, and `.focus()` on a
-          // disabled control is a silent no-op that would drop the keyboard
-          // on `document.body`. Return it to the nearest enclosing focus
-          // surface instead (the Settings dialog's own content, which Radix
-          // gives `tabindex="-1"`), so Tab resumes from there rather than
-          // from the top of the document. With no such surface, fall through
-          // to the default, which lands on the body either way.
-          const target = opener.matches(":disabled")
-            ? (opener.parentElement?.closest<HTMLElement>("[tabindex]") ?? null)
-            : opener;
+          // runs disables the opener for that window. With no surface to
+          // return to then, fall through to the default, which lands on the
+          // body either way.
+          const target = focusReturnTarget(opener);
           if (target === null) return;
           // Radix's own handler runs only while the default is not prevented,
           // so preventing it here is what stops the null-trigger focus from
@@ -173,40 +186,47 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           target.focus();
         }}
       >
-        <div className="flex shrink-0 items-start gap-3 px-5 pt-5">
+        <div
+          className={cn(
+            "flex shrink-0 items-start gap-3 px-5 pt-5",
+            titleOnly && "pb-5",
+          )}
+        >
           <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
             <AlertTriangle className="size-4" aria-hidden />
           </div>
           <DialogTitle className="min-w-0 wrap-anywhere">{title}</DialogTitle>
         </div>
-        <div className="min-h-0 overflow-y-auto">
-          <div className="space-y-1.5 px-5 pt-1.5 pb-5">
-            <DialogDescription className="wrap-anywhere">
-              {description}
-            </DialogDescription>
-            {cascadeSummary !== null ? (
-              <p
-                className="text-ui-sm leading-relaxed text-muted-foreground"
-                data-testid="confirm-cascade-meta"
-              >
-                This will also delete{" "}
-                <span className="font-medium text-foreground">
-                  {cascadeSummary}
-                </span>{" "}
-                nested under {props.cascadeNestedUnder ?? "it"}.
-              </p>
-            ) : null}
-            {blockedReason !== null && blockedReason.length > 0 ? (
-              <p
-                className="text-ui-sm leading-relaxed font-medium text-destructive wrap-anywhere"
-                data-testid="confirm-blocked-reason"
-              >
-                {blockedReason}
-              </p>
-            ) : null}
+        {titleOnly ? null : (
+          <div className="min-h-0 overflow-y-auto">
+            <div className="space-y-1.5 px-5 pt-1.5 pb-5">
+              <DialogDescription className="wrap-anywhere">
+                {description}
+              </DialogDescription>
+              {cascadeSummary !== null ? (
+                <p
+                  className="text-ui-sm leading-relaxed text-muted-foreground"
+                  data-testid="confirm-cascade-meta"
+                >
+                  This will also delete{" "}
+                  <span className="font-medium text-foreground">
+                    {cascadeSummary}
+                  </span>{" "}
+                  nested under {props.cascadeNestedUnder ?? "it"}.
+                </p>
+              ) : null}
+              {blockedReason !== null && blockedReason.length > 0 ? (
+                <p
+                  className="text-ui-sm leading-relaxed font-medium text-destructive wrap-anywhere"
+                  data-testid="confirm-blocked-reason"
+                >
+                  {blockedReason}
+                </p>
+              ) : null}
+            </div>
+            {props.children}
           </div>
-          {props.children}
-        </div>
+        )}
 
         <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3">
           <Button
@@ -227,8 +247,14 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
             type="button"
             variant="destructive"
             size="sm"
-            disabled={isPending || blockedReason !== null}
-            onClick={onConfirm}
+            disabled={blockedReason !== null}
+            aria-disabled={
+              isPending || blockedReason !== null ? true : undefined
+            }
+            onClick={() => {
+              if (isPending || blockedReason !== null) return;
+              onConfirm();
+            }}
             data-testid="confirm-action"
           >
             {isPending ? (

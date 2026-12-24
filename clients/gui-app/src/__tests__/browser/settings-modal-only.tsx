@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -10,12 +10,20 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { LazyMotion, domAnimation } from "motion/react";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  buildConnectionManifest,
+  SERVES_EVERY_INSTALLED_MAJOR,
+} from "@traycer/protocol/framework/capability-manifest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { SettingsSurface } from "@/components/settings/settings-surface";
+import { useSystemModalPromotion } from "@/stores/tabs/use-system-tab-modal";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -34,8 +42,14 @@ import type {
   SystemModalActive,
   SystemTabModalApi,
 } from "@/stores/tabs/use-system-tab-modal";
+import {
+  computerWorktreeEntryAt16,
+  computerWorktreePageAt17,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { listingQueryKeyFor } from "@/components/settings/panels/worktrees-listing-query";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Settings and History as the modal draws them, with the real
@@ -102,14 +116,54 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+const queryClient = createPageQueryClient();
+
+queryClient.setQueryData(listingQueryKeyFor(FIXTURE_LOCAL_HOST.hostId), {
+  pages: [
+    computerWorktreePageAt17([computerWorktreeEntryAt16("studio", "feature")]),
+  ],
+  pageParams: [null],
 });
 
+const cursor = providerState("cursor", ["global"]);
 const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
-  providers: [],
+  providers:
+    VARIANT.active.section === "providers"
+      ? [
+          {
+            ...cursor,
+            apiKey: { supported: true, configured: true, source: "stored" },
+            nativeCapabilities: {
+              ...cursor.nativeCapabilities,
+              supportedTabs: [
+                "usage",
+                "general",
+                "env",
+                "mcp",
+                "plugins",
+                "skills",
+              ],
+            },
+          },
+        ]
+      : [],
   native: null,
 });
+
+// The fixture has no live handshake. Supply the computer's catalog so the
+// Providers panel can read the same answer before the host reports ready.
+if (VARIANT.active.section === "providers") {
+  recordNegotiatedHostManifest(
+    FIXTURE_LOCAL_HOST.hostId,
+    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+  );
+  queryClient.setQueryData(
+    hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "providers.list", {
+      native: null,
+    }),
+    FIXTURE_PROVIDERS,
+  );
+}
 
 let requestCounter = 0;
 
@@ -194,6 +248,7 @@ export function Ready(props: { readonly children: ReactNode }): ReactNode {
 }
 
 export function Fixture(): ReactNode {
+  const promote = useSystemModalPromotion(VARIANT.active);
   if (VARIANT.phone) {
     return (
       <div className="flex h-safe-dvh bg-background text-foreground">
@@ -209,6 +264,7 @@ export function Fixture(): ReactNode {
         <SystemTabModalSurface
           active={VARIANT.active}
           editingTheme={false}
+          onPromote={promote}
           onClose={() => undefined}
         />
       </Ready>

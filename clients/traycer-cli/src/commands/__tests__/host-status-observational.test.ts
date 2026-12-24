@@ -91,6 +91,7 @@ vi.mock("../../store/paths", async (importOriginal) => {
     ...actual,
     bootstrapLogPath: () => "/tmp/test-bootstrap.log",
     hostHomeDir: () => mocks.hostHome,
+    hostEnrollmentRecordPath: () => join(mocks.hostHome, "enrollment.json"),
     // `manifest/host-install` resolves its own path through this helper, not
     // through `hostHomeDir`; without the override these tests read the
     // machine's REAL install record (CodeRabbit, traycer#2208). Overridden per
@@ -347,6 +348,31 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
 
     expect(mocks.provisionHostMock).not.toHaveBeenCalled();
     expect(mocks.createServiceControllerMock).not.toHaveBeenCalled();
+  });
+
+  it("only shows a verification code from the running computer's public enrollment", async () => {
+    mocks.readHostPidMetadataMock.mockResolvedValue(runningPidMetadata);
+    mocks.isProcessAliveMock.mockReturnValue(true);
+    mkdirSync(mocks.hostHome, { recursive: true });
+    const path = join(mocks.hostHome, "enrollment.json");
+    const record = {
+      hostId: runningPidMetadata.hostId,
+      publicKey: Buffer.alloc(32, 7).toString("base64"),
+      pqPublicKey: null,
+    };
+    writeFileSync(path, JSON.stringify(record));
+    const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+    const digest = createHash("sha256")
+      .update('["traycer-host-verification-v1","host-1"]')
+      .update(Buffer.alloc(32, 7))
+      .digest("hex")
+      .toUpperCase();
+    expect(result.human).toContain(digest.replace(/(.{8})(?=.)/g, "$1-"));
+    expect(result.human).not.toContain(record.publicKey);
+    writeFileSync(path, JSON.stringify({ ...record, hostId: "other" }));
+    expect(
+      (await hostStatusCommand(makeCtx(makeRuntime({})))).human,
+    ).not.toContain("Verification code");
   });
 
   it("payload pins bootstrap: null and leaves the observed fields as read", async () => {

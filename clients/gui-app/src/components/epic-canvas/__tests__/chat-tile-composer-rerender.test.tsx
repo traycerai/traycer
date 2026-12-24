@@ -157,6 +157,8 @@ const ACCESS: ChatLowerAccessState = {
   canAct: true,
   readOnlyNotice: null,
   messageInput: true,
+  accessPending: false,
+  onRetryAccess: undefined,
 };
 // Unused by this suite - it covers composer re-render identity, not Stop.
 const STOP_CONFIRMATION_TARGET_STUB = () => ({
@@ -287,6 +289,7 @@ function props(
     queue: QUEUE,
     composer: COMPOSER,
     todo: todoSnapshot(`token-${token}`),
+    codexGoal: null,
     restoreContext: restoreContext(),
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,

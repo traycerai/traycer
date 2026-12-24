@@ -168,7 +168,6 @@ function swap(
     registry.replaceMounted(EPIC_ID, source.handle, successor.handle, {
       hostStamp: null,
       ownerIdentityKey: null,
-      editsTransferredToReplacement: false,
       poolRecovery: true,
     }),
   ).toBe(true);

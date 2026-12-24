@@ -57,6 +57,8 @@ export interface TaskChatSource {
 export interface TaskChatCensus {
   readonly chatIds: ReadonlySet<string>;
   readonly uncheckedChatIds: ReadonlySet<string>;
+  /** Admitted ordinary team rows with a completed status answer. */
+  readonly ordinaryTeamChatIds?: ReadonlySet<string>;
 }
 
 export interface TaskChatCensusIds {
@@ -138,7 +140,9 @@ function readTaskChat(
       if (census.chatIds.has(parentId)) return settled("agent");
       return {
         role: "bot",
-        parentUnresolved: !census.uncheckedChatIds.has(record.id),
+        parentUnresolved:
+          !census.uncheckedChatIds.has(record.id) &&
+          !census.ordinaryTeamChatIds?.has(record.id),
       };
   }
 }

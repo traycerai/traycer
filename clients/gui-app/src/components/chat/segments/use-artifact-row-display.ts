@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { CheckpointFileOperation } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
+import type { ArtifactDragIdentity } from "@/components/epic-canvas/dnd/use-artifact-drag-source";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { EPIC_NODE_LABELS } from "@/lib/artifacts/node-display";
@@ -22,6 +23,8 @@ export interface ArtifactRowDisplay {
   readonly title: string;
   readonly isDeleted: boolean;
   readonly canOpen: boolean;
+  /** What a click opens and a drag carries; `null` with nothing live behind the row. */
+  readonly artifact: ArtifactDragIdentity | null;
   readonly openArtifact: () => void;
 }
 
@@ -46,19 +49,20 @@ export function useArtifactRowDisplay(input: {
   const { displayKind, title, isDeleted } = rowDisplayFields(shown, input);
   const canOpen = live !== null && !isDeleted;
 
-  const openArtifact = (): void => {
-    if (live === null || input.artifactId === null) {
-      return;
-    }
-    openTile(
-      tileIntent(
-        {
+  const artifact: ArtifactDragIdentity | null =
+    live === null || input.artifactId === null
+      ? null
+      : {
           id: input.artifactId,
-          instanceId: uuidv4(),
           type: displayKind,
           name: title,
           hostId: activeHostId,
-        },
+        };
+  const openArtifact = (): void => {
+    if (artifact === null) return;
+    openTile(
+      tileIntent(
+        { ...artifact, instanceId: uuidv4() },
         { epicId },
         "explicit",
         "direct_ui",
@@ -67,7 +71,15 @@ export function useArtifactRowDisplay(input: {
     );
   };
 
-  return { displayKind, fileViewer, title, isDeleted, canOpen, openArtifact };
+  return {
+    displayKind,
+    fileViewer,
+    title,
+    isDeleted,
+    canOpen,
+    artifact,
+    openArtifact,
+  };
 }
 
 /**
@@ -83,6 +95,7 @@ export function sessionlessArtifactRowDisplay(input: {
     ...rowDisplayFields(null, input),
     canOpen: false,
     fileViewer: null,
+    artifact: null,
     openArtifact: () => undefined,
   };
 }

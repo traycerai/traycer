@@ -1,19 +1,14 @@
 import {
-  hostChatRecordsSubscribeServerFrameSchemaV16,
-  hostChatRecordsSubscribeServerFrameSchemaV17,
-  hostChatRecordsSubscribeServerFrameSchemaV19,
-  hostChatRecordsSubscribeServerFrameSchemaV110,
-  hostChatRecordsSubscribeServerFrameSchemaV111,
   hostChatRecordsSubscribeServerFrameSchemaV112,
-  type ChatRecordRemovalReason,
-  type ChatRecordSummaryStreamV16,
-  type ChatRecordSummaryStreamV112,
-  type HostChatRecordsSubscribeServerFrameV16,
-  type HostChatRecordsSubscribeServerFrameV17,
-  type HostChatRecordsSubscribeServerFrameV19,
-  type HostChatRecordsSubscribeServerFrameV110,
-  type HostChatRecordsSubscribeServerFrameV111,
-  type HostChatRecordsSubscribeServerFrameV112,
+  hostChatRecordsSubscribeServerFrameSchemaV113,
+  hostChatRecordsSubscribeServerFrameSchemaV114,
+  hostChatRecordsSubscribeServerFrameSchemaV115,
+  type ChatRecordRemovalReasonV112,
+  type ChatRecordSummaryStreamV114,
+  type ChatRecordSummaryStreamV115,
+  type ChatRecordWatermark,
+  type HostChatRecordsSubscribeServerFrameV114,
+  type HostChatRecordsSubscribeServerFrameV115,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -55,34 +50,22 @@ export type ChatRecordDelta =
        * row with `pendingMove: true`; the upsert that completes the conversion
        * carries the same id with `false`.
        *
-       * `publicId` is required on the `@1.7` wire and absent below it, so the
-       * key's presence says the frame stated it. The bot facts come from
-       * `@1.9`, the description from `@1.10`, the external conversation from
-       * `@1.11` and the parent kind from `@1.12`; on an older stream they are
-       * absent, and an absent parent kind reads as `unconfirmed`.
+       * The parent kind comes from `@1.15`; on an older stream it is absent,
+       * and an absent parent kind reads as `unconfirmed`.
        */
-      readonly record: ChatRecordSummaryStreamV16 &
-        Partial<
-          Pick<
-            ChatRecordSummaryStreamV112,
-            | "publicId"
-            | "appearance"
-            | "threadOf"
-            | "anchorMessageId"
-            | "anchorAt"
-            | "chatKind"
-            | "oldHistory"
-            | "description"
-            | "external"
-            | "parentKind"
-          >
-        >;
+      readonly record: ChatRecordSummaryStreamV114 &
+        Partial<Pick<ChatRecordSummaryStreamV115, "parentKind">>;
     }
   | {
       readonly kind: "remove";
       readonly epicId: string;
+      /** With `ownerUserId` and `originHostId`, the chat the removal ends. */
       readonly chatId: string;
-      readonly reason: ChatRecordRemovalReason;
+      readonly ownerUserId: string;
+      readonly originHostId: string;
+      /** The watermark the removed chat was served under. */
+      readonly ownerEpoch: ChatRecordWatermark;
+      readonly reason: ChatRecordRemovalReasonV112;
     };
 
 export interface ChatRecordsStreamCallbacks {
@@ -123,12 +106,8 @@ type ParsedFrame =
   | {
       readonly success: true;
       readonly data:
-        | HostChatRecordsSubscribeServerFrameV16
-        | HostChatRecordsSubscribeServerFrameV17
-        | HostChatRecordsSubscribeServerFrameV19
-        | HostChatRecordsSubscribeServerFrameV110
-        | HostChatRecordsSubscribeServerFrameV111
-        | HostChatRecordsSubscribeServerFrameV112;
+        | HostChatRecordsSubscribeServerFrameV114
+        | HostChatRecordsSubscribeServerFrameV115;
     }
   | { readonly success: false };
 
@@ -143,49 +122,41 @@ type ParsedFrame =
  * package, and `prepareStreamSubscribeRequest` declares `min(mine, theirs)` off
  * the registry with no reference to this file.
  */
-export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 12;
+export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 15;
 
 function parseNegotiatedFrame(
   negotiated: SchemaVersion | null,
   envelope: StreamFrameEnvelope,
 ): ParsedFrame {
-  // A minor with no arm of its own is DROPPED rather than parsed with the
-  // newest arm this build has: every schema here is a plain (non-strict)
-  // object, so a newer frame parsed with an older arm SUCCEEDS with the new
-  // minor's fields stripped - the failure mode that has no symptom. A drop has
-  // one (the poll carries the table meanwhile, per this class's degrade
-  // contract), and the pin on the constant above means a build whose protocol
-  // and client moved together never reaches it.
-  if (
-    negotiated !== null &&
-    negotiated.major === 1 &&
-    negotiated.minor > CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING
-  ) {
+  // The minors this build applies, each by its own arm. Below `@1.12` a frame
+  // names no chat's origin or watermark, so the table could not tell which
+  // chat it ends or whether it is older than one already applied, and a host
+  // that old gets the older-Traycer notice instead (`hostRunsOlderTraycer`).
+  // `@1.12` is `@1.13` without `firstMessageAt`, which its rows leave absent:
+  // read as written. `@1.14` is `@1.15` without `parentKind`, which reads as
+  // `unconfirmed`. Above the ceiling, every schema here is a plain
+  // (non-strict) object, so a newer frame parsed with an older arm would
+  // SUCCEED with the new minor's fields stripped - the failure mode that has
+  // no symptom. An unsettled handshake (`null`) states no minor at all. A drop
+  // has a symptom (the poll carries the table meanwhile, per this class's
+  // degrade contract), and the pin on the constant above means a build whose
+  // protocol and client moved together never drops a frame of its own minor.
+  if (negotiated === null || negotiated.major !== 1) {
     return { success: false };
   }
-  // EXACT minors, never `>=`. An unsettled handshake (`null`) parses at
-  // `@1.6`, the floor, which states no public id and no bot facts. `@1.9`
-  // adds the bot facts to the chat row, `@1.10` the description, `@1.11`
-  // the external conversation and `@1.12` the parent kind.
-  if (negotiated !== null && negotiated.minor === 12) {
+  if (negotiated.minor === CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING) {
+    return hostChatRecordsSubscribeServerFrameSchemaV115.safeParse(envelope);
+  }
+  if (negotiated.minor === 14) {
+    return hostChatRecordsSubscribeServerFrameSchemaV114.safeParse(envelope);
+  }
+  if (negotiated.minor === 13) {
+    return hostChatRecordsSubscribeServerFrameSchemaV113.safeParse(envelope);
+  }
+  if (negotiated.minor === 12) {
     return hostChatRecordsSubscribeServerFrameSchemaV112.safeParse(envelope);
   }
-  if (negotiated !== null && negotiated.minor === 11) {
-    return hostChatRecordsSubscribeServerFrameSchemaV111.safeParse(envelope);
-  }
-  if (negotiated !== null && negotiated.minor === 10) {
-    return hostChatRecordsSubscribeServerFrameSchemaV110.safeParse(envelope);
-  }
-  if (negotiated !== null && negotiated.minor === 9) {
-    return hostChatRecordsSubscribeServerFrameSchemaV19.safeParse(envelope);
-  }
-  if (
-    negotiated !== null &&
-    (negotiated.minor === 7 || negotiated.minor === 8)
-  ) {
-    return hostChatRecordsSubscribeServerFrameSchemaV17.safeParse(envelope);
-  }
-  return hostChatRecordsSubscribeServerFrameSchemaV16.safeParse(envelope);
+  return { success: false };
 }
 
 /**
@@ -276,6 +247,9 @@ export class ChatRecordsStreamClient {
             kind: "remove",
             epicId: frame.epicId,
             chatId: frame.chatId,
+            ownerUserId: frame.ownerUserId,
+            originHostId: frame.originHostId,
+            ownerEpoch: frame.ownerEpoch,
             reason: frame.reason,
           },
           frame.listRevision,

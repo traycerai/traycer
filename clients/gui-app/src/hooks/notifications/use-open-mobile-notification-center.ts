@@ -5,9 +5,9 @@ import {
 } from "@/lib/analytics";
 import {
   useMergedNotificationUnreadCount,
-  useNotificationBellState,
   useNotificationCenterHostState,
 } from "@/stores/notifications/merged-notifications";
+import { useBellState } from "@/stores/notifications/needs-you-task-count-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 
 /**
@@ -19,7 +19,7 @@ import { useNotificationsPopoverStore } from "@/stores/notifications/notificatio
 export function useOpenMobileNotificationCenter(): () => void {
   const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
   const unread = useMergedNotificationUnreadCount();
-  const bellState = useNotificationBellState();
+  const bellState = useBellState();
   const hostState = useNotificationCenterHostState();
   return () => {
     const attentionCount = bellState.kind === "attention" ? bellState.count : 0;

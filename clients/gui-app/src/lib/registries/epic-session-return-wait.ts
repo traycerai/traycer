@@ -113,6 +113,8 @@ export interface EpicSessionReturnWait {
    * caller must then move it in this same turn, or ask again.
    */
   readonly advance: () => boolean;
+  /** Releases the pool's sending pause while the computer rejoins the task. */
+  readonly waitForCandidate: () => void;
   readonly inspect: () => ReturnWaitInspection;
   /** Ends the wait on the pool, which sends again. */
   readonly end: () => void;
@@ -122,6 +124,7 @@ export interface EpicSessionReturnWait {
 
 export type ReturnWaitBlocker =
   | "none"
+  | "snapshot"
   | "target-transport"
   | "target-cloud"
   | "documents"
@@ -868,6 +871,13 @@ export function createEpicSessionReturnWait({
             : requiredPosition(artifactId),
         })),
       };
+    },
+    waitForCandidate(): void {
+      if (ended) return;
+      if (poolAwayState === undefined) dropPoolAwayClock();
+      else pausePoolAwayClock();
+      blocker = computerConnected() ? "snapshot" : "target-transport";
+      sendAgain("the computer has not rejoined the task");
     },
     advance(): boolean {
       if (ended) return true;

@@ -153,7 +153,7 @@ for (const form of [
       });
     });
 
-    test("opens a filter menu of one item, Show archived, inside the screen", async ({
+    test("opens a filter menu whose ticks are the waiting status and Show archived, inside the screen", async ({
       page,
     }, testInfo) => {
       await open(page, form.query);
@@ -161,16 +161,10 @@ for (const form of [
 
       const menu = page.getByRole("menu");
       await expect(menu).toBeVisible();
-      await expect(page.getByRole("menuitemcheckbox")).toHaveCount(1);
-      await expect(
-        page.getByRole("menuitemcheckbox", { name: "Show archived" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("menuitemcheckbox", { name: "Show workers" }),
-      ).toHaveCount(0);
-      await expect(
-        page.getByRole("menuitemcheckbox", { name: "Working only" }),
-      ).toHaveCount(0);
+      await expect(page.getByRole("menuitemcheckbox")).toHaveText([
+        "Failed · 1",
+        "Show archived",
+      ]);
       const box = await boxOf(menu);
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(form.width + 0.5);
@@ -549,4 +543,49 @@ test.describe("coarse pointer touch targets", () => {
       expect(optionBox.height).toBeGreaterThanOrEqual(44);
     }
   });
+});
+
+test.describe("desktop nested thread origins", () => {
+  test.use({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "dark",
+  });
+
+  test("draws Y directly under X at the next thread depth", async ({
+    page,
+  }) => {
+    await open(page, "?nested=active");
+
+    const x = rowOf(page, "X");
+    const y = rowOf(page, "Y");
+    await expect(x).toBeVisible();
+    await expect(y).toBeVisible();
+    await expect(y).toHaveAttribute("data-chat-powers", "full");
+    const ids = await page
+      .getByTestId("task-panel-thread-row")
+      .evaluateAll((rows) =>
+        rows.map((row) => row.getAttribute("data-sidebar-node-id")),
+      );
+    expect(ids.indexOf("Y")).toBe(ids.indexOf("X") + 1);
+
+    const xBox = await boxOf(x);
+    const yBox = await boxOf(y);
+    expect(yBox.y).toBeGreaterThanOrEqual(xBox.y + xBox.height - 0.5);
+    expect(yBox.x).toBeGreaterThan(xBox.x);
+  });
+
+  for (const variant of ["archived", "deleted"] as const) {
+    test(`draws Y under B when X is ${variant}`, async ({ page }) => {
+      await open(page, `?nested=${variant}`);
+
+      await expect(rowOf(page, "B")).toBeVisible();
+      await expect(rowOf(page, "X")).toHaveCount(0);
+      const y = rowOf(page, "Y");
+      await expect(y).toBeVisible();
+      await expect(y).toHaveAttribute("data-chat-powers", "full");
+      const yBox = await boxOf(y);
+      const rootThreadBox = await boxOf(rowOf(page, "wp-thread"));
+      expect(yBox.x).toBeCloseTo(rootThreadBox.x, 1);
+    });
+  }
 });

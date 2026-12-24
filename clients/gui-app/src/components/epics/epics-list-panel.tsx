@@ -1,4 +1,7 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   servingPeerHostIdOf,
@@ -99,19 +102,20 @@ import {
 import {
   EpicsListChatHostFilterUnsupported,
   EpicsListError,
+  EpicsListFilterUnsupported,
   EpicsListHostRequiresCloudToList,
   EpicsListLoading,
   EpicsListNoRows,
   EpicsListReducedCoverage,
   EpicsListShowMore,
 } from "@/components/epics/epics-list-shared";
+import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { HistoryTaskRow } from "@/components/epics/history-task-row";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 import { MobileHistoryList } from "@/components/epics/mobile/mobile-history-list";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useChatHostFilterSupport } from "@/hooks/home/use-chat-host-filter-support";
 import type { HistoryMessageHitsInputs } from "@/components/epics/history-message-hits";
 import {
   HistoryScopedResults,
@@ -146,6 +150,7 @@ import {
 import {
   DEFAULT_HISTORY_SEARCH,
   hasActiveHistoryFilters,
+  normalizeTrimmedSortedStrings,
   patchHistorySearch,
   type HistorySearchPatch,
   type HistorySearchState,
@@ -357,6 +362,8 @@ interface HistoryPanelView {
   readonly availableWorkspaces: ReadonlyArray<HistoryWorkspaceRef>;
   readonly facets: HistoryFacets | undefined;
   readonly completeness: ListTasksCompleteness | null;
+  readonly chatHostFilterUnsupported: boolean;
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
 }
 
 /** The panel's read of a possibly-absent fetch result, with the no-settled-page
@@ -372,6 +379,8 @@ function historyPanelView(
       availableWorkspaces: EMPTY_WORKSPACES,
       facets: undefined,
       completeness: null,
+      chatHostFilterUnsupported: false,
+      filterUnsupported: null,
     };
   }
   return {
@@ -386,6 +395,8 @@ function historyPanelView(
     // that same coercion, so dropping it turned an omitted field into a render
     // crash.
     completeness: data.completeness ?? null,
+    chatHostFilterUnsupported: data.chatHostFilterUnsupported,
+    filterUnsupported: data.filterUnsupported,
   };
 }
 
@@ -543,8 +554,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     chatIds: [],
     enabled: indicatorEpicIds.length > 0,
   });
-  const { chatHostFilterSupported, chatHostFilterUnsupported } =
-    useChatHostFilterGate(hostId, data);
+  const chatHostFilterUnsupported = view.chatHostFilterUnsupported;
+  const filterUnsupported = view.filterUnsupported;
+  const rowsWithheld = chatHostFilterUnsupported || filterUnsupported !== null;
   // `=== true` rather than a straight read, for the reason `historyPanelView`
   // spells out about `completeness`: this field is declared non-optional but
   // partial fixtures omit it, and an `undefined` must read as "not refused"
@@ -569,6 +581,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
       hostId,
       currentUserId,
       localContextMatchKey,
+      filterUnsupported,
     ],
   );
   // A fetch that starts for the same request (a refetch of the first page,
@@ -754,13 +767,15 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     hostId,
     currentUserId,
     deletePeerId,
+    filterUnsupported,
   });
   useEffect(() => {
     if (
       previousScope.current.matchingSetKey === matchingSetKey &&
       previousScope.current.hostId === hostId &&
       previousScope.current.currentUserId === currentUserId &&
-      previousScope.current.deletePeerId === deletePeerId
+      previousScope.current.deletePeerId === deletePeerId &&
+      previousScope.current.filterUnsupported === filterUnsupported
     )
       return;
     previousScope.current = {
@@ -768,6 +783,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
       hostId,
       currentUserId,
       deletePeerId,
+      filterUnsupported,
     };
     abortSelectAll();
     setSelectedIds(new Set());
@@ -779,6 +795,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     closeDeleteDialog,
     currentUserId,
     deletePeerId,
+    filterUnsupported,
     hostId,
     matchingSetKey,
   ]);
@@ -845,6 +862,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   // `epic.batchDelete` for the same id. Excluded here so the row action, the
   // bulk selection and the confirm re-filter all refuse it from one set.
   const pendingDeleteEpicIds = usePendingDeleteEpicIds();
+  // A moving task's row refuses delete (`useHistoryRowDeleteGate`), so the
+  // bulk selection and the confirm re-filter refuse it from the same set.
+  const movingTasks = useTaskMoveDialogStore((state) => state.frozenTasks);
   const queryClient = useQueryClient();
   const selectableItemIds = useMemo(
     () =>
@@ -852,10 +872,11 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
         .filter(
           (item) =>
             canDeleteHistoryItem(item, cloudAuthorized) &&
-            !pendingDeleteEpicIds.has(item.epicId),
+            !pendingDeleteEpicIds.has(item.epicId) &&
+            !movingTasks.has(item.epicId),
         )
         .map((item) => item.epicId),
-    [cloudAuthorized, items, pendingDeleteEpicIds],
+    [cloudAuthorized, items, movingTasks, pendingDeleteEpicIds],
   );
   const selectableIdSet = useMemo(
     () => new Set(selectableItemIds),
@@ -1017,9 +1038,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     )
       return;
     if (selectAllController.current !== null) return;
-    // An unsupported chat-host filter withholds its rows: there is no
-    // matching set on screen to walk or select.
-    if (chatHostFilterUnsupported) return;
+    // An unsupported filter withholds its rows: there is no matching set on
+    // screen to walk or select.
+    if (rowsWithheld) return;
     // Bulk selection requires every retained page to be fetchable.
     // Individual loaded rows remain selectable when paging is blocked.
     if (hasUnloadedItems && !hasNextPage) return;
@@ -1040,7 +1061,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   }, [
     bindSelectionAccountIfStarting,
     selectAll,
-    chatHostFilterUnsupported,
+    rowsWithheld,
     hasUnloadedItems,
     hasNextPage,
     isFetchingNextPage,
@@ -1097,6 +1118,8 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     );
     const ids = scope.ids.filter((id) => {
       if (pendingDeleteEpicIds.has(id)) return false;
+      // Read now: a move can start after the selection was made.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(id)) return false;
       const item = itemsByEpicId.get(id);
       if (item === undefined) return authorizedNow;
       return canDeleteHistoryItem(item, authorizedNow);
@@ -1216,7 +1239,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
             selectableCount: selectableItemIds.length,
             hasUnloadedItems,
             hasNextPage,
-            rowsWithheld: chatHostFilterUnsupported,
+            rowsWithheld,
             isBusy: [
               isFetching,
               isCountPending,
@@ -1253,7 +1276,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
             selectableCount: selectableItemIds.length,
             hasUnloadedItems,
             hasNextPage,
-            rowsWithheld: chatHostFilterUnsupported,
+            rowsWithheld,
             isFetching,
           }),
           onStart: enterSelectionMode,
@@ -1268,7 +1291,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     search: search,
     onSearchChange: updateSearch,
     facets: facets,
-    chatHostFilterSupported: chatHostFilterSupported,
     refresh: { isFetching, hostId, onRefetch: refreshHistory },
   };
 
@@ -1324,6 +1346,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
               isFetching={isFetching}
               hasActiveFilters={hasActiveFilters}
               chatHostFilterUnsupported={chatHostFilterUnsupported}
+              filterUnsupported={filterUnsupported}
               hostRequiresCloudToList={hostRequiresCloudToList}
               items={items}
               onRetry={handleRetry}
@@ -1395,28 +1418,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
 }
 
 /**
- * The two chat-host gate answers the panel needs, kept together because they
- * are two faces of one decision: whether to OFFER the filter, and whether the
- * rows in hand were withheld because it could not be applied.
- *
- * "unknown" (no handshake yet) stays OFFERABLE. The manifest fills in on the
- * first RPC to the host, and hiding the section until then would make it
- * flicker in on every cold open. A filter actually issued against a host that
- * turns out to be too old is caught by the fail-closed arm in
- * `useHistoryQuery`, which withholds rows rather than showing them unfiltered.
- */
-function useChatHostFilterGate(
-  hostId: string | null,
-  data: HistoryFetchResult | undefined,
-): { chatHostFilterSupported: boolean; chatHostFilterUnsupported: boolean } {
-  const support = useChatHostFilterSupport(hostId);
-  return {
-    chatHostFilterSupported: support !== "unsupported",
-    chatHostFilterUnsupported: data?.chatHostFilterUnsupported ?? false,
-  };
-}
-
-/**
  * Select all needs something to select, and every retained page reachable when
  * some are not loaded yet, and no page read in flight.
  */
@@ -1467,8 +1468,10 @@ function canEnterHistorySelection(args: {
  */
 function historyMatchingSetKey(search: HistorySearchState): string {
   return JSON.stringify({
+    taskKinds: search.taskKinds ?? null,
     labelNames: search.labelNames ?? null,
     labelMode: search.labelMode ?? null,
+    environmentIds: normalizeTrimmedSortedStrings(search.environmentIds),
     query: search.query,
     repos: search.repos,
     repoMode: search.repoMode,
@@ -1491,7 +1494,9 @@ function historyMatchingSetKey(search: HistorySearchState): string {
  */
 function hasActiveHistoryTaskFilters(search: HistorySearchState): boolean {
   return (
+    (search.taskKinds?.length ?? 0) > 0 ||
     (search.labelNames?.length ?? 0) > 0 ||
+    (search.environmentIds?.length ?? 0) > 0 ||
     search.repos.length > 0 ||
     search.workspaces.length > 0 ||
     search.chatHosts.length > 0 ||
@@ -1738,6 +1743,7 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
           isFetching={props.isFetching}
           hasActiveFilters={props.hasActiveFilters}
           chatHostFilterUnsupported={props.chatHostFilterUnsupported}
+          filterUnsupported={props.filterUnsupported}
           hostRequiresCloudToList={props.hostRequiresCloudToList}
           items={props.items}
           completeness={props.completeness}
@@ -1772,6 +1778,7 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
       isFetching={props.isFetching}
       hasActiveFilters={props.hasActiveFilters}
       chatHostFilterUnsupported={props.chatHostFilterUnsupported}
+      filterUnsupported={props.filterUnsupported}
       hostRequiresCloudToList={props.hostRequiresCloudToList}
       items={props.items}
       onRetry={props.onRetry}
@@ -1833,7 +1840,8 @@ function historyTaskCount(props: HistoryListBodyProps): HistoryCount {
     props.surfaceHostId === null ||
     props.error !== null ||
     props.hostRequiresCloudToList ||
-    props.chatHostFilterUnsupported
+    props.chatHostFilterUnsupported ||
+    props.filterUnsupported !== null
   )
     return null;
   if (props.isCountPending) return "pending";
@@ -1852,6 +1860,7 @@ interface EpicsListBodyProps {
   readonly isFetching: boolean;
   readonly hasActiveFilters: boolean;
   readonly chatHostFilterUnsupported: boolean;
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   /**
    * Nothing was asked for: no cloud verdict, and a host that cannot list
    * locally. Rendered ahead of every other empty branch - see
@@ -1902,6 +1911,7 @@ function EpicsListBody(props: EpicsListBodyProps): ReactNode {
     isFetching,
     hasActiveFilters,
     chatHostFilterUnsupported,
+    filterUnsupported,
     hostRequiresCloudToList,
     items,
     onRetry,
@@ -1959,6 +1969,9 @@ function EpicsListBody(props: EpicsListBodyProps): ReactNode {
   // "No tasks yet" would be an outright false statement about the account.
   if (chatHostFilterUnsupported) {
     return <EpicsListChatHostFilterUnsupported />;
+  }
+  if (filterUnsupported !== null) {
+    return <EpicsListFilterUnsupported reason={filterUnsupported} />;
   }
   // Every "there are no rows" reading, decided once for both responsive bodies
   // in `EpicsListNoRows` - the ordering there is load-bearing.
@@ -2139,9 +2152,12 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const canEditTitle = canEditHistoryItemTitle(item, cloudAuthorized);
+  // A moving task's title and labels wait for the move to end.
+  const moving = useTaskMoveFreeze(item.epicId) !== null;
+  const canEditTitle =
+    canEditHistoryItemTitle(item, cloudAuthorized) && !moving;
   const { isDeleteInFlight, canDeleteItem, deleteDisabledTooltip } =
-    useHistoryRowDeleteGate(item, cloudAuthorized);
+    useHistoryRowDeleteGate(item, cloudAuthorized, moving);
   const selectionDisabled = historySelectionDisabled(
     selectionMode,
     canDeleteItem,
@@ -2366,6 +2382,7 @@ function historySelectionDisabled(
 function useHistoryRowDeleteGate(
   item: HistoryItem,
   cloudAuthorized: boolean,
+  moving: boolean,
 ): {
   readonly isDeleteInFlight: boolean;
   readonly canDeleteItem: boolean;
@@ -2377,6 +2394,13 @@ function useHistoryRowDeleteGate(
       isDeleteInFlight,
       canDeleteItem: false,
       deleteDisabledTooltip: DELETE_IN_FLIGHT_TOOLTIP,
+    };
+  }
+  if (moving) {
+    return {
+      isDeleteInFlight,
+      canDeleteItem: false,
+      deleteDisabledTooltip: TASK_MOVING_REASON,
     };
   }
   return {

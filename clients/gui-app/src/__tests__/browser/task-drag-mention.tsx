@@ -1,3 +1,5 @@
+import { storedComposerRows } from "./stored-composer-rows";
+import { signInComposerViewer } from "./composer-viewer";
 import {
   use,
   useEffect,
@@ -35,7 +37,6 @@ import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body
 import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { TileLayoutNode, TilePane } from "@/stores/epics/canvas/tile-tree";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -68,12 +69,10 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -109,6 +108,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BOT ROW OF THE TASK COLUMN DRAGGED ONTO ANOTHER BOT'S MESSAGE BOX, in real
@@ -128,6 +128,7 @@ interface TaskDragProbe {
   readonly chips: () => ReadonlyArray<ChipSummary>;
   /** The chips in one chat's own draft. */
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
+  readonly storedDraft: (chatId: string) => Promise<string | null>;
   /** The text of the editor a tab's record holds, live or restored: its chips' labels and what was typed. */
   readonly editorText: (tileInstanceId: string) => string;
   /** How many images and files a chat's saved draft holds. */
@@ -178,11 +179,10 @@ declare global {
 const EPIC_ID = "task-drag-epic";
 const HOST_ID = "task-drag-host";
 const OWNER_ID = "task-drag-owner";
+signInComposerViewer(OWNER_ID);
 const NOW = Date.now();
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
@@ -225,13 +225,8 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: TERMINAL_HANDLERS,
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -252,16 +247,14 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSessionAtHost(
   {
     epicId: EPIC_ID,
-    userId: null,
-    meta: makeMeta(),
-    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+    userId: OWNER_ID,
+    context: makeMeta(),
   },
   HOST_ID,
 );
@@ -328,12 +321,15 @@ const BOT_ID = "task-drag-bot";
 const OTHER_BOT_ID = "task-drag-other-bot";
 const OTHER_BOT_NAME = "Build runner";
 
+const NEW_HISTORY = { version: 1, state: "new" } as const;
+
 const CHATS = [
   chatProjection(BOT_ID, {
     title: "Release helper",
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    oldHistory: NEW_HISTORY,
     createdAt: NOW - 120_000,
     updatedAt: NOW - 60_000,
   }),
@@ -342,6 +338,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    oldHistory: NEW_HISTORY,
     createdAt: NOW - 110_000,
     updatedAt: NOW - 55_000,
   }),
@@ -351,6 +348,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "agent",
+    oldHistory: NEW_HISTORY,
     parentId: OTHER_BOT_ID,
     createdAt: NOW - 105_000,
     updatedAt: NOW - 52_000,
@@ -360,6 +358,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "thread",
+    oldHistory: NEW_HISTORY,
     threadOf: BOT_ID,
     createdAt: NOW - 100_000,
     updatedAt: NOW - 50_000,
@@ -457,7 +456,7 @@ function setThreadSetAside(setAside: boolean): void {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [
               { ownerUserId: OWNER_ID, chatId: "task-drag-thread" },
@@ -818,11 +817,6 @@ function selectTab(chatId: string): void {
   });
 }
 
-// A bot made before this device first ran opens in Detailed view; the person's
-// own choice of the conversation is what makes this one a conversation.
-setCourierDetailedView(BOT_ID, false);
-setCourierDetailedView(OTHER_BOT_ID, false);
-
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
   harnessId: "claude",
@@ -880,6 +874,9 @@ function makeChatSession(chatId: string, title: string): ChatSession {
         snapshot: {
           chat: chatRecord(chatId, title),
           access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
           queue: { status: "idle", items: [] },
           runStatus: "idle",
           turnInProgress: false,
@@ -1404,6 +1401,8 @@ export function Column(): ReactNode {
       mentions: mentionedChatIds,
       chips: () => draftChips(null),
       chipsOf: (chatId) => draftChips(chatId),
+      storedDraft: async (chatId) =>
+        (await storedComposerRows(OWNER_ID, { epicId: EPIC_ID, chatId })).row,
       editorText,
       attachmentsOf: draftAttachmentCount,
       remountRunner,

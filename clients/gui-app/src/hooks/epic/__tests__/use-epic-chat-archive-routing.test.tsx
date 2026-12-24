@@ -22,7 +22,6 @@ import {
 import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
-import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -37,9 +36,12 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type {
+  ChatRecordSummaryV116,
+  ChatRecordWatermark,
+} from "@traycer/protocol/host/epic/chat-records";
+import { listChatRecordsResponseV116Schema } from "@traycer/protocol/host/epic/chat-records";
+import { threadWritten } from "@/components/task-bots/chat-authority";
 import type {
   DeleteChatRequest,
   SetChatArchivedRequest,
@@ -77,7 +79,12 @@ import {
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -153,6 +160,17 @@ vi.mock(
       typeof import("@/components/epic-canvas/panels/epic-connection-pill")
     >()),
     EpicConnectionStatusReader: () => null,
+  }),
+);
+
+// The host binding these tests stand in has no auth service to reach it with.
+vi.mock(
+  "@/hooks/bot-connectors/bot-connector-settings-client",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/bot-connectors/bot-connector-settings-client")
+    >()),
+    useBotConnectorSettingsClient: () => null,
   }),
 );
 
@@ -239,6 +257,10 @@ interface MutationCall {
   readonly params: unknown;
 }
 
+type TestChatRecord = ChatRecordSummaryV116 & {
+  readonly ownerEpoch: ChatRecordWatermark;
+};
+
 interface RoutingFixture {
   readonly spine: HostClient<HostRpcRegistry>;
   readonly localClient: HostClient<HostRpcRegistry>;
@@ -247,11 +269,11 @@ interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
-  readonly localRecords: ChatRecordSummaryV113[];
-  readonly remoteRecords: ChatRecordSummaryV113[];
+  readonly localRecords: TestChatRecord[];
+  readonly remoteRecords: TestChatRecord[];
   /** The records OTHER holds; it enacts a write on these and only these. */
-  readonly otherRecords: ChatRecordSummaryV113[];
-  readonly viewerForeign: ChatRecordSummaryV113[];
+  readonly otherRecords: TestChatRecord[];
+  readonly viewerForeign: TestChatRecord[];
   readonly archiveCalls: MutationCall[];
   readonly deleteCalls: MutationCall[];
   readonly listCallsByHost: Record<string, number>;
@@ -266,9 +288,7 @@ interface RoutingFixture {
   readonly dispose: () => void;
 }
 
-function record(
-  overrides: Partial<ChatRecordSummaryV113>,
-): ChatRecordSummaryV113 {
+function record(overrides: Partial<TestChatRecord>): TestChatRecord {
   const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
@@ -290,67 +310,29 @@ function record(
     evicted: false,
     publicId: null,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic routing",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: VIEWER_ID,
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 function newSession(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic routing",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("stream factory not invoked");
-  const seed = new Y.Doc();
-  seed.getMap("epic").set("chats", new Y.Map<unknown>());
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
+  lanes.serve(laneTask({ title: "Epic routing", permissionRole: "editor" }));
   return handle;
 }
 
@@ -361,16 +343,10 @@ function withHostId(
   return {
     ...handle,
     hostId,
-    get doc() {
-      return handle.doc;
-    },
-    get awareness() {
-      return handle.awareness;
-    },
   };
 }
 
-function staleViewerReplica(): ChatRecordSummaryV113 {
+function staleViewerReplica(): TestChatRecord {
   return record({
     chatId: REMOTE_CHAT_ID,
     originHostId: REMOTE.hostId,
@@ -381,7 +357,7 @@ function staleViewerReplica(): ChatRecordSummaryV113 {
 
 function deliverStaleList(
   handle: OpenedStoreForTest,
-  rows: readonly ChatRecordSummaryV113[],
+  rows: readonly TestChatRecord[],
 ): void {
   const issuedAtSeq = handle.store.getState().peekChatIngestSeq();
   handle.store.getState().applyChatRecords(rows, issuedAtSeq);
@@ -399,21 +375,28 @@ function deliverStaleViewerList(handle: OpenedStoreForTest): void {
   ]);
 }
 
-function deliverStaleTargetHostList(handle: OpenedStoreForTest): void {
-  deliverStaleList(handle, [
-    record({
-      chatId: REMOTE_CHAT_ID,
-      originHostId: REMOTE.hostId,
-      title: "Access X Saved Bookmarks",
-      origin: "own",
-    }),
-    record({
-      chatId: STALE_LIST_SENTINEL_ID,
-      originHostId: REMOTE.hostId,
-      title: "Stale list sentinel",
-      origin: "own",
-    }),
-  ]);
+/** A list answer issued at `issuedAtSeq`, before the rows ingested since. */
+function deliverTargetHostListIssuedAt(
+  handle: OpenedStoreForTest,
+  issuedAtSeq: number,
+): void {
+  handle.store.getState().applyChatRecords(
+    [
+      record({
+        chatId: REMOTE_CHAT_ID,
+        originHostId: REMOTE.hostId,
+        title: "Access X Saved Bookmarks",
+        origin: "own",
+      }),
+      record({
+        chatId: STALE_LIST_SENTINEL_ID,
+        originHostId: REMOTE.hostId,
+        title: "Stale list sentinel",
+        origin: "own",
+      }),
+    ],
+    issuedAtSeq,
+  );
 }
 
 async function waitForStaleListApplied(
@@ -434,7 +417,7 @@ function lastCallHost(messenger: MockHostMessenger<HostRpcRegistry>): string {
 }
 
 function bumpArchived(
-  rows: ChatRecordSummaryV113[],
+  rows: TestChatRecord[],
   chatId: string,
   archived: boolean,
 ): void {
@@ -455,10 +438,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV113[] = [];
-  const remoteRecords: ChatRecordSummaryV113[] = [];
-  const otherRecords: ChatRecordSummaryV113[] = [];
-  const viewerForeign: ChatRecordSummaryV113[] = [];
+  const localRecords: TestChatRecord[] = [];
+  const remoteRecords: TestChatRecord[] = [];
+  const otherRecords: TestChatRecord[] = [];
+  const viewerForeign: TestChatRecord[] = [];
   const archiveCalls: MutationCall[] = [];
   const deleteCalls: MutationCall[] = [];
   const listCallsByHost: Record<string, number> = {};
@@ -700,7 +683,6 @@ function createRoutingFixture(): RoutingFixture {
     const replaced = registry.replaceMounted(EPIC_ID, outgoing, incoming, {
       hostStamp: outgoing.hostId,
       ownerIdentityKey: VIEWER_ID,
-      editsTransferredToReplacement: false,
     });
     if (!replaced) {
       incoming.store.getState().dispose();
@@ -1230,6 +1212,199 @@ describe("remote archive and unarchive", () => {
     });
   });
 
+  it.each([
+    { order: "cloud-first", revision: 7 },
+    { order: "owner-first", revision: 7 },
+    { order: "cloud-first", revision: 8 },
+    { order: "owner-first", revision: 8 },
+    { order: "cloud-first", revision: 9 },
+    { order: "owner-first", revision: 9 },
+  ])(
+    "keeps cloud facts through an archive point ($order, owner rev $revision)",
+    async ({ order, revision }) => {
+      const parent = record({
+        chatId: "bot-parent",
+        title: "Parent bot",
+        chatKind: "bot",
+        originHostId: REMOTE.hostId,
+        origin: "foreign",
+        ownerEpoch: 3,
+      });
+      const localThread = record({
+        chatId: REMOTE_CHAT_ID,
+        originHostId: REMOTE.hostId,
+        origin: "foreign",
+        ownerEpoch: 3,
+        revision: 7,
+        chatKind: "thread",
+        threadOf: parent.chatId,
+        parentChatId: parent.chatId,
+        title: "A before repair",
+      });
+      const cloudB = {
+        ...localThread,
+        revision: 8,
+        title: "B omission",
+        updatedAt: 11,
+      };
+      const ownerSeed = {
+        ...localThread,
+        origin: "own" as const,
+        title: "A archive readback",
+        revision: revision - 1,
+        firstMessageAt: null,
+      };
+      fixture.remoteRecords.push(ownerSeed);
+      const apply = (row: typeof cloudB) => {
+        const parsed = listChatRecordsResponseV116Schema.parse({
+          kind: "snapshot",
+          publicationRedirectRevision: null,
+          listStamp: null,
+          chats: [parent, row],
+        });
+        if (parsed.kind !== "snapshot")
+          throw new Error("expected a viewer list");
+        const state = fixture.handle.store.getState();
+        act(() =>
+          state.applyChatRecords(parsed.chats, state.peekChatIngestSeq()),
+        );
+      };
+      apply(localThread);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+      useTaskPanelStore
+        .getState()
+        .setThreadFilter("restore-integration-tab", "all");
+      render(<RestoreBotsTab />, { wrapper: fixture.wrapper });
+      const { result } = renderHook(() => useEpicArchiveChat(), {
+        wrapper: fixture.wrapper,
+      });
+      const observe = () => {
+        const chat = fixture.handle.store.getState().chats.byId[REMOTE_CHAT_ID];
+        return {
+          archived: chat.archivedAt !== null,
+          title: chat.title,
+          updatedAt: chat.updatedAt,
+          firstMessage:
+            chat.firstMessageAt === undefined ? "omitted" : chat.firstMessageAt,
+          written: threadWritten(chat),
+          activeThreadRendered: screen
+            .queryAllByTestId("task-panel-thread-row")
+            .some((row) => row.textContent.includes(chat.title)),
+        };
+      };
+      expect(observe()).toMatchObject({
+        written: true,
+        activeThreadRendered: true,
+      });
+      if (order === "cloud-first") {
+        apply(cloudB);
+      }
+      const ownerReadsBefore = fixture.listCallsByHost[REMOTE.hostId] ?? 0;
+      await act(async () => {
+        await result.current.mutateAsync({
+          epicId: EPIC_ID,
+          chatId: REMOTE_CHAT_ID,
+          hostId: REMOTE.hostId,
+          archived: true,
+        });
+      });
+      expect(fixture.archiveCalls.map((call) => call.hostId)).toEqual([
+        REMOTE.hostId,
+      ]);
+      expect(fixture.listCallsByHost[REMOTE.hostId]).toBe(ownerReadsBefore + 1);
+      expect(fixture.remoteRecords[0]).toMatchObject({
+        archived: true,
+        revision,
+      });
+      expect(observe()).toMatchObject({
+        archived: true,
+        firstMessage: "omitted",
+        written: true,
+        title: order === "cloud-first" ? "B omission" : "A before repair",
+      });
+      if (order === "owner-first") {
+        apply(cloudB);
+      }
+      apply(cloudB);
+      expect(observe()).toMatchObject({
+        archived: true,
+        title: "B omission",
+        firstMessage: "omitted",
+      });
+      if (revision === 8) {
+        const equalArchive = {
+          ...cloudB,
+          revision: cloudB.revision,
+          archived: true,
+        };
+        if (order === "owner-first") {
+          const {
+            docResident: _home,
+            evicted: _evicted,
+            ...streamRow
+          } = equalArchive;
+          act(() =>
+            fixture.handle.store.getState().applyChatRecordDeltas([
+              {
+                kind: "upsert",
+                epicId: EPIC_ID,
+                record: streamRow,
+              },
+            ]),
+          );
+        } else {
+          apply(equalArchive);
+        }
+        expect(observe()).toMatchObject({
+          archived: true,
+          title: "B omission",
+          updatedAt: 11,
+          firstMessage: "omitted",
+          written: true,
+        });
+      }
+      const written = { ...cloudB, firstMessageAt: 0 };
+      if (order === "owner-first") {
+        const { docResident: _home, evicted: _evicted, ...streamRow } = written;
+        act(() =>
+          fixture.handle.store.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: EPIC_ID,
+              record: streamRow,
+            },
+          ]),
+        );
+      } else {
+        apply(written);
+      }
+      expect(observe()).toMatchObject({
+        archived: true,
+        title: "B omission",
+        firstMessage: 0,
+        written: true,
+      });
+      if (revision !== 8) {
+        apply({ ...cloudB, revision: 10, archived: true, firstMessageAt: 0 });
+        expect(observe().archived).toBe(true);
+      }
+      apply({
+        ...cloudB,
+        revision: 11,
+        title: "B newer metadata",
+        firstMessageAt: 0,
+      });
+      expect(observe()).toMatchObject({
+        archived: false,
+        title: "B newer metadata",
+        firstMessage: 0,
+        activeThreadRendered: true,
+      });
+    },
+  );
+
   it("keeps a remote archive in the viewer store when a stale foreign list arrives, then applies a later unarchive", async () => {
     seedRemoteChat();
     const { result } = renderHook(
@@ -1308,6 +1483,75 @@ describe("remote archive and unarchive", () => {
       fixture.handle.store.getState().chats.byId[REMOTE_CHAT_ID].archivedAt,
     ).toBeNull();
   });
+
+  it.each([true, false])(
+    "releases an unarchive on newer cloud agreement (saw opposite cloud row: %s)",
+    async (sawOpposite) => {
+      seedRemoteChat();
+      const baseline = staleViewerReplica();
+      deliverStaleList(fixture.handle, [baseline]);
+      const { result } = renderHook(() => useEpicArchiveChat(), {
+        wrapper: fixture.wrapper,
+      });
+      const archive = (archived: boolean) =>
+        result.current.mutateAsync({
+          epicId: EPIC_ID,
+          chatId: REMOTE_CHAT_ID,
+          hostId: REMOTE.hostId,
+          archived,
+        });
+      const archived = () =>
+        fixture.handle.store.getState().chats.byId[REMOTE_CHAT_ID]?.archivedAt;
+      await act(async () => {
+        await archive(true);
+      });
+      expect(archived()).not.toBeNull();
+
+      const oldOwnerRead = fixture.remoteRecords[0];
+      await act(async () => {
+        await archive(false);
+      });
+      expect(archived()).toBeNull();
+      act(() => deliverStaleList(fixture.handle, [baseline]));
+      expect(archived()).toBeNull();
+      if (sawOpposite) {
+        act(() =>
+          deliverStaleList(fixture.handle, [
+            {
+              ...baseline,
+              revision: 2,
+              archived: true,
+              archivedAt: 9,
+            },
+          ]),
+        );
+        expect(archived()).toBeNull();
+      }
+      act(() =>
+        deliverStaleList(fixture.handle, [{ ...baseline, revision: 3 }]),
+      );
+      expect(archived()).toBeNull();
+      act(() =>
+        fixture.handle.store.getState().applyConfirmedChatMutation({
+          kind: "remote-archive",
+          record: oldOwnerRead,
+        }),
+      );
+      expect(archived()).toBeNull();
+
+      act(() =>
+        deliverStaleList(fixture.handle, [
+          {
+            ...baseline,
+            revision: 4,
+            archived: true,
+            archivedAt: 10,
+          },
+        ]),
+      );
+      expect(archived()).toBe(10);
+    },
+  );
 
   it("unarchives a remote chat on the owning host", async () => {
     seedRemoteChat();
@@ -1615,56 +1859,148 @@ describe("delete projection stays removed against a stale foreign list", () => {
 });
 
 describe("replaceMounted during a delayed ACK", () => {
-  it("archives onto an empty replacement and keeps it through a stale viewer list", async () => {
-    seedRemoteChat();
-    let resolveRemote: (value: unknown) => void = () => {
-      throw new Error("remote archive resolver is unavailable");
-    };
-    fixture.holdRemoteArchive = new Promise((resolve) => {
-      resolveRemote = resolve;
-    });
-    const invalidateQueries = vi.spyOn(
-      fixture.queryClient,
-      "invalidateQueries",
-    );
-    const { result } = renderHook(() => useEpicArchiveChat(), {
-      wrapper: fixture.wrapper,
-    });
-
-    let pending: Promise<unknown> | undefined;
-    act(() => {
-      pending = result.current.mutateAsync({
-        epicId: EPIC_ID,
-        chatId: REMOTE_CHAT_ID,
-        hostId: REMOTE.hostId,
-        archived: true,
+  it.each(["stale list", "first matching delta", "first list failed"])(
+    "settles a delayed archive ACK with %s on the replacement",
+    async (firstAnswer) => {
+      seedRemoteChat();
+      let resolveRemote: (value: unknown) => void = () => {
+        throw new Error("remote archive resolver is unavailable");
+      };
+      fixture.holdRemoteArchive = new Promise((resolve) => {
+        resolveRemote = resolve;
       });
-    });
+      const invalidateQueries = vi.spyOn(
+        fixture.queryClient,
+        "invalidateQueries",
+      );
+      const { result } = renderHook(() => useEpicArchiveChat(), {
+        wrapper: fixture.wrapper,
+      });
 
-    const incoming = fixture.replaceMountedOnto(OTHER.hostId);
-    expect(incoming.store.getState().snapshotLoaded).toBe(true);
-    expect(incoming.store.getState().chats.allIds).toEqual([]);
+      let pending: Promise<unknown> | undefined;
+      act(() => {
+        pending = result.current.mutateAsync({
+          epicId: EPIC_ID,
+          chatId: REMOTE_CHAT_ID,
+          hostId: REMOTE.hostId,
+          archived: true,
+        });
+      });
 
-    resolveRemote(undefined);
-    await act(async () => {
-      await pending;
-    });
+      const incoming = fixture.replaceMountedOnto(OTHER.hostId);
+      expect(incoming.store.getState().snapshotLoaded).toBe(true);
+      expect(incoming.store.getState().chats.allIds).toEqual([]);
+      const issuedBeforeArchive = incoming.store.getState().peekChatIngestSeq();
+      if (firstAnswer === "first list failed") {
+        incoming.store.getState().setChatRecordListFailed(true);
+        expect(incoming.store.getState().chatRecordListFailed).toBe(true);
+      }
 
-    await waitFor(() => {
+      resolveRemote(undefined);
+      await act(async () => {
+        await pending;
+      });
+
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: hostQueryKeys.methodScope(
+          OTHER.hostId,
+          "epic.listChatRecords",
+        ),
+      });
+
+      if (firstAnswer === "first list failed") {
+        expect(incoming.store.getState().chats.allIds).toEqual([]);
+        expect(
+          Object.hasOwn(incoming.store.getState().chats.byId, REMOTE_CHAT_ID),
+        ).toBe(false);
+
+        incoming.store.getState().setChatRecordListFailed(true);
+        expect(incoming.store.getState().chats.allIds).toEqual([]);
+        incoming.store.getState().setChatRecordListFailed(false);
+        expect(incoming.store.getState().chatRecordListFailed).toBe(false);
+
+        deliverStaleViewerList(incoming);
+        await waitForStaleListApplied(incoming);
+        expect(
+          incoming.store.getState().chats.byId[REMOTE_CHAT_ID],
+        ).toMatchObject({ archivedAt: null });
+
+        incoming.store.getState().setChatRecordListFailed(true);
+        await act(async () => {
+          await result.current.mutateAsync({
+            epicId: EPIC_ID,
+            chatId: REMOTE_CHAT_ID,
+            hostId: REMOTE.hostId,
+            archived: true,
+          });
+        });
+        expect(
+          incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.archivedAt,
+        ).toBe(2);
+        return;
+      }
+
+      await waitFor(() => {
+        expect(
+          incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.archivedAt,
+        ).toBe(2);
+      });
+      if (firstAnswer === "first matching delta") {
+        const {
+          docResident: _home,
+          evicted: _evicted,
+          ...streamRow
+        } = staleViewerReplica();
+        expect(
+          incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.docResident,
+        ).toBeNull();
+        incoming.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: {
+              ...streamRow,
+              archived: true,
+              archivedAt: 6,
+              firstMessageAt: 0,
+            },
+          },
+        ]);
+        expect(
+          incoming.store.getState().chats.byId[REMOTE_CHAT_ID],
+        ).toMatchObject({
+          archivedAt: 6,
+          firstMessageAt: 0,
+          docResident: null,
+        });
+        deliverStaleList(incoming, [
+          {
+            ...staleViewerReplica(),
+            revision: 2,
+            archived: false,
+            archivedAt: null,
+          },
+        ]);
+        expect(
+          incoming.store.getState().chats.byId[REMOTE_CHAT_ID],
+        ).toMatchObject({
+          archivedAt: null,
+          firstMessageAt: 0,
+          docResident: false,
+        });
+        return;
+      }
+      incoming.store.getState().applyChatRecords([], issuedBeforeArchive);
       expect(
         incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.archivedAt,
       ).toBe(2);
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(OTHER.hostId, "epic.listChatRecords"),
-    });
-
-    deliverStaleViewerList(incoming);
-    await waitForStaleListApplied(incoming);
-    expect(
-      incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.archivedAt,
-    ).toBe(2);
-  });
+      deliverStaleViewerList(incoming);
+      await waitForStaleListApplied(incoming);
+      expect(
+        incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.archivedAt,
+      ).toBe(2);
+    },
+  );
 
   it("applies the owner archive as own when the replacement is the owning host", async () => {
     seedRemoteChat();
@@ -1732,16 +2068,18 @@ describe("replaceMounted during a delayed ACK", () => {
     });
 
     const incoming = fixture.replaceMountedOnto(OTHER.hostId);
-    incoming.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: record({
-        chatId: REMOTE_CHAT_ID,
-        originHostId: OTHER.hostId,
-        title: "Other-host same id",
-        origin: "own",
-      }),
-    });
+    incoming.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: record({
+          chatId: REMOTE_CHAT_ID,
+          originHostId: OTHER.hostId,
+          title: "Other-host same id",
+          origin: "own",
+        }),
+      },
+    ]);
     await waitFor(() => {
       expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
         OTHER.hostId,
@@ -1806,16 +2144,18 @@ describe("replaceMounted during a delayed ACK", () => {
     ).toBe(false);
     expect(incoming.store.getState().chatRetractions).toEqual({});
 
-    incoming.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: record({
-        chatId: REMOTE_CHAT_ID,
-        originHostId: OTHER.hostId,
-        title: "Same-id other host",
-        origin: "own",
-      }),
-    });
+    incoming.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: record({
+          chatId: REMOTE_CHAT_ID,
+          originHostId: OTHER.hostId,
+          title: "Same-id other host",
+          origin: "own",
+        }),
+      },
+    ]);
     await waitFor(() => {
       expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
         OTHER.hostId,
@@ -1849,16 +2189,20 @@ describe("replaceMounted during a delayed ACK", () => {
     });
 
     const incoming = fixture.replaceMountedOnto(OTHER.hostId);
-    incoming.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: record({
-        chatId: REMOTE_CHAT_ID,
-        originHostId: OTHER.hostId,
-        title: "Other-host same id",
-        origin: "own",
-      }),
-    });
+    // The target host's list was issued before the other host's row arrived.
+    const issuedAtSeq = incoming.store.getState().peekChatIngestSeq();
+    incoming.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: record({
+          chatId: REMOTE_CHAT_ID,
+          originHostId: OTHER.hostId,
+          title: "Other-host same id",
+          origin: "own",
+        }),
+      },
+    ]);
     await waitFor(() => {
       expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
         OTHER.hostId,
@@ -1870,7 +2214,7 @@ describe("replaceMounted during a delayed ACK", () => {
       await pending;
     });
 
-    deliverStaleTargetHostList(incoming);
+    deliverTargetHostListIssuedAt(incoming, issuedAtSeq);
     await waitForStaleListApplied(incoming);
     expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
       OTHER.hostId,

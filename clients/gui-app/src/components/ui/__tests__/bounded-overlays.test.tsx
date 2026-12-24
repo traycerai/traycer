@@ -133,6 +133,7 @@ const openLink = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicWriteCommands: () => writeCommandMocks.commands,
+  useEpicRefusedChanges: () => [],
 }));
 
 interface MockedOpenEpicState {
@@ -181,6 +182,10 @@ vi.mock("@/components/settings/host-scope/host-option-row", () => ({
   HostOptionRow: (props: { readonly host: { readonly name: string } }) => (
     <span>{props.host.name}</span>
   ),
+}));
+
+vi.mock("@/components/settings/host-scope/host-refresh-buttons", () => ({
+  HostPickerRefreshControl: () => null,
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({

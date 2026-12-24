@@ -147,6 +147,7 @@ function Row(): ReactNode {
         kind="artifact"
         nodeId={ROW}
         name="Spec row"
+        pressHandle={null}
       />
     </EpicSessionContext.Provider>
   );

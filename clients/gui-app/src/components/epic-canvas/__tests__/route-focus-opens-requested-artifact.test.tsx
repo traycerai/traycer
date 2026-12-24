@@ -119,6 +119,7 @@ const openEpicHandleState = vi.hoisted(() => ({
   setLastFocusedArtifactId: vi.fn(),
   setLastFocusedThreadId: vi.fn(),
   chats: { byId: {}, allIds: [] },
+  chatRecordRefs: { byKey: {} },
   chatMigration: {
     generation: null,
     seq: null,

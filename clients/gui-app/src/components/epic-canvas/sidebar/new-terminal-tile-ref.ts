@@ -56,31 +56,37 @@ function buildTerminalTileRef(
 export function mintNewEpicTerminalTile(
   target: MintNewEpicTerminalTileTarget,
 ): EpicTerminalRef {
-  return acceptNewEpicTerminalTile(target, {
+  const ref = buildTerminalTileRef(target, {
     terminalId: `term-${uuidv4()}`,
     instanceId: uuidv4(),
   });
+  acceptNewEpicTerminalTile(target, ref);
+  return ref;
 }
 
 /** A pending send replayed by another window opens the same terminal. */
-export function mintPendingSandboxTerminalTile(
+export function placePendingSandboxTerminalTile(
   target: MintNewEpicTerminalTileTarget,
   sendId: string,
-): EpicTerminalRef {
-  return acceptNewEpicTerminalTile(target, {
+  place: (ref: EpicTerminalRef) => boolean,
+): boolean {
+  const ref = buildTerminalTileRef(target, {
     terminalId: `term-${uuidv5(`pending-sandbox-send:${sendId}:terminal`, uuidv5.URL)}`,
     instanceId: uuidv5(
       `pending-sandbox-send:${sendId}:terminal-tile`,
       uuidv5.URL,
     ),
   });
+  // A rejected placement must not start an independent durable create.
+  if (!place(ref)) return false;
+  acceptNewEpicTerminalTile(target, ref);
+  return true;
 }
 
 function acceptNewEpicTerminalTile(
   target: MintNewEpicTerminalTileTarget,
-  identity: EpicTerminalTileIdentity,
-): EpicTerminalRef {
-  const ref = buildTerminalTileRef(target, identity);
+  ref: EpicTerminalRef,
+): void {
   useEpicCanvasStore.getState().markTerminalPendingCreate(ref.hostId, ref.id);
   acceptEpicTerminalDurableCreate({
     hostId: ref.hostId,
@@ -90,5 +96,4 @@ function acceptNewEpicTerminalTile(
     cols: EPIC_TERMINAL_DURABLE_CREATE_DEFAULT_COLS,
     rows: EPIC_TERMINAL_DURABLE_CREATE_DEFAULT_ROWS,
   });
-  return ref;
 }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SetCloudChatVisibilityRequest } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ReactNode } from "react";
 import { createElement } from "react";
 
@@ -54,10 +55,12 @@ import { renderHook } from "@testing-library/react";
 import {
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
   type MutationFunctionContext,
 } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { toast } from "sonner";
+import { PARENT_BOT_PRIVATE_TOOLTIP } from "@/lib/chats/chat-sharing-ux";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
@@ -128,10 +131,10 @@ function getCapturedMutation(method: string): CapturedMutationArgs {
   return mutation;
 }
 
-const VISIBILITY_VARS = {
+const VISIBILITY_VARS: SetCloudChatVisibilityRequest = {
   taskId: "task-1",
   chatId: "chat-1",
-  visibility: "task" as const,
+  visibility: "task",
 };
 
 const DEFAULT_VARS = {
@@ -314,6 +317,102 @@ describe("useEpicSetCloudChatVisibility", () => {
     );
   });
 
+  it("folds changedChats and the chat in one write, keeping the list's chatKind and threadOf", () => {
+    const { wrapper, queryClient } = makeWrapperWithClient();
+    const listKey = cloudChatListQueryKey({
+      hostId: "epic-host",
+      viewerUserId: "viewer-1",
+      taskId: "task-1",
+    });
+    const botRow = {
+      ...CHAT,
+      identity: { ...CHAT.identity, chatId: "bot-1" },
+      chatKind: "bot" as const,
+      ownVisibility: "task" as const,
+    };
+    const threadRow = {
+      ...CHAT,
+      identity: { ...CHAT.identity, chatId: "thread-1" },
+      chatKind: "thread" as const,
+      threadOf: "bot-1",
+      ownVisibility: "task" as const,
+    };
+    queryClient.setQueryData(listKey, { chats: [botRow, threadRow] });
+    const setQueryData = vi.spyOn(queryClient, "setQueryData");
+
+    renderHook(() => useEpicSetCloudChatVisibility(), { wrapper });
+    const opts = getCapturedMutation("epic.setCloudChatVisibility").options as {
+      onSuccess: (
+        data: {
+          readonly chat: CloudChatSummary;
+          readonly changedChats: readonly CloudChatSummary[];
+        },
+        variables: typeof VISIBILITY_VARS,
+        ctx: { readonly hostId: string | null; readonly viewerUserId: string },
+        mutationContext: MutationFunctionContext,
+      ) => void;
+    };
+    const ctx = { hostId: "epic-host", viewerUserId: "viewer-1" };
+    opts.onSuccess(
+      {
+        chat: { ...CHAT, identity: botRow.identity, visibility: "private" },
+        changedChats: [
+          { ...CHAT, identity: threadRow.identity, visibility: "private" },
+        ],
+      },
+      { ...VISIBILITY_VARS, chatId: "bot-1", visibility: "private" },
+      ctx,
+      { client: queryClient, meta: undefined },
+    );
+
+    expect(setQueryData).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(listKey)).toEqual({
+      chats: [
+        { ...botRow, visibility: "private" },
+        { ...threadRow, visibility: "private" },
+      ],
+    });
+  });
+
+  it("toasts the bot-private explanation and reads the list again when the server refuses a thread under a private bot", async () => {
+    const { wrapper, queryClient } = makeWrapperWithClient();
+    const listKey = cloudChatListQueryKey({
+      hostId: "epic-host",
+      viewerUserId: "viewer-1",
+      taskId: "task-1",
+    });
+    const readList = vi.fn(() => Promise.resolve({ chats: [CHAT] }));
+    const observer = new QueryObserver(queryClient, {
+      queryKey: listKey,
+      queryFn: readList,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await vi.waitFor(() => {
+      expect(observer.getCurrentResult().isSuccess).toBe(true);
+    });
+
+    renderHook(() => useEpicSetCloudChatVisibility(), { wrapper });
+    const opts = getCapturedMutation("epic.setCloudChatVisibility").options as {
+      onError: (
+        error: HostRpcError,
+        variables: typeof VISIBILITY_VARS,
+        ctx: { readonly hostId: string | null; readonly viewerUserId: string },
+      ) => void;
+    };
+    opts.onError(makeError("CHAT_PARENT_PRIVATE"), VISIBILITY_VARS, {
+      hostId: "epic-host",
+      viewerUserId: "viewer-1",
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(PARENT_BOT_PRIVATE_TOOLTIP);
+    expect(queryClient.isFetching({ queryKey: listKey })).toBe(1);
+    await vi.waitFor(() => {
+      expect(readList).toHaveBeenCalledTimes(2);
+    });
+    unsubscribe();
+  });
+
   it("toasts a generic fallback on a real failure", () => {
     renderHook(() => useEpicSetCloudChatVisibility(), {
       wrapper: makeWrapperWithClient().wrapper,
@@ -376,6 +475,59 @@ describe("useEpicSetChatSharingDefault", () => {
       queryKey: cloudChatQueryKeys.scope("epic-host", "viewer-1"),
     });
   });
+
+  it.each([{ applyToExisting: true }, { applyToExisting: false }])(
+    "reads the list again after the write when applyToExisting is $applyToExisting",
+    async ({ applyToExisting }) => {
+      const { wrapper, queryClient } = makeWrapperWithClient();
+      const listKey = cloudChatListQueryKey({
+        hostId: "epic-host",
+        viewerUserId: "viewer-1",
+        taskId: "task-1",
+      });
+      const readList = vi.fn(() => Promise.resolve({ chats: [CHAT] }));
+      const observer = new QueryObserver(queryClient, {
+        queryKey: listKey,
+        queryFn: readList,
+        staleTime: Infinity,
+      });
+      const unsubscribe = observer.subscribe(() => undefined);
+      await vi.waitFor(() => {
+        expect(observer.getCurrentResult().isSuccess).toBe(true);
+      });
+      expect(readList).toHaveBeenCalledTimes(1);
+
+      renderHook(() => useEpicSetChatSharingDefault(), { wrapper });
+      const opts = getCapturedMutation("epic.setChatSharingDefault")
+        .options as {
+        onMutate: (variables: typeof DEFAULT_VARS) => {
+          readonly hostId: string | null;
+          readonly viewerUserId: string;
+        };
+        onSuccess: (
+          data: { readonly updatedCount: number },
+          variables: typeof DEFAULT_VARS,
+          ctx: {
+            readonly hostId: string | null;
+            readonly viewerUserId: string;
+          },
+          mutationContext: MutationFunctionContext,
+        ) => void;
+      };
+      const variables = { ...DEFAULT_VARS, applyToExisting };
+      const ctx = opts.onMutate(variables);
+      opts.onSuccess({ updatedCount: 1 }, variables, ctx, {
+        client: queryClient,
+        meta: undefined,
+      });
+
+      expect(queryClient.isFetching({ queryKey: listKey })).toBe(1);
+      await vi.waitFor(() => {
+        expect(readList).toHaveBeenCalledTimes(2);
+      });
+      unsubscribe();
+    },
+  );
 
   it("shares one in-flight gate across the master toggle and a per-chat flip", () => {
     const { wrapper } = makeWrapperWithClient();

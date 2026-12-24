@@ -127,6 +127,7 @@ import {
 } from "@/hooks/chats/use-owner-sandbox-opens-live";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 function sandboxEntryOwnedBy(
   hostId: string,
@@ -374,17 +375,7 @@ function openEpicSessionWithPublishedHead(): OpenedStoreForTest {
   const session = openStoreForTest({
     epicId: "epic-1",
     userId: "viewer-1",
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const head: ChatRecordHeadStamp = {
@@ -394,7 +385,7 @@ function openEpicSessionWithPublishedHead(): OpenedStoreForTest {
   };
   session.store.setState({
     chatRecordHeads: {
-      [chatRecordKey(OWNER_USER_ID, "chat-1")]: head,
+      [chatRecordKey(OWNER_USER_ID, OWNER_HOST_ID, "chat-1")]: head,
     },
   });
   activeEpicSession.current = session;

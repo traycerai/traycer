@@ -36,11 +36,13 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  initialChatHandoffKey,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
@@ -116,6 +118,7 @@ function warmTask(): void {
       userId: "drawer-escape-owner",
       hostId: HOST_ID,
       chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
     }),
     chatProjection(WORKER_ID, {
       title: "Worker",
@@ -173,6 +176,7 @@ function renderOpenDrawer(
     <MobileTaskPanelDrawer
       epicId={EPIC_ID}
       tabId={tabId}
+      slot="primary"
       frontInstanceId={null}
       frontChat={frontChat}
     />,
@@ -388,6 +392,7 @@ describe("the phone's task drawer while its task reconnects", () => {
         <MobileTaskPanelDrawer
           epicId={EPIC_ID}
           tabId={tabId}
+          slot="primary"
           frontInstanceId={null}
           frontChat={null}
         />
@@ -472,6 +477,7 @@ function renderDrawerBeforeSession(): void {
               <MobileTaskPanelDrawer
                 epicId={EPIC_ID}
                 tabId={tabId}
+                slot="primary"
                 frontInstanceId={null}
                 frontChat={null}
               />
@@ -518,7 +524,14 @@ describe("the phone's task drawer for an older task whose first message is still
   it("shows no seeded bot in another renderer that reads the stored record", async () => {
     signIn();
     sendFirstMessage();
-    const storageKey = persistKey(STORE_KEYS.initialChatHandoff);
+    const storageKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.initialChatHandoff),
+      initialChatHandoffKey({
+        hostId: null,
+        userId: SENT_USER,
+        epicId: EPIC_ID,
+      }),
+    );
     const stored = localStorage.getItem(storageKey);
     expect(stored).not.toBeNull();
     // Another renderer: empty memory, the same storage, then its own read.

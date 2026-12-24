@@ -371,7 +371,7 @@ function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
 interface TaskInput {
   readonly readsThroughLane: boolean | null;
   readonly lane: FakeEpicIndexLane | null;
-  readonly arm: "lanes" | "legacy" | null;
+  readonly arm: "lanes" | null;
 }
 
 /** A task that lists the answered chat and holds no artifact in its projection. */
@@ -911,24 +911,14 @@ describe("a route that names an agent by its public id, on a task read through t
     expect(toastError.mock.calls).toEqual([refusal]);
   });
 
-  it.each([
-    {
-      name: "a session that does not read through the lane",
-      readsThroughLane: false,
-      arm: null,
-    },
-    { name: "the legacy arm", readsThroughLane: true, arm: "legacy" },
-  ] as const)(
-    "opens as it always did on $name, holding nothing",
-    async ({ readsThroughLane, arm }) => {
-      mountOnLane({ readsThroughLane, lane: null, arm });
+  it("opens as it always did on a session that does not read through the lane, holding nothing", async () => {
+    mountOnLane({ readsThroughLane: false, lane: null, arm: null });
 
-      await waitFor(() => {
-        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
-      });
-      expect(toastError).not.toHaveBeenCalled();
-    },
-  );
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
 
   it("counts one budget for the request across a replacement of the task's handle, and refuses once the original budget runs out", async () => {
     mountOnLane({

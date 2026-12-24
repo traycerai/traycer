@@ -28,7 +28,6 @@ describe("chatIsWorking", () => {
   it.each([
     ["an approval", { pendingApproval: true }],
     ["a question", { pendingInterview: true }],
-    ["a fork", { pendingFork: true }],
   ])("is true for %s waiting on the person", (_name, flags) => {
     expect(
       chatIsWorking(

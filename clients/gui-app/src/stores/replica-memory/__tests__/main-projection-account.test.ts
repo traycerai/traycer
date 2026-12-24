@@ -3,7 +3,11 @@ import {
   createMainProjectionAccount,
   MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
 } from "../main-projection-account";
-import { retainedValueSize } from "../retained-value-size";
+import {
+  retainedValueSize,
+  type RetainedValueSize,
+} from "../retained-value-size";
+import { noteChangedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 
 function rawJsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -133,6 +137,48 @@ describe("main projection memory account", () => {
     }
   });
 
+  it("counts rows made from the held ones as a fresh account does, without reading the others", () => {
+    const row = (id: string, title: string) => ({ id, title, tags: [title] });
+    const first = {
+      a: row("a", "A"),
+      b: row("b", "B"),
+      c: row("c", "C"),
+    };
+    const account = createMainProjectionAccount();
+    account.recordPatch({ chats: { byId: first }, tree: { byId: first } });
+
+    const renamed = { ...first, b: row("b", "A much longer title") };
+    noteChangedRows(renamed, first, ["b"]);
+    const reads = vi.spyOn(Object, "keys");
+    let counted: RetainedValueSize | null;
+    let readRows: boolean;
+    try {
+      counted = account.recordPatch({ chats: { byId: renamed } });
+      readRows = reads.mock.calls.some(([value]) => value === renamed);
+    } finally {
+      reads.mockRestore();
+    }
+    expect(readRows).toBe(false);
+    // The other table still holds the earlier rows.
+    expect(counted).toEqual(
+      createMainProjectionAccount().recordPatch({
+        chats: { byId: renamed },
+        tree: { byId: first },
+      }),
+    );
+
+    const again = { ...renamed, a: row("a", "") };
+    noteChangedRows(again, renamed, ["a"]);
+    expect(
+      account.recordPatch({ chats: { byId: again }, tree: { byId: again } }),
+    ).toEqual(
+      createMainProjectionAccount().recordPatch({
+        chats: { byId: again },
+        tree: { byId: again },
+      }),
+    );
+  });
+
   it("charges shared rows once across chats and chatRecords roots", () => {
     const account = createMainProjectionAccount();
     const rows = Array.from({ length: 1_000 }, (_, index) => ({
@@ -191,4 +237,69 @@ describe("main projection memory account", () => {
         MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
     });
   });
+
+  it("matches retainedValueSize across plain printable ASCII keys, values and lengths", () => {
+    const allPlainAscii = Array.from(
+      { length: 0x7e - 0x20 + 1 },
+      (_, offset) => 0x20 + offset,
+    )
+      .filter((code) => code !== 0x22 && code !== 0x5c)
+      .map((code) => String.fromCharCode(code))
+      .join("");
+    const samples = [
+      "",
+      " ",
+      "!",
+      "#",
+      "[",
+      "]",
+      "~",
+      allPlainAscii,
+      ...Array.from({ length: 18 }, (_, length) => "a".repeat(length)),
+    ];
+
+    for (const sample of samples) {
+      const slice = {
+        [sample]: sample,
+        items: [sample, `prefix-${sample}-suffix`],
+      };
+      const expected = retainedValueSize(slice);
+      expect(createMainProjectionAccount().recordPatch({ slice })).toEqual({
+        rawBytes: expected.rawBytes,
+        estimatedHeapBytes:
+          expected.estimatedHeapBytes + MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
+      });
+    }
+  });
+
+  it.each([
+    { label: "double quote", sample: 'plain " quote' },
+    { label: "backslash", sample: "plain \\ slash" },
+    { label: "backspace", sample: "plain\bcontrol" },
+    { label: "form feed", sample: "plain\fcontrol" },
+    { label: "newline", sample: "plain\ncontrol" },
+    { label: "carriage return", sample: "plain\rcontrol" },
+    { label: "tab", sample: "plain\tcontrol" },
+    { label: "NUL control", sample: "plain\u0000control" },
+    { label: "0x1f control", sample: "plain\u001fcontrol" },
+    { label: "DEL 0x7f", sample: "plain\u007fcontrol" },
+    { label: "Latin-1 non-ASCII", sample: "plain café \u0080\u00ff" },
+    { label: "two-byte UTF-8 above Latin-1", sample: "plain αβγ \u07ff" },
+    { label: "three-byte UTF-8", sample: "plain 漢字 \u0800" },
+    { label: "surrogate pair", sample: "plain 😀 astral" },
+    { label: "lone high surrogate", sample: "plain \ud800 high" },
+    { label: "lone low surrogate", sample: "plain \udfff low" },
+  ])(
+    "measures a string containing only $label outside plain ASCII like retainedValueSize",
+    ({ sample }) => {
+      const slice = { [sample]: sample, list: [sample] };
+      const expected = retainedValueSize(slice);
+
+      expect(createMainProjectionAccount().recordPatch({ slice })).toEqual({
+        rawBytes: expected.rawBytes,
+        estimatedHeapBytes:
+          expected.estimatedHeapBytes + MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
+      });
+    },
+  );
 });

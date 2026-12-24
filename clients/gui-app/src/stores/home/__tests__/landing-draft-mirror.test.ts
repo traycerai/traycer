@@ -1,3 +1,13 @@
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry } from "@traycer/protocol/host";
+import {
+  DRAFT_LIST_OPTIONS,
+  RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
+} from "@/lib/drafts/draft-capability";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import {
   landingDocument,
@@ -63,7 +73,12 @@ import {
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import { notifyDraftLocalDelete } from "@/lib/drafts/draft-local-edits";
-import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  landingDraftKey,
+  persistKey,
+  scopedPersistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
 import {
   adoptLandingDraft,
   applyLandingDraftDesktopProjection,
@@ -73,7 +88,6 @@ import {
   collectUnadoptedLandingDrafts,
   landingDraftIsDirty,
   landingDraftRememberSynced,
-  LANDING_DRAFT_PERSIST_KEY,
   resumableLandingDraftId,
   freshLandingMirrorState,
   MAX_LOCAL_ADOPTED_LANDING_MIRRORS,
@@ -102,10 +116,14 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
+
+const MIRROR_ACCOUNT = "landing-mirror-test-account";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(MIRROR_ACCOUNT);
 
 const LIVE_CLAUDE_SETTINGS: ChatRunSettings = {
   harnessId: "claude",
@@ -364,6 +382,12 @@ function controlledStream(): ControlledStream {
 
 describe("landing draft host-mirror bookkeeping", () => {
   beforeEach(() => {
+    window.localStorage.clear();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: MIRROR_ACCOUNT, userName: MIRROR_ACCOUNT, email: "" },
+      contextMetadata: { userId: MIRROR_ACCOUNT, username: MIRROR_ACCOUNT },
+    });
     installFreshIndexedDb();
     useLandingDraftStore.setState({
       drafts: [],
@@ -377,6 +401,12 @@ describe("landing draft host-mirror bookkeeping", () => {
   });
 
   afterEach(() => {
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+    window.localStorage.clear();
     useLandingDraftStore.setState({
       drafts: [],
       activeDraftId: null,
@@ -387,6 +417,11 @@ describe("landing draft host-mirror bookkeeping", () => {
     useTabRecoveryHistory.setState({ entries: [], ready: true });
     resetLandingDraftRetirementsForTests();
     resetDraftMirrorCoordinatorForTests();
+    useAuthStore.setState({
+      status: "signed-out",
+      contextMetadata: null,
+      profile: null,
+    });
   });
 
   it("keeps same-line Claude intent across a frozen settings echo", async () => {
@@ -2005,6 +2040,89 @@ describe("landing draft host-mirror bookkeeping", () => {
     ).toEqual([id]);
   });
 
+  it("does not upsert a draft after its account changes during adoption", async () => {
+    const listed = Promise.withResolvers<void>();
+    let upserts = 0;
+    const messenger = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "landing-stale-adoption",
+      handlers: {},
+    });
+    const spine = new HostClient({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger,
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        identity: {
+          userId: MIRROR_ACCOUNT,
+          username: MIRROR_ACCOUNT,
+          providerHandle: null,
+        },
+      }),
+    );
+    const client = spine.createRequester(mockLocalHostEntry);
+    messenger.setHandlerAtVersion(
+      "drafts.list",
+      DRAFT_LIST_OPTIONS.callerVersion,
+      () => {
+        listed.resolve();
+        return { drafts: [], tombstones: [], snapshotSeq: 0, scopeId: null };
+      },
+    );
+    messenger.setHandlerAtVersion(
+      "drafts.upsert",
+      RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+      () => {
+        upserts += 1;
+        throw new Error("stale account must not upsert");
+      },
+    );
+    bindLandingAdoptionHost("host-a");
+    const session = acquireDraftMirrorSession({
+      hostId: "host-a",
+      client,
+      streamClient: fakeDraftStreamClient(),
+      timing: undefined,
+    });
+    const id = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore.getState().setDraftContent(id, TYPED_CONTENT, null);
+    await listed.promise;
+
+    const flushing = session.flush([id]);
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        identity: {
+          userId: "other-synthetic-owner",
+          username: "other-synthetic-owner",
+          providerHandle: null,
+        },
+      }),
+    );
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "other-synthetic-owner",
+        userName: "other-synthetic-owner",
+        email: "",
+      },
+      contextMetadata: {
+        userId: "other-synthetic-owner",
+        username: "other-synthetic-owner",
+      },
+    });
+    await flushing;
+
+    expect(upserts).toBe(0);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    spine.setRequestContext(null);
+  });
+
   it("deleteDraft of an adopted landing draft calls drafts.delete before dropping the row", async () => {
     const deletes: string[] = [];
     acquireDraftMirrorSession({
@@ -2039,6 +2157,106 @@ describe("landing draft host-mirror bookkeeping", () => {
       expect(deletes).toEqual([id]);
     });
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("ignores a delete answer from the previous account lifetime", async () => {
+    const answer = Promise.withResolvers<{ readonly deleted: true }>();
+    let deleteStarted = false;
+    const messenger = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "landing-stale-delete",
+      handlers: {},
+    });
+    const spine = new HostClient({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger,
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        identity: {
+          userId: MIRROR_ACCOUNT,
+          username: MIRROR_ACCOUNT,
+          providerHandle: null,
+        },
+      }),
+    );
+    const client = spine.createRequester(mockLocalHostEntry);
+    messenger.setHandlerAtVersion(
+      "drafts.list",
+      DRAFT_LIST_OPTIONS.callerVersion,
+      () => ({ drafts: [], tombstones: [], snapshotSeq: 0, scopeId: null }),
+    );
+    messenger.setHandlerAtVersion(
+      "drafts.delete",
+      RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS.callerVersion,
+      () => {
+        deleteStarted = true;
+        return answer.promise;
+      },
+    );
+    acquireDraftMirrorSession({
+      hostId: "host-a",
+      client,
+      streamClient: fakeDraftStreamClient(),
+      timing: undefined,
+    });
+    const id = useLandingDraftStore.getState().createDraft(null);
+    adoptLandingDraft(id, "host-a");
+    useLandingDraftStore.getState().deleteDraft(id);
+    await vi.waitFor(() => expect(deleteStarted).toBe(true));
+
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        identity: {
+          userId: "other-synthetic-owner",
+          username: "other-synthetic-owner",
+          providerHandle: null,
+        },
+      }),
+    );
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "other-synthetic-owner",
+        userName: "other-synthetic-owner",
+        email: "",
+      },
+      contextMetadata: {
+        userId: "other-synthetic-owner",
+        username: "other-synthetic-owner",
+      },
+    });
+    await useLandingDraftStore.persist.rehydrate();
+    applyLandingDraftDesktopProjection({
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [
+        {
+          id,
+          content: { type: "doc" },
+          selection: null,
+          lastTouchedAt: 2,
+          settings: null,
+          workspace: null,
+          closed: true,
+        },
+      ],
+      activeLandingDraftId: null,
+    });
+
+    answer.resolve({ deleted: true });
+    await answer.promise;
+
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id: draftId }) => draftId),
+    ).toContain(id);
+    spine.setRequestContext(null);
   });
 
   it("keeps recovery when deleteDraft has no local mirror to destroy", () => {

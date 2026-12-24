@@ -16,7 +16,6 @@ import { useProfileRecordPersonAction } from "@/hooks/providers/use-profile-reco
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { ChevronRight, RefreshCw } from "lucide-react";
 import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliState,
@@ -25,12 +24,10 @@ import {
   type ProviderProfileApiKeyState,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerApiKeyPlaceholder } from "@/lib/providers/provider-api-key-placeholder";
-import { CopyTextButton } from "@/components/copy-text-button";
 import {
   profileCommitId,
   profileUsesRecord,
   profileDisplayLabel,
-  profileEnablementTooltipText,
   profileEligibilityToggleDisabledReason,
   removedProfilesForProvider,
   resolveProfilePin,
@@ -38,8 +35,6 @@ import {
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useClearProviderProfileApiKey } from "@/hooks/providers/use-clear-provider-profile-api-key-mutation";
 import { useSetProviderProfileApiKey } from "@/hooks/providers/use-set-provider-profile-api-key-mutation";
 import { useAccountProfileRecolorForClient } from "@/hooks/providers/use-account-profile-recolor";
@@ -54,8 +49,9 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import {
+  PROFILE_SIGN_IN_DIALOG_DESCRIPTION,
+  profileSignInTitle,
   REMOVED_PROFILE_PIN_TEXT,
-  SIGN_IN_AGAIN_DIALOG_TITLE,
 } from "@/components/providers/profile-sync-copy";
 import {
   Dialog,
@@ -88,6 +84,11 @@ import {
   hostRunsPersonal,
 } from "@/lib/providers/provider-key-custody";
 import { ProfileEditDialogPresentation } from "./profile-edit-dialog-presentation";
+import {
+  ProfileEligibilityEditor,
+  ProfileLaunchCommandBlock,
+  ProfileSwitchAccountButton,
+} from "./profile-edit-dialog-sections";
 import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
 import { ProfilePersonActionConfirmation } from "./profile-person-action-confirmation";
 import { profilePersonActionLabel } from "@traycer-clients/shared/providers/profile-person-action-copy";
@@ -165,14 +166,11 @@ function ProfileEditErrors(props: {
 function profileEditDialogCopy(
   profile: ProviderProfile,
   startInReauth: boolean,
-  offersSignIns: boolean,
 ) {
   if (startInReauth) {
     return {
-      title: offersSignIns
-        ? SIGN_IN_AGAIN_DIALOG_TITLE
-        : `Sign in to ${profileDisplayLabel(profile)}`,
-      description: "Reconnect this profile without changing its name or color.",
+      title: profileSignInTitle(profile),
+      description: PROFILE_SIGN_IN_DIALOG_DESCRIPTION,
     };
   }
   return {
@@ -185,91 +183,6 @@ function signedInMessage(profile: ProviderProfile): string {
   const email = profile.identity?.email ?? null;
   if (email !== null) return `Signed in as ${redactEmail(email)}`;
   return `Signed in to ${profileDisplayLabel(profile)}`;
-}
-
-function ProfileEligibilityEditor(props: {
-  readonly profile: ProviderProfile;
-  readonly available: boolean;
-  readonly pending: boolean;
-  readonly disabledReason: string | null;
-  readonly onSetEnabled: (enabled: boolean) => void;
-}): ReactNode {
-  if (!props.available) return null;
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-foreground/3 p-3">
-      <div className="min-w-0">
-        <div className="text-ui-sm font-medium text-foreground">
-          Allow agents to use this profile
-        </div>
-        <div className="text-ui-xs text-muted-foreground">
-          {props.profile.enabled ? "Enabled" : "Disabled"}. Disabled profiles
-          stay visible but cannot start new work.
-        </div>
-      </div>
-      <TooltipWrapper
-        label={profileEnablementTooltipText(
-          props.profile.enabled,
-          props.disabledReason,
-        )}
-        side="left"
-        sideOffset={6}
-        align={undefined}
-      >
-        <span className="inline-flex shrink-0">
-          <Switch
-            aria-label={`Allow agents to use ${profileDisplayLabel(props.profile)}`}
-            checked={props.profile.enabled}
-            disabled={props.pending}
-            aria-disabled={props.disabledReason !== null || undefined}
-            onCheckedChange={(enabled) => {
-              if (props.disabledReason !== null) return;
-              props.onSetEnabled(enabled);
-            }}
-          />
-        </span>
-      </TooltipWrapper>
-    </div>
-  );
-}
-
-function ProfileLaunchCommandBlock(props: {
-  readonly providerId: ProviderId;
-  readonly launchCommand: ProviderProfile["launchCommand"];
-}): ReactNode {
-  const launchCommand = props.launchCommand ?? null;
-  if (launchCommand === null) return null;
-  const providerLabel = PROVIDER_DISPLAY_NAMES[props.providerId];
-
-  return (
-    <div className="space-y-2 rounded-lg border border-border/60 p-3">
-      <div className="space-y-0.5">
-        <div className="text-ui-sm font-medium text-foreground">
-          Open from terminal
-        </div>
-        <p className="text-pretty text-ui-xs leading-relaxed text-muted-foreground">
-          Run this command on this host to open {providerLabel} with this
-          profile.
-        </p>
-      </div>
-      <div className="flex min-w-0 items-center gap-2 rounded-md border border-border/60 bg-foreground/5 px-2 py-1.5">
-        <span className="shrink-0 font-mono text-code-xs text-muted-foreground">
-          {launchCommand.shell === "powershell" ? "PowerShell" : "sh"}
-        </span>
-        <code
-          aria-label={`${providerLabel} profile launch command`}
-          className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-code-xs text-foreground"
-        >
-          {launchCommand.command}
-        </code>
-        <CopyTextButton
-          value={launchCommand.command}
-          label={null}
-          ariaLabel={`Copy ${providerLabel} profile launch command`}
-          disabled={false}
-        />
-      </div>
-    </div>
-  );
 }
 
 /**
@@ -487,12 +400,30 @@ function ProfileApiKeyForm(props: {
   );
 }
 
+/**
+ * Whether "Switch account" signs the other account in as a profile of its own.
+ * The computer's own Antigravity account does so on every host while it is
+ * signed in, because its CLI takes no second sign-in.
+ */
+function switchAccountAddsProfile(
+  providerId: ProviderId,
+  profile: ProviderProfile,
+  offersSignIns: boolean,
+): boolean {
+  return (
+    offersSignIns ||
+    (providerId === "antigravity" &&
+      profile.kind === "ambient" &&
+      profile.auth.status === "authenticated")
+  );
+}
+
 function ProfileEditAccountSection(props: {
   readonly providerId: ProviderId;
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
   readonly switchingAccount: boolean;
-  readonly offersSignIns: boolean;
+  readonly switchAddsProfile: boolean;
   readonly startInReauth: boolean;
   readonly isLocalHost: boolean;
   readonly canOauth: boolean;
@@ -533,49 +464,30 @@ function ProfileEditAccountSection(props: {
       <ProfileLaunchCommandBlock
         providerId={props.providerId}
         launchCommand={props.profile.launchCommand}
+        hostName={null}
+        hostPicker={null}
       />
-      <TooltipWrapper
-        label={
+      <ProfileSwitchAccountButton
+        description={
+          props.switchAddsProfile
+            ? null
+            : "Sign in with a different account for this profile."
+        }
+        disabled={
+          !props.canOauth ||
+          props.savePending ||
+          (!props.switchAddsProfile && props.invalid)
+        }
+        disabledReason={
           props.canOauth
             ? null
             : (props.oauthUnavailableHint ??
-              (props.offersSignIns
+              (props.switchAddsProfile
                 ? "Switch account requires a local computer with browser sign-in available."
                 : "Switch account requires a local host with browser sign-in available."))
         }
-        side="top"
-        sideOffset={6}
-        align={undefined}
-      >
-        <span className="flex w-full">
-          <button
-            type="button"
-            aria-label="Switch account"
-            className="group flex w-full items-center gap-3 rounded-lg border border-border/60 bg-foreground/3 p-3 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={
-              !props.canOauth ||
-              props.savePending ||
-              (!props.offersSignIns && props.invalid)
-            }
-            onClick={props.onStartSwitchingAccount}
-          >
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground ring-1 ring-border/60 transition-colors group-hover:text-foreground">
-              <RefreshCw className="size-4" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-ui-sm font-medium text-foreground">
-                Switch account
-              </span>
-              {props.offersSignIns ? null : (
-                <span className="block text-ui-xs text-muted-foreground">
-                  Sign in with a different account for this profile.
-                </span>
-              )}
-            </span>
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-          </button>
-        </span>
-      </TooltipWrapper>
+        onSwitch={props.onStartSwitchingAccount}
+      />
     </>
   );
 }
@@ -888,8 +800,13 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const openSwitchFlow = useProviderProfileAddFlowStore(
     (state) => state.openForSwitch,
   );
+  const switchAddsProfile = switchAccountAddsProfile(
+    providerId,
+    props.profile,
+    signInOutcomes !== null,
+  );
   const startSwitch = (): void => {
-    if (signInOutcomes === null) {
+    if (!switchAddsProfile) {
       setSwitchingAccount(true);
       return;
     }
@@ -954,11 +871,7 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const invalid = trimmedLabel.length === 0;
   const removePresentation = PROFILE_REMOVE_PRESENTATION[props.profile.kind];
   const removeDisabledReason = removePresentation.disabledReason;
-  const dialogCopy = profileEditDialogCopy(
-    props.profile,
-    props.startInReauth,
-    signInOutcomes !== null,
-  );
+  const dialogCopy = profileEditDialogCopy(props.profile, props.startInReauth);
   const eligibilityDisabledReason = profileEligibilityToggleDisabledReason(
     props.state.enabled,
     PROVIDER_DISPLAY_NAMES[providerId],
@@ -1153,7 +1066,7 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
         oauthUnavailableHint={props.oauthUnavailableHint}
         savePending={savePending}
         invalid={invalid}
-        offersSignIns={signInOutcomes !== null}
+        switchAddsProfile={switchAddsProfile}
         onStartSwitchingAccount={startSwitch}
         onCancelSwitchingAccount={() => setSwitchingAccount(false)}
         onCloseAfterSignIn={closeAfterSignIn}

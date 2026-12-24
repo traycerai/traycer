@@ -30,6 +30,7 @@ import {
 } from "@traycer/protocol/host/environment-schemas";
 import { RETIRED_SAME_NAME_IN_PERSONAL_ROWS } from "@traycer/protocol/host/released-wire-rows";
 import { TEAM_TRANSFER_DISCLOSURE_VERSION } from "@traycer/protocol/host/environment/team-transfer-disclosure";
+import { moveDirectionSchema } from "@traycer/protocol/environment/move-plan";
 
 const emptyRequestSchema = lazySchema(() => z.object({}));
 
@@ -595,32 +596,12 @@ export type EnvironmentMoveStartRequest = z.infer<
 >;
 
 /**
- * Answers at once what `outcome` would. The same triple again answers the recorded
- * outcome and restarts nothing.
+ * Repeating the same triple returns the recorded outcome without restarting the move.
  */
 export const environmentMoveStartV10 = defineRpcContract({
   method: "environment.move.start",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentMoveStartRequestSchema,
-  responseSchema: environmentMoveOutcomeAnswerSchema,
-});
-
-/**
- * `attemptId` is bounded loosely, not as a uuid, so that any id the host does
- * not hold reaches it and is answered `not_found`.
- */
-export const environmentMoveOutcomeRequestSchema = lazySchema(() =>
-  z.object({ attemptId: z.string().min(1) }),
-);
-export type EnvironmentMoveOutcomeRequest = z.infer<
-  typeof environmentMoveOutcomeRequestSchema
->;
-
-/** Kept across a host restart until the next stage. */
-export const environmentMoveOutcomeV10 = defineRpcContract({
-  method: "environment.move.outcome",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentMoveOutcomeRequestSchema,
   responseSchema: environmentMoveOutcomeAnswerSchema,
 });
 
@@ -1021,4 +1002,81 @@ export const environmentMoveStopUpgradeV12ToV13 = defineUpgradePath<
   to: { major: 1, minor: 3 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({ ...response, staleSignIns: null }),
+});
+
+/**
+ * Typed error code returned when a move's expected source snapshot hash, plan
+ * hash, or sharing generation changed before execution could commit.
+ */
+export const MOVE_PLAN_STALE_ERROR_CODE = "E_MOVE_PLAN_STALE" as const;
+
+export const environmentMoveExecuteProfileModeSchema = lazySchema(() =>
+  z.enum(["keep-personal", "sign-out"]),
+);
+export type EnvironmentMoveExecuteProfileMode = z.infer<
+  typeof environmentMoveExecuteProfileModeSchema
+>;
+
+/**
+ * `environment.move.execute@1.0` request.
+ *
+ * Deliberately accepts NO client-supplied `operations` array: `authn-v3`
+ * executes the server-stored cloud operations bound to `acceptanceId`, and the
+ * host verifies `expectedSourceSnapshotHash` and `expectedSharingGeneration`
+ * against its live state before committing local binding/materialization.
+ */
+export const environmentMoveExecuteRequestSchema = lazySchema(() =>
+  z.object({
+    planId: z.string().min(1),
+    planHash: sha256HexSchema,
+    acceptanceId: z.string().min(1),
+    direction: moveDirectionSchema,
+    targetEnvironmentId: z.string().min(1).nullable(),
+    targetTeamId: z.string().min(1).nullable(),
+    expectedSourceSnapshotHash: sha256HexSchema.nullable(),
+    expectedSharingGeneration: z.number().int().nonnegative(),
+    profileMode: environmentMoveExecuteProfileModeSchema.nullable().optional(),
+    profileSignIns: z
+      .array(environmentMoveProfileSignInChoiceSchema)
+      .optional(),
+    keepComputerKeys: z.boolean().optional(),
+    delegatedPersonalCredential: z.string().min(1).nullable().optional(),
+  }),
+);
+export type EnvironmentMoveExecuteRequest = z.infer<
+  typeof environmentMoveExecuteRequestSchema
+>;
+
+export const environmentMoveExecuteOutcomeSchema = lazySchema(() =>
+  z.enum(["completed", "plan_stale", "sign-ins-stale", "conflict"]),
+);
+export type EnvironmentMoveExecuteOutcome = z.infer<
+  typeof environmentMoveExecuteOutcomeSchema
+>;
+
+export const environmentMoveExecuteResponseSchema = lazySchema(() =>
+  z.object({
+    outcome: environmentMoveExecuteOutcomeSchema,
+    reason: z.string().min(1).optional(),
+    newEnvironmentId: z.string().min(1).nullable(),
+    newSharingGeneration: z.number().int().nonnegative().optional(),
+    profileResults: z
+      .array(environmentMoveProfileResultSchema)
+      .nullable()
+      .optional(),
+    staleSignIns: z
+      .array(environmentMoveStaleSignInSchema)
+      .nullable()
+      .optional(),
+  }),
+);
+export type EnvironmentMoveExecuteResponse = z.infer<
+  typeof environmentMoveExecuteResponseSchema
+>;
+
+export const environmentMoveExecuteV10 = defineRpcContract({
+  method: "environment.move.execute",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: environmentMoveExecuteRequestSchema,
+  responseSchema: environmentMoveExecuteResponseSchema,
 });

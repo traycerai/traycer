@@ -1,10 +1,15 @@
+import { useId, type ReactNode } from "react";
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { MoreHorizontal, Tag } from "lucide-react";
 import {
   useOrganization,
   organizationPreflight,
+  type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { negotiatedOrganizationHistorySupportsV14 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import type {
   HistorySearchPatch,
   HistorySearchState,
@@ -49,75 +54,246 @@ export function OrganizationHistoryFilters(props: {
 }) {
   const organization = useOrganization();
   if (!organization?.supported) return null;
-  return <LabelHistoryFilters {...props} />;
-}
-function toggled(values: readonly string[], value: string) {
-  return values.includes(value)
-    ? values.filter((v) => v !== value)
-    : [...values, value];
+  return (
+    <LabelHistoryFilters
+      organization={organization}
+      search={props.search}
+      onSearchChange={props.onSearchChange}
+    />
+  );
 }
 type OrganizationFilterProps = {
+  readonly organization: OrganizationContextValue;
   readonly search: HistorySearchState;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
 };
 function LabelHistoryFilters(props: OrganizationFilterProps) {
-  const organization = useOrganization();
-  const client = organization?.client ?? null;
+  const { organization, search, onSearchChange } = props;
+  const { client, userId } = organization;
+  const historyVersion = useHostNegotiatedMethodVersion(
+    client,
+    "organization.history",
+  );
+  const supportsV14 = negotiatedOrganizationHistorySupportsV14(historyVersion);
+  const disableAddingNewLabels =
+    !supportsV14 && (search.taskKinds?.length ?? 0) > 0;
   const facets = useHostQuery({
     client,
     method: "organization.history",
     params: { ...LIST_CLOUD_TASKS_REQUEST, limit: 1, filters: null },
-    cacheKeyIdentity: [organization?.userId ?? null],
-    preflight: organizationPreflight(
-      client,
-      organization?.userId ?? null,
-      "organization.history",
-    ),
-    options: { enabled: organization?.supported === true, staleTime: 30_000 },
+    cacheKeyIdentity: [userId],
+    preflight: organizationPreflight(client, userId, "organization.history"),
+    options: { enabled: true, staleTime: 30_000 },
   });
-  const selectedLabels = props.search.labelNames ?? [];
-  const selectedLabelSet = new Set(selectedLabels);
-  const labelNames = [
-    ...new Set([
-      ...(facets.data?.organizationFacets?.labelNames ?? []),
-      ...selectedLabels,
-    ]),
-  ].sort((a, b) => a.localeCompare(b));
+  const model = buildHistoryLabelFilterModel(
+    search,
+    facets.data?.organizationFacets?.labelNames ?? [],
+  );
   return (
     <FilterSection
       label="Labels"
       trailing={
-        selectedLabels.length > 1 ? (
+        model.selectedLabelKeys.size > 1 ? (
           <MatchModeToggle
-            value={props.search.labelMode ?? "any"}
+            value={search.labelMode ?? "any"}
             selectedLabel="labels"
-            onChange={(labelMode) => props.onSearchChange({ labelMode })}
+            onChange={(labelMode) => onSearchChange({ labelMode })}
           />
         ) : null
       }
     >
-      <div className="max-h-44 overflow-y-auto">
-        {labelNames.map((name) => (
-          <FilterOption
-            key={name}
-            label={name}
-            truncateLabelFromStart={false}
-            count={undefined}
-            checked={selectedLabelSet.has(name)}
-            onToggle={() =>
-              props.onSearchChange({
-                labelNames: toggled(selectedLabels, name),
+      {disableAddingNewLabels ? (
+        <p className="px-1 py-0.5 text-ui-xs text-muted-foreground">
+          Update to combine Type and Labels.
+        </p>
+      ) : null}
+      <div className="flex max-h-44 flex-col gap-0.5 overflow-y-auto">
+        {model.hasSystemLabels ? (
+          <SystemLabelFilterGroup
+            systemLabels={model.systemLabels}
+            selectedLabelKeys={model.selectedLabelKeys}
+            disableUnselected={disableAddingNewLabels}
+            onToggleLabel={(key, name) =>
+              onSearchChange({
+                labelNames: toggleLabelName(model.selectedLabels, key, name),
               })
             }
           />
-        ))}
+        ) : null}
+        {model.hasSystemLabels && model.hasCustomLabels ? (
+          <div role="separator" className="my-1 h-px bg-border" />
+        ) : null}
+        {model.hasCustomLabels ? (
+          <CustomLabelFilterGroup
+            labels={model.customLabels}
+            selectedLabelKeys={model.selectedLabelKeys}
+            disableUnselected={disableAddingNewLabels}
+            onToggleLabel={(key, name) =>
+              onSearchChange({
+                labelNames: toggleLabelName(model.selectedLabels, key, name),
+              })
+            }
+          />
+        ) : null}
         <LabelFilterStatus
           pending={facets.isPending}
           failed={facets.isError}
-          empty={labelNames.length === 0}
+          empty={!model.hasSystemLabels && !model.hasCustomLabels}
         />
       </div>
     </FilterSection>
+  );
+}
+type LabelEntry = readonly [key: string, name: string];
+function toggleLabelName(
+  selectedLabels: ReadonlyArray<string>,
+  key: string,
+  name: string,
+): ReadonlyArray<string> {
+  return selectedLabels.some((selected) => labelNameKey(selected) === key)
+    ? selectedLabels.filter((selected) => labelNameKey(selected) !== key)
+    : [...selectedLabels, name];
+}
+function buildHistoryLabelFilterModel(
+  search: HistorySearchState,
+  facetLabels: ReadonlyArray<string>,
+) {
+  const selectedLabels = search.labelNames ?? [];
+  const selectedLabelKeys = new Set(selectedLabels.map(labelNameKey));
+  const { systemLabels, customLabels } = partitionHistoryLabels(
+    selectedLabels,
+    selectedLabelKeys,
+    facetLabels,
+  );
+  const hasSystemLabels = systemLabels.length > 0;
+  const hasCustomLabels = customLabels.length > 0;
+  return {
+    selectedLabels,
+    selectedLabelKeys,
+    systemLabels,
+    customLabels,
+    hasSystemLabels,
+    hasCustomLabels,
+  };
+}
+function partitionHistoryLabels(
+  selectedLabels: ReadonlyArray<string>,
+  selectedLabelKeys: ReadonlySet<string>,
+  facetLabels: ReadonlyArray<string>,
+): {
+  readonly systemLabels: ReadonlyArray<LabelEntry>;
+  readonly customLabels: ReadonlyArray<LabelEntry>;
+} {
+  const uniqueLabels = [
+    ...new Map(
+      [...selectedLabels, ...facetLabels].map((name) => [
+        labelNameKey(name),
+        name,
+      ]),
+    ),
+  ].sort(([, a], [, b]) => a.localeCompare(b));
+  let importedLabel: LabelEntry | undefined;
+  let automationLabel: LabelEntry | undefined;
+  const customLabels: LabelEntry[] = [];
+  for (const entry of uniqueLabels) {
+    if (entry[0] === "imported") {
+      importedLabel = entry;
+    } else if (entry[0] === "automation") {
+      // Retired system label: suppress from facets when unselected, and keep
+      // under System labels only if a saved filter still carries it.
+      if (selectedLabelKeys.has(entry[0])) automationLabel = entry;
+    } else {
+      customLabels.push(entry);
+    }
+  }
+  const systemLabels: LabelEntry[] = [];
+  if (importedLabel !== undefined) systemLabels.push(importedLabel);
+  if (automationLabel !== undefined) systemLabels.push(automationLabel);
+  return { systemLabels, customLabels };
+}
+function SystemLabelFilterGroup(props: {
+  readonly systemLabels: ReadonlyArray<LabelEntry>;
+  readonly selectedLabelKeys: ReadonlySet<string>;
+  readonly disableUnselected: boolean;
+  readonly onToggleLabel: (key: string, name: string) => void;
+}): ReactNode {
+  return (
+    <LabelFilterGroup heading="System labels">
+      {props.systemLabels.map(([key, name]) => {
+        const checked = props.selectedLabelKeys.has(key);
+        return (
+          <FilterOption
+            key={key}
+            label={name}
+            truncateLabelFromStart={false}
+            count={undefined}
+            leadingIcon={undefined}
+            trailing={<SystemLabelTag />}
+            checked={checked}
+            disabled={props.disableUnselected ? !checked : false}
+            onToggle={() => props.onToggleLabel(key, name)}
+          />
+        );
+      })}
+    </LabelFilterGroup>
+  );
+}
+function CustomLabelFilterGroup(props: {
+  readonly labels: ReadonlyArray<LabelEntry>;
+  readonly selectedLabelKeys: ReadonlySet<string>;
+  readonly disableUnselected: boolean;
+  readonly onToggleLabel: (key: string, name: string) => void;
+}): ReactNode {
+  return (
+    <LabelFilterGroup heading="Your & shared labels">
+      {props.labels.map(([key, name]) => {
+        const checked = props.selectedLabelKeys.has(key);
+        return (
+          <FilterOption
+            key={key}
+            label={name}
+            truncateLabelFromStart={false}
+            count={undefined}
+            leadingIcon={undefined}
+            trailing={undefined}
+            checked={checked}
+            disabled={props.disableUnselected ? !checked : false}
+            onToggle={() => props.onToggleLabel(key, name)}
+          />
+        );
+      })}
+    </LabelFilterGroup>
+  );
+}
+function LabelFilterGroup(props: {
+  readonly heading: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const headingId = useId();
+  return (
+    <div
+      role="group"
+      aria-labelledby={headingId}
+      className="flex flex-col gap-0.5"
+    >
+      <p
+        id={headingId}
+        className="px-1.5 pt-1 pb-0.5 text-ui-xs font-medium text-muted-foreground"
+      >
+        {props.heading}
+      </p>
+      {props.children}
+    </div>
+  );
+}
+function SystemLabelTag(): ReactNode {
+  return (
+    <span
+      aria-hidden="true"
+      className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground"
+    >
+      System
+    </span>
   );
 }
 function LabelFilterStatus(props: {

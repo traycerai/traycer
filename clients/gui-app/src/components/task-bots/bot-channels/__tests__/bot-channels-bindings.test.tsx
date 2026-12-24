@@ -1,3 +1,4 @@
+import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
@@ -22,10 +23,9 @@ import {
   sectionLoaded,
   pendingFields,
   buttonNamed,
+  buttonOf,
   inputNamed,
   handleInput,
-  nth,
-  checkboxes,
   isChecked,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -35,6 +35,74 @@ import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
 
+async function createTelegramBot(user: UserEvent): Promise<void> {
+  await closeSlackService(user);
+  const region = await sectionLoaded();
+  await user.click(
+    within(region).getByRole("button", { name: "Connect Telegram" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Create bot" }));
+  const close = screen.queryByRole("button", { name: "Close Telegram" });
+  if (close !== null) await user.click(close);
+  else {
+    const done = screen.queryByRole("button", { name: "Done" });
+    if (done !== null) await user.click(done);
+  }
+}
+
+async function openSlackService(user: UserEvent): Promise<HTMLElement> {
+  const open = screen.queryByRole("dialog", { name: "Slack" });
+  if (open !== null) return open;
+  const region = await sectionLoaded();
+  await user.click(within(region).getByRole("button", { name: "Slack" }));
+  return screen.findByRole("dialog", { name: "Slack" });
+}
+
+async function openSlackRule(
+  user: UserEvent,
+  channel: string,
+): Promise<HTMLElement> {
+  const service = await openSlackService(user);
+  await user.click(
+    await within(service).findByRole("button", {
+      name: new RegExp(`Starts on for #${channel}:`),
+    }),
+  );
+  return screen.findByRole("group", { name: `Starts on for #${channel}` });
+}
+
+async function closeSlackService(user: UserEvent): Promise<void> {
+  const close = screen.queryByRole("button", { name: "Close Slack" });
+  if (close !== null) await user.click(close);
+  else {
+    const done = screen.queryByRole("button", { name: "Done" });
+    if (done !== null) await user.click(done);
+  }
+}
+
+async function addSlackToDraft(user: UserEvent): Promise<void> {
+  await sectionLoaded();
+  await user.click(screen.getByRole("switch", { name: "Slack" }));
+}
+
+async function pressSave(user: UserEvent, result: string): Promise<void> {
+  await clickSave(user);
+  await waitFor(() => expectSaveResult(result));
+}
+
+async function clickSave(user: UserEvent): Promise<void> {
+  await user.click(buttonNamed("Save"));
+}
+
+async function connectSlack(user: UserEvent, result: string): Promise<void> {
+  await addSlackToDraft(user);
+  await pressSave(user, result);
+}
+
+function expectSaveResult(result: string): void {
+  expect(screen.getByLabelText("Save result").textContent).toBe(result);
+}
+
 describe("a connected bot's channels", () => {
   const enabled = {
     channels: [ENABLED_SLACK],
@@ -42,42 +110,74 @@ describe("a connected bot's channels", () => {
   };
 
   it("shows each binding as a row with what starts the bot, naming a channel by its id when the install's list does not", async () => {
+    const user = userEvent.setup();
     mount(createServer(enabled), EDITABLE);
-
-    const group = await screen.findByRole("group", { name: "Channels" });
-    await within(group).findByText("general");
-    expect(within(group).getByText("C9")).not.toBeNull();
-    expect(checkboxes("Mention").map(isChecked)).toEqual([true, false]);
-    expect(checkboxes("Every message").map(isChecked)).toEqual([false, true]);
-    expect(checkboxes("Emoji").map(isChecked)).toEqual([false, true]);
+    const region = await sectionLoaded();
+    await user.click(within(region).getByRole("button", { name: "Slack" }));
+    const service = await screen.findByRole("dialog", { name: "Slack" });
+    await within(service).findByText("#general");
+    expect(within(service).getByText("#C9")).not.toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: /Starts on for #general/ }),
+    );
+    const general = screen.getByRole("group", {
+      name: "Starts on for #general",
+    });
+    expect(
+      within(general)
+        .getByRole("checkbox", { name: "Mention" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(screen.getByRole("button", { name: /Starts on for #C9/ }));
+    const c9 = screen.getByRole("group", { name: "Starts on for #C9" });
+    expect(
+      within(c9)
+        .getByRole("checkbox", { name: "Every message" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(c9)
+        .getByRole("checkbox", { name: "Emoji" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
     expect(inputNamed("Emoji").value).toBe("eyes");
+    await user.click(buttonNamed("Edit handle"));
     expect(handleInput().value).toBe("triage-bot");
     expect(pendingFields()).toBe("");
   });
 
-  it("adds a channel by keyboard, excluding bound channels, and saves the thread reply", async () => {
+  it("adds an unbound channel and saves its default rules", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ ...enabled, optionsGate: gate.promise });
     const user = userEvent.setup();
     mount(server, EDITABLE);
-
-    const add = await screen.findByRole("button", { name: "Add channel" });
+    const service = await openSlackService(user);
+    const add = await within(service).findByRole("button", {
+      name: "Add channel",
+    });
     expect(add.hasAttribute("disabled")).toBe(true);
     gate.resolve();
     await waitFor(() =>
-      expect(buttonNamed("Add channel").disabled).toBe(false),
+      expect(
+        buttonOf(within(service).getByRole("button", { name: "Add channel" }))
+          .disabled,
+      ).toBe(false),
     );
-    await screen.findByText("general");
-    await user.click(buttonNamed("Add channel"));
-    expect(screen.queryByRole("option", { name: /general/ })).toBeNull();
-    await screen.findByRole("option", { name: /random/ });
-    const search = screen.getByRole("combobox", { name: "Add channel" });
-    expect(document.activeElement).toBe(search);
-    await user.keyboard("{Home}{Enter}");
+    await user.click(
+      within(service).getByRole("button", { name: "Add channel" }),
+    );
+    const picker = await screen.findByRole("dialog", { name: "Add channel" });
+    expect(
+      within(picker).queryByRole("button", { name: "#general" }),
+    ).toBeNull();
+    await user.click(within(picker).getByRole("button", { name: "#random" }));
 
-    expect(checkboxes("Mention")).toHaveLength(3);
-    expect(isChecked(nth(checkboxes("Mention"), 2))).toBe(true);
+    const random = await openSlackRule(user, "random");
+    expect(
+      isChecked(within(random).getByRole("checkbox", { name: "Mention" })),
+    ).toBe(true);
     expect(pendingFields()).toBe("Channels");
+    await closeSlackService(user);
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
@@ -94,9 +194,7 @@ describe("a connected bot's channels", () => {
         createdByUserId: "user-1",
       },
     });
-    expect(
-      create.op === "bindings.create" ? create.binding.triggers : null,
-    ).toEqual([
+    expect(create.binding.triggers).toEqual([
       { kind: "thread_reply", parameters: {} },
       { kind: "mention", parameters: {} },
     ]);
@@ -106,7 +204,10 @@ describe("a connected bot's channels", () => {
     await waitFor(() => {
       expect(pendingFields()).toBe("");
     });
-    expect(checkboxes("Mention")).toHaveLength(3);
+    const savedSlack = await openSlackService(user);
+    await within(savedSlack).findByRole("button", {
+      name: /Starts on for #random:/,
+    });
   });
 
   it("updates a changed binding with the version it read, writing the reaction without its colons and keeping the thread reply", async () => {
@@ -114,18 +215,21 @@ describe("a connected bot's channels", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
-    const mention = nth(checkboxes("Mention"), 0);
-    const everyMessage = nth(checkboxes("Every message"), 0);
-    const emoji = nth(checkboxes("Emoji"), 0);
+    const general = await openSlackRule(user, "general");
+    const mention = within(general).getByRole("checkbox", { name: "Mention" });
+    const everyMessage = within(general).getByRole("checkbox", {
+      name: "Every message",
+    });
+    const emoji = within(general).getByRole("checkbox", { name: "Emoji" });
     await user.click(mention);
     await user.click(everyMessage);
     await user.click(emoji);
     await user.type(
-      nth(screen.getAllByRole("textbox", { name: "Emoji" }), 0),
+      within(general).getByRole("textbox", { name: "Emoji" }),
       ":tada:",
     );
     expect(pendingFields()).toBe("Channels");
+    await closeSlackService(user);
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
@@ -151,8 +255,15 @@ describe("a connected bot's channels", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("C9");
-    await user.click(nth(checkboxes("Every message"), 1));
+    const region = await sectionLoaded();
+    await user.click(within(region).getByRole("button", { name: "Slack" }));
+    await screen.findByRole("dialog", { name: "Slack" });
+    await user.click(screen.getByRole("button", { name: /Starts on for #C9/ }));
+    const c9 = screen.getByRole("group", { name: "Starts on for #C9" });
+    await user.click(
+      within(c9).getByRole("checkbox", { name: "Every message" }),
+    );
+    await closeSlackService(user);
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
@@ -178,13 +289,14 @@ describe("a connected bot's channels", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
-    const mention = nth(checkboxes("Mention"), 0);
+    const general = await openSlackRule(user, "general");
+    const mention = within(general).getByRole("checkbox", { name: "Mention" });
     await user.click(mention);
     expect(pendingFields()).toBe("Channels");
     await user.click(mention);
 
     expect(pendingFields()).toBe("");
+    await closeSlackService(user);
     await user.click(buttonNamed("Save"));
     expect(
       server.requests.filter(
@@ -199,12 +311,18 @@ describe("a connected bot's channels", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
-    await user.click(nth(screen.getAllByRole("button", { name: "Remove" }), 0));
+    const region = await sectionLoaded();
+    await user.click(within(region).getByRole("button", { name: "Slack" }));
+    const service = await screen.findByRole("dialog", { name: "Slack" });
+    await within(service).findByText("#general");
+    await user.click(
+      within(service).getByRole("button", { name: "Remove #general" }),
+    );
 
-    expect(screen.queryByText("general")).toBeNull();
+    expect(within(service).queryByText("#general")).toBeNull();
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
     expect(pendingFields()).toBe("Channels");
+    await closeSlackService(user);
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
@@ -213,7 +331,7 @@ describe("a connected bot's channels", () => {
       ]);
     });
     await waitFor(() => {
-      expect(screen.queryByText("general")).toBeNull();
+      expect(within(service).queryByText("#general")).toBeNull();
       expect(pendingFields()).toBe("");
     });
   });
@@ -226,10 +344,15 @@ describe("a connected bot's channels", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    const group = await screen.findByRole("group", { name: "Channels" });
-    await within(group).findByText("general");
-    expect(within(group).getByText("C9")).not.toBeNull();
-    await user.click(nth(screen.getAllByRole("button", { name: "Remove" }), 0));
+    const service = await openSlackService(user);
+    await within(service).findByRole("button", {
+      name: /Starts on for #general:/,
+    });
+    await within(service).findByRole("button", { name: /Starts on for #C9:/ });
+    await user.click(
+      within(service).getByRole("button", { name: "Remove #general" }),
+    );
+    await closeSlackService(user);
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
@@ -244,11 +367,11 @@ describe("a connected bot's channels", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    const general = await openSlackRule(user, "general");
     expect(buttonNamed("Save").disabled).toBe(false);
-    await user.click(nth(checkboxes("Emoji"), 0));
+    await user.click(within(general).getByRole("checkbox", { name: "Emoji" }));
     expect(buttonNamed("Save").disabled).toBe(true);
-    const name = nth(screen.getAllByRole("textbox", { name: "Emoji" }), 0);
+    const name = within(general).getByRole("textbox", { name: "Emoji" });
     await user.type(name, "two words");
     expect(buttonNamed("Save").disabled).toBe(true);
     expect(name.getAttribute("aria-invalid")).toBe("true");
@@ -256,10 +379,14 @@ describe("a connected bot's channels", () => {
     await user.type(name, ":eyes:");
     expect(buttonNamed("Save").disabled).toBe(false);
 
-    await user.click(nth(checkboxes("Emoji"), 0));
-    await user.click(nth(checkboxes("Mention"), 0));
+    await user.click(within(general).getByRole("checkbox", { name: "Emoji" }));
+    await user.click(
+      within(general).getByRole("checkbox", { name: "Mention" }),
+    );
     expect(buttonNamed("Save").disabled).toBe(true);
-    await user.click(nth(checkboxes("Every message"), 0));
+    await user.click(
+      within(general).getByRole("checkbox", { name: "Every message" }),
+    );
     expect(buttonNamed("Save").disabled).toBe(false);
   });
 
@@ -268,7 +395,10 @@ describe("a connected bot's channels", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    const service = await openSlackService(user);
+    await user.click(
+      within(service).getByRole("button", { name: "Edit handle" }),
+    );
     await user.clear(handleInput());
     await user.type(handleInput(), "has space");
     expect(buttonNamed("Save").disabled).toBe(true);
@@ -281,6 +411,7 @@ describe("a connected bot's channels", () => {
     await user.clear(handleInput());
     await user.type(handleInput(), "@night-watch");
     expect(pendingFields()).toBe("Handle");
+    await closeSlackService(user);
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
@@ -324,11 +455,19 @@ describe("a connected bot's channels", () => {
           advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
         });
         mount(server, EDITABLE);
-        const region = await sectionLoaded();
+        const service = await openSlackService(user);
+        await user.click(
+          within(service).getByRole("button", { name: "Edit handle" }),
+        );
         await user.clear(handleInput());
         await user.type(handleInput(), "new-handle");
+        await closeSlackService(user);
         await user.click(buttonNamed("Save"));
-        await screen.findByText(guidance);
+        await waitFor(() => expectSaveResult("Handle:false"));
+        await openSlackService(user);
+        await within(screen.getByRole("dialog", { name: "Slack" })).findByText(
+          guidance,
+        );
         expect(opsOf(server, "channels.update")).toMatchObject([
           {
             op: "channels.update",
@@ -343,10 +482,8 @@ describe("a connected bot's channels", () => {
         expect(handleInput().getAttribute("aria-invalid")).toBe("false");
 
         const readsBeforeTelegram = opsOf(server, "channels.list").length;
-        const telegramConnect = within(region).getByRole("button", {
-          name: "Connect Telegram",
-        });
-        await user.click(telegramConnect);
+        await createTelegramBot(user);
+        await openSlackService(user);
         await waitFor(() =>
           expect(opsOf(server, "channels.claim")).toHaveLength(1),
         );
@@ -361,6 +498,14 @@ describe("a connected bot's channels", () => {
         expect(screen.getByText(guidance)).not.toBeNull();
 
         if (clearBy === "edit") {
+          const serviceAfterRefresh = await openSlackService(user);
+          if (screen.queryByRole("textbox", { name: "Handle" }) === null) {
+            await user.click(
+              within(serviceAfterRefresh).getByRole("button", {
+                name: "Edit handle",
+              }),
+            );
+          }
           await user.type(handleInput(), "2");
           await waitFor(() => expect(screen.queryByText(guidance)).toBeNull());
           expect(handleInput().getAttribute("aria-invalid")).toBe("false");
@@ -377,8 +522,8 @@ describe("a connected bot's channels", () => {
               readsBeforeTelegram + 1,
             ),
           );
+          expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
           expect(screen.queryByText(guidance)).toBeNull();
-          expect(handleInput().getAttribute("aria-invalid")).toBe("false");
         }
         cleanup();
       }
@@ -386,14 +531,24 @@ describe("a connected bot's channels", () => {
   );
   it("locks every control while the person cannot edit", async () => {
     mount(createServer(enabled), { ...EDITABLE, canEdit: false });
+    const user = userEvent.setup();
+    const service = await openSlackService(user);
 
-    await screen.findByText("general");
-
-    expect(buttonNamed("Add channel").disabled).toBe(true);
-    expect(buttonNamed("Disconnect Slack").disabled).toBe(true);
-    for (const box of checkboxes("Mention")) {
-      expect(box.hasAttribute("disabled")).toBe(true);
-    }
+    expect(
+      buttonOf(within(service).getByRole("button", { name: "Add channel" }))
+        .disabled,
+    ).toBe(true);
+    expect(
+      screen.getByRole("switch", { name: "Slack" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(service)
+        .getByRole("button", { name: /Starts on for #general:/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      screen.queryByRole("group", { name: "Starts on for #general" }),
+    ).toBeNull();
   });
 });
 
@@ -434,6 +589,109 @@ describe("who can message the bot", () => {
     ).toContain("Everyone in the environment");
   });
 
+  /** The names of the choices the field lists, once it shows `value`. */
+  async function choicesUnder(user: UserEvent, value: string) {
+    const select = await screen.findByRole("combobox", {
+      name: "Who can message",
+    });
+    await waitFor(() => expect(select.textContent).toBe(value));
+    await user.click(select);
+    return (await screen.findAllByRole("option")).map(
+      (option) => option.textContent,
+    );
+  }
+
+  const BOT_ACCESS = "People with access to this bot";
+  const ENVIRONMENT = "Everyone in the environment";
+  const ANYONE = "Anyone who can comment or post";
+  const TEAM_BOT = { ...EDITABLE, teamBot: true };
+  const OPEN: ConnectorBotAudienceResponse = {
+    audience: "environment",
+    whoCanMessage: "anyone",
+    updatedAt: STAMP,
+  };
+
+  it.each([
+    ["a team bot", TEAM_BOT, "bot_access", [BOT_ACCESS, ENVIRONMENT, ANYONE]],
+    ["a person's own bot", EDITABLE, "bot_access", [BOT_ACCESS, ENVIRONMENT]],
+    [
+      "a team bot on a server without the choice",
+      TEAM_BOT,
+      undefined,
+      [BOT_ACCESS, ENVIRONMENT],
+    ],
+  ] as const)(
+    "lists the choices of %s",
+    async (_name, options, whoCanMessage, choices) => {
+      const server = createServer({
+        channels: [ENABLED_SLACK],
+        audience: { audience: "bot_access", whoCanMessage, updatedAt: STAMP },
+      });
+      const user = userEvent.setup();
+      mount(server, options);
+
+      expect(await choicesUnder(user, BOT_ACCESS)).toEqual(choices);
+    },
+  );
+
+  it.each([
+    ["anyone", "bot_access", BOT_ACCESS, ANYONE],
+    ["environment", "anyone", ANYONE, ENVIRONMENT],
+  ] as const)("saves a pick of %s", async (sent, stored, from, to) => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      audience: {
+        audience: stored === "anyone" ? "environment" : stored,
+        whoCanMessage: stored,
+        updatedAt: STAMP,
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, TEAM_BOT);
+
+    await choicesUnder(user, from);
+    await user.click(screen.getByRole("option", { name: to }));
+    await pressSave(user, "Who can message:true");
+
+    expect(opsOf(server, "audience.update")).toEqual([
+      {
+        op: "audience.update",
+        write: { ...BOT, audience: sent, updatedAt: STAMP },
+      },
+    ]);
+    await waitFor(() => expect(pendingFields()).toBe(""));
+    expect(
+      screen.getByRole("combobox", { name: "Who can message" }).textContent,
+    ).toBe(to);
+  });
+
+  it("keeps the person's pick of anyone, unsaved, when the server no longer knows it", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      audience: {
+        ...OPEN,
+        audience: "bot_access",
+        whoCanMessage: "bot_access",
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, TEAM_BOT);
+    await choicesUnder(user, BOT_ACCESS);
+    await user.click(screen.getByRole("option", { name: ANYONE }));
+    server.state.audience = { audience: "bot_access", updatedAt: STAMP };
+
+    await pressSave(user, "Who can message:false");
+
+    await waitFor(() => {
+      expect(opsOf(server, "audience.get").length).toBeGreaterThan(1);
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Who can message" }).textContent,
+    ).toBe(ANYONE);
+    expect(pendingFields()).toBe("Who can message");
+    expect(server.state.audience.audience).toBe("bot_access");
+  });
+
   it("is drawn for a bot whose Slack is not connected, and read only once something is offered", async () => {
     const connected = createServer({ channels: [NOT_CONNECTED_SLACK] });
     mount(connected, EDITABLE);
@@ -446,28 +704,36 @@ describe("who can message the bot", () => {
 interface ConnectCase {
   readonly name: string;
   readonly failure: BotConnectorSettingsFailure | null;
-  /** How many times each of the bot's other reads has been asked in all. */
-  readonly reads: number;
+  readonly bindingsReads: number;
+  readonly audienceReads: number;
   readonly shows: string;
 }
 
 const CONNECT_CASES: ReadonlyArray<ConnectCase> = [
-  { name: "lands", failure: null, reads: 2, shows: "Connected" },
+  {
+    name: "lands",
+    failure: null,
+    bindingsReads: 2,
+    audienceReads: 2,
+    shows: "Channels:true",
+  },
   {
     name: "fails with an outage",
     failure: { kind: "unavailable" },
-    reads: 2,
-    shows: "Couldn't connect. Try again.",
+    bindingsReads: 3,
+    audienceReads: 3,
+    shows: "Channels:false",
   },
   {
     name: "is refused",
     failure: { kind: "channel_refused", code: "paid_plan_required" },
-    reads: 1,
-    shows: "A paid Slack plan is required.",
+    bindingsReads: 1,
+    audienceReads: 1,
+    shows: "Channels:false",
   },
 ];
 
-describe("the reads of a bot after a Connect", () => {
+describe("the reads of a bot after enabling Slack", () => {
   it("shows the audience of the read the Connect asked for, never the earlier one it replaced", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({
@@ -482,7 +748,7 @@ describe("the reads of a bot after a Connect", () => {
       expect(opsOf(server, "audience.get")).toHaveLength(1);
     });
     server.state.audience = { audience: "environment", updatedAt: LATER };
-    await user.click(buttonNamed("Connect Slack"));
+    await connectSlack(user, "Channels:true");
 
     await waitFor(() => {
       expect(opsOf(server, "audience.get")).toHaveLength(2);
@@ -502,8 +768,8 @@ describe("the reads of a bot after a Connect", () => {
   });
 
   it.each(CONNECT_CASES)(
-    "has asked the bindings and the audience $reads time(s) in all once a Connect that $name has settled",
-    async ({ failure, reads, shows }) => {
+    "has asked the bindings $bindingsReads and audience $audienceReads times once activation $name has settled",
+    async ({ failure, bindingsReads, audienceReads, shows }) => {
       const server = createServer({
         channels: [DISABLED_SLACK],
         channelUpdateFailure: failure,
@@ -516,28 +782,24 @@ describe("the reads of a bot after a Connect", () => {
         expect(opsOf(server, "bindings.list")).toHaveLength(1);
         expect(opsOf(server, "audience.get")).toHaveLength(1);
       });
-      await user.click(buttonNamed("Connect Slack"));
-
-      await screen.findByText(shows);
+      await connectSlack(user, shows);
       await waitFor(() => {
         expect(view.queryClient.isMutating()).toBe(0);
         expect(view.queryClient.isFetching()).toBe(0);
       });
-      expect(opsOf(server, "bindings.list")).toHaveLength(reads);
-      expect(opsOf(server, "audience.get")).toHaveLength(reads);
+      expect(opsOf(server, "bindings.list")).toHaveLength(bindingsReads);
+      expect(opsOf(server, "audience.get")).toHaveLength(audienceReads);
     },
   );
 });
 
-describe("the picture a Connect sends", () => {
+describe("the picture a channel activation sends on Save", () => {
   const PICTURE_ROUTES = { ...EDITABLE, pictureRoutes: true };
 
-  /** Mounts with every read answered, so the picture read has settled. */
   async function mountSettled(server: Server): Promise<QueryClient> {
     const view = mount(server, PICTURE_ROUTES);
     await sectionLoaded();
     await waitFor(() => {
-      expect(opsOf(server, "picture.get")).toHaveLength(1);
       expect(view.queryClient.isFetching()).toBe(0);
     });
     return view.queryClient;
@@ -548,9 +810,14 @@ describe("the picture a Connect sends", () => {
     const user = userEvent.setup();
     await mountSettled(server);
 
-    await user.click(buttonNamed("Connect Slack"));
+    await addSlackToDraft(user);
+    expect(opsOf(server, "picture.get")).toEqual([]);
+    expect(opsOf(server, "picture.stage")).toEqual([]);
+    expect(opsOf(server, "picture.update")).toEqual([]);
+    expect(opsOf(server, "channels.update")).toEqual([]);
+    await pressSave(user, "Channels:true");
 
-    await screen.findByText("Connected");
+    await waitFor(() => expectSaveResult("Channels:true"));
     expect(
       server.requests
         .map((request) => request.op)
@@ -588,9 +855,13 @@ describe("the picture a Connect sends", () => {
     const user = userEvent.setup();
     await mountSettled(server);
 
-    await user.click(buttonNamed("Connect Slack"));
+    await addSlackToDraft(user);
+    expect(opsOf(server, "picture.stage")).toEqual([]);
+    expect(opsOf(server, "picture.update")).toEqual([]);
+    expect(opsOf(server, "channels.update")).toEqual([]);
+    await pressSave(user, "Channels:true");
 
-    await screen.findByText("Connected");
+    await waitFor(() => expectSaveResult("Channels:true"));
     expect(opsOf(server, "picture.stage")).toEqual([]);
     expect(opsOf(server, "picture.update")).toEqual([]);
     expect(opsOf(server, "channels.update")).toHaveLength(1);
@@ -609,9 +880,13 @@ describe("the picture a Connect sends", () => {
       const user = userEvent.setup();
       await mountSettled(server);
 
-      await user.click(buttonNamed("Connect Slack"));
+      await addSlackToDraft(user);
+      expect(opsOf(server, "picture.stage")).toEqual([]);
+      expect(opsOf(server, "picture.update")).toEqual([]);
+      expect(opsOf(server, "channels.update")).toEqual([]);
+      await pressSave(user, "Channels:true");
 
-      await screen.findByText("Connected");
+      await waitFor(() => expectSaveResult("Channels:true"));
       expect(
         server.requests
           .map((request) => request.op)
@@ -636,179 +911,112 @@ describe("the picture a Connect sends", () => {
     },
   );
 
-  it("says the connect failed, and enables nothing, when the picture does not upload", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      pictureStageFailure: { kind: "unavailable" },
-    });
+  it("enables the channel, sending no picture, when the server does not serve the picture routes", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
     const user = userEvent.setup();
-    await mountSettled(server);
+    mount(server, EDITABLE);
+    await sectionLoaded();
 
-    await user.click(buttonNamed("Connect Slack"));
+    await addSlackToDraft(user);
+    await pressSave(user, "Channels:true");
 
-    await screen.findByText("Couldn't connect. Try again.");
-    expect(opsOf(server, "picture.stage")).toHaveLength(1);
-    expect(opsOf(server, "picture.update")).toEqual([]);
-    expect(opsOf(server, "channels.update")).toEqual([]);
-    expect(screen.queryByText("Connected")).toBeNull();
+    expect(opsOf(server, "picture.stage")).toEqual([]);
+    expect(opsOf(server, "channels.update")).toHaveLength(1);
   });
 
-  describe("when the press reads the picture itself", () => {
-    /** Every request after `since` that sends a picture or enables Slack, in order. */
-    function sentSince(server: Server, since: number): string[] {
-      return server.requests
-        .slice(since)
-        .map((request) => request.op)
-        .filter(
-          (op) =>
-            op === "picture.stage" ||
-            op === "picture.update" ||
-            op === "channels.update",
-        );
-    }
-
-    async function advance(milliseconds: number): Promise<void> {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(milliseconds);
+  it.each<[string, () => Partial<Server["state"]>]>([
+    ["cannot be read", () => ({ pictureFailure: { kind: "unavailable" } })],
+    [
+      "cannot be uploaded",
+      () => ({ pictureStageFailure: { kind: "unavailable" } }),
+    ],
+    [
+      "cannot be named",
+      () => ({ pictureUpdateFailure: { kind: "unavailable" } }),
+    ],
+  ])(
+    "enables the channel, asking for the picture once, when it %s",
+    async (_name, failing) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        ...failing(),
       });
-    }
+      const user = userEvent.setup();
+      await mountSettled(server);
 
-    function newUser(): UserEvent {
-      return userEvent.setup({
+      await addSlackToDraft(user);
+      await pressSave(user, "Channels:true");
+
+      expect(opsOf(server, "picture.get")).toHaveLength(1);
+      expect(opsOf(server, "channels.update")).toHaveLength(1);
+      expect(server.state.picture.pictureId).toBeNull();
+    },
+  );
+
+  function pictureOps(server: Server): string[] {
+    return server.requests
+      .map((request) => request.op)
+      .filter((op) => op.startsWith("picture."));
+  }
+
+  it.each<[string, (gate: Promise<void>) => Partial<Server["state"]>]>([
+    ["read", (gate) => ({ pictureGates: [gate] })],
+    ["uploaded", (gate) => ({ pictureStageGate: gate })],
+    ["named", (gate) => ({ pictureUpdateGate: gate })],
+  ])(
+    "enables the channel ten seconds into a picture that hangs as it is %s, and sends no more of it when it answers",
+    async (_name, hanging) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const gate = Promise.withResolvers<void>();
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        ...hanging(gate.promise),
+      });
+      const user = userEvent.setup({
         advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
       });
-    }
-
-    it("waits for the press's read before staging or enabling, then sends the upload and the channel in order", async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const server = createServer({ channels: [DISABLED_SLACK] });
-      const user = newUser();
       await mountSettled(server);
-      const gate = Promise.withResolvers<void>();
-      server.state.pictureGates.push(gate.promise);
 
-      await user.click(buttonNamed("Connect Slack"));
-      await waitFor(() => {
-        expect(opsOf(server, "picture.get")).toHaveLength(2);
+      await addSlackToDraft(user);
+      await clickSave(user);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
       });
-      await advance(5_000);
-
-      expect(opsOf(server, "picture.stage")).toEqual([]);
       expect(opsOf(server, "channels.update")).toEqual([]);
-      gate.resolve();
-      await screen.findByText("Connected");
-      expect(sentSince(server, 0)).toEqual([
-        "picture.stage",
-        "picture.update",
-        "channels.update",
-      ]);
-    });
-
-    it("says the connect failed, and reads nothing in the background, when the press's read fails; the next press reads and sends again", async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const server = createServer({ channels: [DISABLED_SLACK] });
-      const user = newUser();
-      const view = mount(server, PICTURE_ROUTES);
-      await sectionLoaded();
-      await waitFor(() => {
-        expect(opsOf(server, "picture.get")).toHaveLength(1);
-        expect(view.queryClient.isFetching()).toBe(0);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
       });
-      server.state.pictureFailure = { kind: "unavailable" };
-
-      await user.click(buttonNamed("Connect Slack"));
-
-      await screen.findByText("Couldn't connect. Try again.");
-      await waitFor(() => {
-        expect(view.queryClient.isFetching()).toBe(0);
-      });
-      const asked = opsOf(server, "picture.get").length;
-      await advance(120_000);
-      expect(opsOf(server, "picture.get")).toHaveLength(asked);
-      expect(sentSince(server, 0)).toEqual([]);
-      server.state.pictureFailure = null;
-      const before = server.requests.length;
-      await user.click(buttonNamed("Connect Slack"));
-
-      await screen.findByText("Connected");
-      expect(server.requests.at(before)?.op).toBe("picture.get");
-      expect(sentSince(server, before)).toEqual([
-        "picture.stage",
-        "picture.update",
-        "channels.update",
-      ]);
-    });
-
-    // The section is drawn for the account signed in now, so the press's
-    // failure shows nowhere; what it sent is the proof.
-    it("sends nothing, and enables nothing, when the sign-in moved after the press's read", async () => {
-      const server = createServer({ channels: [DISABLED_SLACK] });
-      const user = userEvent.setup();
-      const queryClient = await mountSettled(server);
-      server.state.onPictureRead = () => {
-        server.state.onPictureRead = null;
-        server.moveClientIdentity("user-2");
-      };
-
-      await user.click(buttonNamed("Connect Slack"));
-      await waitFor(() => {
-        expect(opsOf(server, "picture.get").length).toBeGreaterThan(1);
-        expect(queryClient.isMutating()).toBe(0);
-      });
-
-      expect(sentSince(server, 0)).toEqual([]);
-    });
-
-    it("sends the upload once when the naming lost to newer settings, enables nothing, reads again, and stages anew on the next press", async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const moved = "2026-12-12T11:00:00.000Z";
-      const server = createServer({ channels: [DISABLED_SLACK] });
-      server.state.onPictureStaged = () => {
-        // Another writer moves the settings after the stage answered.
-        server.state.onPictureStaged = null;
-        server.state.picture = { ...server.state.picture, updatedAt: moved };
-      };
-      const user = newUser();
-      await mountSettled(server);
-      const before = {
-        audience: opsOf(server, "audience.get").length,
-        bindings: opsOf(server, "bindings.list").length,
-        pictures: opsOf(server, "picture.get").length,
-      };
-
-      await user.click(buttonNamed("Connect Slack"));
-
-      await screen.findByText("Couldn't connect. Try again.");
-      await advance(120_000);
-      expect(opsOf(server, "picture.stage")).toHaveLength(1);
-      expect(opsOf(server, "picture.update")).toHaveLength(1);
-      expect(opsOf(server, "channels.update")).toEqual([]);
-      expect(opsOf(server, "audience.get").length).toBeGreaterThan(
-        before.audience,
-      );
-      expect(opsOf(server, "bindings.list").length).toBeGreaterThan(
-        before.bindings,
-      );
-      const asked = opsOf(server, "picture.get").length;
-      expect(asked).toBeGreaterThan(before.pictures + 1);
-      await user.click(buttonNamed("Connect Slack"));
-
-      await screen.findByText("Connected");
-      expect(opsOf(server, "picture.get").length).toBeGreaterThan(asked);
-      expect(opsOf(server, "picture.stage")[1]).toEqual({
-        op: "picture.stage",
-        upload: {
-          ...BOT,
-          pngBase64: encodeBase64(mascotPng(BLUE_SAVED.look)),
-          expectedUpdatedAt: moved,
-          source: await botPictureSourceOf(BLUE_SAVED.appearance),
-        },
-      });
-      expect(opsOf(server, "picture.update")[1]).toEqual({
-        op: "picture.update",
-        write: { ...BOT, pictureId: "picture-2", expectedUpdatedAt: moved },
-      });
+      await waitFor(() => expectSaveResult("Channels:true"));
       expect(opsOf(server, "channels.update")).toHaveLength(1);
+      const sent = pictureOps(server);
+
+      await act(async () => {
+        gate.resolve();
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(pictureOps(server)).toEqual(sent);
+    },
+  );
+
+  // The section is drawn for the account signed in now, so the press's
+  // failure shows nowhere; what it sent is the proof.
+  it("sends nothing, and enables nothing, when the sign-in moved after the press's read", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const user = userEvent.setup();
+    const queryClient = await mountSettled(server);
+    server.state.onPictureRead = () => {
+      server.state.onPictureRead = null;
+      server.moveClientIdentity("user-2");
+    };
+
+    await addSlackToDraft(user);
+    await pressSave(user, "Channels:false");
+    await waitFor(() => {
+      expect(opsOf(server, "picture.get")).toHaveLength(1);
+      expect(queryClient.isMutating()).toBe(0);
     });
+
+    expect(opsOf(server, "picture.stage")).toEqual([]);
+    expect(opsOf(server, "channels.update")).toEqual([]);
   });
 });

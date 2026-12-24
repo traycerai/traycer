@@ -19,6 +19,7 @@ import {
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   withHistoryRowPeer,
+  withHistorySyncPending,
   type HistoryListedTask,
 } from "@/lib/history-composition/history-row-peer";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -74,6 +75,12 @@ export interface EpicTaskContexts {
   readonly homeAnsweredTaskIds: ReadonlySet<string>;
   /** Rows whose response affirmatively reported their home status. */
   readonly taskIdsWithHomeAnswer: ReadonlySet<string>;
+  /**
+   * Found task IDs whose batch came from a `@1.6+` peer that sent the
+   * authoritative `ownerEnvironmentIdByTaskId` sibling map. Absent IDs come
+   * from older peers that stripped explicit owner environment IDs.
+   */
+  readonly ownerEnvironmentAnsweredTaskIds: ReadonlySet<string>;
   readonly isFetching: boolean;
   /**
    * Some batch has not answered yet. Unlike `isFetching`, a background
@@ -197,6 +204,7 @@ function combineTaskContextResults(
   const localHomedTaskIds = new Set<string>();
   const homeAnsweredTaskIds = new Set<string>();
   const taskIdsWithHomeAnswer = new Set<string>();
+  const ownerEnvironmentAnsweredTaskIds = new Set<string>();
   const batchRefetches = results.map((result) => async () => {
     await result.refetch();
   });
@@ -217,8 +225,15 @@ function combineTaskContextResults(
     // A row is attributed to the requester's own host, so only a known host
     // lists one.
     if (hostId !== null) {
+      const pending = new Set(result.data.syncPendingTaskIds);
+      const answeredOwner =
+        result.data.ownerEnvironmentIdByTaskId !== undefined;
       for (const [taskId, task] of foundTaskContextRows(result.data)) {
-        tasksById.set(taskId, withHistoryRowPeer(task, hostId));
+        tasksById.set(
+          taskId,
+          withHistorySyncPending(withHistoryRowPeer(task, hostId), pending),
+        );
+        if (answeredOwner) ownerEnvironmentAnsweredTaskIds.add(taskId);
       }
     }
     addHomeAnswers(result.data, { localHomedTaskIds, homeAnsweredTaskIds });
@@ -234,6 +249,7 @@ function combineTaskContextResults(
     localHomedTaskIds,
     homeAnsweredTaskIds,
     taskIdsWithHomeAnswer,
+    ownerEnvironmentAnsweredTaskIds,
     isFetching: results.some((result) => result.isFetching),
     isPending: results.some((result) => result.isPending),
     // Older host: method unsupported → degrade silently to an empty map.

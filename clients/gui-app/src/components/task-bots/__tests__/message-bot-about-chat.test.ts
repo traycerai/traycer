@@ -165,8 +165,14 @@ describe("taskChatMention", () => {
           outcome: "done" as const,
           reason: null,
           kindlessAreUpdating: false,
-          exemptChatIds: [],
-          uncheckedChatIds: [{ chatId: oldBot.id, ownerUserId: "owner" }],
+          chatCreateReadiness: "ready" as const,
+          uncheckedChatIds: [
+            {
+              chatId: oldBot.id,
+              ownerUserId: "owner",
+              reason: "no-evidence" as const,
+            },
+          ],
           setAsideChatIds: [],
           counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
         },

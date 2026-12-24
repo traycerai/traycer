@@ -7,7 +7,9 @@ export type MonitorDeliverySegment = Extract<
 >;
 
 export function isShellDelivery(trigger: AutonomousResumeTrigger): boolean {
+  // A Codex goal's turn rides a live `monitor` trigger too, and is no shell.
   return (
+    trigger.codexGoal === undefined &&
     trigger.mcp === null &&
     (trigger.managedCommand !== null || trigger.kind === "monitor")
   );

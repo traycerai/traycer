@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { useSampleScene } from "@/components/sample-workspace/sample-scene-context";
-import { SAMPLE_LIVE_AGENTS } from "@/components/sample-workspace/sample-workspace-scene";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import {
@@ -9,7 +8,7 @@ import {
 } from "@/stores/notifications/needs-you-items";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { STRIP_AGENT_VISIBLE_MAX } from "./side-strip-tokens";
-import { useStripAgentsMode } from "./strip-agents-mode";
+import { useLiveAgentsInStrip } from "./strip-agents-mode";
 import { useStripTaskExpanded } from "./strip-disclosure";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
 import type { StripTaskRow } from "./strip-sections";
@@ -44,18 +43,15 @@ export interface StripTaskDisclosure {
 /** What the strip draws under one task's row. */
 export interface StripTaskGroup {
   readonly tabId: string;
-  /** The task, or `null` for the layout editor's sample tab. */
-  readonly epicId: string | null;
+  readonly epicId: string;
   /** The row is the task in front, so a click opens in its own canvas. */
   readonly active: boolean;
-  /** Ghosted: the layout editor pointing at Side tab view in Tabs only. */
-  readonly ghost: boolean;
   /** The rows drawn: five, then all of them once "Show N more" is taken. */
   readonly rows: ReadonlyArray<StripGroupRow>;
   /** How many rows "Show N more" would add. */
   readonly more: number;
   readonly showAll: () => void;
-  /** `null` for a task that cannot expand: a cold one, and the sample. */
+  /** `null` for a task that cannot expand: a cold one. */
   readonly disclosure: StripTaskDisclosure | null;
   /**
    * The prompts an expanded Needs you task's own second line still names: those
@@ -85,16 +81,15 @@ export function stripAgentGroupId(tabId: string): string {
  * alone and cannot expand. A task in the Activity view's Needs you section
  * (`row`) names its requests on its own second line, so it nests none: expanded
  * it shows all its agents, waiting ones first, and collapsed nothing; the line
- * then names only the requests no drawn agent says itself. The
- * layout editor's sample tab nests the sample agents, and under the sample
- * scene no real task nests anything.
+ * then names only the requests no drawn agent says itself. Under the layout
+ * editor's sample scene no task nests anything.
  */
 export function useStripTaskGroup(
   tab: HeaderTab | null,
   active: boolean,
   row: StripTaskRow | null,
 ): StripTaskGroup | null {
-  const mode = useStripAgentsMode();
+  const listed = useLiveAgentsInStrip();
   const sample = useSampleScene();
   const epicId = tab?.kind === "epic" ? tab.epicId : null;
   const { warm, agents } = useStripTaskAgents(epicId);
@@ -122,6 +117,8 @@ export function useStripTaskGroup(
         status: "waiting",
         kind: needsYouAgentKind(item.reason),
         since: item.createdAt,
+        // Named from its prompt alone: no chat flag is read for a cold task.
+        unread: false,
       },
       notification: item.row,
       prompt: null,
@@ -177,34 +174,15 @@ export function useStripTaskGroup(
     });
   }, [namedOnRow, shown, needsYou]);
   return useMemo((): StripTaskGroup | null => {
-    if (tab === null || mode === null) return null;
+    if (tab === null || epicId === null || !listed || sample) return null;
     const showAllRows = (): void => {
       setShowAll(true);
     };
-    if (tab.kind === "sample-workspace") {
-      return {
-        tabId: tab.id,
-        epicId: null,
-        active,
-        ghost: mode === "preview",
-        rows: SAMPLE_LIVE_AGENTS.map((agent) => ({
-          agent,
-          notification: null,
-          prompt: null,
-        })),
-        more: 0,
-        showAll: showAllRows,
-        disclosure: null,
-        undrawnNeedsYou: null,
-      };
-    }
-    if (epicId === null || mode !== "live" || sample) return null;
     if (rows.length === 0 && !expandable) return null;
     return {
       tabId: tab.id,
       epicId,
       active,
-      ghost: false,
       rows: shown,
       more: rows.length - shown.length,
       showAll: showAllRows,
@@ -222,7 +200,7 @@ export function useStripTaskGroup(
     };
   }, [
     tab,
-    mode,
+    listed,
     sample,
     epicId,
     active,

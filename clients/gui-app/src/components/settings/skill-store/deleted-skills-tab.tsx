@@ -9,10 +9,20 @@ import {
   useSkillRestore,
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import { useCompactRelativeTime } from "@/lib/relative-time";
-import type { DeletedSkill } from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
-import type { DeletedSkillsView } from "./skill-list-model";
+import {
+  useTraycerSkillChange,
+  useTraycerSkillChanging,
+} from "@/hooks/skill-store/use-traycer-skill-mutation";
+import type {
+  Author,
+  DeletedSkill,
+} from "@/lib/skill-store/skill-store-answers";
+import { TRAYCER_SKILL_MARK } from "./skill-dialog-words";
+import type {
+  DeletedSkillsView,
+  RemovedTraycerSkill,
+} from "./skill-list-model";
+import { ChangedBy } from "./skill-list-tab";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 export function DeletedSkillsTab(props: {
@@ -20,7 +30,7 @@ export function DeletedSkillsTab(props: {
   readonly view: DeletedSkillsView;
   readonly onRetry: () => void;
 }): ReactNode {
-  const { rows, failed } = props.view;
+  const { rows, traycerSkills, failed } = props.view;
   const name = useConfigurationName();
   const failure = failed ? (
     <TeamReadFailed message={skillsReadFailed(name)} onRetry={props.onRetry} />
@@ -33,7 +43,29 @@ export function DeletedSkillsTab(props: {
         </p>
       )
     );
-  if (rows.length === 0 && failure !== null) return failure;
+  const removed = [
+    ...rows.map((row) => ({
+      at: row.skill.deleted.at,
+      row: (
+        <DeletedSkillRow
+          key={row.skill.skillId}
+          environmentId={props.environmentId}
+          {...row}
+        />
+      ),
+    })),
+    ...traycerSkills.map((skill) => ({
+      at: skill.at,
+      row: (
+        <DeletedTraycerSkillRow
+          key={`traycer:${skill.name}`}
+          environmentId={props.environmentId}
+          skill={skill}
+        />
+      ),
+    })),
+  ].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  if (removed.length === 0 && failure !== null) return failure;
   return (
     <>
       {failure}
@@ -41,18 +73,12 @@ export function DeletedSkillsTab(props: {
         aria-label="Deleted skills"
         className="@container/deleted flex flex-col overflow-hidden rounded-lg border border-border/60"
       >
-        {rows.length === 0 ? (
+        {removed.length === 0 ? (
           <p className="px-3 py-4 text-ui-sm text-muted-foreground">
-            Nothing deleted.
+            Nothing removed.
           </p>
         ) : (
-          rows.map((row) => (
-            <DeletedSkillRow
-              key={row.skill.skillId}
-              environmentId={props.environmentId}
-              {...row}
-            />
-          ))
+          removed.map(({ row }) => row)
         )}
       </div>
     </>
@@ -66,50 +92,98 @@ function DeletedSkillRow(props: {
   readonly waiting: boolean;
 }): ReactNode {
   const { skill } = props;
-  const age = useCompactRelativeTime(skill.deleted.at);
+  return (
+    <DeletedRowLayout name={skill.name} removed={skill.deleted} builtIn={false}>
+      {props.restore === null ? null : (
+        <RestoreButton
+          environmentId={props.environmentId}
+          skill={skill}
+          version={props.restore}
+        />
+      )}
+      {props.restore === null && props.waiting ? (
+        <SkillWaitingDot sourcePublisher={null} />
+      ) : null}
+    </DeletedRowLayout>
+  );
+}
+
+function DeletedTraycerSkillRow(props: {
+  readonly environmentId: string;
+  readonly skill: RemovedTraycerSkill;
+}): ReactNode {
+  const { environmentId, skill } = props;
+  const change = useTraycerSkillChange(environmentId, skill.name);
+  const changing = useTraycerSkillChanging(environmentId, skill.name);
+  return (
+    <DeletedRowLayout
+      name={skill.name}
+      removed={
+        skill.at === null
+          ? null
+          : {
+              by: { person: skill.by, bot: null, source: null, agent: null },
+              at: skill.at,
+            }
+      }
+      builtIn
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={changing}
+        onClick={() => change.mutate(true)}
+      >
+        Restore
+        {change.isPending ? <MutedAgentSpinner /> : null}
+      </Button>
+    </DeletedRowLayout>
+  );
+}
+
+function DeletedRowLayout(props: {
+  readonly name: string;
+  /** Null for one of Traycer's skills that arrived off. */
+  readonly removed: { readonly by: Author; readonly at: number } | null;
+  readonly builtIn: boolean;
+  /** Restore, or why it is not offered. */
+  readonly children: ReactNode;
+}): ReactNode {
   return (
     // Wide, the name column leaves room for a built-in name beside its mark.
     // The author truncates in its own slot; the age does not. Under 28rem that
     // pair sits under the name, still short of Restore.
     <div className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm first:border-t-0 @min-[28rem]/deleted:grid-cols-[min(16.25rem,45%)_minmax(0,1fr)_auto]">
       <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
-        {skill.builtIn ? (
+        {props.builtIn ? (
           <>
-            <span className="min-w-0 truncate">{skill.name}</span>
-            <Badge variant="muted">Built-in</Badge>
+            <span className="min-w-0 truncate">{props.name}</span>
+            <Badge variant="muted">{TRAYCER_SKILL_MARK.label}</Badge>
           </>
         ) : (
-          skill.name
+          props.name
         )}
       </span>
-      <span className="col-start-1 row-start-2 flex min-w-0 text-muted-foreground @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1">
-        <span className="min-w-0 truncate">{authorName(skill.deleted.by)}</span>
-        <span className="shrink-0 whitespace-nowrap"> · {age}</span>
+      <span className="col-start-1 row-start-2 flex min-w-0 @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1">
+        {props.removed === null ? null : (
+          <ChangedBy event="Removed" {...props.removed} />
+        )}
       </span>
-      {props.restore === null && !props.waiting ? null : (
-        <span className="col-start-2 row-start-1 row-span-2 flex items-center justify-self-end @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
-          {props.restore === null ? (
-            <SkillWaitingDot />
-          ) : (
-            <RestoreButton
-              environmentId={props.environmentId}
-              skill={skill}
-              version={props.restore}
-            />
-          )}
-        </span>
-      )}
+      <span className="col-start-2 row-start-1 row-span-2 flex items-center justify-self-end empty:hidden @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
+        {props.children}
+      </span>
     </div>
   );
 }
 
 /** Brings the skill back on top of its removal; the lists, read again, move it back. */
-function RestoreButton(props: {
+export function RestoreButton(props: {
   readonly environmentId: string;
   readonly skill: DeletedSkill;
   readonly version: string;
 }): ReactNode {
-  const restore = useSkillRestore(props.environmentId, props.skill, null);
+  const restore = useSkillRestore(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <Button

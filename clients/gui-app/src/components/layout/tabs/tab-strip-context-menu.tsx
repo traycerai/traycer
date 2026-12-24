@@ -8,8 +8,12 @@ import {
   getEpicSessionHostId,
   useEpicSessionHostIdForEpic,
 } from "@/lib/registries/epic-session-registry";
+import { useOptionalHostClient } from "@/lib/host";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
-import { useAppServingDecision } from "@/lib/host/app-serving-decision";
+import {
+  readServingTierHostId,
+  useAppServingDecision,
+} from "@/lib/host/app-serving-decision";
 import {
   useCallback,
   useId,
@@ -76,6 +80,19 @@ import {
   type TabSplitCommandId,
 } from "@/stores/tabs/tab-split-commands";
 
+export interface TaskListPinOverride {
+  /** Whether the row is drawn in Pinned (read or saved copy, plus in-flight pins). */
+  readonly pinned: boolean;
+  /**
+   * Present when the row is drawn in Pinned so the menu offers Unpin without
+   * waiting for `taskPinnedState`, taking `home` from the Pinned row itself.
+   */
+  readonly pinnedRow: {
+    readonly home: "cloud" | "local";
+    readonly hostId: string | null;
+  } | null;
+}
+
 interface TabContextMenuContentProps {
   readonly tab: HeaderTab;
   readonly canClose: boolean;
@@ -83,6 +100,8 @@ interface TabContextMenuContentProps {
   readonly canOpenInNewWindow: boolean;
   readonly canEditTitle: boolean;
   readonly taskPinnedState: TaskPinnedState | null;
+  /** Resolved pin state from the task list's Pinned block, when inside it. */
+  readonly taskListPin?: TaskListPinOverride | null;
   readonly isTaskPinPending: boolean;
   /** The strip's close flow for this tab, the same one its hover × runs. */
   readonly onClose: (tab: HeaderTab) => void;
@@ -181,21 +200,54 @@ function pinActionLabel(
   // fix the wrong thing. None of them says WHERE the task lives - see
   // `history-pin-availability.ts` for that rule.
   if (unavailableReason === "local-home") {
-    return "Pin Task in History \u2014 needs a newer host";
+    return "Pin \u2014 needs a newer host";
   }
   // No remedy named on purpose: the reading may still arrive (a live session
   // that has not resolved it yet) or never (a host that does not own the
   // epic), and neither is something the person can act on from this menu.
   if (unavailableReason === "pin-unknown") {
-    return "Pin Task in History \u2014 pin state unknown";
+    return "Pin \u2014 pin state unknown";
   }
   if (unavailableReason === "preserved-orphan") {
-    return "Pin Task in History \u2014 task deleted";
+    return "Pin \u2014 task deleted";
   }
   if (unavailableReason === "unverified-session") {
-    return "Pin Task in History \u2014 sign-in not confirmed";
+    return "Pin \u2014 sign-in not confirmed";
   }
-  return taskPinned === true ? "Unpin Task in History" : "Pin Task in History";
+  return taskPinned === true ? "Unpin" : "Pin";
+}
+
+function resolveTaskListPinState(
+  reading: TaskPinnedState | null,
+  override: TaskListPinOverride | null | undefined,
+  fallbackHostId: string | null,
+): {
+  readonly taskPinned: boolean | null;
+  readonly effectiveReading: TaskPinnedState | null;
+} {
+  if (override === null || override === undefined) {
+    return {
+      taskPinned: reading === null ? null : reading.pinned,
+      effectiveReading: reading,
+    };
+  }
+  if (override.pinned && override.pinnedRow !== null) {
+    const effectiveReading: TaskPinnedState =
+      reading !== null && reading.pinnedKnown
+        ? { ...reading, pinned: true }
+        : {
+            pinned: true,
+            pinnedKnown: true,
+            home: override.pinnedRow.home === "local" ? "local" : undefined,
+            hostId:
+              reading?.hostId ?? fallbackHostId ?? override.pinnedRow.hostId,
+          };
+    return { taskPinned: true, effectiveReading };
+  }
+  return {
+    taskPinned: reading === null ? null : false,
+    effectiveReading: reading === null ? null : { ...reading, pinned: false },
+  };
 }
 
 /**
@@ -212,27 +264,35 @@ interface EpicTabMenuItemsProps {
   readonly canEditTitle: boolean;
   readonly isTaskPinPending: boolean;
   readonly preservedOrphan: boolean;
+  readonly taskListPin?: TaskListPinOverride | null;
   readonly onEditTitle: (() => void) | null;
 }
 
 function EpicTabMenuItems(
   props: EpicTabMenuItemsProps & {
     readonly taskPinnedState: TaskPinnedState | null;
-    readonly onSetTaskPinned: (pinned: boolean) => void;
+    readonly fallbackHostId: string | null;
+    readonly onSetTaskPinned: (
+      pinned: boolean,
+      reading: TaskPinnedState | null,
+    ) => void;
   },
 ): React.ReactNode {
   const { id: tabId } = props.tab;
-  const { taskPinnedState } = props;
-  const taskPinned = taskPinnedState === null ? null : taskPinnedState.pinned;
-  const localOnly = taskPinnedState?.home === "local";
+  const { taskPinned, effectiveReading } = resolveTaskListPinState(
+    props.taskPinnedState,
+    props.taskListPin,
+    props.fallbackHostId,
+  );
+  const localOnly = effectiveReading?.home === "local";
   const pinReadingUnanswered =
-    taskPinnedState !== null && !taskPinnedState.pinnedKnown;
+    effectiveReading !== null && !effectiveReading.pinnedKnown;
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
   // The computer that owns this local task supplies its pin capability.
   const localHomePinSupported = useEpicPinLocalHomeSupported(
-    taskPinnedState?.hostId,
+    effectiveReading?.hostId,
   );
   const pinUnavailableReason = tabPinUnavailableReason({
     localOnly,
@@ -290,7 +350,7 @@ function EpicTabMenuItems(
             event.preventDefault();
             return;
           }
-          props.onSetTaskPinned(!taskPinned);
+          props.onSetTaskPinned(!taskPinned, effectiveReading);
         }}
         data-testid={`tab-pin-history-${tabId}`}
       >
@@ -331,7 +391,7 @@ function AddressedEpicTabMenuItems(
     sessionHostId === POOL_HOST_ID &&
     props.existingReading?.home !== "local"
   ) {
-    return <PoolEpicTabMenuItems {...props} />;
+    return <PoolEpicTabMenuItems {...props} sessionHostId={sessionHostId} />;
   }
   if (
     sessionHostId !== null &&
@@ -350,6 +410,7 @@ function AddressedEpicTabMenuItems(
   return (
     <AddressedPinItems
       {...props}
+      sessionHostId={sessionHostId}
       reading={
         sessionHostId !== null &&
         windowHostId !== null &&
@@ -362,7 +423,11 @@ function AddressedEpicTabMenuItems(
   );
 }
 
-function PoolEpicTabMenuItems(props: AddressedEpicTabMenuProps): ReactNode {
+function PoolEpicTabMenuItems(
+  props: AddressedEpicTabMenuProps & {
+    readonly sessionHostId: string | null;
+  },
+): ReactNode {
   const reading = usePoolTaskPinReading(props.tab.epicId);
   return <AddressedPinItems {...props} reading={reading} />;
 }
@@ -377,27 +442,71 @@ function ComputerEpicTabMenuItems(
     props.hostId,
     props.existingReading,
   );
-  return <AddressedPinItems {...props} reading={reading} />;
+  return (
+    <AddressedPinItems
+      {...props}
+      sessionHostId={props.hostId}
+      reading={reading}
+    />
+  );
 }
 
 function AddressedPinItems(
   props: AddressedEpicTabMenuProps & {
     readonly reading: TaskPinnedState | null;
+    readonly sessionHostId: string | null;
   },
 ): ReactNode {
-  const { reading, onSetAddressedTaskPinned, tab } = props;
+  const { reading, sessionHostId, onSetAddressedTaskPinned, tab } = props;
+  const hostClient = useOptionalHostClient();
   return (
     <EpicTabMenuItems
       {...props}
       taskPinnedState={onSetAddressedTaskPinned === undefined ? null : reading}
-      onSetTaskPinned={(pinned) => {
+      taskListPin={
+        onSetAddressedTaskPinned === undefined ? null : props.taskListPin
+      }
+      fallbackHostId={sessionHostId}
+      onSetTaskPinned={(pinned, effectiveReading) => {
         if (
-          reading !== null &&
-          getEpicSessionHostId(tab.epicId) === reading.hostId
-        )
-          onSetAddressedTaskPinned?.(pinned, reading);
+          effectiveReading !== null &&
+          canDispatchAddressedPin({
+            epicId: tab.epicId,
+            effectiveReading,
+            taskListPin: props.taskListPin ?? null,
+            callerHostId: hostClient?.getActiveHostId() ?? null,
+          })
+        ) {
+          onSetAddressedTaskPinned?.(pinned, effectiveReading);
+        }
       }}
     />
+  );
+}
+
+function canDispatchAddressedPin(input: {
+  readonly epicId: string;
+  readonly effectiveReading: TaskPinnedState;
+  readonly taskListPin: TaskListPinOverride | null;
+  readonly callerHostId: string | null;
+}): boolean {
+  const liveSessionHostId = getEpicSessionHostId(input.epicId);
+  if (liveSessionHostId !== null) {
+    return liveSessionHostId === input.effectiveReading.hostId;
+  }
+  const pinnedRowHostId =
+    input.taskListPin?.pinned === true
+      ? (input.taskListPin.pinnedRow?.hostId ?? null)
+      : null;
+  if (
+    pinnedRowHostId === null ||
+    input.effectiveReading.hostId !== pinnedRowHostId
+  ) {
+    return false;
+  }
+  return (
+    pinnedRowHostId ===
+    readServingTierHostId("epic.listPinned", input.callerHostId, null, null)
   );
 }
 
@@ -417,6 +526,7 @@ export function TabContextMenuContent(
     canOpenInNewWindow,
     canEditTitle,
     taskPinnedState: existingPinReading,
+    taskListPin,
     isTaskPinPending,
     onClose,
     onCloseOtherTabs,
@@ -438,6 +548,7 @@ export function TabContextMenuContent(
       canEditTitle,
       isTaskPinPending,
       preservedOrphan,
+      taskListPin,
       onEditTitle,
     };
     epicMenu =
@@ -445,7 +556,14 @@ export function TabContextMenuContent(
         <EpicTabMenuItems
           {...epicMenuProps}
           taskPinnedState={existingPinReading}
-          onSetTaskPinned={onSetTaskPinned}
+          fallbackHostId={null}
+          onSetTaskPinned={(pinned, reading) => {
+            if (reading !== null && onSetAddressedTaskPinned !== undefined) {
+              onSetAddressedTaskPinned(pinned, reading);
+            } else {
+              onSetTaskPinned(pinned);
+            }
+          }}
         />
       ) : (
         <AddressedEpicTabMenuItems
@@ -627,7 +745,7 @@ export function HomeTabContextMenu(props: {
 }
 
 /**
- * `epic.getTaskContexts@1.1` cannot express a list row's preservation marker.
+ * `epic.getTaskContexts` cannot express a list row's preservation marker.
  * Its `staleTime: Infinity` cache can therefore still report the deleted
  * cloud task as pinnable. A live epic session has the host's durable pause
  * reason, which is the authoritative open-tab signal for this exception.

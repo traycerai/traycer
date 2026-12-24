@@ -9,8 +9,18 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import {
+  skillRepositoryImportAnswerSchema,
+  skillRepositoryRefusalSchema,
+  skillRepositoryScanAnswerSchema,
+  skillSeenSchema,
+  newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
+  type NewSkillsMode,
+  type SkillMode,
+  traycerSkillSettingSchema,
+  type SkillRepositoryImportAnswer,
+  type SkillRepositoryScanAnswer,
   type SkillWritten,
 } from "./skill-store-answers";
 import {
@@ -52,6 +62,14 @@ export class SkillStoreNotAdmittedError extends Error {
   }
 }
 
+/** The server could not read a repository, and `message` says why. */
+export class SkillRepositoryUnreadableError extends Error {
+  constructor(cause: string) {
+    super(cause);
+    this.name = "SkillRepositoryUnreadableError";
+  }
+}
+
 /** The environment's own refusal codes, which the store answers a person who may not read it. */
 const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
   "environment_not_found",
@@ -62,6 +80,10 @@ const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
 const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["skill_reviewer_only", "Only an admin can do this."],
   ["skill_personal_reviewer_only", "Only an admin can do this."],
+  [
+    "skill_name_bots_and_tasks_only",
+    "Under this name it can apply only to bots and tasks.",
+  ],
 ]);
 
 interface SkillStoreAnswer {
@@ -139,10 +161,33 @@ function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
   return parsed.data;
 }
 
+/** A scan's or an import's answer. */
+function repositoryAnswerAs<T>(
+  answer: SkillStoreAnswer,
+  schema: z.ZodType<T>,
+): T {
+  const refusal = skillRepositoryRefusalSchema.safeParse(answer.body);
+  if (refusal.success)
+    throw new SkillRepositoryUnreadableError(refusal.data.error);
+  return answerAs(answer, schema);
+}
+
 /** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
 export async function readSkillStore<T>(
   caller: SkillStoreCaller,
-  route: Exclude<SkillsRoute, "write" | "places">,
+  route: Exclude<
+    SkillsRoute,
+    | "write"
+    | "traycer-skill"
+    | "places"
+    | "seen"
+    | "repository/scan"
+    | "repository/import"
+    | "repository/check"
+    | "repository/follow"
+    | "repository/change"
+    | "repository/stop"
+  >,
   fields: object,
   schema: z.ZodType<T>,
 ): Promise<T> {
@@ -179,6 +224,53 @@ export async function readSkillPlaces(
   return answerAs(answer, skillPlacesAnswerSchema);
 }
 
+/**
+ * Moves the person's seen moment in the caller's environment to `upTo`, an
+ * activity answer's `readAt`. The store never moves it back, so a late or
+ * repeated call changes nothing.
+ */
+export async function writeSkillsSeen(
+  caller: SkillStoreCaller,
+  upTo: number,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "seen",
+    requestInEnvironment(caller, { upTo }),
+  );
+  answerAs(answer, skillSeenSchema);
+}
+
+/** Sets the mode new skills start on in the caller's environment, and answers the one now held. Only the environment's reviewer is let. */
+export async function writeNewSkillsSetting(
+  caller: SkillStoreCaller,
+  mode: NewSkillsMode,
+): Promise<NewSkillsMode> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "new-skills",
+    requestInEnvironment(caller, { mode }),
+  );
+  return answerAs(answer, newSkillsSettingSchema).mode;
+}
+
+/** Removes one of Traycer's skills from the caller's environment, or brings it back, for anyone in it. */
+export async function writeTraycerSkillSetting(
+  caller: SkillStoreCaller,
+  name: string,
+  enabled: boolean,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "traycer-skill",
+    requestInEnvironment(caller, { name, enabled }),
+  );
+  answerAs(answer, traycerSkillSettingSchema);
+}
+
 export type SkillStoreWriteAnswer =
   | { readonly kind: "written"; readonly answer: SkillWritten }
   | { readonly kind: "stale" };
@@ -204,4 +296,44 @@ export async function writeSkillStore(
     answer.status === 200 ? skillWrittenSchema.safeParse(answer.body) : null;
   if (written === null || !written.success) throw new Error();
   return { kind: "written", answer: written.data };
+}
+
+/** Scans a GitHub repository reference for valid skills in `caller.environmentId`. */
+export async function scanSkillRepository(
+  caller: SkillStoreCaller,
+  input: string,
+): Promise<SkillRepositoryScanAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/scan",
+    requestInEnvironment(caller, { input }),
+  );
+  return repositoryAnswerAs(answer, skillRepositoryScanAnswerSchema);
+}
+
+/** Imports selected skills from a scanned GitHub repository commit. */
+export async function importSkillRepository(
+  caller: SkillStoreCaller,
+  body: {
+    readonly source: {
+      readonly owner: string;
+      readonly repo: string;
+      readonly refKind: "branch" | "pinned";
+      readonly ref: string;
+      readonly commitSha: string;
+      readonly subpath: string;
+    };
+    readonly skillNames: readonly string[];
+    readonly appliesTo: object;
+    readonly mode: SkillMode;
+  },
+): Promise<SkillRepositoryImportAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/import",
+    requestInEnvironment(caller, body),
+  );
+  return repositoryAnswerAs(answer, skillRepositoryImportAnswerSchema);
 }

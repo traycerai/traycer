@@ -56,6 +56,13 @@ const EDGE_ZONE_PX = 100;
 /** The most rows the window may mount: a viewport, its overscan and the rows held for focus. */
 const MOUNTED_ROW_LIMIT = 70;
 
+/**
+ * The checkout's files for the walk of the whole list: enough for it to be
+ * over 50,000px of rows and take more than 50 stops, and no more, since each
+ * stop is paid for in frames.
+ */
+const WALKED_FILE_COUNT = 1700;
+
 async function open(page: Page, query: string): Promise<void> {
   await page.setViewportSize({ width: 1000, height: 1400 });
   await page.goto(`${fixture("artifact-tree-windowing")}${query}`);
@@ -190,11 +197,11 @@ async function scanList(
 test("scrolling the whole list leaves no blank band and no overlapping rows", async ({
   page,
 }) => {
-  await open(page, "");
+  await open(page, `?files=${String(WALKED_FILE_COUNT)}`);
   await page.evaluate(() => {
     window.__artifactTreeProbe?.expandAllFolders();
   });
-  // Every folder open: the list is now thousands of rows long.
+  // Every folder open: the list is now well over a thousand rows long.
   await expect
     .poll(() => region(page).evaluate((node) => node.scrollHeight))
     .toBeGreaterThan(50_000);
@@ -211,7 +218,7 @@ test("scrolling the whole list leaves no blank band and no overlapping rows", as
   const report = await scanList(page, null);
 
   expect(report.problems).toEqual([]);
-  // The task is thousands of rows long, and every stop mounted only a window.
+  // The list is over 50,000px long, and every stop mounted only a window.
   expect(report.total).toBeGreaterThan(50_000);
   expect(report.stops).toBeGreaterThan(50);
   expect(report.mostMounted).toBeLessThan(MOUNTED_ROW_LIMIT);
@@ -406,26 +413,29 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
     )
     .toBe(1);
 
-  // The target scrolls under the pointer: keep aiming at it until the drag
-  // names it as the row it would reparent onto.
+  // The outer fifth of the viewport keeps auto-scrolling. A highlight there
+  // can move to the next row between pointer move and release. Wait for the
+  // target to reach the interior before aiming, and check the release point.
   await expect
     .poll(
       async () => {
         const view = await boxOf(region(page));
         const rowBox = await target.boundingBox();
         if (
-          rowBox !== null &&
-          rowBox.y >= view.y &&
-          rowBox.y + rowBox.height <= view.y + view.height
+          rowBox === null ||
+          rowBox.y + rowBox.height > view.y + view.height * 0.75
         ) {
-          await page.mouse.move(rowBox.x + 60, rowBox.y + rowBox.height / 2);
-        } else {
-          // Mounted below the window, not yet in view: keep scrolling to it.
           await nudge();
+          return null;
         }
-        return page.evaluate(() =>
-          window.__artifactTreeProbe?.reparentTarget(),
-        );
+        const x = rowBox.x + 60;
+        const y = rowBox.y + rowBox.height / 2;
+        await page.mouse.move(x, y);
+        return target.evaluate((element, pointerY) => {
+          const bounds = element.getBoundingClientRect();
+          if (pointerY < bounds.top || pointerY >= bounds.bottom) return null;
+          return window.__artifactTreeProbe?.reparentTarget();
+        }, y);
       },
       { timeout: 15_000, intervals: [50] },
     )

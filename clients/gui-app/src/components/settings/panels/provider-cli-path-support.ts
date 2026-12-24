@@ -12,7 +12,7 @@ import {
 } from "@traycer/protocol/host/registry";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 
-export const ANTIGRAVITY_CLI_MIN_VERSION = "1.5.23";
+export const ANTIGRAVITY_CLI_MIN_VERSION = "1.6.2";
 
 /**
  * Whether the user may point this provider at an executable of their own
@@ -33,7 +33,7 @@ export function providerSupportsCustomCliPath(
 
 const STRICT_SEMVER_RE =
   /^v?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<prerelease>-[0-9A-Za-z.-]+|)(?:\+[0-9A-Za-z.-]+)?$/u;
-const MIN_VERSION_PARTS = [1, 5, 23] as const;
+const MIN_VERSION_PARTS = [1, 6, 2] as const;
 
 export function isBelowAntigravityCliMinVersion(
   version: string | null,

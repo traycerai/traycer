@@ -15,10 +15,14 @@ import {
 } from "../use-chat-composer-submit";
 import { createPromptTextEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { Attachment } from "@/lib/composer/types";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 
 /**
  * `/btw` interception inside `useChatComposerSubmit`, modeled on
@@ -44,7 +48,9 @@ function mountSubmit(args: {
   readonly onSubmitMessage:
     | ((input: ChatComposerSubmitInput) => boolean)
     | null;
-  readonly onSideChat: ((input: ChatComposerSideChatInput) => boolean) | null;
+  readonly onSideChat:
+    | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
+    | null;
 }) {
   const pickerStore = createComposerPickerStore();
   const toolbarStore = createComposerToolbarStore({
@@ -68,35 +74,38 @@ function mountSubmit(args: {
     hostId: null,
   });
 
-  return renderHook(() =>
-    useChatComposerSubmit({
-      taskId: args.taskId,
-      draftAddress: epic1Chat(args.taskId),
-      draftStored: true,
-      textOnly: false,
-      editorRef: args.editorRef,
-      pickerStore,
-      toolbarStore,
-      activeTurnStatus: null,
-      steerCapable: false,
-      steerEnabled: true,
-      steerProtocolSupported: true,
-      getActiveTurnForSteer: () => null,
-      hasPendingApprovals: false,
-      sendDisabled: false,
-      sendDisabledHint: null,
-      workspaceBlocked: false,
-      imagesUnsupported: false,
-      attachmentPreparationPending: false,
-      onSubmitMessage: args.onSubmitMessage,
-      onSideChat: args.onSideChat,
-      targetHostId: null,
-      queueEditTargetId: null,
-      // The gate is off in these fixtures: they predate it and assert the
-      // inline behaviour, which is what `false` preserves exactly.
-      getDraftBlobBridgeSupported: () => false,
-    }),
-  );
+  return {
+    toolbarStore,
+    ...renderHook(() =>
+      useChatComposerSubmit({
+        taskId: args.taskId,
+        draftAddress: epic1Chat(args.taskId),
+        draftStored: true,
+        textOnly: false,
+        editorRef: args.editorRef,
+        pickerStore,
+        toolbarStore,
+        activeTurnStatus: null,
+        steerCapable: false,
+        steerEnabled: true,
+        steerProtocolSupported: true,
+        getActiveTurnForSteer: () => null,
+        hasPendingApprovals: false,
+        sendDisabled: false,
+        sendDisabledHint: null,
+        workspaceBlocked: false,
+        imagesUnsupported: false,
+        attachmentPreparationPending: false,
+        onSubmitMessage: args.onSubmitMessage,
+        onSideChat: args.onSideChat,
+        targetHostId: null,
+        queueEditTargetId: null,
+        // The gate is off in these fixtures: they predate it and assert the
+        // inline behaviour, which is what `false` preserves exactly.
+        getDraftBlobBridgeSupported: () => false,
+      }),
+    ),
+  };
 }
 
 describe("useChatComposerSubmit: /btw side-chat interception", () => {
@@ -232,4 +241,118 @@ describe("useChatComposerSubmit: /btw side-chat interception", () => {
     expect(onSideChat).not.toHaveBeenCalled();
     expect(onSubmitMessage).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("useChatComposerSubmit: an async side chat answering after the draft moved", () => {
+  const TASK = "task-btw-late";
+  const address = epic1Chat(TASK);
+  const doc = (text: string): JsonContent => ({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  });
+  const annotation: BrowserAnnotationRecord = {
+    kind: "browser-annotation",
+    annotationId: "annotation-late",
+    source: {
+      kind: "canvas",
+      artifactId: "canvas-1",
+      artifactTitle: "Wiring",
+      boardPath: "boards/home.html",
+      canvasPage: null,
+    },
+    capturedAt: 1,
+    comment: "",
+    counts: { elements: 1, regions: 0, strokes: 0 },
+    elements: [],
+    imageFileName: "crop.png",
+    imageHash: null,
+    droppedElementCount: 0,
+  };
+
+  /** Presses Send on `/btw ...` with the create still out, then returns the open answer. */
+  function pressWithAnswerOut() {
+    const answer = Promise.withResolvers<boolean>();
+    const editor = createPromptTextEditorHandle("/btw why is it slow?");
+    const clear = vi.fn(editor.clear);
+    const editorRef = createRef<ComposerPromptEditorHandle | null>();
+    editorRef.current = { ...editor, clear };
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(address, doc("/btw why is it slow?"), null);
+    const { result, toolbarStore } = mountSubmit({
+      taskId: TASK,
+      editorRef,
+      onSubmitMessage: null,
+      onSideChat: () => answer.promise,
+    });
+    act(() => {
+      result.current.submitDraft("enter");
+    });
+    return { answer, clear, editorRef, toolbarStore };
+  }
+
+  it("clears the submitted draft when nothing moved", async () => {
+    const { answer, clear } = pressWithAnswerOut();
+
+    await act(async () => {
+      answer.resolve(true);
+      await answer.promise;
+    });
+
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the submitted draft when a toolbar setting changed after Send", async () => {
+    const { answer, clear, toolbarStore } = pressWithAnswerOut();
+    act(() => {
+      toolbarStore.getState().setReasoning("high");
+    });
+
+    await act(async () => {
+      answer.resolve(true);
+      await answer.promise;
+    });
+
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      "a text edit",
+      () =>
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(address, doc("/btw edited"), null),
+    ],
+    [
+      "a new annotation",
+      () =>
+        useComposerDraftStore
+          .getState()
+          .restoreBrowserAnnotations(address, [annotation]),
+    ],
+    [
+      "another editor taking over",
+      (ref: RefObject<ComposerPromptEditorHandle | null>) => {
+        ref.current = createPromptTextEditorHandle("/btw another chat");
+      },
+    ],
+  ])(
+    "keeps the draft when the answer arrives after %s",
+    async (_label, change) => {
+      const { answer, clear, editorRef } = pressWithAnswerOut();
+      act(() => {
+        change(editorRef);
+      });
+      const edited = readComposerDraftSnapshot(address);
+
+      await act(async () => {
+        answer.resolve(true);
+        await answer.promise;
+      });
+
+      expect(clear).not.toHaveBeenCalled();
+      expect(readComposerDraftSnapshot(address)).toEqual(edited);
+    },
+  );
 });

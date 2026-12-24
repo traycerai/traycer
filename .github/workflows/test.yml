@@ -1027,29 +1027,31 @@ jobs:
             /^clients\/shared\// ||
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/(bounded-record|context-usage-rows|json-values-equal|order-merge|provider-ordering|rate-limit-providers|theme-presets)\.ts$/ ||
-            /^clients\/gui-app\/src\/lib\/(editor\/prosemirror-json|notifications\/notification-category|providers\/provider-ambient-auth|workspace\/workspace-file-list-tree|worktree\/(removed-worktree-refs|resolve-primary-path))\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/(editor\/prosemirror-json|notifications\/notification-(category|severity)|providers\/provider-ambient-auth|workspace\/workspace-file-list-tree|worktree\/(removed-worktree-refs|resolve-primary-path))\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/layout\/(arrangement-persist|layout-arrangement|layout-presets|layout-values(-persist)?|rail)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/persist\/(apply-(account-|device-)?preference-operation|device-preference-lists|layout-record-versions|persist-options|preference-migrations)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/themes\/(builtin-palettes|theme-definition|theme-library(-operations)?)\.ts$/ ||
             /^clients\/gui-app\/src\/stores\/(composer\/composer-(harness-memory|run-settings)|epics\/(git-panel|left-panel|pr-panel)|layout\/layout|onboarding\/onboarding|workspace\/workspace-folders|worktree\/worktree-intent-(memory|staging))-persisted\.ts$/ ||
-            /^clients\/gui-app\/src\/stores\/(file-tree\/file-tree-expansion|onboarding\/setup-guides|settings\/(feature-announcements|share-on-x-nudge)-record|workspace\/workspace-folders-operations)\.ts$/ ||
+            /^clients\/gui-app\/src\/stores\/(file-tree\/file-tree-expansion|host\/surface-host-key|onboarding\/setup-guides|settings\/(feature-announcements|share-on-x-nudge)-record|workspace\/workspace-folders-operations)\.ts$/ ||
             /^protocol\/src\/(auth|config|framework)\// ||
             /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
             /^protocol\/src\/common\/(opencode-line|registry|schemas|workspace-association)\.ts$/ ||
+            /^protocol\/src\/environment\/(connector-bindings|connector-catalogue|connector-provider-labels|connector-trigger-descriptors)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/(event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
             /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|connector-proposal|content-blocks|foundation|images)\.ts$/ ||
-            /^protocol\/src\/persistence\/epic\/(markdown-revision|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
-            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|chat-subscribe-connector-minors|chat-subscribe-held-records|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
+            /^protocol\/src\/persistence\/epic\/(markdown-revision|markdown-revision-json|markdown-revision-limits|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|chat-subscribe-access-publication|chat-subscribe-connector-minors|chat-subscribe-held-records|codex-goal|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
             /^protocol\/src\/host\/agent\/shared\.ts$/ ||
             /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
             /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
             /^protocol\/src\/host\/courier\/person-reaction\.ts$/ ||
+            /^protocol\/src\/host\/epic\/chat-appearance\.ts$/ ||
             /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
             /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|loopback-tunnel|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|handoff|secrets|setup)|slack-app|tunnel-stream|worktree-schemas)\.ts$/ ||
-            /^protocol\/src\/host-transport\/(chunking|mux|remote\/(logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
+            /^protocol\/src\/host-transport\/(chunking|mux|stream-session|remote\/(logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
             /^protocol\/src\/crypto\/(noise\/(bytes|cipher-state|constants|errors|handshake-state|index|primitives|replay-window|session|symmetric-state)|pq\/index)\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||

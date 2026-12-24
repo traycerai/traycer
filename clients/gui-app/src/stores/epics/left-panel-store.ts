@@ -167,12 +167,12 @@ interface LeftPanelStore {
   readonly mainCollapsedByTabId: Readonly<Record<string, boolean>>;
   readonly sidebarWidthPx: number;
   /**
-   * Per-section collapse, for a panel that is one of a STACKED PAIR and only
-   * then (L-166). A collapsed section hands its space to its partner, so the
-   * sidebar body is never empty because of it - which is the defect
-   * found when the body drew one section and still read this flag. A panel
-   * standing alone is never collapsible and draws no chevron; "collapse the
-   * sidebar" has one owner in {@link LeftPanelStore.mainCollapsedByTabId}.
+   * Per-section collapse, for Bots and for a panel that is one of a STACKED
+   * PAIR (L-166). A stacked section hands its space to its partner; Bots alone
+   * leaves the body empty under its header, whose chevron opens it again. Any
+   * other panel standing alone is never collapsible and draws no chevron;
+   * "collapse the sidebar" has one owner in
+   * {@link LeftPanelStore.mainCollapsedByTabId}.
    */
   readonly panelSectionCollapsedByPanelId: PanelSectionCollapsedByPanelId;
   /**

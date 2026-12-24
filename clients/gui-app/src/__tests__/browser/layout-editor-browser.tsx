@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -63,6 +63,7 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout-editor/layout-editor.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE PARITY REGRESSION (L-11, L-53, L-85), in real Chrome with the real
@@ -286,12 +287,16 @@ function LiveDockChips(): ReactNode {
     regionId: "sandboxes",
     instanceId: SAMPLE_TILE_ID,
   });
-  // Five dock members, and the count is load-bearing rather than
+  // Six dock members, and the count is load-bearing rather than
   // incidental: a `refs` table that misses a `SAMPLE_DOCK` chip hands it an
   // `undefined` hotspot - so it draws a chip that registers no region, and the
   // coverage claim below reports it as a region with no live leaf anywhere.
   const todo = useLayoutRegion({
     regionId: "todo",
+    instanceId: SAMPLE_TILE_ID,
+  });
+  const goal = useLayoutRegion({
+    regionId: "goal",
     instanceId: SAMPLE_TILE_ID,
   });
   const refs: Readonly<
@@ -302,6 +307,7 @@ function LiveDockChips(): ReactNode {
     background: background.ref,
     sandboxes: sandboxes.ref,
     todo: todo.ref,
+    goal: goal.ref,
   };
   const chips = SAMPLE_DOCK.map((chip) => ({
     ...chip,
@@ -392,9 +398,7 @@ function ClipFadeCase(): ReactNode {
  * - the whole fixture inside a `LazyMotion` would also hand `contextUsage` a
  * live leaf it is excused from having.
  */
-const dockMetricQueryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const dockMetricQueryClient = createPageQueryClient();
 
 const dockMetricRunnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -671,7 +675,6 @@ function applyPlacementQuery(): void {
     ...arrangement,
     tabStripPlacement: tabs === "left" || tabs === "right" ? tabs : "top",
     sidebarSide: sidebar === "right" ? "right" : "left",
-    sideStripView: params.get("view") === "activity" ? "activity" : "layered",
   });
   useSideTabStripStore.getState().setCollapsed(params.get("collapsed") === "1");
 }

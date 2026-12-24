@@ -1,23 +1,40 @@
+import "fake-indexeddb/auto";
 import {
   act,
   cleanup,
   render,
+  renderHook,
   screen,
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
+  HostNotificationsCloudFeedRowV112,
   HostNotificationsSummaryV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { AppIconBadgeCountSource } from "@traycer-clients/shared/platform/runner-host";
+import { createIndexedDbViewReplicaBackend } from "@traycer-clients/shared/view-replica/indexeddb-backend";
+import { ViewReplicaStore } from "@traycer-clients/shared/view-replica/store";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { TestRouterProvider } from "../../../__tests__/with-test-router";
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { createPhoneNotificationRig } from "@/components/layout/__tests__/phone-notification-test-rig";
+import {
+  resetSkillBell,
+  seedSkillBell,
+} from "@/components/notifications/__tests__/skill-bell-fixtures";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
@@ -33,11 +50,23 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { usePushCountedSeveritiesStore } from "@/stores/notifications/counted-notification-severities-store";
+import {
+  notificationFeedReplicaAddress,
+  notificationFeedReplicaService,
+} from "@/lib/view-replica/notification-feed-replica";
+import {
+  VIEW_REPLICA_DB_NAME,
+  viewReplicaStore,
+} from "@/lib/view-replica/view-replica-store";
+import {
+  useAttentionNotificationIds,
+  useMergedNotificationUnreadCount,
+} from "@/stores/notifications/merged-notifications";
+import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
 
 // The notifications row is not exported. The drawer's task list asks a host
 // runtime this file does not mount, so those reads are stubbed. The row's mark
@@ -134,11 +163,11 @@ function signIn(): void {
 }
 
 function resetPlanes(): void {
-  __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useCloudNotificationsStore.getState().reset();
   useNeedsYouTaskCountStore.setState({ count: 0 });
+  resetSkillBell();
   useSettingsStore.setState({
     notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
   });
@@ -341,6 +370,117 @@ describe("useAppIconBadge", () => {
     useAuthStore.getState().setSignedOut();
   });
 
+  it.each([
+    { page: "an uncounted invitation", saved: 0, mixed: false },
+    { page: "an already counted invitation", saved: 1, mixed: false },
+    { page: "a muted invitation beside a failure", saved: 1, mixed: true },
+  ])(
+    "shows one badge for $page before and after the first snapshot",
+    async ({ saved, mixed }) => {
+      notificationFeedModeRef.value = "cloud";
+      const accountId = SIGNED_IN_PROFILE.userId;
+      const address = notificationFeedReplicaAddress(
+        accountId,
+        "badge-cloud-tier",
+      );
+      if (address === null) throw new Error("Expected a feed address");
+      const rows: HostNotificationsCloudFeedRowV112[] = [
+        collabInviteRow({
+          entryId: "invite",
+          epicId: "invited-task",
+          readAt: null,
+        }),
+      ];
+      if (mixed) {
+        rows.push({
+          ...readCloudRow("failure", 9),
+          entry: hostFailure("failure", 9, null),
+        });
+        useSettingsStore.setState({
+          notificationNotify: {
+            ...DEFAULT_NOTIFICATION_NOTIFY,
+            needs_action: false,
+          },
+        });
+      }
+
+      const previous = new ViewReplicaStore(
+        createIndexedDbViewReplicaBackend(
+          () => globalThis.indexedDB,
+          VIEW_REPLICA_DB_NAME,
+        ),
+      );
+      onTestFinished(() =>
+        viewReplicaStore.evict({ kind: "identity-retired" }),
+      );
+      await previous.warm(accountId);
+      previous.write(
+        notificationFeedReplicaService,
+        address,
+        {
+          rows,
+          summary: {
+            totalCount: rows.length,
+            unreadCount: saved,
+            attentionCount: saved,
+          },
+          cloudFeedVersion: { major: 1, minor: 12 },
+        },
+        { observedAt: 100, sourceGeneration: 7 },
+      );
+      await previous.drain();
+
+      await viewReplicaStore.warm(accountId);
+      const hit = viewReplicaStore.read(
+        notificationFeedReplicaService,
+        address,
+      );
+      if (hit === null) throw new Error("Expected the previous feed page");
+      const store = useCloudNotificationsStore.getState();
+      store.seedFromReplica({
+        ...hit.page,
+        accountId,
+        sourceGeneration: hit.sourceGeneration,
+      });
+      const counts: number[] = [];
+      await renderPublisher({
+        countSource: "attention",
+        drawer: false,
+        setCount: (count) => {
+          counts.push(count);
+          return Promise.resolve();
+        },
+      });
+      const { result } = renderHook(() => ({
+        unread: useMergedNotificationUnreadCount(),
+        attention: useAttentionNotificationIds().length,
+      }));
+      function expectCounts(): void {
+        expect(result.current).toEqual({
+          unread: rows.length,
+          attention: rows.length,
+        });
+        expect(renderedInteger("notifications-attention-count")).toBe(1);
+        expect(new Set(counts)).toEqual(new Set([1]));
+      }
+      expect(useCloudNotificationsStore.getState().paintedFrom).toBe("replica");
+      expectCounts();
+      act(() => {
+        store.applySnapshot({
+          rows,
+          summary: {
+            totalCount: rows.length,
+            unreadCount: rows.length,
+            attentionCount: rows.length,
+          },
+          version: 8,
+        });
+      });
+      expect(useCloudNotificationsStore.getState().paintedFrom).toBe("live");
+      expectCounts();
+    },
+  );
+
   it("publishes the number the bell renders for each mark", async () => {
     const counts: number[] = [];
     await renderPublisher({
@@ -400,6 +540,64 @@ describe("useAppIconBadge", () => {
     expectNoBellNumber();
     expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
+    await expectPublished(counts, 0);
+  });
+
+  it("publishes the tasks alone while changed-without-approval lines wait, and nothing for the lines", async () => {
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+    });
+    const counts: number[] = [];
+    await renderPublisher({
+      countSource: "bell",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+
+    act(() => {
+      applyHostSummary(0, 0);
+      seedSkillBell(SIGNED_IN_PROFILE.userId, { decisions: 0, notices: 2 });
+      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+    });
+    expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
+    await expectPublished(counts, NEEDS_YOU);
+
+    act(() => {
+      useNeedsYouTaskCountStore.setState({ count: 0 });
+    });
+    // The lines are left: a dot, which the icon does not carry.
+    expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
+    expectNoBellNumber();
+    await expectPublished(counts, 0);
+  });
+
+  it("publishes the failures alone while waiting skill rows wait beside them, and nothing for the rows", async () => {
+    const counts: number[] = [];
+    await renderPublisher({
+      countSource: "bell",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+
+    act(() => {
+      applyHostSummary(0, ATTENTION);
+      seedSkillBell(SIGNED_IN_PROFILE.userId, { decisions: 2, notices: 0 });
+    });
+    expect(renderedInteger("notifications-attention-count")).toBe(ATTENTION);
+    await expectPublished(counts, ATTENTION);
+
+    act(() => {
+      applyHostSummary(0, 0);
+    });
+    // Only the rows are left: a dot, which the icon does not carry.
+    expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
+    expectNoBellNumber();
     await expectPublished(counts, 0);
   });
 

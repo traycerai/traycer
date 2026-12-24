@@ -39,9 +39,6 @@ export function openPoolWriteAdoptionFixture(
       userId: options.userId,
       writeCommand: options.write,
       factories: {
-        streamClientFactory: () => {
-          throw new Error("Expected the real pool lane arm");
-        },
         laneSelection: {
           support: () => "supported",
           subscribeSupport: () => () => undefined,

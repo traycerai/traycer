@@ -26,7 +26,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
@@ -59,12 +59,23 @@ afterEach(() => {
 
 function RowNotesProbe(): ReactNode {
   const notes = usePersonalRowNotes({ kind: "variable" });
+  const claudeEnvNotes = usePersonalRowNotes({
+    kind: "env_override",
+    keyPrefix: "claude:",
+  });
   return (
-    <ul data-testid="row-notes">
-      {[...notes.entries()].map(([key, note]) => (
-        <li key={key}>{`${key}: ${note.kind}`}</li>
-      ))}
-    </ul>
+    <>
+      <ul data-testid="row-notes">
+        {[...notes.entries()].map(([key, note]) => (
+          <li key={key}>{`${key}: ${note.kind}`}</li>
+        ))}
+      </ul>
+      <ul data-testid="claude-env-row-notes">
+        {[...claudeEnvNotes.entries()].map(([key, note]) => (
+          <li key={key}>{`${key}: ${note.kind}`}</li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -123,7 +134,7 @@ function ScopedBinding(props: { readonly children: ReactNode }): ReactNode {
 interface MountedPage {
   /** Change what the host answers, then make the page read it again. */
   readonly hostNowAnswers: (
-    status: EnvironmentStatusResponseV13,
+    status: EnvironmentStatusResponseV14,
   ) => Promise<void>;
 }
 
@@ -133,8 +144,8 @@ function reachabilityOf(data: unknown): string | null {
   return typeof reachability === "string" ? reachability : null;
 }
 
-function mountPageOver(first: EnvironmentStatusResponseV13): MountedPage {
-  const answer: { current: EnvironmentStatusResponseV13 } = { current: first };
+function mountPageOver(first: EnvironmentStatusResponseV14): MountedPage {
+  const answer: { current: EnvironmentStatusResponseV14 } = { current: first };
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.status": () => answer.current,
   };
@@ -187,15 +198,19 @@ function mountPageOver(first: EnvironmentStatusResponseV13): MountedPage {
   };
 }
 
-function notes(): string[] {
-  return within(screen.getByTestId("row-notes"))
+function notesIn(testId: string): string[] {
+  return within(screen.getByTestId(testId))
     .queryAllByRole("listitem")
     .map((item) => item.textContent)
     .sort();
 }
 
+function notes(): string[] {
+  return notesIn("row-notes");
+}
+
 function waitingEdit(
-  reachability: EnvironmentStatusResponseV13["reachability"],
+  reachability: EnvironmentStatusResponseV14["reachability"],
 ) {
   return environmentStatusFixture({
     reachability,
@@ -204,6 +219,31 @@ function waitingEdit(
 }
 
 describe("an edit made while the host is out of reach", () => {
+  it("is Pending under the bare name for a Claude Code variable stored under either key", async () => {
+    mountPageOver(
+      environmentStatusFixture({
+        reachability: "reconnecting",
+        pendingUploads: [
+          pendingUploadFixture({
+            kind: "env_override",
+            key: "claude:CANONICAL",
+          }),
+          pendingUploadFixture({
+            kind: "env_override",
+            key: "claude-code:LEGACY",
+          }),
+          pendingUploadFixture({ kind: "env_override", key: "codex:OTHER" }),
+        ],
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(notesIn("claude-env-row-notes")).toEqual([
+        "CANONICAL: pending",
+        "LEGACY: pending",
+      ]);
+    });
+  });
+
   it("is Pending, with no delivery line on the page, until the receipt is accepted", async () => {
     const page = mountPageOver(waitingEdit("reconnecting"));
     await vi.waitFor(() => {

@@ -1,9 +1,4 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
@@ -68,7 +63,7 @@ import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
-import { setNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -133,9 +128,9 @@ if (!noFolder) {
   ]);
 }
 
-// `?view=detailed`: the Start Page's new bots start in the Detailed view.
+// `?view=detailed`: this device's default view is Detailed.
 if (new URLSearchParams(window.location.search).get("view") === "detailed") {
-  setNewBotsDetailedView(true);
+  setDefaultDetailedView(true);
 }
 
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
@@ -473,25 +468,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
   return messenger;
 };
 
-export function SignedIn(props: {
-  readonly children: ReactNode;
-}): ReactElement {
-  const authStatus = useAuthStore((state) => state.status);
-  useEffect(() => {
-    if (authStatus === "signed-in") return;
-    useAuthStore.getState().setSignedIn(
-      {
-        userId: FIXTURE_USER_ID,
-        userName: "Shortcut User",
-        email: "shortcut@example.invalid",
-      },
-      { userId: FIXTURE_USER_ID, username: "Shortcut User" },
-      ownerTeam ? TEAM_SHAREABLE : [],
-    );
-  }, [authStatus]);
-  return <>{props.children}</>;
-}
-
 /**
  * Every ownership read this window starts stays in flight until a spec
  * settles it. Only the authn round trip is replaced: the era the read is
@@ -555,8 +531,6 @@ interface NewDraftShortcutApi {
   readonly activeDraftIntro: () => string | null;
   /** What the stored draft behind `surface` is marked as: `task`, `factory`, or `null` unmarked. */
   readonly introOf: (surface: string) => string | null;
-  /** The environment id the active draft's intro is marked under, or `null`. */
-  readonly activeDraftEnvironmentId: () => string | null;
   readonly editorText: (surface: string) => string | null;
   /** What the stored draft behind `surface` holds, drawn or not. */
   readonly storedText: (surface: string) => string | null;
@@ -596,13 +570,6 @@ window.__newDraftShortcut = {
       .getState()
       .drafts.find((candidate) => `draft:${candidate.id}` === surface)?.intro
       ?.kind ?? null,
-  activeDraftEnvironmentId: () => {
-    const { activeDraftId, drafts } = useLandingDraftStore.getState();
-    return (
-      drafts.find((draft) => draft.id === activeDraftId)?.intro?.environment
-        .id ?? null
-    );
-  },
   editorText: (surface) => {
     const editor = document.querySelector(
       `[data-surface-ref="${surface}"] [data-testid="composer-editor"]`,
@@ -667,16 +634,21 @@ function seedStartPage(): string {
   return draftId;
 }
 
+// Signed in before any draft is made: landing drafts are per account, and a
+// sign-in after the seeding below would reset them as an account change.
+useAuthStore.getState().setSignedIn(
+  {
+    userId: FIXTURE_USER_ID,
+    userName: "Shortcut User",
+    email: "shortcut@example.invalid",
+  },
+  { userId: FIXTURE_USER_ID, username: "Shortcut User" },
+  ownerTeam ? TEAM_SHAREABLE : [],
+);
 const firstDraftId = seedStartPage();
 if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
     kind: "task",
-    environment: {
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    },
     badgeColor: null,
     openedAt: Date.now(),
     accountId: "new-draft-shortcut-user",
@@ -765,14 +737,12 @@ function buildRouter() {
                   fallback={<div data-testid="new-draft-shortcut-fallback" />}
                 >
                   <WindowsBridgeContext.Provider value={windowsBridgeValue}>
-                    <SignedIn>
-                      <TabNavigationRouteBridge />
-                      <NewTaskActionHost />
-                      <EpicSessionControllerBridge />
-                      <OwnershipAnswer>
-                        <AppSurface />
-                      </OwnershipAnswer>
-                    </SignedIn>
+                    <TabNavigationRouteBridge />
+                    <NewTaskActionHost />
+                    <EpicSessionControllerBridge />
+                    <OwnershipAnswer>
+                      <AppSurface />
+                    </OwnershipAnswer>
                   </WindowsBridgeContext.Provider>
                 </HostRuntimeProvider>
               </RoutedKeybindings>

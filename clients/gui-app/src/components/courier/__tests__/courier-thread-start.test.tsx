@@ -7,6 +7,7 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -284,6 +285,40 @@ function warmThreads(setup: ThreadSetup): OpenEpicStoreHandle {
   return session;
 }
 
+function seedHeaderPath(
+  session: OpenEpicStoreHandle,
+  origins: Readonly<Record<string, string | null>>,
+  options: {
+    readonly archived?: ReadonlyArray<string>;
+    readonly unwritten?: ReadonlyArray<string>;
+  },
+): void {
+  session.store.setState((state) => ({
+    chatRecordListAuthoritative: true,
+    chats: {
+      ...state.chats,
+      byId: Object.fromEntries(
+        Object.entries(state.chats.byId).map(([id, chat]) => [
+          id,
+          {
+            ...chat,
+            ...(Object.hasOwn(origins, id)
+              ? { originThreadId: origins[id] }
+              : {}),
+            ...(options.archived?.includes(id) ? { archivedAt: 99 } : {}),
+            ...(options.unwritten?.includes(id)
+              ? { firstMessageAt: null }
+              : {}),
+            ...(id === "ancestor-a" ? { title: "Ancestor A" } : {}),
+            ...(id === "ancestor-b" ? { title: "Ancestor B" } : {}),
+            ...(id === "source" ? { title: "Source thread" } : {}),
+          },
+        ]),
+      ),
+    },
+  }));
+}
+
 /** Moves the bot's publication head in the record table, leaving its record as it was. */
 function publishBotHead(
   session: OpenEpicStoreHandle,
@@ -293,7 +328,7 @@ function publishBotHead(
   act(() => {
     session.store.setState({
       chatRecordHeads: {
-        [chatRecordKey(OWNER_ID, BOT_CHAT_ID)]: {
+        [chatRecordKey(OWNER_ID, HOST_ID, BOT_CHAT_ID)]: {
           headSha256,
           throughRecordSeq: 1,
           publishedAt,
@@ -348,6 +383,9 @@ function tilesTreeWithVisibility(input: {
               sessionHostId={HOST_ID}
               owner={input.tile.owner}
               instanceId={`tile-${id}`}
+              live={input.tile.live}
+              sessionOwnerUserId={input.tile.owner.userId}
+              readSessionOwnerUserId={() => input.tile.owner.userId}
             />
             <div data-testid={`opening-${id}`}>
               <CourierThreadStart
@@ -465,6 +503,101 @@ beforeEach(() => {
 });
 
 describe("how a thread's opening line and header say it started", () => {
+  it("renders the real header path after the authoritative thread projection", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+    });
+    act(() => {
+      session.store.setState((state) => ({
+        chatRecordListAuthoritative: true,
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [THREAD_ID]: {
+              ...state.chats.byId[THREAD_ID],
+              originThreadId: "ancestor",
+            },
+          },
+        },
+      }));
+    });
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+
+    const nav = screen.getByRole("navigation", { name: "Thread path" });
+    expect(
+      within(nav).getByRole("button", { name: "Open Deploy bot" }),
+    ).toBeTruthy();
+    expect(
+      within(nav).getByRole("button", { name: "Open Thread" }),
+    ).toBeTruthy();
+    expect(
+      within(nav)
+        .getByText("Thread", { selector: "b" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+  });
+
+  it("keeps an archived ancestor in the folded path while the thread row is static", async () => {
+    const session = warmThreads({
+      threadIds: ["ancestor-a", "ancestor-b", "source", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+    });
+    act(() => {
+      seedHeaderPath(
+        session,
+        {
+          "ancestor-b": "ancestor-a",
+          source: "ancestor-b",
+          [THREAD_ID]: "source",
+        },
+        { archived: ["ancestor-a"] },
+      );
+    });
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+
+    const nav = screen.getByRole("navigation", { name: "Thread path" });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Show 2 more threads" }),
+    );
+    const archived = screen.getByRole("menuitem", {
+      name: /Ancestor A, archived/,
+    });
+    expect(archived.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: /Ancestor B/ })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    expect(within(nav).getByText("Source thread")).toBeTruthy();
+  });
+
+  it("stops the stored path at a known-unwritten ancestor", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor-a", "source", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+    });
+    act(() => {
+      seedHeaderPath(
+        session,
+        { source: "ancestor-a", [THREAD_ID]: "source" },
+        { unwritten: ["ancestor-a"] },
+      );
+    });
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+
+    const nav = screen.getByRole("navigation", { name: "Thread path" });
+    expect(
+      within(nav).queryByRole("button", { name: /Show .* more thread/ }),
+    ).toBeNull();
+    expect(within(nav).getByText("Source thread")).toBeTruthy();
+  });
+
   it("says deleted in both when the thread's computer says removed, from one request", async () => {
     threadStartHost.answerWith(THREAD, "removed");
     mountThread(DEFAULT_SETUP, LIVE_TILE);
@@ -1030,6 +1163,9 @@ describe("what a thread's start costs", () => {
               sessionHostId={HOST_ID}
               owner={LIVE_TILE.owner}
               instanceId={`tile-${THREAD_ID}`}
+              live={LIVE_TILE.live}
+              sessionOwnerUserId={LIVE_TILE.owner.userId}
+              readSessionOwnerUserId={() => LIVE_TILE.owner.userId}
             />
             {showOpening ? (
               <div data-testid={`opening-${THREAD_ID}`}>

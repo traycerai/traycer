@@ -1,8 +1,10 @@
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import type { HistoryNewWindowFlow } from "@/components/epics/use-history-open-in-new-window";
+import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import type { CurrentTaskGroups } from "@/lib/home/current-tasks";
 import type { ActivityFleetCoverage } from "@/stores/agent-activity-store";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type { HostClient as HostClientInstance } from "@traycer-clients/shared/host-client/host-client";
 
 const testState = vi.hoisted(() => ({
@@ -11,12 +13,15 @@ const testState = vi.hoisted(() => ({
   pinsComplete: true,
   activityCoverage: "fleet" as ActivityFleetCoverage,
   listPeerId: null as string | null,
+  pinnedPeerId: null as string | null,
   userId: "user-1",
   retryActivity: vi.fn<() => void>(),
   openItem: vi.fn<(item: HistoryItem) => void>(),
   openHistory: vi.fn(),
   setPinnedMutate: vi.fn<(variables: SetPinnedVariables) => void>(),
   pendingPinIds: new Set<string>(),
+  activityByEpicId: new Map<string, EpicActivityStatus>(),
+  notificationIndicatorsByEpicId: {} as SurfaceNotificationIndicators["epics"],
   worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
   openInBackground:
     vi.fn<
@@ -76,7 +81,7 @@ vi.mock("next-themes", () => ({
 
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
-    data: { epics: {}, chats: {} },
+    data: { epics: testState.notificationIndicatorsByEpicId, chats: {} },
     copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
@@ -93,6 +98,7 @@ vi.mock("@/hooks/home/use-current-tasks", () => ({
     activityCoverage: testState.activityCoverage,
     retryActivity: testState.retryActivity,
     listPeerId: testState.listPeerId,
+    pinnedPeerId: testState.pinnedPeerId,
     userId: testState.userId,
   }),
 }));
@@ -126,7 +132,10 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
-  useEpicActivityStatus: () => "idle",
+  useEpicActivityStatus: (epicId: string | null): EpicActivityStatus =>
+    epicId === null
+      ? "idle"
+      : (testState.activityByEpicId.get(epicId) ?? "idle"),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
@@ -226,6 +235,10 @@ import {
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import type { TaskLabel } from "@traycer/protocol/host/organization/schemas";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
+import {
+  findFactoryBadge,
+  requireFactoryBadge,
+} from "@/components/task-bots/__tests__/factory-badge-probe";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
@@ -441,12 +454,15 @@ describe("<CurrentTasksSection />", () => {
     testState.pinsComplete = true;
     testState.activityCoverage = "fleet";
     testState.listPeerId = null;
+    testState.pinnedPeerId = null;
     testState.userId = "user-1";
     testState.retryActivity.mockReset();
     testState.openItem.mockReset();
     testState.openHistory.mockReset();
     testState.setPinnedMutate.mockReset();
     testState.pendingPinIds = new Set();
+    testState.activityByEpicId.clear();
+    testState.notificationIndicatorsByEpicId = {};
     testState.worktreesByEpicId = new Map();
     hostClients.reset();
     testState.openInBackground.mockReset();
@@ -524,6 +540,54 @@ describe("<CurrentTasksSection />", () => {
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "computer",
       hostId: mockLocalHostEntry.hostId,
+    });
+  });
+
+  it("unpins a Pinned row answered by the pool when the computer answers epic.listTasks", () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: mockLocalHostEntry.hostId,
+          kind: "local",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      localHostId: mockLocalHostEntry.hostId,
+      readyComputers: [mockLocalHostEntry.hostId],
+      pool: "ready",
+    });
+    vi.spyOn(hostRouting, "readProcessHostRpcTierPlan").mockReturnValue(
+      hostRouting.createHostRpcTierPlan(
+        poolHostDirectoryEntry("wss://pool.example.invalid/rpc"),
+      ),
+    );
+    // Computer negotiated epic.listTasks, NOT epic.listPinned -> pool serves epic.listPinned.
+    recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+      "epic.listTasks": { major: 1, minor: 11 },
+      "epic.setPinned": { major: 1, minor: 1 },
+    });
+    testState.listPeerId = mockLocalHostEntry.hostId;
+    testState.pinnedPeerId = POOL_HOST_ID;
+    setGroups({
+      pinned: [
+        task("from-pool-pinned", {
+          isPinned: true,
+          isLocalHome: false,
+          home: "cloud",
+          listedByPeerId: POOL_HOST_ID,
+        }),
+      ],
+    });
+    renderSection();
+
+    fireEvent.click(screen.getByTestId("epics-list-row-pin"));
+
+    expect(testState.setPinnedMutate).toHaveBeenCalledWith({
+      epicId: "epic-from-pool-pinned",
+      pinned: false,
+      isLocalHome: false,
+      hostId: POOL_HOST_ID,
     });
   });
 
@@ -1822,6 +1886,120 @@ describe("<CurrentTasksSection />", () => {
 
       expect(document.activeElement).toBe(outside);
       outside.remove();
+    });
+  });
+
+  describe("factory badge", () => {
+    it("renders coloured FactoryBadge on idle Pinned factories while plain Pinned tasks keep Layers", () => {
+      setGroups({
+        pinned: [
+          task("pinned-factory", {
+            title: "Release Bot",
+            isPinned: true,
+            kind: "factory",
+            badgeColor: "green",
+          }),
+          task("pinned-plain", {
+            title: "Sidebar cleanup",
+            isPinned: true,
+            kind: "task",
+            badgeColor: null,
+          }),
+        ],
+      });
+      renderSection();
+
+      const factoryRow = rowItem("pinned-factory");
+      const plainRow = rowItem("pinned-plain");
+
+      expect(requireFactoryBadge(factoryRow).fill).toBe("#3fa66a");
+      expect(factoryRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(factoryRow.querySelector('[role="status"]')).toBeNull();
+
+      expect(plainRow.querySelector("svg.lucide-layers")).not.toBeNull();
+      expect(findFactoryBadge(plainRow)).toBeNull();
+    });
+
+    it("renders status indicator and FactoryBadge together on active In progress and Open factories while active plain tasks keep only status", () => {
+      setGroups({
+        inProgress: [
+          task("busy-factory", {
+            title: "Triage Sentry issues",
+            kind: "factory",
+            badgeColor: "purple",
+          }),
+          task("busy-plain", {
+            title: "Fix Android build",
+            kind: "task",
+            badgeColor: null,
+          }),
+        ],
+        open: [
+          task("needs-factory", {
+            title: "Needs Review Bot",
+            kind: "factory",
+            badgeColor: null,
+          }),
+        ],
+      });
+      testState.activityByEpicId.set("epic-busy-factory", "turn");
+      testState.activityByEpicId.set("epic-busy-plain", "turn");
+      testState.notificationIndicatorsByEpicId = {
+        "epic-needs-factory": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: true,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      renderSection();
+
+      const busyFactoryRow = rowItem("busy-factory");
+      const busyFactoryStatus = within(busyFactoryRow).getByTestId(
+        "epics-list-row-activity-epic-busy-factory",
+      );
+      const busyFactoryBadge = requireFactoryBadge(busyFactoryRow);
+      const busyFactoryTitle = within(busyFactoryRow).getByText(
+        "Triage Sentry issues",
+      );
+      expect(busyFactoryBadge.fill).toBe("#8a6fe0");
+      expect(busyFactoryRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(
+        busyFactoryStatus.compareDocumentPosition(busyFactoryBadge.svg) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        busyFactoryBadge.svg.compareDocumentPosition(busyFactoryTitle) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      const busyPlainRow = rowItem("busy-plain");
+      expect(
+        within(busyPlainRow).getByTestId(
+          "epics-list-row-activity-epic-busy-plain",
+        ),
+      ).toBeTruthy();
+      expect(busyPlainRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(findFactoryBadge(busyPlainRow)).toBeNull();
+
+      const needsFactoryRow = rowItem("needs-factory");
+      const needsStatus = within(needsFactoryRow).getByTestId(
+        "epics-list-row-interview-epic-needs-factory",
+      );
+      const needsBadge = requireFactoryBadge(needsFactoryRow);
+      const needsTitle = within(needsFactoryRow).getByText("Needs Review Bot");
+      expect(needsBadge.fill).toBe("#7d8582");
+      expect(needsFactoryRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(
+        needsStatus.compareDocumentPosition(needsBadge.svg) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        needsBadge.svg.compareDocumentPosition(needsTitle) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
     });
   });
 });

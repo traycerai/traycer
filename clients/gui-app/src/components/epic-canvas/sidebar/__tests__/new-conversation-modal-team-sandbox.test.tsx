@@ -1,4 +1,6 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
 import type { ModelOption } from "@/components/home/data/landing-options";
 
 import { useRef, useState, type ReactNode } from "react";
@@ -193,12 +195,14 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
     notice: testState.agentGateNotice,
   }),
 }));
-vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
-  useStagedSendSignInCheck: () => ({
+vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => {
+  // One object across renders, as the compiled hook returns on unchanged inputs.
+  const signInCheck = {
     check: () => testState.stagedNotice,
-    beforeSend: testState.beforeStagedSend,
-  }),
-}));
+    beforeSend: () => testState.beforeStagedSend(),
+  };
+  return { useStagedSendSignInCheck: () => signInCheck };
+});
 
 interface PlacementTargetShape {
   readonly resolvedHostId: string | null;
@@ -270,6 +274,9 @@ const testState = vi.hoisted(() => ({
   bodySubmit: null as (() => void) | null,
   /** Whether the surface shows the composer as submitting, on its latest render. */
   bodySubmitting: false,
+  /** Whether the composer would let Send go, and the hint it shows when not. */
+  bodyCanSubmit: false,
+  bodyDisabledHint: null as string | null,
   installEditor: null as (() => void) | null,
   /** How many composer bodies mounted: one per editor instance. */
   bodyMounts: 0,
@@ -302,6 +309,8 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
       testState.bodySubmitting = props.isSubmitting;
+      testState.bodyCanSubmit = props.canSubmit;
+      testState.bodyDisabledHint = props.workspaceDisabledHint;
       testState.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
@@ -695,6 +704,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -767,7 +777,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -1047,10 +1056,20 @@ function draftSurvived(): boolean {
   return patch?.content !== undefined && patch.content !== null;
 }
 
+beforeEach(installDraftStorageLock);
 beforeEach(() => {
   testState.beforeStagedSend.mockReset();
   testState.beforeStagedSend.mockImplementation(() =>
     Promise.resolve(testState.stagedNotice),
+  );
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: "modal-user",
+      userName: "Modal User",
+      email: "modal-user@example.com",
+    },
+    { userId: "modal-user", username: "Modal User" },
+    [],
   );
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
@@ -1069,6 +1088,8 @@ afterEach(() => {
   testState.onSubmitted.mockClear();
   testState.dismissSuggestion.mockClear();
   testState.bodySubmit = null;
+  testState.bodyCanSubmit = false;
+  testState.bodyDisabledHint = null;
   testState.staged = false;
   testState.intercepts = 0;
   testState.workspaceReady = true;
@@ -1206,6 +1227,24 @@ describe("new-conversation modal refusals at Send", () => {
 });
 
 describe("new-conversation modal's send on a staged sandbox", () => {
+  it("holds Send behind the staged Send check for a sandbox staged after the modal opened", () => {
+    testState.stagedNotice = {
+      kind: "mirror",
+      pending: true,
+      message: CHECKING_SANDBOX_MODELS,
+      action: null,
+    };
+    renderModal(null);
+    expect(testState.bodyDisabledHint).not.toBe(CHECKING_SANDBOX_MODELS);
+
+    act(() => {
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+
+    expect(testState.bodyDisabledHint).toBe(CHECKING_SANDBOX_MODELS);
+    expect(testState.bodyCanSubmit).toBe(false);
+  });
+
   it("keeps a changed selection while the staged Send check is pending", async () => {
     const checked = deferred<ComposerHostNoticeState | null>();
     testState.beforeStagedSend.mockReturnValue(checked.promise);
@@ -1514,9 +1553,11 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     expect(readStagedSandbox(SANDBOX_SURFACE)).toMatchObject({
       target: TEAM_SANDBOX,
     });
-    expect(draftSurvived()).toBe(true);
+    expect(draftSurvived()).toBe(false);
     expect(testState.createChat).not.toHaveBeenCalled();
     expect(testState.onSubmitted).not.toHaveBeenCalled();
+    await signInAs(fixture, "modal-user", "modal-token-a");
+    expect(draftSurvived()).toBe(true);
   });
 
   it("does not continue or reopen the team arms when the same account signs in again while the attachment POST is out", async () => {
@@ -1666,6 +1707,49 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     expect(testState.createChat).not.toHaveBeenCalled();
+  });
+
+  it("keeps the typed command document beside the submitted chip on a staged send", async () => {
+    const rawContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "/review this" }],
+        },
+      ],
+    };
+    testState.editorContent = rawContent;
+    const canvas: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "canvas-capture",
+      source: {
+        kind: "canvas",
+        artifactId: "board-1",
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 2,
+      comment: "Review this board",
+      counts: { elements: 0, regions: 1, strokes: 0 },
+      elements: [],
+      imageFileName: null,
+      imageHash: null,
+      droppedElementCount: 0,
+    };
+    await renderSignedInModal(null);
+    act(() => {
+      setNewConversationAnnotations("epic-1", "modal-user", [canvas]);
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    act(() => testState.bodySubmit?.());
+
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledOnce());
+    const send = onlyPendingSend();
+    expect(send.restoreContent).toEqual(rawContent);
+    expect(send.content.content?.[0]?.content?.[0]?.type).toBe("slashCommand");
+    expect(send.request).toMatchObject({ browserAnnotations: [canvas] });
   });
 
   it("hands the send to this task and closes, though this host's workspace folder is unresolved", async () => {
@@ -1968,6 +2052,7 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
     >("@/lib/sandboxes/staged-sandbox-run");
     const deps = {
       ...pending.deps,
+      userId: "modal-user",
       readSettings: () => {
         settingsRequested.resolve();
         return settingsAnswer.promise;

@@ -69,9 +69,8 @@ export function NotificationsBell() {
   const badgeExit = motionEnabled ? BADGE_HIDDEN : undefined;
 
   // Amber is the sidebar's Needs you task count, so that number means one
-  // thing wherever it is drawn. With no task waiting, what still needs
-  // attention (a failure, an app-local transport error) keeps its red count,
-  // so no failure goes unshown.
+  // thing wherever it is drawn. Without it, the red count is what the bell's
+  // state counts as needing attention (`useBellState`).
   const needsYouCount = useNotificationsNeedsYouCount();
   const mark = bellMarkOf(bellState, needsYouCount);
   const ariaLabel = bellAccessibleLabel(bellState, needsYouCount);

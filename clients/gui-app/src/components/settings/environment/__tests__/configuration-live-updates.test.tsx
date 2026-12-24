@@ -15,14 +15,18 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
+  () => {
+    const emptyHostsState = () => ({
       hosts: [],
-      state: "ready",
+      state: "ready" as const,
       collisions: [],
       retry: () => undefined,
-    }),
-  }),
+    });
+    return {
+      useHostsRunningPersonal: emptyHostsState,
+      useHostsRunningConfiguration: emptyHostsState,
+    };
+  },
 );
 
 import {

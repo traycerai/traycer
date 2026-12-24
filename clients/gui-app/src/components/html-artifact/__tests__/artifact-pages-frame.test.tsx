@@ -79,8 +79,10 @@ function manifestOf(pages: readonly string[]): ArtifactManifest {
 }
 
 interface PagesOptions {
-  /** Every page of the artifact; the first is the entry page. */
+  /** Every page of the artifact. */
   readonly pages: readonly string[];
+  /** `null` takes the first of `pages`. */
+  readonly entryPath: string | null;
   /** `null` fills the tile; a number is a row in the chat. */
   readonly height: number | null;
   /** The caller's rows for the chip's "More actions" menu. */
@@ -99,6 +101,7 @@ interface PagesOptions {
 
 const FILLING_ONE_PAGE: PagesOptions = {
   pages: ["index.html"],
+  entryPath: null,
   height: null,
   menuItems: undefined,
   commenting: false,
@@ -118,7 +121,7 @@ function renderPages(overrides: Partial<PagesOptions>) {
           kind: "artifact",
           artifactId: "artifact-a1",
           treePath: "site",
-          entryPath: options.pages[0],
+          entryPath: options.entryPath ?? options.pages[0],
           manifest: manifestOf(options.pages),
           // Never called: the frame that would mount a server is the stand-in
           // above. What a refused read SERVES is the artifact server's own
@@ -249,6 +252,19 @@ describe("a served page the host would not hand over", () => {
     expect(screen.getByText(UNREACHABLE)).toBeTruthy();
     expect(screen.queryByText(MISSING)).toBeNull();
     expect(screen.queryByRole("button", { name: "Go home" })).toBeNull();
+  });
+
+  it("says the page could not be loaded while the artifact's entry page has not arrived", () => {
+    const { report } = renderPages({
+      pages: ["report.html"],
+      entryPath: "index.html",
+    });
+
+    report((page) => page.onPageMissing());
+
+    expect(screen.getByText(UNREACHABLE)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(MISSING)).toBeNull();
   });
 
   it("clears the overlay once a page does load", () => {

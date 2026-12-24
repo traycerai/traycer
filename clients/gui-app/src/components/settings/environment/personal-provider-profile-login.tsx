@@ -3,6 +3,7 @@ import type {
   ProviderId,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   profileSignInWithheld,
@@ -11,8 +12,13 @@ import {
 import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
 import { AddProviderProfileDialog } from "@/components/settings/panels/add-provider-profile-dialog";
+import {
+  ADD_PROFILE_DIALOG_TITLE,
+  profileSignInTitle,
+} from "@/components/providers/profile-sync-copy";
+import { ProfileSignInDialog } from "@/components/settings/panels/profile-edit-dialog-presentation";
+import { ProfileEligibilityEditor } from "@/components/settings/panels/profile-edit-dialog-sections";
 import { ProviderProfileReauthPanel } from "@/components/settings/panels/provider-profile-reauth-panel";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -21,11 +27,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { HostRuntimeContext, type HostRpcRegistry } from "@/lib/host";
+import type { AccountProfileRow } from "./account-profile-rows";
 import {
   computerProviderState,
   type ComputerProviderState,
 } from "./environment-provider-accounts";
+import { configurationProfile } from "./configuration-profile";
+import { useConfigurationProfileEnablement } from "./use-configuration-profile-enablement";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 export interface PersonalProfileLoginRequest {
@@ -38,7 +48,11 @@ interface PersonalProfileLoginProps {
   readonly computers: readonly EnvironmentProviderComputer[];
   readonly request: PersonalProfileLoginRequest;
   readonly environmentId: string;
+  readonly profileRows: readonly AccountProfileRow<ConfigurationItem>[];
   readonly profileRowsById: ReadonlyMap<string, string>;
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
   readonly onClose: () => void;
   readonly onSignedIn: (profileId: string) => void;
   readonly onAddAsNew: (hostId: string) => void;
@@ -94,15 +108,37 @@ function personalLoginCandidate(input: {
   return { state, profile, available, isLocal };
 }
 
+/** Absent for a sign-in named by a profile the environment does not list. */
+function requestedProfileRow(
+  props: Pick<
+    PersonalProfileLoginProps,
+    "request" | "profileRows" | "profileRowsById"
+  >,
+): AccountProfileRow<ConfigurationItem> | undefined {
+  const requested = props.request.profileId;
+  if (requested === null) return undefined;
+  const rowKey = props.profileRowsById.get(requested) ?? requested;
+  return props.profileRows.find(({ item }) => item.key === rowKey);
+}
+
+function personalLoginTitle(
+  request: PersonalProfileLoginRequest,
+  row: AccountProfileRow<ConfigurationItem> | undefined,
+): string {
+  if (request.profileId === null) return ADD_PROFILE_DIALOG_TITLE;
+  return row === undefined
+    ? "Sign in again"
+    : profileSignInTitle(configurationProfile(row.item));
+}
+
 export function PersonalProviderProfileLogin(
   props: PersonalProfileLoginProps,
 ): ReactNode {
   const { request, onClose } = props;
-  const [hostId, setHostId] = useState(request.hostId);
   const pendingComputer = props.computers.find(
-    (computer) => computer.hostId === hostId,
+    (computer) => computer.hostId === request.hostId,
   );
-  const client = useHostClientForHostId(hostId);
+  const client = useHostClientForHostId(request.hostId);
   const { state, profile, available, isLocal } = personalLoginCandidate({
     computer: pendingComputer,
     request,
@@ -119,7 +155,7 @@ export function PersonalProviderProfileLogin(
   useEffect(() => {
     if (lost) onClose();
   }, [lost, onClose]);
-  const title = request.profileId === null ? "Add a profile" : "Sign in again";
+  const row = requestedProfileRow(props);
 
   if (
     admittedProfile !== undefined &&
@@ -148,53 +184,13 @@ export function PersonalProviderProfileLogin(
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle>{personalLoginTitle(request, row)}</DialogTitle>
           <DialogDescription>
-            {hostId === null
-              ? "Choose a computer to sign in on."
-              : "Sign-in needs an available computer with this provider."}
+            Sign-in needs an available computer with this provider.
           </DialogDescription>
         </DialogHeader>
-        {request.hostId === null
-          ? props.computers.map((computer) => (
-              <ProfileLoginComputerButton
-                key={computer.hostId}
-                computer={computer}
-                request={request}
-                profileRowsById={props.profileRowsById}
-                onChoose={setHostId}
-              />
-            ))
-          : null}
       </DialogContent>
     </Dialog>
-  );
-}
-
-function ProfileLoginComputerButton(props: {
-  readonly computer: EnvironmentProviderComputer;
-  readonly request: PersonalProfileLoginRequest;
-  readonly profileRowsById: ReadonlyMap<string, string>;
-  readonly onChoose: (hostId: string) => void;
-}): ReactNode {
-  const { computer, request } = props;
-  const client = useHostClientForHostId(computer.hostId);
-  const { available } = personalLoginCandidate({
-    computer,
-    request,
-    profileRowsById: props.profileRowsById,
-    client,
-  });
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      disabled={!available}
-      onClick={() => props.onChoose(computer.hostId)}
-    >
-      {computer.name}
-      {computer.offline ? " · Offline" : ""}
-    </Button>
   );
 }
 
@@ -208,6 +204,7 @@ function PersonalProfileLoginOnComputer(
   },
 ): ReactNode {
   const { state, computer, profile, client, isLocalHost } = props;
+  const [settled, setSettled] = useState(false);
   const scopedBinding = useScopedHostBinding({
     hostId: computer.hostId,
     client,
@@ -237,50 +234,68 @@ function PersonalProfileLoginOnComputer(
       />
     );
   if (scopedBinding === null) return null;
+  const row = requestedProfileRow(props);
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
-      }}
+    <ProfileSignInDialog
+      profile={row === undefined ? profile : configurationProfile(row.item)}
+      settled={settled}
+      onClose={props.onClose}
     >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Sign in again</DialogTitle>
-          <DialogDescription>{computer.name}</DialogDescription>
-        </DialogHeader>
-        <HostRuntimeContext.Provider value={scopedBinding}>
-          <ProviderProfileReauthPanel
-            state={state}
-            profile={profile}
-            isLocalHost={isLocalHost}
-            admitDispatch={admitDispatch}
-            recordEnvironmentId={
-              profileUsesRecord(profile) ? props.environmentId : null
-            }
-            onCancel={props.onClose}
-            onDone={() =>
-              props.onSignedIn(
-                profile.environmentProfileId ?? profile.profileId,
-              )
-            }
-            onSameAccountReconnected={(updated) =>
-              props.onSignedIn(
-                updated.environmentProfileId ?? updated.profileId,
-              )
-            }
-            signInOutcomes={
-              offersSignIns
-                ? {
-                    reader,
-                    onAddAsNewProfile: () => props.onAddAsNew(computer.hostId),
-                    onSettledChange: () => {},
-                  }
-                : null
-            }
-          />
-        </HostRuntimeContext.Provider>
-      </DialogContent>
-    </Dialog>
+      {row === undefined ? null : (
+        <ConfigurationProfileEligibility
+          row={row}
+          onOutcome={props.onOutcome}
+        />
+      )}
+      <HostRuntimeContext.Provider value={scopedBinding}>
+        <ProviderProfileReauthPanel
+          state={state}
+          profile={profile}
+          isLocalHost={isLocalHost}
+          admitDispatch={admitDispatch}
+          recordEnvironmentId={
+            profileUsesRecord(profile) ? props.environmentId : null
+          }
+          onCancel={props.onClose}
+          onDone={() =>
+            props.onSignedIn(profile.environmentProfileId ?? profile.profileId)
+          }
+          onSameAccountReconnected={(updated) =>
+            props.onSignedIn(updated.environmentProfileId ?? updated.profileId)
+          }
+          signInOutcomes={
+            offersSignIns
+              ? {
+                  reader,
+                  onAddAsNewProfile: () => props.onAddAsNew(computer.hostId),
+                  onSettledChange: setSettled,
+                }
+              : null
+          }
+        />
+      </HostRuntimeContext.Provider>
+    </ProfileSignInDialog>
+  );
+}
+
+function ConfigurationProfileEligibility(props: {
+  readonly row: AccountProfileRow<ConfigurationItem>;
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
+}): ReactNode {
+  const { item } = props.row;
+  const enablement = useConfigurationProfileEnablement(
+    [props.row],
+    props.onOutcome,
+  );
+  return (
+    <ProfileEligibilityEditor
+      profile={configurationProfile(item)}
+      available
+      pending={enablement.pending}
+      disabledReason={enablement.disabledReason}
+      onSetEnabled={(enabled) => enablement.setEnabled(item.key, enabled)}
+    />
   );
 }

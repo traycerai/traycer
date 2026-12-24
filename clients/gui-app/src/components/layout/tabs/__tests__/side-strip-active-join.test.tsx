@@ -36,6 +36,7 @@ import {
   type EpicCanvasArtifactTabDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { SheetJoinBridge } from "@/components/layout/tabs/sheet-join";
+import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SideStripRowList } from "@/components/layout/tabs/side-strip/side-strip-row-list";
 import { resetTabDetachHandler } from "@/components/layout/tabs/tab-detach-channel";
 import { useTabStripController } from "@/components/layout/tabs/tab-strip-controller";
@@ -251,9 +252,12 @@ async function mountSideStrip(
     component: () => (
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <RootDndProvider>
-            <SideStripHost canvasSource={canvasSource} />
-          </RootDndProvider>
+          {/* The phone's strip is the one that draws its tabs as plain rows. */}
+          <MobileStripFormContext.Provider value="expanded">
+            <RootDndProvider>
+              <SideStripHost canvasSource={canvasSource} />
+            </RootDndProvider>
+          </MobileStripFormContext.Provider>
         </TooltipProvider>
       </QueryClientProvider>
     ),
@@ -325,14 +329,12 @@ describe("side strip: sheet join and the header-overlay portal under a real drag
     // (`useTabStripPlacement`), not from this harness's `ColumnEdgeContext` -
     // that context only reaches the strip's own rows. Match the strip's
     // "left" edge here too, or the overlay's `useSideTabJoin` sees a null
-    // edge and never joins regardless of active state. Tabs only: the join
-    // cases drag the plain task rows, not the Activity view's.
+    // edge and never joins regardless of active state.
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       arrangement: {
         ...DEFAULT_ARRANGEMENT,
         tabStripPlacement: "left",
-        sideStripView: "layered",
       },
     });
     seedTabs();

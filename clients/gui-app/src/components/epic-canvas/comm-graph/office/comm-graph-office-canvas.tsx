@@ -4566,7 +4566,11 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             extraContent={
               <OfficeHoverSupplement
                 status={statusById.get(hoveredAgent.id) ?? "idle"}
-                modelTier={officeModelTier(hoveredAgent.model)}
+                modelTier={
+                  hoveredAgent.model === null
+                    ? null
+                    : officeModelTier(hoveredAgent.model)
+                }
                 // Asked of the LIVE scene as the card re-renders, which it does
                 // every time the character it points at moves - so "at their
                 // desk" becomes "Kitchen" on the frame they get up.

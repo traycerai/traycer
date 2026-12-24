@@ -57,6 +57,31 @@ describe("sandboxFailureMessage", () => {
     );
   });
 
+  it("tells the person a suspend that went unanswered stays awake", () => {
+    const failure = {
+      ...refused("provider_failed", NO_DETAIL),
+      status: 502,
+      failureCode: "suspend-unanswered",
+    };
+    expect(sandboxFailureMessage(failure)).toBe(
+      "The sandbox didn't answer, so it stays awake. Try again, or stop it.",
+    );
+  });
+
+  it.each([
+    "start:firecracker-node-slot-unavailable",
+    "resume:firecracker-node-slot-unavailable",
+  ] as const)("words a no-room wake refusal for %s", (failureCode) => {
+    const failure = {
+      ...refused("provider_failed", NO_DETAIL),
+      status: 502,
+      failureCode,
+    };
+    expect(sandboxFailureMessage(failure)).toBe(
+      "No room to start this sandbox right now. Its files are safe.",
+    );
+  });
+
   it.each(["firecracker-no-capacity", "no_capacity"])(
     "names unavailable room for a failed create with %s",
     (failureCode) => {
@@ -66,10 +91,34 @@ describe("sandboxFailureMessage", () => {
         failureCode,
       };
       expect(sandboxCreateFailureMessage(failure, null)).toBe(
-        "No room for this sandbox right now. Try again in a few minutes.",
+        "No room for this sandbox right now.",
       );
     },
   );
+
+  it("says the image failed verification for a refused create, start and resume", () => {
+    const failure = (failureCode: string) => ({
+      ...refused("provider_failed", NO_DETAIL),
+      failureCode,
+    });
+    expect(
+      sandboxCreateFailureMessage(
+        failure("firecracker-node-template-mismatch"),
+        null,
+      ),
+    ).toBe("The sandbox image failed verification. It couldn't start.");
+    expect(
+      sandboxFailureMessage(
+        failure("start:firecracker-node-template-mismatch"),
+      ),
+    ).toBe("The sandbox image failed verification. The sandbox was stopped.");
+    // A refused Resume leaves the sandbox suspended, not stopped.
+    expect(
+      sandboxFailureMessage(
+        failure("resume:firecracker-node-template-mismatch"),
+      ),
+    ).toBe("The sandbox image failed verification. It couldn't start.");
+  });
 
   it("does not treat an unknown failure code as a full provider", () => {
     const failure = {
@@ -316,7 +365,7 @@ describe("sandboxCreateFailureMessage", () => {
       };
 
       expect(sandboxCreateFailureMessage(failure, null)).toBe(
-        "No room for this sandbox right now. Try again in a few minutes.",
+        "No room for this sandbox right now.",
       );
     },
   );

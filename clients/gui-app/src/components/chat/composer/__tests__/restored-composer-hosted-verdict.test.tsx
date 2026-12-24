@@ -29,10 +29,12 @@ import {
   TEST_HOST_ID,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   createLegacyChatSessionHarness,
   emitLegacySnapshot,
+  type LegacyChatSessionHarness,
 } from "@/stores/chats/__tests__/chat-session-test-support";
 import { useTabsStore } from "@/stores/tabs/store";
 
@@ -118,6 +120,112 @@ afterEach(() => {
   resetTileSurfaceGeometryCoordinatorForTesting();
 });
 
+const TEMPORARY_SNAPSHOT_ACCESS: Record<
+  "pool" | "updating" | "unchecked" | "access-unconfirmed",
+  {
+    readonly accessVerdict: ChatAccessVerdict;
+    readonly reason: ChatReadOnlyReason | null;
+  }
+> = {
+  pool: {
+    accessVerdict: { kind: "refused", code: "read-only-pool" },
+    reason: null,
+  },
+  updating: {
+    accessVerdict: { kind: "refused", code: "updating" },
+    reason: "updating",
+  },
+  unchecked: {
+    accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+    reason: "unchecked",
+  },
+  "access-unconfirmed": {
+    accessVerdict: { kind: "unavailable", reason: "task-role-unconfirmed" },
+    reason: "access-unconfirmed",
+  },
+};
+
+function createHostedVerdictTree(isCopy: boolean) {
+  const { epicId, viewTabId, tileInstanceId } = TILE;
+  useEpicCanvasStore.setState({
+    tabsById: {
+      [viewTabId]: { tabId: viewTabId, epicId, name: "Restored task" },
+    },
+    canvasByTabId: {
+      [viewTabId]: {
+        root: pane("restored-pane", [tileInstanceId]),
+        activePaneId: "restored-pane",
+        tilesByInstanceId: { [tileInstanceId]: NODE },
+        sizesByGroupId: {},
+      },
+    },
+    openTabOrder: [viewTabId],
+    activeTabId: viewTabId,
+  });
+  const ref = { kind: "epic" as const, id: viewTabId };
+  useTabsStore.getState().ensurePresent(ref);
+  useTabsStore.getState().focusRef(ref);
+  const binding: BoundRestoredChatDraft = {
+    tile: TILE,
+    hostId: TEST_HOST_ID,
+    canRetain: () => true,
+    mayConfirm: () => true,
+    mayEdit: () => true,
+  };
+  publishTileSurfaceEnvironment(
+    buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
+      identity: {
+        instanceId: tileInstanceId,
+        tileKind: "chat",
+        contentId: TILE.chatId,
+        epicId,
+        hostId: TEST_HOST_ID,
+      },
+      placement: {
+        epicId,
+        viewTabId,
+        paneId: "restored-pane",
+        hostId: TEST_HOST_ID,
+      },
+    }),
+  );
+  return (
+    handle: ChatSessionStoreHandle,
+    reason: ChatReadOnlyReason | null,
+  ) => (
+    <SelectedRestoredChatDraftContext value={binding}>
+      <HostChat
+        value={{
+          handle,
+          isCopy,
+          readOnlyReason: reason,
+          messageInput: reason === null,
+        }}
+      >
+        <StableTileSurfaceHost
+          renderRecordBody={(environment) => (
+            <HostedChatSurfaceContextBridge environment={environment} />
+          )}
+        />
+      </HostChat>
+    </SelectedRestoredChatDraftContext>
+  );
+}
+
+function emitAllowedSnapshotAndReconnect(
+  harness: LegacyChatSessionHarness,
+): void {
+  const callbacks = harness.callbacks();
+  act(() => {
+    emitLegacySnapshot(callbacks, IDENTITY, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    callbacks.onConnectionStatus("reconnecting", null, null, null);
+    callbacks.onConnectionStatus("open", null, null, null);
+  });
+}
+
 it.each([
   "writable",
   "published copy",
@@ -125,91 +233,43 @@ it.each([
   "pool",
   "updating",
   "unchecked",
-  "unknown",
+  "access-unconfirmed",
 ] as const)(
   "settles only a definitive snapshot from the owned host (%s)",
   async (firstSnapshot) => {
-    const { epicId, viewTabId, tileInstanceId } = TILE;
-    useEpicCanvasStore.setState({
-      tabsById: {
-        [viewTabId]: { tabId: viewTabId, epicId, name: "Restored task" },
-      },
-      canvasByTabId: {
-        [viewTabId]: {
-          root: pane("restored-pane", [tileInstanceId]),
-          activePaneId: "restored-pane",
-          tilesByInstanceId: { [tileInstanceId]: NODE },
-          sizesByGroupId: {},
-        },
-      },
-      openTabOrder: [viewTabId],
-      activeTabId: viewTabId,
-    });
-    const ref = { kind: "epic" as const, id: viewTabId };
-    useTabsStore.getState().ensurePresent(ref);
-    useTabsStore.getState().focusRef(ref);
-    const binding: BoundRestoredChatDraft = {
-      tile: TILE,
-      hostId: TEST_HOST_ID,
-      canRetain: () => true,
-      mayConfirm: () => true,
-      mayEdit: () => true,
-    };
-    publishTileSurfaceEnvironment(
-      buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
-        identity: {
-          instanceId: tileInstanceId,
-          tileKind: "chat",
-          contentId: TILE.chatId,
-          epicId,
-          hostId: TEST_HOST_ID,
-        },
-        placement: {
-          epicId,
-          viewTabId,
-          paneId: "restored-pane",
-          hostId: TEST_HOST_ID,
-        },
-      }),
-    );
-    const chat = createLegacyChatSessionHarness(IDENTITY);
     const isCopy = firstSnapshot === "published copy";
-    const temporaryReason =
+    const tree = createHostedVerdictTree(isCopy);
+    const chat = createLegacyChatSessionHarness(IDENTITY);
+    const temporarySpec =
+      firstSnapshot === "pool" ||
       firstSnapshot === "updating" ||
       firstSnapshot === "unchecked" ||
-      firstSnapshot === "unknown"
-        ? firstSnapshot
+      firstSnapshot === "access-unconfirmed"
+        ? TEMPORARY_SNAPSHOT_ACCESS[firstSnapshot]
         : null;
+    const temporaryChat =
+      temporarySpec === null ? null : createLegacyChatSessionHarness(IDENTITY);
+    if (temporaryChat !== null && temporarySpec !== null) {
+      act(() =>
+        emitLegacySnapshot(temporaryChat.callbacks(), IDENTITY, {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+          accessVerdict: temporarySpec.accessVerdict,
+        }),
+      );
+    }
+    const temporaryReason = temporarySpec?.reason ?? null;
     const local = { ...chat.handle, servingHostId: TEST_HOST_ID };
-    const firstHandle = {
-      ...local,
-      servingHostId:
-        firstSnapshot === "serving host mismatch"
-          ? "provisional-cloud"
-          : TEST_HOST_ID,
-      ...(firstSnapshot === "pool" ? { readOnlyPool: true as const } : {}),
-    };
-    const tree = (
-      handle: ChatSessionStoreHandle,
-      reason: ChatReadOnlyReason | null,
-    ) => (
-      <SelectedRestoredChatDraftContext value={binding}>
-        <HostChat
-          value={{
-            handle,
-            isCopy,
-            readOnlyReason: reason,
-            messageInput: reason === null,
-          }}
-        >
-          <StableTileSurfaceHost
-            renderRecordBody={(environment) => (
-              <HostedChatSurfaceContextBridge environment={environment} />
-            )}
-          />
-        </HostChat>
-      </SelectedRestoredChatDraftContext>
-    );
+    const firstHandle =
+      temporaryChat !== null
+        ? { ...temporaryChat.handle, servingHostId: TEST_HOST_ID }
+        : {
+            ...local,
+            servingHostId:
+              firstSnapshot === "serving host mismatch"
+                ? "provisional-cloud"
+                : TEST_HOST_ID,
+          };
     try {
       const view = render(tree(firstHandle, temporaryReason));
       const verdict = await screen.findByTestId("hosted-verdict");
@@ -235,7 +295,92 @@ it.each([
         String(isCopy),
       );
     } finally {
+      temporaryChat?.handle.dispose();
       chat.handle.dispose();
     }
   },
 );
+
+async function mountReconnectedAllowedSession(
+  chat: LegacyChatSessionHarness,
+): Promise<HTMLTextAreaElement> {
+  const local: ChatSessionStoreHandle = {
+    ...chat.handle,
+    servingHostId: TEST_HOST_ID,
+  };
+  const tree = createHostedVerdictTree(false);
+  emitAllowedSnapshotAndReconnect(chat);
+  expect(chat.handle.store.getState().transcriptBaselineEpoch).toBeLessThan(
+    chat.handle.store.getState().connectionEpoch,
+  );
+  render(tree(local, null));
+  const verdict = await screen.findByTestId("hosted-verdict");
+  const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(editor, { target: { value: "before epoch 2 verdict" } });
+  expect(confirmDraft).not.toHaveBeenCalled();
+  expect(verdict.dataset.refused).toBe("false");
+  return editor;
+}
+
+it("keeps a retained allowed snapshot pending during reconnect while settling a pre-snapshot terminal refusal immediately", async () => {
+  const chat = createLegacyChatSessionHarness(IDENTITY);
+  try {
+    await mountReconnectedAllowedSession(chat);
+
+    act(() => {
+      chat.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: TILE.epicId,
+        chatId: TILE.chatId,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+    });
+
+    expect(chat.handle.store.getState().transcriptBaselineEpoch).toBeLessThan(
+      chat.handle.store.getState().connectionEpoch,
+    );
+    expect(confirmDraft).not.toHaveBeenCalled();
+    expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe("true");
+  } finally {
+    chat.handle.dispose();
+  }
+});
+
+it("keeps a pre-snapshot temporary refusal pending during reconnect until the new epoch snapshot arrives", async () => {
+  const chat = createLegacyChatSessionHarness(IDENTITY);
+  try {
+    const editor = await mountReconnectedAllowedSession(chat);
+
+    act(() => {
+      chat.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: TILE.epicId,
+        chatId: TILE.chatId,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "updating" },
+        publication: { kind: "published" },
+      });
+    });
+
+    expect(confirmDraft).not.toHaveBeenCalled();
+    expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe("false");
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.value).toBe("before epoch 2 verdict");
+
+    act(() => {
+      emitLegacySnapshot(chat.callbacks(), IDENTITY, {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      });
+    });
+
+    expect(confirmDraft).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe("false");
+  } finally {
+    chat.handle.dispose();
+  }
+});

@@ -48,6 +48,24 @@ export const CREATE_CHAT_THREAD_REQUIREMENT = {
   version: { major: 1, minor: 6 },
 } as const;
 
+/**
+ * A chat draft's first Send (`useEpicSendChatDraft`) dispatches
+ * `epic.createChat` at 1.8; an older host refuses it at dispatch.
+ */
+export const CREATE_CHAT_DRAFT_SEND_REQUIREMENT = {
+  method: "epic.createChat",
+  version: { major: 1, minor: 8 },
+} as const;
+
+/**
+ * A new thread on another computer than its bot's, or with folders of its own:
+ * a 1.8 host refuses it.
+ */
+export const CREATE_CHAT_THREAD_PLACE_REQUIREMENT = {
+  method: "epic.createChat",
+  version: { major: 1, minor: 9 },
+} as const;
+
 /** The initial message's capture sidecar is part of epic.createChat@1.5. */
 export const CREATE_CHAT_ANNOTATION_REQUIREMENT = {
   method: "epic.createChat",

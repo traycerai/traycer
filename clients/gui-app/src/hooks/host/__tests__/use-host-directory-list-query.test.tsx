@@ -44,6 +44,7 @@ function makeDirectory(entries: readonly HostDirectoryEntry[]) {
       },
     },
     list,
+    listenerCount: () => listeners.size,
     emit: (next: readonly HostDirectoryEntry[]) => {
       current = next;
       for (const listener of listeners) listener();
@@ -143,5 +144,48 @@ describe("useHostDirectoryList", () => {
       .getAll()
       .filter((entry) => entry.queryKey[0] === "host-picker");
     expect(hostPickerEntries).toHaveLength(1);
+  });
+
+  it("refetches once per emit for every mounted reader, for as long as any is mounted", async () => {
+    const fake = makeDirectory([mockRemoteHostEntry]);
+    directoryRef.value = fake.directory;
+    const queryClient = makeQueryClient();
+    const mountReader = () =>
+      renderHook(() => useHostDirectoryList(), {
+        wrapper: wrapper(queryClient),
+      });
+    const first = mountReader();
+    const second = mountReader();
+    const third = mountReader();
+    const labelOf = (reader: typeof first) =>
+      reader.result.current.data?.[0]?.label;
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+      expect(labelOf(third)).toBe(mockRemoteHostEntry.label);
+    });
+    fake.list.mockClear();
+
+    fake.emit([{ ...mockRemoteHostEntry, label: "Renamed" }]);
+    await waitFor(() => {
+      expect([first, second, third].map(labelOf)).toEqual([
+        "Renamed",
+        "Renamed",
+        "Renamed",
+      ]);
+    });
+    expect(fake.list).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+    fake.emit([{ ...mockRemoteHostEntry, label: "Renamed again" }]);
+    await waitFor(() => {
+      expect([second, third].map(labelOf)).toEqual([
+        "Renamed again",
+        "Renamed again",
+      ]);
+    });
+
+    second.unmount();
+    third.unmount();
+    expect(fake.listenerCount()).toBe(0);
   });
 });

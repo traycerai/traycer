@@ -12,8 +12,10 @@ import {
   getEpicAgentActivityWithFleetCarry,
   noteAgentActivityConnectionStatus,
   useAgentActivityStore,
+  useEpicAgentActivity,
   subscribeAgentActivityPlaneHealth,
 } from "@/stores/agent-activity-store";
+import { act, cleanup, renderHook } from "@testing-library/react";
 
 /**
  * `agentActivityPlaneAnswers` / `subscribeAgentActivityPlaneHealth` in
@@ -31,8 +33,53 @@ import {
 const HOST_A = "host-a";
 const HOST_B = "host-b";
 
+it("ignores doing-only wire changes, reuses run fields, and reattests a replay", () => {
+  const frame = (working: string[], doing: string) => {
+    __setHostAgentActivityStateForTests(
+      HOST_A,
+      { epic: { working, turn: ["a"], doing: { a: doing } } },
+      "local",
+      null,
+    );
+  };
+  frame(["a"], "Reading");
+
+  const { result } = renderHook(() => useEpicAgentActivity("epic"));
+  const selected = result.current;
+  const original = getEpicAgentActivity("epic");
+
+  const stateBeforeDoingOnly = useAgentActivityStore.getState();
+  act(() => {
+    frame(["a"], "Writing");
+  });
+  expect(useAgentActivityStore.getState()).toBe(stateBeforeDoingOnly);
+  expect(result.current).toBe(selected);
+
+  act(() => {
+    frame(["a", "new"], "Writing");
+  });
+  const changedMembership = getEpicAgentActivity("epic");
+  expect(result.current).not.toBe(selected);
+  expect(result.current.working).toEqual(new Set(["a", "new"]));
+  expect(changedMembership.turn).toBe(original.turn);
+
+  act(() => {
+    noteAgentActivityConnectionStatus(HOST_A, "reconnecting", null, null);
+    noteAgentActivityConnectionStatus(HOST_A, "open", null, null);
+  });
+  const host = () => useAgentActivityStore.getState().byHost.get(HOST_A);
+  expect(host()?.stateFrameSeenThisEpoch).toBe(false);
+  act(() => {
+    frame(["a", "new"], "Writing");
+  });
+  expect(host()?.stateFrameSeenThisEpoch).toBe(true);
+  expect(getEpicAgentActivity("epic")).toBe(changedMembership);
+});
+
 afterEach(() => {
+  cleanup();
   __resetAgentActivityStoreForTests();
+  vi.useRealTimers();
 });
 
 it("updates a reply in place as work and expected replies settle", () => {
@@ -215,7 +262,6 @@ describe("subscribeAgentActivityPlaneHealth", () => {
           {
             working: new Set(["agent-1"]),
             turn: new Set<string>(),
-            doing: new Map<string, string>(),
           },
         ],
       ]),
@@ -452,6 +498,37 @@ describe("fleet carry", () => {
 
     vi.advanceTimersByTime(1);
     expect(carriedWorking()).toEqual([]);
+  });
+
+  it("keeps carried activity identity through repeated narrow frames and unrelated task changes", () => {
+    vi.useFakeTimers();
+    sendFleetFrame([REMOTE, OWN]);
+    sendNarrowFrame([OWN], "reconnecting");
+    const carried = getEpicAgentActivityWithFleetCarry(EPIC);
+    expect(carried.working).toEqual(new Set([OWN, REMOTE]));
+
+    const elapsed = Math.floor(outdatedTimeout / 2);
+    vi.advanceTimersByTime(elapsed);
+    sendNarrowFrame([OWN], "reconnecting");
+    expect(getEpicAgentActivityWithFleetCarry(EPIC)).toBe(carried);
+
+    __setHostAgentActivityStateForTests(
+      HOST_A,
+      {
+        [EPIC]: { working: [OWN], turn: [] },
+        "another-task": { working: ["unrelated"], turn: [] },
+      },
+      "local",
+      "reconnecting",
+    );
+    expect(getEpicAgentActivityWithFleetCarry(EPIC)).toBe(carried);
+
+    vi.advanceTimersByTime(outdatedTimeout - elapsed - 1);
+    expect(getEpicAgentActivityWithFleetCarry(EPIC)).toBe(carried);
+    vi.advanceTimersByTime(1);
+    expect(getEpicAgentActivityWithFleetCarry(EPIC).working).toEqual(
+      new Set([OWN]),
+    );
   });
 
   it("follows a narrow frame for the agents it names, so an own agent a later narrow frame omits is gone", () => {

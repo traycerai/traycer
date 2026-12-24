@@ -2,10 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
-import {
-  INERT_ARTIFACT_RECORDS,
-  INERT_ROOT_STATE_PORT,
-} from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   SheetJoinBridge,
   SheetJoinScope,
@@ -611,7 +608,6 @@ function buildHeaderEpicHandle(
     hostTransportStatus: "open",
     bindingVersion: 0,
     installedArm: null,
-    chatIngestSeq: 0,
   };
   const storeCallable = (_selector: unknown): unknown => state;
   const storeBase: unknown = Object.assign(storeCallable, {
@@ -638,7 +634,6 @@ function buildHeaderEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
     ...INERT_ARTIFACT_RECORDS,
   };
 }
@@ -749,26 +744,10 @@ function seedPhaseMigrationHeaderTabs(): void {
   });
 }
 
-/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+/** The navigation a new task opens with, as the app shell's `NewTaskActionHost` publishes it. */
 function NewTaskTarget(): null {
   const navigate = useNavigate();
-  useEffect(
-    () =>
-      registerNewTaskTarget({
-        spec: {
-          environment: {
-            id: "personal",
-            bucket: "personal",
-            ownerId: null,
-            hostId: null,
-          },
-        },
-        environments: [],
-        navigate,
-        answered: true,
-      }),
-    [navigate],
-  );
+  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
   return null;
 }
 
@@ -2378,7 +2357,7 @@ describe("<TabStrip />", () => {
     expect(newTabButton.className).toContain("shrink-0");
   });
 
-  it("opens a new task from the trailing button, a draft marked as one under where the task list starts it", async () => {
+  it("opens a new task from the trailing button, a draft marked as one", async () => {
     openEpicFixture(EPIC_A);
     const router = buildRouter("/epics/e-a/e-a");
     render(<RouterProvider router={router} />);
@@ -2391,9 +2370,7 @@ describe("<TabStrip />", () => {
     await waitFor(() => {
       expect(
         useLandingDraftStore.getState().drafts.map((draft) => draft.intro),
-      ).toMatchObject([
-        { kind: "task", environment: { id: "personal", bucket: "personal" } },
-      ]);
+      ).toMatchObject([{ kind: "task" }]);
     });
   });
 
@@ -2755,7 +2732,7 @@ describe("<TabStrip />", () => {
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
     expect(screen.queryByText("Edit Title")).toBeNull();
-    expect(screen.getByText("Pin Task in History")).toBeDefined();
+    expect(screen.getByText("Pin")).toBeDefined();
   });
 
   it("pins a task from its tab context menu and offers Undo", async () => {
@@ -2771,7 +2748,7 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
-    fireEvent.click(await screen.findByText("Pin Task in History"));
+    fireEvent.click(await screen.findByText("Pin"));
 
     expect(pinTestState.mutate).toHaveBeenCalledTimes(1);
     const firstCall = pinTestState.mutate.mock.calls[0];
@@ -2784,9 +2761,7 @@ describe("<TabStrip />", () => {
       hostId: null,
     });
     expect(typeof firstCall[1]?.onSuccess).toBe("function");
-    expect(toastTestState.messages).toEqual([
-      "Pinned “Alpha” to the top of History",
-    ]);
+    expect(toastTestState.messages).toEqual(["Pinned “Alpha”"]);
     expect(toastTestState.actionLabel).toBe("Undo");
     expect(toastTestState.undo).not.toBeNull();
 
@@ -2814,7 +2789,7 @@ describe("<TabStrip />", () => {
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
 
-    expect(await screen.findByText("Unpin Task in History")).toBeDefined();
+    expect(await screen.findByText("Unpin")).toBeDefined();
   });
 
   it("re-asks for a tab's pin reading when its context menu opens with no answer yet", async () => {
@@ -2871,7 +2846,7 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
-    await screen.findByText("Pin Task in History");
+    await screen.findByText("Pin");
 
     expect(pinTestState.retryUnansweredTaskPinReading).not.toHaveBeenCalled();
   });
@@ -2938,9 +2913,7 @@ describe("<TabStrip />", () => {
     expect(item.getAttribute("aria-disabled")).toBe("true");
     expect(item.getAttribute("data-disabled")).toBeNull();
     // States the condition; does not promise a cloud sync that may never come.
-    expect(item.textContent).toContain(
-      "Pin Task in History — needs a newer host",
-    );
+    expect(item.textContent).toContain("Pin — needs a newer host");
     expect(item.textContent).not.toMatch(/cloud|device/i);
 
     fireEvent.click(item);
@@ -3138,9 +3111,7 @@ describe("<TabStrip />", () => {
       // `onSetTaskPinned` - and therefore `epicPinDispatchAdmitted` - is ever
       // reached: the item states WHY rather than firing and doing nothing.
       expect(item.getAttribute("aria-disabled")).toBe("true");
-      expect(item.textContent).toContain(
-        "Pin Task in History — sign-in not confirmed",
-      );
+      expect(item.textContent).toContain("Pin — sign-in not confirmed");
 
       fireEvent.click(item);
 
@@ -3190,8 +3161,8 @@ describe("<TabStrip />", () => {
 
     fireEvent.contextMenu(await screen.findByTestId("tab-history-history"));
 
-    expect(screen.queryByText("Pin Task in History")).toBeNull();
-    expect(screen.queryByText("Unpin Task in History")).toBeNull();
+    expect(screen.queryByText("Pin")).toBeNull();
+    expect(screen.queryByText("Unpin")).toBeNull();
   });
 
   it("delays leader digit badges on header tabs", async () => {
@@ -3333,7 +3304,7 @@ describe("<TabStrip />", () => {
     it("does not re-render the tabs already open when another task opens", async () => {
       taskContextsTestState.pinned.add("e-2");
       await renderAnsweredStrip();
-      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Unpin");
       await settle();
       stripTabRenders.length = 0;
 
@@ -3350,7 +3321,7 @@ describe("<TabStrip />", () => {
     it("re-renders only the tab whose reading changed", async () => {
       taskContextsTestState.pinned.add("e-2");
       await renderAnsweredStrip();
-      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Unpin");
       await settle();
       stripTabRenders.length = 0;
 
@@ -3363,7 +3334,7 @@ describe("<TabStrip />", () => {
       await settle();
 
       expect(new Set(stripTabRenders)).toEqual(new Set(["e-2"]));
-      expect(pinMenuLabel("e-2")).toBe("Pin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Pin");
     });
   });
 

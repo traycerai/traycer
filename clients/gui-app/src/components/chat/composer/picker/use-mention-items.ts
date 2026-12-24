@@ -13,6 +13,8 @@ import {
 } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { canReadCachedCollaborators } from "@/hooks/epics/epic-collaborators-query-key";
+import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useEpicMentionEntries } from "@/hooks/composer/use-epic-mention-entries";
 import {
@@ -33,6 +35,8 @@ import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-wo
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostDirectory, type HostRpcRegistry } from "@/lib/host";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
+import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicIndexSearchTitles } from "@/hooks/epic/use-epic-index-search-titles-query";
@@ -99,9 +103,10 @@ import {
 } from "./task-bot-mention-entries";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
-import type {
-  ComposerPickerItem,
-  ComposerPickerStore,
+import {
+  pruneHeldTeamMentions,
+  type ComposerPickerItem,
+  type ComposerPickerStore,
 } from "./composer-picker-store";
 
 export const MENTION_RESULT_LIMIT = 25;
@@ -127,8 +132,7 @@ export interface UseMentionItemsParams {
   readonly currentEpicId: string | null;
   /**
    * The chat this composer writes to, or `null` where there is none yet (a
-   * new task or conversation). Its own bot, and the chat itself, are not
-   * offered under Bots or Threads.
+   * new task or conversation). The chat itself is not offered.
    */
   readonly currentChatId: string | null;
 }
@@ -159,6 +163,27 @@ function selectMentionSlice(state: {
     query: state.kind === "mention" ? state.query : "",
     step: state.kind === "mention" ? state.step : ROOT_MENTION_STEP,
   };
+}
+
+/**
+ * The Bots page's own copy of `bots` in the person's Bots order, `null` while
+ * none is served. Root search ranks `bots` as they are, and at an equal match
+ * keeps their order, so it is not reordered in place.
+ */
+function useBotPageEntries(
+  active: boolean,
+  epicId: string | null,
+  bots: ReadonlyArray<EpicChatMentionEntry>,
+): ReadonlyArray<EpicChatMentionEntry> | null {
+  // A closed picker reads no order, so an order moving redraws no composer.
+  const order = useTaskBotOrder(active && epicId !== null ? epicId : "");
+  return useMemo(
+    () =>
+      order === null
+        ? null
+        : ownBotsInOrder(bots, (entry) => entry.chatId, order),
+    [bots, order],
+  );
 }
 
 export function useMentionItems(params: UseMentionItemsParams): void {
@@ -213,6 +238,11 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentChatId,
     });
   }, [active, handle, currentEpicId, currentChatId]);
+  const botPageEntries = useBotPageEntries(
+    active,
+    currentEpicId,
+    taskBotEntries.bots,
+  );
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and
@@ -304,6 +334,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     () => (active ? recentMentionPicks(pickBucket) : EMPTY_RECENT_PICKS),
     [active, pickBucket],
   );
+  useEffect(() => {
+    pickerStore.getState().setOwnChatId(currentChatId);
+  }, [currentChatId, pickerStore]);
+
   // Every commit that inserts a mention lands here (keyboard and click both
   // go through `commitActiveItem`), attributed to the composer's target host.
   const pickHostId = readiness.hostId;
@@ -430,7 +464,9 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspaceEntries: EMPTY_WORKSPACE_ENTRIES,
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
+      teamMembers: [],
       botEntries: EMPTY_CHAT_ENTRIES,
+      botPageEntries: null,
       threadEntries: EMPTY_CHAT_ENTRIES,
       unlistedChatEntries: EMPTY_CHAT_ENTRIES,
       workerEntries: EMPTY_CHAT_ENTRIES,
@@ -453,7 +489,9 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspaceEntries: EMPTY_WORKSPACE_ENTRIES,
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
+      teamMembers: [],
       botEntries: EMPTY_CHAT_ENTRIES,
+      botPageEntries: null,
       threadEntries: EMPTY_CHAT_ENTRIES,
       unlistedChatEntries: EMPTY_CHAT_ENTRIES,
       workerEntries: EMPTY_CHAT_ENTRIES,
@@ -492,6 +530,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const collaborators = useMentionTeam(params, slice, cloudAuthorized);
   const epicRequests = useMemo<ReadonlyArray<MentionEpicRequest>>(
     () =>
       active && cloudAuthorized
@@ -617,7 +656,9 @@ export function useMentionItems(params: UseMentionItemsParams): void {
           : EMPTY_WORKSPACE_ENTRIES,
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
+      teamMembers: collaborators.data?.ownerTeam?.members ?? [],
       botEntries: taskBotEntries.bots,
+      botPageEntries,
       threadEntries: taskBotEntries.threads,
       unlistedChatEntries: taskBotEntries.unlisted,
       workerEntries: taskBotEntries.workers,
@@ -635,7 +676,9 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     }),
     [
       currentEpicId,
+      collaborators.data,
       taskBotEntries,
+      botPageEntries,
       epicTerminalEntries,
       epicAttachedRoots,
       browserTabEntries,
@@ -702,6 +745,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
         isArtifactMentionStep(step),
         items.length,
       ),
+      membersPending: collaborators.isLoading,
       githubPending: github.loading,
     });
 
@@ -719,6 +763,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       // sections drive it too. They sit in the same menu as the section that
       // does; reporting in-flight work differently there would read as one of
       // them being broken.
+      membersPending: collaborators.isFetching,
       githubPending: github.checking,
     });
 
@@ -752,7 +797,15 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     // has - built for the previous query, and stamped as such, so the store
     // refuses to commit from it (see `commitActiveItem`) - rather than taking
     // that list re-ranked under the live query and then the host's answer.
-    if (!active || sessionId === null || holdPublishedItems) return;
+    if (!active || sessionId === null) return;
+    if (holdPublishedItems) {
+      pruneHeldTeamMentions(
+        pickerStore,
+        sessionId,
+        resolvedContext.teamMembers,
+      );
+      return;
+    }
     pickerStore.getState().setItems({
       sessionId,
       kind: "mention",
@@ -771,6 +824,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [
     active,
     holdPublishedItems,
+    resolvedContext.teamMembers,
     items,
     loading,
     pickerStore,
@@ -810,6 +864,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     terminalLoading: terminalListQuery.isLoading,
     terminalFetching: terminalListQuery.isFetching,
     terminalError: terminalListQuery.error,
+    membersErrored: collaborators.errored,
     githubErrored: github.errored,
     // Only a reference the GitHub sections could actually resolve earns the
     // exemption. The exemption exists because those sections offer a
@@ -845,6 +900,31 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [dismissForNoMatches, pickerStore, sessionId]);
 }
 
+function useMentionTeam(
+  { hostClient, currentEpicId }: UseMentionItemsParams,
+  { active, step }: MentionPickerSlice,
+  cloudAuthorized: boolean,
+) {
+  const enabled =
+    active &&
+    cloudAuthorized &&
+    currentEpicId !== null &&
+    (step.kind === "root" || step.providerId === "members");
+  const collaborators = useEpicCollaboratorsQuery(currentEpicId ?? "", {
+    client: hostClient,
+    enabled,
+    poll: true,
+    staleTime: undefined,
+  });
+  return {
+    ...collaborators,
+    errored:
+      enabled &&
+      collaborators.isError &&
+      canReadCachedCollaborators(collaborators.error),
+  };
+}
+
 interface SourcePendingInput {
   readonly sandboxPending: boolean;
   readonly workspaceRequested: boolean;
@@ -853,6 +933,7 @@ interface SourcePendingInput {
   readonly epicPending: boolean;
   /** The current task's title search, which rides the epic lane's request. */
   readonly indexPending: boolean;
+  readonly membersPending: boolean;
   readonly githubPending: boolean;
 }
 
@@ -861,6 +942,7 @@ function anySourcePending(input: SourcePendingInput): boolean {
     input.sandboxPending ||
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && (input.epicPending || input.indexPending)) ||
+    input.membersPending ||
     input.githubPending
   );
 }
@@ -1144,6 +1226,7 @@ interface MentionNoMatchVerdictInput {
    * pair it with here.
    */
   readonly githubErrored: boolean;
+  readonly membersErrored: boolean;
   readonly referenceQuery: boolean;
 }
 
@@ -1163,7 +1246,8 @@ export function mentionNoMatchDismissVerdict(
     (input.workspaceRequestCount > 0 && input.workspaceError !== null) ||
     (input.epicRequestCount > 0 && input.epicError !== null) ||
     (input.terminalRequested && input.terminalError !== null) ||
-    input.githubErrored;
+    input.githubErrored ||
+    input.membersErrored;
   const terminalPending =
     input.terminalRequested &&
     (input.terminalLoading || input.terminalFetching);

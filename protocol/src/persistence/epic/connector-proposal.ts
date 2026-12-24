@@ -1,4 +1,9 @@
+import {
+  triggerProposalInputSchema,
+  triggerProposalRuleSchema,
+} from "@traycer/protocol/environment/connector-bindings";
 import { z } from "zod";
+import { triggerInstallSnapshotSchema } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const connectorProposalStampSchema = lazySchema(() =>
@@ -12,3 +17,57 @@ export const connectorProposalStampSchema = lazySchema(() =>
 export type ConnectorProposalStamp = z.infer<
   typeof connectorProposalStampSchema
 >;
+
+/** The proposal reference is the host-minted block id. Only dismissal is stored here. */
+export const triggerProposalStampSchema = lazySchema(() =>
+  z.object({
+    ...triggerProposalInputSchema.shape,
+    installSnapshot: triggerInstallSnapshotSchema,
+    dismissed: z.boolean(),
+  }),
+);
+export type TriggerProposalStamp = z.infer<typeof triggerProposalStampSchema>;
+
+export const deferredTriggerProposalStampSchema = lazySchema(() =>
+  z.strictObject({
+    ...triggerProposalRuleSchema.shape,
+    reason: triggerProposalInputSchema.shape.reason,
+    state: z.enum(["waiting", "disconnected", "unavailable", "dismissed"]),
+  }),
+);
+export type DeferredTriggerProposalStamp = z.infer<
+  typeof deferredTriggerProposalStampSchema
+>;
+
+// A waiting card is a standalone host completion. A second payload could
+// displace it in one view while leaving it actionable in another.
+export function canCarryDeferredTrigger(
+  value: Record<string, unknown>,
+): boolean {
+  return (
+    value.triggerProposal === undefined &&
+    value.connectorProposal === undefined &&
+    value.skillChange === undefined &&
+    value.sandboxSetupProposal === undefined &&
+    value.agentMessageSend == null &&
+    value.agentMessageReceipt == null &&
+    value.agentMessageDelivery == null &&
+    value.botSendReceipt == null &&
+    value.request == null &&
+    value.taskTodoItems == null &&
+    value.backgroundOutput == null &&
+    value.backgroundTask !== true &&
+    (value.imageResults === undefined ||
+      (Array.isArray(value.imageResults) && value.imageResults.length === 0)) &&
+    value.artifact == null &&
+    value.mcpApp == null &&
+    value.managedCommand == null &&
+    value.sandbox == null &&
+    value.feedbackDraft == null &&
+    value.feedbackDraftOrigin === undefined &&
+    value.nextSteps === undefined &&
+    value.externalReply === undefined &&
+    value.quotedPersonMessage === undefined &&
+    value.personReaction === undefined
+  );
+}

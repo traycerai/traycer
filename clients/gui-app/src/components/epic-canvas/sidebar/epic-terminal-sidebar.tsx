@@ -1,3 +1,4 @@
+import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
@@ -61,6 +62,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
+import { useTaskPanelDrawerClose } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import { cn } from "@/lib/utils";
@@ -164,6 +166,7 @@ function TerminalsPanelBodyLive(props: {
   const { epicId, tabId } = props;
   const panel = useEpicTerminalsPanel({ epicId });
   const { openTile } = useEpicTileNavigation();
+  const closeDrawer = useTaskPanelDrawerClose();
 
   const { onFirstList } = props;
   const firstListPending =
@@ -195,8 +198,11 @@ function TerminalsPanelBodyLive(props: {
         },
         "user",
       );
+      // The phone's drawer gets out of the way even of the terminal already in
+      // front, whose tile does not change.
+      closeDrawer?.();
     },
-    [openTile, prepareOpenRow, tabId],
+    [closeDrawer, openTile, prepareOpenRow, tabId],
   );
 
   return (
@@ -357,6 +363,10 @@ function TerminalRow(props: TerminalRowProps) {
   // Per-row boolean subscription so selecting a session re-renders only the two
   // rows whose active state flips, not every row.
   const isActive = useIsActiveTile(tabId, session.sessionId, hostId);
+  const indicator = useSurfaceNotificationIndicatorState(
+    { epicId, chatId: session.sessionId },
+    hostId,
+  );
   const actions = useEpicTerminalRowActions({
     epicId,
     tabId,
@@ -516,7 +526,7 @@ function TerminalRow(props: TerminalRowProps) {
                   data-terminal-host-id={hostId}
                   data-terminal-status={runtimeStatus}
                   className={cn(
-                    "flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-8 text-left text-ui-sm transition-colors pointer-coarse:h-11 pointer-coarse:pr-13",
+                    "flex min-h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-8 text-left text-ui-sm transition-colors pointer-coarse:min-h-11 pointer-coarse:pr-13",
                     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
                     isDragging && "cursor-grabbing opacity-60",
                     isActive
@@ -529,6 +539,11 @@ function TerminalRow(props: TerminalRowProps) {
                   <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate">{label}</span>
+                    {indicator.unreadTerminalFailure ? (
+                      <span className="text-ui-xs text-destructive">
+                        Failed
+                      </span>
+                    ) : null}
                     {runtimeStatus === "unknown" ? (
                       <span className="truncate text-ui-xs text-muted-foreground">
                         Runtime status unavailable

@@ -3,6 +3,7 @@ import {
   countOwnPrivateChats,
   decideChatSharingMenuEntry,
   deriveChatSharingDefaultOn,
+  PARENT_BOT_PRIVATE_TOOLTIP,
   shouldShowSharedWithTaskIndicator,
   taskHasCollaborators,
   UNPUBLISHED_SHARING_TOOLTIP,
@@ -17,6 +18,7 @@ describe("decideChatSharingMenuEntry", () => {
         canMutate: true,
         visibility: "private",
         pending: false,
+        parentBotPrivate: false,
       }),
     ).toEqual({ kind: "hidden" });
   });
@@ -30,6 +32,7 @@ describe("decideChatSharingMenuEntry", () => {
           canMutate: true,
           visibility,
           pending: false,
+          parentBotPrivate: false,
         }),
       ).toEqual({
         kind: "entry",
@@ -48,6 +51,7 @@ describe("decideChatSharingMenuEntry", () => {
         canMutate: true,
         visibility: "private",
         pending: false,
+        parentBotPrivate: false,
       }),
     ).toEqual({ kind: "hidden" });
   });
@@ -60,6 +64,7 @@ describe("decideChatSharingMenuEntry", () => {
         canMutate: true,
         visibility: "private",
         pending: false,
+        parentBotPrivate: false,
       }),
     ).toEqual({ kind: "hidden" });
   });
@@ -72,6 +77,7 @@ describe("decideChatSharingMenuEntry", () => {
         canMutate: true,
         visibility: "private",
         pending: false,
+        parentBotPrivate: false,
       }),
     ).toEqual({
       kind: "entry",
@@ -89,6 +95,7 @@ describe("decideChatSharingMenuEntry", () => {
         canMutate: true,
         visibility: "task",
         pending: false,
+        parentBotPrivate: false,
       }),
     ).toEqual({
       kind: "entry",
@@ -106,6 +113,7 @@ describe("decideChatSharingMenuEntry", () => {
         canMutate: true,
         visibility: null,
         pending: false,
+        parentBotPrivate: false,
       }),
     ).toEqual({
       kind: "entry",
@@ -123,10 +131,59 @@ describe("decideChatSharingMenuEntry", () => {
         canMutate: true,
         visibility: "task",
         pending: true,
+        parentBotPrivate: false,
       }),
     ).toEqual({
       kind: "entry",
       action: "make-private",
+      disabled: true,
+      disabledTooltip: null,
+    });
+  });
+
+  it("offers Share disabled with the bot-private tooltip under a private bot", () => {
+    for (const visibility of ["private", "task", null] as const) {
+      expect(
+        decideChatSharingMenuEntry({
+          support: "available",
+          isChat: true,
+          canMutate: true,
+          visibility,
+          pending: false,
+          parentBotPrivate: true,
+        }),
+      ).toEqual({
+        kind: "entry",
+        action: "share",
+        disabled: true,
+        disabledTooltip: PARENT_BOT_PRIVATE_TOOLTIP,
+      });
+    }
+  });
+
+  it("keeps the entry hidden or tooltip-free for hidden and disabled support under a private bot", () => {
+    expect(
+      decideChatSharingMenuEntry({
+        support: "hidden",
+        isChat: true,
+        canMutate: true,
+        visibility: "private",
+        pending: false,
+        parentBotPrivate: true,
+      }),
+    ).toEqual({ kind: "hidden" });
+    expect(
+      decideChatSharingMenuEntry({
+        support: "disabled",
+        isChat: true,
+        canMutate: true,
+        visibility: "private",
+        pending: false,
+        parentBotPrivate: true,
+      }),
+    ).toEqual({
+      kind: "entry",
+      action: "share",
       disabled: true,
       disabledTooltip: null,
     });
@@ -140,6 +197,7 @@ describe("decideChatSharingMenuEntry", () => {
         canMutate: false,
         visibility: "private",
         pending: false,
+        parentBotPrivate: false,
       }),
     ).toEqual({
       kind: "entry",

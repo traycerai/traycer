@@ -29,6 +29,7 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentThreadCard } from "./comment-thread-card";
+import { orderFrameThreads } from "./use-ordered-frame-threads";
 
 export interface CommentSidebarProps {
   readonly epicId: string;
@@ -126,6 +127,20 @@ export function CommentSidebar(props: CommentSidebarProps) {
     [laneDroppedAt, laneThreads, query.data],
   );
 
+  const pinNumbers = useMemo((): ReadonlyMap<string, number> | null => {
+    if (
+      (artifactType !== "canvas" && artifactType !== "html") ||
+      resolved.threads === null
+    )
+      return null;
+    return new Map(
+      orderFrameThreads(resolved.threads).map(({ thread, number }) => [
+        thread.threadId,
+        number,
+      ]),
+    );
+  }, [artifactType, resolved.threads]);
+
   const sorted = useMemo(() => {
     if (resolved.threads === null) return [];
     const filtered = filterThreadsByStatus(resolved.threads, filter);
@@ -197,6 +212,7 @@ export function CommentSidebar(props: CommentSidebarProps) {
           commentsUnavailable={commentsUnavailable}
           commentRoomAvailability={commentRoomAvailability}
           sorted={sorted}
+          pinNumbers={pinNumbers}
           filter={filter}
           epicId={epicId}
           hostClient={hostClient}
@@ -223,6 +239,7 @@ interface SidebarBodyProps {
   readonly commentsUnavailable: boolean;
   readonly commentRoomAvailability: EpicCommentRoomAvailability;
   readonly sorted: ReadonlyArray<SortedThread>;
+  readonly pinNumbers: ReadonlyMap<string, number> | null;
   readonly filter: CommentThreadStatusFilter;
   readonly epicId: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
@@ -391,6 +408,12 @@ function ThreadList(props: SidebarBodyProps) {
                     artifactType={props.artifactType}
                     artifactId={props.artifactId}
                     thread={thread}
+                    pinNumber={
+                      thread.data.anchorKind === undefined ||
+                      thread.data.anchorKind === "artifact"
+                        ? null
+                        : (props.pinNumbers?.get(thread.threadId) ?? null)
+                    }
                     currentUserId={props.currentUserId}
                     canModerate={props.canModerate}
                     selecting={selected.length > 0}

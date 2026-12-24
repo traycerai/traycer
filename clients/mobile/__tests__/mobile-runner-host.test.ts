@@ -32,6 +32,13 @@ import {
   type FleetHostRow,
   type MobileRunnerHostOptions,
 } from "../src/mobile-runner-host";
+import { MobileConnectorReturns } from "../src/connector-returns";
+import {
+  CONNECTOR_RETURN_CONFIG,
+  CONNECTOR_RETURN_SCHEME,
+  connectorReturnDelivery,
+  connectorReturnUrl,
+} from "./connector-return-fixtures";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -359,6 +366,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   linkCodeScanner: null,
   deviceDescriber: null,
   linkLoginDeepLinks: null,
+  connectorReturns: null,
   // The native save leg has its own suite (`file-save.test.ts`); `null` is
   // the dev-web answer, and keeps the plugin pair out of these tests.
   fileSave: null,
@@ -369,6 +377,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   // `null` is every other platform's answer.
   systemBack: null,
   statusBarTap: null,
+  haptics: null,
   deviceDictation: null,
   appBadge: null,
   hostPageView: null,
@@ -549,10 +558,12 @@ function runnerAround(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    connectorReturns: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -629,10 +640,12 @@ function runnerWithAuthSheet(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    connectorReturns: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -708,10 +721,12 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    connectorReturns: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -995,6 +1010,43 @@ describe("MobileRunnerHost", () => {
         method: "POST",
         body: JSON.stringify({ operationId }),
       },
+    ]);
+  });
+
+  it("sends force only for a manual suspend through the phone transport", async () => {
+    const host = runner(null);
+    const sandboxFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", sandboxFetch);
+
+    await host.runSandboxVerb(
+      "fake-bearer",
+      "sbx_test",
+      "suspend",
+      null,
+      5_000,
+      false,
+      true,
+      true,
+    );
+    await host.runSandboxVerb(
+      "fake-bearer",
+      "sbx_test",
+      "resume",
+      null,
+      5_000,
+      false,
+      true,
+      true,
+    );
+
+    expect(
+      sandboxFetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      { answerOnceRecorded: true, force: true },
+      { answerOnceRecorded: true },
     ]);
   });
 
@@ -4018,6 +4070,34 @@ describe("MobileRunnerHost", () => {
 
       dispose();
     });
+  });
+
+  it("exposes the registered connector scheme and delegates return events", async () => {
+    expect(runner(null).connectorReturnScheme).toBeNull();
+    const connectorReturns = new MobileConnectorReturns(
+      CONNECTOR_RETURN_CONFIG,
+    );
+    const host = new MobileRunnerHost({ ...runnerOptions, connectorReturns });
+    const receive = vi.fn();
+    const subscription = host.onConnectorReturn(receive);
+
+    expect(host.connectorReturnScheme).toBeNull();
+    await connectorReturns.checkRegistration({
+      hasReturnScheme: async () => ({ registered: true }),
+    });
+    expect(host.connectorReturnScheme).toBe(CONNECTOR_RETURN_SCHEME);
+
+    connectorReturns.offer(connectorReturnUrl(0x35));
+    expect(receive).toHaveBeenCalledWith(connectorReturnDelivery(0x35));
+    subscription.dispose();
+
+    connectorReturns.offer(connectorReturnUrl(0x36));
+    const nextReceive = vi.fn();
+    const nextSubscription = host.onConnectorReturn(nextReceive);
+
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(nextReceive).toHaveBeenCalledWith(connectorReturnDelivery(0x36));
+    nextSubscription.dispose();
   });
 
   describe("onAuthCallback", () => {

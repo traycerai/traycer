@@ -267,6 +267,21 @@ export const HARNESS_ALL_AVAILABLE_POLL_LANE: ConditionPollLane = {
   maxDelayMs: 15 * MINUTE_MS,
 };
 
+/**
+ * Steady on purpose: the host stops asking accounts when nobody has read this
+ * for 10 seconds, so a lane that backed off would stop the work it waits for.
+ */
+export const PROVIDER_MODELS_PENDING_POLL_LANE: ConditionPollLane = {
+  id: "provider-models.pending",
+  initialDelayMs: 2 * SECOND_MS,
+  maxDelayMs: 2 * SECOND_MS,
+};
+const PROVIDER_MODELS_ERROR_POLL_LANE: ConditionPollLane = {
+  id: "provider-models.error",
+  initialDelayMs: 5 * SECOND_MS,
+  maxDelayMs: 30 * SECOND_MS,
+};
+
 export const ONBOARDING_DRAFT_PROVIDERS_UNSETTLED_POLL_LANE: ConditionPollLane =
   {
     id: "onboarding-draft.providers-unsettled",
@@ -536,7 +551,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // One page of a pair's messages. Never polled: new messages reach an open
+  // conversation through the feed the first page resumes.
+  "host.communicationGraph.readPairPage": { ...LATEST_SCHEDULING, poll: null },
   "host.doctor": { ...LATEST_SCHEDULING, poll: null },
+  "host.effectiveSettings.read": { ...LATEST_SCHEDULING, poll: null },
   "host.update.check": {
     ...LATEST_SCHEDULING,
     poll: defineConditionPolicy("host.update.check", {
@@ -658,6 +677,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "host.notifications.watch": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Marking one notification read persists its acknowledgement.
   "host.notifications.markRead": {
     mode: "fifo",
@@ -732,6 +756,7 @@ export const HOST_METHOD_POLL_TABLE = {
   "chat.locateRow": { ...LATEST_SCHEDULING, poll: null },
   // Search as you type: a newer query supersedes an older one, and never
   // polled - the caller asks again when the query changes.
+  "chat.find": { ...LATEST_SCHEDULING, poll: null },
   "chat.search": { ...LATEST_SCHEDULING, poll: null },
   // Settings are successive intents for one chat's runtime. Keep one active
   // request and replace its waiting tail with the newest complete payload.
@@ -929,6 +954,19 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: CATALOG_LIST_RESPONSE_TIMEOUT_MS,
     poll: null,
+  },
+  // Answered from the host's memory, so it keeps the ordinary deadline.
+  "agent.gui.listProviderModels": {
+    ...LATEST_SCHEDULING,
+    poll: defineConditionPolicy("agent.gui.listProviderModels", {
+      classify: (data) =>
+        data !== undefined && data.accountsPending > 0
+          ? PROVIDER_MODELS_PENDING_POLL_LANE
+          : false,
+      initialErrorLane: PROVIDER_MODELS_ERROR_POLL_LANE,
+      staleDataErrorLane: PROVIDER_MODELS_ERROR_POLL_LANE,
+      resetLaneIds: NO_RESET_LANES,
+    }),
   },
   "agent.gui.listCommands": {
     ...LATEST_SCHEDULING,
@@ -1134,12 +1172,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Migrating a phase changes the epic's persisted workflow state.
-  "phase.migrateToEpic": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // A pure read of whether an import run is in flight. `latest` because only
   // the newest answer means anything to the surface that shows it, and no
   // fixed poll: the wizard subscribes to `sessionImport.run` while it is open,
@@ -1154,8 +1186,16 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   // Pinning changes a task's persisted ordering preference.
+  "epic.listPinned": { ...LATEST_SCHEDULING, poll: null },
+  "epic.reorderPinned": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // A move's facts are read once per overview.
+  "epic.move.sourceFacts": { ...LATEST_SCHEDULING, poll: null },
   "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.
@@ -1228,6 +1268,11 @@ export const HOST_METHOD_POLL_TABLE = {
       staleDataErrorLane: ARTIFACT_OBJECT_ERROR_POLL_LANE,
       resetLaneIds: new Set(),
     }),
+  },
+  "epic.refusedChanges.dismiss": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
   },
   "epic.artifactVersions.restore": {
     mode: "fifo",
@@ -1595,7 +1640,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // An MCP App's reads answer from the harness's live server, on demand; the
   // app asks again when it wants a fresher answer, so nothing polls.
-  "chat.mcpApp.describeTool": { ...LATEST_SCHEDULING, poll: null },
   "chat.mcpApp.readResource": { ...LATEST_SCHEDULING, poll: null },
   // A tool call and a model-context update change something: each one runs,
   // in order.
@@ -1610,6 +1654,18 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "chat.connectorProposal": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "chat.triggerProposal": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // A person's goal controls run in the order they were pressed: pause then
+  // resume must not arrive as resume then pause.
+  "chat.codexGoal": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1712,6 +1768,11 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "drafts.deleteChecked": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.retract": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Unary byte channel, same posture as `epic.readChatAttachment` - but the
   // only one of the drafts methods whose BODY is megabytes rather than KB, so
@@ -2259,12 +2320,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
-  // Cancelling an in-flight MCP auth tears down host-side pending state.
-  "providers.cancelMcpAuth": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Reading the upstream LLM provider catalog for a provider - a pure read, so
   // `latest`. `poll: null`: the catalog only changes as a result of an auth
   // mutation on this same surface, which invalidates the query directly.
@@ -2521,11 +2576,9 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The environments redesign: the move, a configuration through the server
-  // pool, members and the retrospective sheet. Reads take the latest answer;
-  // every write is ordered and never joined.
+  // Environment settings include the guide on the selected computer.
+  // Reads take the latest answer and writes are ordered and never joined.
   "environment.move.plan": { ...LATEST_SCHEDULING, poll: null },
-  "environment.move.outcome": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.stopPreview": { ...LATEST_SCHEDULING, poll: null },
   "environment.configuration.revision": {
     ...LATEST_SCHEDULING,
@@ -2561,11 +2614,12 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
   },
-  // What the app on a computer ships changes only when that app updates: read
-  // when asked, never polled.
-  "environment.builtInSkills.list": { ...LATEST_SCHEDULING, poll: null },
-  "environment.builtInSkills.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.accept": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "environment.move.execute": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2861,11 +2915,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "environment.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.binding.read": { ...LATEST_SCHEDULING, poll: null },
-  "environment.host.bind": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "environment.host.list": {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,

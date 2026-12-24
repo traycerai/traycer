@@ -7,12 +7,14 @@ import {
   SkillStoreShell,
   answered,
   byBot,
+  bySource,
   byPerson,
   diffLines,
   findNotice,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButtons,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -54,15 +56,11 @@ function skillWith(
       description: null,
       places: [{ kind: "environment" }],
       changedAt: TEN_MINUTES_AGO,
-      usedInstead: null,
     },
     waiting,
     ...fields,
   });
 }
-
-// Traycer's own text, filed by a computer: neither a person nor a bot asked for it.
-const FILED_BY_TRAYCER = { person: null, bot: null, traycer: true };
 
 const CHANGE = waitingChange({
   version: "w1",
@@ -93,10 +91,9 @@ function shellWaiting(
 }
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
-  // The oldest waiting change is on top of the strip.
-  await user.click(
-    (await screen.findAllByRole("button", { name: "Review" }))[0],
-  );
+  // The longest-waiting skill row is on top of Needs approval.
+  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
 }
 
@@ -139,14 +136,18 @@ describe("the review of a change", () => {
     ).toBe(true);
     expect(
       review.classList.contains(
-        "max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
+        "h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
       ),
     ).toBe(true);
     expect(
-      review.classList.contains(
-        "min-h-[min(40dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
+      [...review.classList].filter(
+        (name) =>
+          /(^|:)(min|max)-h-/.test(name) &&
+          name !== "min-h-0" &&
+          name !==
+            "max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))]",
       ),
-    ).toBe(true);
+    ).toEqual([]);
     expect(within(review).getByText("notes")).toBeTruthy();
     expect(within(review).getByText(/^Change from Scribe/)).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
@@ -169,13 +170,13 @@ describe("the review of a change", () => {
     });
   });
 
-  it("shows a new skill's change against nothing", async () => {
+  it("shows a new skill to read, not against an empty Now", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       {
         skillId: "brand-new",
         owner: { kind: "team", name: "Acme" },
-        frozen: true,
+        mode: "supervised",
         reviewer: true,
         shared: null,
         inUse: null,
@@ -190,11 +191,12 @@ describe("the review of a change", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    await openReview(user);
+    const review = await openReview(user);
 
-    await waitFor(() => {
-      expect(diffLines()).toEqual({ removed: [], added: ["all new"] });
-    });
+    expect(await within(review).findByText("all new")).toBeTruthy();
+    expect(within(review).queryByText("Now")).toBeNull();
+    expect(within(review).queryByText("Proposed")).toBeNull();
+    expect(within(review).queryByTestId("diff-patch")).toBeNull();
   });
 
   it("says in one line that a waiting removal removes the skill, and shows its files as removed", async () => {
@@ -237,9 +239,113 @@ describe("the review of a change", () => {
 
     expect(
       await within(review).findByText(
-        "Renames it to renamed. Moves it from Team to Scribe.",
+        "Renames it to renamed. Moves it from All of Acme to Only Scribe.",
       ),
     ).toBeTruthy();
+  });
+
+  describe("where the change would apply, in the header", () => {
+    /** The header beside the skill's name, where the byline and the reach chip stand. */
+    function headerOf(review: HTMLElement): HTMLElement {
+      const header = within(review).getByRole("heading", {
+        name: "notes",
+      }).parentElement;
+      if (header === null) throw new Error("the title stands in a header");
+      return header;
+    }
+
+    it.each([
+      {
+        title: "one bot",
+        places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
+        chip: "Only Scribe",
+      },
+      {
+        title: "the whole environment",
+        places: [{ kind: "environment" }],
+        chip: "All of Acme",
+      },
+    ] satisfies readonly {
+      readonly title: string;
+      readonly places: readonly Place[];
+      readonly chip: string;
+    }[])(
+      "shows a change for $title as $chip beside who asked",
+      async ({ places, chip }) => {
+        const shell = shellWaiting(
+          [waitingChange({ version: "w1", name: "notes", places })],
+          {},
+        );
+        mountSkillsPage(shell, "team", "admin");
+        const user = userEvent.setup();
+
+        const review = await openReview(user);
+
+        const header = headerOf(review);
+        expect(within(header).getByText(/^Change from Scribe/)).toBeTruthy();
+        expect(within(header).getByText(chip)).toBeTruthy();
+      },
+    );
+
+    it("shows no chip for a change that names no place", async () => {
+      const shell = shellWaiting(
+        [waitingChange({ version: "w1", name: "notes", places: [] })],
+        {},
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      const header = headerOf(review);
+      expect(within(header).getByText(/^Change from Scribe/)).toBeTruthy();
+      expect(
+        within(header).queryByText(/^(Only |All of |Everywhere)/),
+      ).toBeNull();
+    });
+
+    describe("of a request that takes a copy in use away", () => {
+      const SCRIBE: Place = {
+        kind: "bot",
+        chatId: "chat-scribe",
+        name: "Scribe",
+      };
+
+      /** The skill in use at Scribe alone, with a request filed for the whole environment. */
+      function inUseForScribe(request: WaitingChange): SkillStoreShell {
+        return shellWaiting([request], {
+          inUse: {
+            version: "v1",
+            name: "notes",
+            description: null,
+            places: [SCRIBE],
+            changedAt: TEN_MINUTES_AGO,
+          },
+        });
+      }
+
+      it("shows where the copy it removes applies for a request that deletes the skill", async () => {
+        const shell = inUseForScribe(
+          waitingChange({
+            version: "w1",
+            name: "notes",
+            gone: true,
+            places: [{ kind: "environment" }],
+          }),
+        );
+        mountSkillsPage(shell, "team", "admin");
+        const user = userEvent.setup();
+
+        const review = await openReview(user);
+
+        const header = headerOf(review);
+        expect(await within(header).findByText("Only Scribe")).toBeTruthy();
+        expect(within(header).queryByText("All of Acme")).toBeNull();
+        expect(
+          await within(review).findByText("Removes this skill."),
+        ).toBeTruthy();
+      });
+    });
   });
 
   it("offers the same view without a decision to anyone who does not review it, with the rename line and not the decision notes", async () => {
@@ -250,8 +356,7 @@ describe("the review of a change", () => {
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("button", { name: "View" }));
-    const review = await screen.findByRole("dialog");
+    const review = await openReview(user);
 
     expect(
       await within(review).findByText("Renames it to renamed."),
@@ -284,7 +389,7 @@ describe("the notes before a decision", () => {
   ])(
     "says where a change not held back is already in use: $line",
     async ({ change, line }) => {
-      const shell = shellWaiting([change], { frozen: false });
+      const shell = shellWaiting([change], {});
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
@@ -294,8 +399,8 @@ describe("the notes before a decision", () => {
     },
   );
 
-  it("says nothing of use where the skill is frozen, because the change is used nowhere", async () => {
-    const shell = shellWaiting([CHANGE], { frozen: true });
+  it("says nothing of use where the skill is supervised, because the change is used nowhere", async () => {
+    const shell = shellWaiting([CHANGE], { mode: "supervised" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
@@ -330,7 +435,7 @@ describe("the notes before a decision", () => {
             environment: made,
           }),
         ],
-        { frozen: false },
+        {},
       );
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
@@ -342,10 +447,10 @@ describe("the notes before a decision", () => {
     },
   );
 
-  it("says nothing of a removal or of use where a frozen skill's removal waits", async () => {
+  it("says nothing of a removal or of use where a supervised skill's removal waits", async () => {
     const shell = shellWaiting(
       [waitingChange({ version: "w1", name: "notes", gone: true })],
-      { frozen: true },
+      { mode: "supervised" },
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -360,14 +465,14 @@ describe("the notes before a decision", () => {
   it.each([
     {
       others: 1,
-      line: "Another change is waiting on this skill. Either choice drops it.",
+      line: "Accepting one drops the other.",
     },
     {
       others: 2,
-      line: "2 other changes are waiting on this skill. Either choice drops them.",
+      line: "Accepting one drops the others.",
     },
   ])(
-    "says before the click that $others other change(s) go with either choice",
+    "says before the click that $others other change(s) are dropped when accepting one",
     async ({ others, line }) => {
       const changes = Array.from({ length: others + 1 }, (_, index) =>
         waitingChange({
@@ -376,29 +481,25 @@ describe("the notes before a decision", () => {
           at: minutesAgo(60 - index),
         }),
       );
-      const shell = shellWaiting(changes, { frozen: true });
+      const shell = shellWaiting(changes, { mode: "supervised" });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
-      await user.click(
-        within(strip).getAllByRole("button", { name: "Review" })[0],
-      );
-      const review = await screen.findByRole("dialog");
+      const review = await openReview(user);
 
       expect(within(review).getByText(line)).toBeTruthy();
+      expect(within(review).queryByText(/Either choice drops/)).toBeNull();
     },
   );
 
   it("says nothing of others when only this change waits", async () => {
-    const shell = shellWaiting([CHANGE], { frozen: true });
+    const shell = shellWaiting([CHANGE], { mode: "supervised" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const review = await openReview(user);
 
+    expect(within(review).queryByText(/Accepting one drops/)).toBeNull();
     expect(within(review).queryByText(/Either choice drops/)).toBeNull();
   });
 });
@@ -411,31 +512,36 @@ describe("deciding", () => {
     ];
   }
 
-  it("accepts the change reviewed, naming every waiting version as replaced, and the page then shows it in use with nothing waiting", async () => {
-    const shell = shellWaiting(twoChanges(), { frozen: true });
+  it("accepts the active competing tab, naming every waiting version as replaced, and the page then shows it in use with nothing waiting", async () => {
+    const shell = shellWaiting(twoChanges(), { mode: "supervised" });
     shell.onWrite = () => {
       shell.skills = [
         skillWith([], {
-          frozen: true,
-          shared: "w1",
+          mode: "supervised",
+          shared: "w2",
           inUse: {
-            version: "w1",
+            version: "w2",
             name: "notes",
             description: null,
             places: [{ kind: "environment" }],
             changedAt: Date.now(),
-            usedInstead: null,
           },
         }),
       ];
-      return answered({ outcome: "live", skillId: "notes", version: "w1" });
+      return answered({ outcome: "live", skillId: "notes", version: "w2" });
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
-    await within(review).findByText("Proposed");
+    const accept = await waitFor(() => {
+      const found = within(review).getByRole("button", {
+        name: "Accept Scribe's",
+      });
+      if (found.hasAttribute("disabled")) throw new Error("Accept is off");
+      return found;
+    });
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(accept);
 
     await findNotice("Accepted");
     expect(shell.writes()).toEqual([
@@ -444,8 +550,9 @@ describe("deciding", () => {
         skillId: "notes",
         base: "v1",
         replaced: ["w1", "w2"],
-        result: { version: "w1" },
+        result: { version: "w2" },
         reason: "Accepted",
+        mode: null,
       },
     ]);
     await waitFor(() => {
@@ -461,18 +568,24 @@ describe("deciding", () => {
     ).toBeNull();
   });
 
-  it("declines by naming the shared version, and leaves the row's age as it was", async () => {
-    const shell = shellWaiting(twoChanges(), { frozen: true });
+  it("declines both by naming the shared version, and leaves the row's age as it was", async () => {
+    const shell = shellWaiting(twoChanges(), { mode: "supervised" });
     shell.onWrite = () => {
-      shell.skills = [skillWith([], { frozen: true })];
+      shell.skills = [skillWith([], { mode: "supervised" })];
       return answered({ outcome: "live", skillId: "notes", version: "v1" });
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
 
-    await expectDecidable(review);
-    await user.click(within(review).getByRole("button", { name: "Decline" }));
+    const decline = await waitFor(() => {
+      const found = within(review).getByRole("button", {
+        name: "Decline both",
+      });
+      if (found.hasAttribute("disabled")) throw new Error("Decline is off");
+      return found;
+    });
+    await user.click(decline);
 
     await findNotice("Declined");
     expect(shell.writes()).toEqual([
@@ -483,6 +596,7 @@ describe("deciding", () => {
         replaced: ["w1", "w2"],
         result: { version: "v1" },
         reason: "Declined",
+        mode: null,
       },
     ]);
     await waitFor(() => {
@@ -500,7 +614,7 @@ describe("deciding", () => {
       {
         skillId: "brand-new",
         owner: { kind: "team", name: "Acme" },
-        frozen: true,
+        mode: "supervised",
         reviewer: true,
         shared: null,
         inUse: null,
@@ -519,7 +633,7 @@ describe("deciding", () => {
     await expectDecidable(review);
     await user.click(within(review).getByRole("button", { name: "Decline" }));
 
-    await findNotice("Declined");
+    await findNotice("Declined. brand-new is not added.");
     expect(shell.writes()).toEqual([
       {
         kind: "reconcile",
@@ -528,12 +642,42 @@ describe("deciding", () => {
         replaced: ["w-new"],
         result: { gone: true },
         reason: "Declined",
+        mode: null,
       },
     ]);
   });
 
+  it.each([
+    { decision: "Accept", result: "w1", reason: "Accepted" },
+    { decision: "Decline", result: "v1", reason: "Declined" },
+  ] as const)(
+    "still lets an admin $decision a change that was waiting when the skill was set to Frozen",
+    async ({ decision, result, reason }) => {
+      const shell = shellWaiting([CHANGE], { mode: "frozen" });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+
+      await expectDecidable(review);
+      await user.click(within(review).getByRole("button", { name: decision }));
+
+      await findNotice(reason);
+      expect(shell.writes()).toEqual([
+        {
+          kind: "reconcile",
+          skillId: "notes",
+          base: "v1",
+          replaced: ["w1"],
+          result: { version: result },
+          reason,
+          mode: null,
+        },
+      ]);
+    },
+  );
+
   it("cannot be decided while the change is still being read, and can once it is shown", async () => {
-    const shell = shellWaiting([CHANGE], { frozen: true });
+    const shell = shellWaiting([CHANGE], { mode: "supervised" });
     const release = shell.hold("version");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -568,7 +712,7 @@ describe("deciding", () => {
   });
 
   it("cannot be decided while the comparison is read but not yet drawn, and can once it is", async () => {
-    const shell = shellWaiting([CHANGE], { frozen: true });
+    const shell = shellWaiting([CHANGE], { mode: "supervised" });
     const draw = holdDrawing();
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -608,7 +752,7 @@ describe("deciding", () => {
   });
 
   it("keeps the proposal open but cannot be decided while the changed shared copy's files are read and not yet drawn, and can once they are", async () => {
-    const shell = shellWaiting([CHANGE], { frozen: true });
+    const shell = shellWaiting([CHANGE], { mode: "supervised" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
@@ -628,7 +772,7 @@ describe("deciding", () => {
     );
     shell.skills = [
       skillWith([CHANGE], {
-        frozen: true,
+        mode: "supervised",
         shared: "v2",
         inUse: {
           version: "v2",
@@ -636,7 +780,6 @@ describe("deciding", () => {
           description: null,
           places: [{ kind: "environment" }],
           changedAt: Date.now(),
-          usedInstead: null,
         },
       }),
     ];
@@ -665,12 +808,67 @@ describe("deciding", () => {
     expect(decision("Decline").hasAttribute("disabled")).toBe(false);
   });
 
+  it.each([
+    ["one change waits", [CHANGE]],
+    ["two changes wait", twoChanges()],
+  ])(
+    "reads an open review's change again once the shared version moves under its id, while %s",
+    async (_waiting, changes) => {
+      const shell = shellWaiting(changes, { mode: "auto_update" });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await openReview(user);
+      await waitFor(() => {
+        expect(diffLines()).toEqual({
+          removed: ["old line"],
+          added: ["new line"],
+        });
+      });
+
+      // The source moved on: a new shared version, and the waiting change
+      // given other text under the id it has.
+      shell.addVersion(
+        "v2",
+        { "SKILL.md": "pushed line\n", "same.txt": "unchanged\n" },
+        {},
+      );
+      for (const change of changes) {
+        shell.addVersion(
+          change.version,
+          { "SKILL.md": "rewritten line\n", "same.txt": "unchanged\n" },
+          { name: change.name },
+        );
+      }
+      shell.skills = [
+        skillWith(changes, {
+          mode: "auto_update",
+          shared: "v2",
+          inUse: {
+            version: "v2",
+            name: "notes",
+            description: null,
+            places: [{ kind: "environment" }],
+            changedAt: Date.now(),
+          },
+        }),
+      ];
+      fireEvent(window, new Event("focus"));
+
+      await waitFor(() => {
+        expect(diffLines()).toEqual({
+          removed: ["pushed line"],
+          added: ["rewritten line"],
+        });
+      });
+    },
+  );
+
   describe("when what there is to see is not a drawn diff", () => {
     it("can be decided for a change that only renames the skill", async () => {
       const shell = new SkillStoreShell();
       shell.skills = [
         skillWith([waitingChange({ version: "w1", name: "renamed" })], {
-          frozen: true,
+          mode: "supervised",
         }),
       ];
       shell.addVersion("v1", { "SKILL.md": "same\n" }, {});
@@ -692,7 +890,7 @@ describe("deciding", () => {
       const shell = new SkillStoreShell();
       shell.skills = [
         skillWith([waitingChange({ version: "w1", name: "notes" })], {
-          frozen: true,
+          mode: "supervised",
         }),
       ];
       shell.addVersion("v1", { "SKILL.md": "same\n" }, {});
@@ -704,7 +902,9 @@ describe("deciding", () => {
       const review = await openReview(user);
 
       expect(
-        await within(review).findByText("Moves it from Team to Scribe."),
+        await within(review).findByText(
+          "Moves it from All of Acme to Only Scribe.",
+        ),
       ).toBeTruthy();
       await expectDecidable(review);
     });
@@ -713,7 +913,7 @@ describe("deciding", () => {
       const shell = new SkillStoreShell();
       shell.skills = [
         skillWith([waitingChange({ version: "w1", name: "notes" })], {
-          frozen: true,
+          mode: "supervised",
         }),
       ];
       shell.addVersion("v1", { "SKILL.md": "same\n" }, {});
@@ -732,7 +932,7 @@ describe("deciding", () => {
       const shell = new SkillStoreShell();
       shell.skills = [
         skillWith([waitingChange({ version: "w1", name: "notes" })], {
-          frozen: true,
+          mode: "supervised",
         }),
       ];
       shell.addVersion(
@@ -759,7 +959,7 @@ describe("deciding", () => {
   });
 
   it("cannot be decided when the change could not be read, and Retry reads it again", async () => {
-    const shell = shellWaiting([CHANGE], { frozen: true });
+    const shell = shellWaiting([CHANGE], { mode: "supervised" });
     shell.failing.set("version", { kind: "no_response" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -793,7 +993,7 @@ describe("deciding", () => {
   });
 
   it("keeps Accept and Decline off after Retry until the new comparison is drawn", async () => {
-    const shell = shellWaiting([CHANGE], { frozen: true });
+    const shell = shellWaiting([CHANGE], { mode: "supervised" });
     shell.failing.set("version", { kind: "no_response" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -835,20 +1035,26 @@ describe("deciding", () => {
   });
 });
 
-describe("a change filed by Traycer on a built-in", () => {
-  it("reads Traycer as who asked in the strip and review, without saying the change is in use", async () => {
+describe("an update from the repository a skill was imported from", () => {
+  it("reads the repository as who asked in the strip and review, without saying the change is in use", async () => {
     const shell = shellWaiting(
-      [waitingChange({ version: "w1", name: "notes", by: FILED_BY_TRAYCER })],
-      { frozen: false, builtIn: { name: "notes", settled: "app-1" } },
+      [
+        waitingChange({
+          version: "w1",
+          name: "notes",
+          by: bySource("acme/skills"),
+        }),
+      ],
+      { source: { kind: "repo", label: "acme/skills" } },
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    within(strip).getByText(/^Traycer · /);
+    expect(strip.textContent).toMatch(/acme\/skills\s·\s/);
 
-    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    await user.click(needsApprovalRowButtons(strip, false)[0]);
 
-    await screen.findByText(/^Update from Traycer/);
+    await screen.findByText(/^Update from acme\/skills/);
     expect(screen.queryByText(/Already in use/)).toBeNull();
   });
 });

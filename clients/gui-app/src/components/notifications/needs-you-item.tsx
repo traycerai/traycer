@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { memo, useCallback, useRef, type ReactNode } from "react";
 import {
   NotificationChatMark,
-  NotificationMarkBadge,
+  NotificationMarkDot,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -10,6 +10,7 @@ import {
   INTERVIEW_TONE,
   type IndicatorTone,
 } from "@/components/notifications/notification-indicator-tones";
+import { useHeadingFocusOnRemoval } from "@/components/notifications/use-heading-focus-on-removal";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import type {
@@ -28,13 +29,25 @@ const REASON_TONE: Readonly<Record<NeedsYouReason, IndicatorTone>> = {
  * One prompt waiting on the person: the ask, "task · agent" and the
  * time. The whole row opens the chat on its pending card through the
  * notification's own activation; replying and approving happen there. Shared
- * by the Notifications drawer's Needs you group and the Activity view's Needs you block.
+ * by the Notifications drawer's Needs you group and the Activity view's Needs
+ * you block.
  */
-export function NeedsYouItem(props: {
+export const NeedsYouItem = memo(function NeedsYouItem(props: {
   readonly item: NeedsYouItemData;
   readonly onActivate: (row: MergedNotificationRow) => void;
+  readonly index?: number;
+  readonly measure?: (element: HTMLButtonElement | null) => void;
 }): ReactNode {
-  const { item } = props;
+  const { item, measure } = props;
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  useHeadingFocusOnRemoval(buttonRef);
+  const bind = useCallback(
+    (element: HTMLButtonElement | null) => {
+      buttonRef.current = element;
+      measure?.(element);
+    },
+    [measure],
+  );
   const time = useRelativeTimestamp(item.createdAt);
   const context =
     item.agentTitle === null
@@ -42,7 +55,9 @@ export function NeedsYouItem(props: {
       : `${item.taskTitle} · ${item.agentTitle}`;
   return (
     <button
+      ref={bind}
       type="button"
+      data-index={props.index}
       data-testid="needs-you-item"
       data-notification-id={item.row.feedId}
       data-needs-you-reason={item.reason}
@@ -56,16 +71,7 @@ export function NeedsYouItem(props: {
             item.row.chatSender ?? null,
           )}
           className="size-4"
-          badge={
-            <NotificationMarkBadge>
-              <StatusGlyph
-                status={REASON_TONE[item.reason]}
-                className="size-2.5"
-                testId={undefined}
-                label={null}
-              />
-            </NotificationMarkBadge>
-          }
+          badge={<NotificationMarkDot tone="needs-you" />}
           fallback={
             <StatusGlyph
               status={REASON_TONE[item.reason]}
@@ -89,4 +95,4 @@ export function NeedsYouItem(props: {
       </span>
     </button>
   );
-}
+});

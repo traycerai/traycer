@@ -37,6 +37,7 @@ import {
 import {
   ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
   ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+  ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -45,6 +46,7 @@ import type {
   StreamProxyWorkerEvent,
 } from "./bridge-protocol";
 import {
+  EPIC_WORKER_STREAM_METHOD_LIST,
   EPIC_WORKER_STREAM_METHODS,
   OPEN_PARAMS_PARSERS,
   parseStateOpenParams,
@@ -96,13 +98,19 @@ export interface StreamProxyHost {
  * mapped literal over the union, so a key it owns IS a member. This is why the proxy needs no
  * cast anywhere: everything downstream of this guard is typed.
  */
+/** The client frames of `artifact.subscribe` a host takes only from a minor on. */
+const MINOR_BY_CLIENT_FRAME: { readonly [kind: string]: number | undefined } = {
+  needPublishedSeq: ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+  needSessionRecords: ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
+};
+
 function isCarriedMethod(method: string): method is EpicWorkerStreamMethod {
   return Object.hasOwn(EPIC_WORKER_STREAM_METHODS, method);
 }
 
 /**
  * The identity guard a body open carries, or `null`. A guarded open is made
- * only pinned at `artifact.subscribe@1.7`, so a peer below it is refused before
+ * only pinned at `artifact.subscribe@1.9`, so a peer below it is refused before
  * any subscribe rather than handed the open projected through its own schema,
  * which drops the guard. A stream's guard is fixed when it opens.
  */
@@ -360,6 +368,15 @@ export function createStreamProxyHost(
       // version negotiated for it. Achievable because the real session sets its
       // version before transitioning and clears it on the first line of
       // `resetForReconnect` - both checked at source.
+      const handshakeSupport: Partial<Record<EpicWorkerStreamMethod, boolean>> =
+        {};
+      if (status === "open" && method === "epic.status.subscribe") {
+        for (const lane of EPIC_WORKER_STREAM_METHOD_LIST) {
+          const supported = session.getHandshakeMethodSupport?.(lane);
+          if (supported !== null && supported !== undefined)
+            handshakeSupport[lane] = supported;
+        }
+      }
       push(
         {
           kind: "stream/session-version",
@@ -383,6 +400,9 @@ export function createStreamProxyHost(
             ...(currentStatus?.streamId === streamId
               ? { selectionCycle: currentStatus.cycle }
               : {}),
+            ...(Object.keys(handshakeSupport).length > 0
+              ? { handshakeSupport }
+              : null),
           },
         },
         NO_TRANSFER,
@@ -546,13 +566,11 @@ export function createStreamProxyHost(
           const session = sessions.get(parsed.frame.streamId);
           if (session === undefined) return;
           const { envelope, binaryPayload } = parsed.frame;
-          if (envelope.kind === "needPublishedSeq") {
+          const neededMinor = MINOR_BY_CLIENT_FRAME[envelope.kind];
+          if (neededMinor !== undefined) {
             // A reset may have renegotiated while the worker's frame was in flight.
             const version = session.getNegotiatedSchemaVersion();
-            if (
-              version?.major !== 1 ||
-              version.minor < ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR
-            ) {
+            if (version?.major !== 1 || version.minor < neededMinor) {
               return;
             }
           }

@@ -20,6 +20,7 @@ import type { SideTabLiveAgents } from "../side-strip/agent-meter";
 import { NO_LIVE_AGENTS } from "../side-strip/side-tab-live-agents";
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
 import {
+  NO_TILE_COUNTS,
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_ROW_CLASS,
   SIDE_TAB_SESSION_ACTIVE_CLASS,
@@ -87,9 +88,11 @@ function baseProps(): SideTabRowProps {
     titleIcon: null,
     tile: { kind: "monogram", text: "FL" },
     badge: null,
+    counts: NO_TILE_COUNTS,
     agents: NO_LIVE_AGENTS,
     status: null,
     section: null,
+    unread: false,
     disclosure: null,
     title: "Fix login",
     hoverCardBody: <div data-testid="hover-card-probe">Fix login</div>,
@@ -267,8 +270,20 @@ describe("SideTabRow expanded paint", () => {
     expect(hasClasses(row, SIDE_TAB_ROW_CLASS)).toBe(true);
   });
 
+  it("bolds an unread title and adds its screen reader word", () => {
+    const row = renderRow({ unread: true });
+    const title = byTestId(row, "side-tab-title");
+    expect(title.classList.contains("font-bold")).toBe(true);
+    expect(title.classList.contains("font-semibold")).toBe(false);
+    expect(title.textContent).toContain(", unread");
+    expect(title.querySelector(".sr-only")?.textContent).toBe(", unread");
+  });
+
   it("fades a string title and keeps a rename input as given", () => {
     const row = renderRow({});
+    const title = byTestId(row, "side-tab-title");
+    expect(title.classList.contains("font-bold")).toBe(false);
+    expect(title.classList.contains("font-semibold")).toBe(false);
     expect(row.querySelector(".header-tab-title-text")?.textContent).toBe(
       "Fix login",
     );
@@ -387,8 +402,8 @@ describe("SideTabRow collapsed", () => {
   it("keeps the collapsed monogram chip neutral, the tab colour on the accent ring", () => {
     const row = renderRow({ variant: "collapsed", colors: ["#22aa66"] });
     expect(row.dataset.tileKind).toBe("monogram");
-    expect(row.textContent).toBe("FL");
     const chip = byTestId(row, "side-tab-monogram-chip");
+    expect(chip.textContent).toBe("FL");
     expect(hasClasses(chip, SIDE_TAB_MONOGRAM_CHIP_CLASS)).toBe(true);
     expect(hasClasses(chip, SIDE_TAB_TINT_FILL_CLASS)).toBe(false);
     expect(hasClasses(chip, SIDE_TAB_COLORLESS_TILE_CLASS)).toBe(true);
@@ -437,14 +452,47 @@ describe("SideTabRow collapsed", () => {
     expect(row.textContent).not.toContain("FL");
   });
 
-  it("puts the one badge on the tile", () => {
-    const row = renderRow({ variant: "collapsed", badge: "approval" });
-    expect(byTestId(row, "side-tab-rail-badge").dataset.kind).toBe("approval");
-    cleanup();
-    const quiet = renderRow({ variant: "collapsed", badge: null });
+  it("puts each task count on the tile and leaves a task with no counts clear", () => {
+    const row = renderRow({
+      variant: "collapsed",
+      counts: {
+        needsYou: { count: 3, counted: true },
+        failed: { count: 2, counted: true },
+      },
+    });
     expect(
-      quiet.querySelector('[data-testid="side-tab-rail-badge"]'),
+      byTestId(row, "side-tab-tile-needs-you-ping").dataset.pingCount,
+    ).toBe("3");
+    expect(byTestId(row, "side-tab-tile-failed-ping").dataset.pingCount).toBe(
+      "2",
+    );
+    cleanup();
+    const quiet = renderRow({ variant: "collapsed" });
+    expect(
+      quiet.querySelector('[data-testid="side-tab-tile-needs-you-ping"]'),
     ).toBeNull();
+    expect(
+      quiet.querySelector('[data-testid="side-tab-tile-failed-ping"]'),
+    ).toBeNull();
+  });
+
+  it("gives an unread tile's monogram full weight and leaves a read one regular", () => {
+    const unread = renderRow({ variant: "collapsed", unread: true });
+    const unreadLetters = byTestId(
+      unread,
+      "side-tab-monogram-chip",
+    ).firstElementChild;
+    expect(unreadLetters?.classList.contains("font-bold")).toBe(true);
+    expect(unreadLetters?.classList.contains("text-foreground")).toBe(true);
+    cleanup();
+
+    const read = renderRow({ variant: "collapsed", unread: false });
+    const readLetters = byTestId(
+      read,
+      "side-tab-monogram-chip",
+    ).firstElementChild;
+    expect(readLetters?.classList.contains("font-bold")).toBe(false);
+    expect(readLetters?.classList.contains("text-foreground")).toBe(false);
   });
 
   it("mounts the meter under the monogram, empty or not", () => {

@@ -4,7 +4,7 @@
   "private": true,
   "description": "Traycer standalone desktop shell (Electron) hosting the gui-app renderer; host lifecycle is delegated to the Traycer CLI.",
   "homepage": "https://traycer.ai",
-  "license": "MIT",
+  "license": "MIT AND Unicode-3.0",
   "author": {
     "name": "Traycer AI",
     "email": "support@traycer.ai"
@@ -163,7 +163,10 @@
     "mac": {
       "artifactName": "traycer-desktop-macos-${arch}.${ext}",
       "category": "public.app-category.developer-tools",
-      "minimumSystemVersion": "12.0",
+      "minimumSystemVersion": "13.0",
+      "releaseInfo": {
+        "minimumSystemVersion": "22.0.0"
+      },
       "entitlements": "resources/bundle/entitlements.mac.plist",
       "entitlementsInherit": "resources/bundle/entitlements.mac.plist",
       "extendInfo": {

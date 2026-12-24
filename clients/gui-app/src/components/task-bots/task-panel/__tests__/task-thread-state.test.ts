@@ -27,8 +27,12 @@ function thread(
       {},
     ),
     botId: "bot",
-    working: false,
-    needsYou: false,
+    activity: "idle",
+    workerActivity: "idle",
+    needsYou: null,
+    failed: false,
+    workerFailedHostIds: [],
+    failedHostIds: [],
   };
 }
 
@@ -73,12 +77,6 @@ const SEEN_BEFORE = {
     "bot-1": { lastSeenAt: BOT_ROW.updatedAt - 1 },
   },
 };
-const SEEN_SINCE = {
-  byChatId: {
-    "bot-1": { lastSeenAt: BOT_ROW.updatedAt },
-  },
-};
-
 function state(overrides: Partial<TaskBotState>): TaskBotState {
   return {
     activity: "idle",
@@ -97,7 +95,7 @@ describe("botActivityParts", () => {
       const parts = botActivityParts(
         state({ activity, needsYou: "reply", failed: true, activeWorkers: 3 }),
         BOT_ROW,
-        SEEN_BEFORE,
+        true,
         NOW,
       );
       expect(parts).toEqual({
@@ -107,19 +105,16 @@ describe("botActivityParts", () => {
     },
   );
 
-  it("says Idle with the time for a bot never looked at, and Replied for one that moved since it was seen", () => {
+  it("shows the time and says Replied only for an unread reply", () => {
     const time = panelTimeLabel(BOT_ROW.updatedAt, NOW);
-    expect(botActivityParts(state({}), BOT_ROW, NEVER_SEEN, NOW)).toEqual({
+    expect(botActivityParts(state({}), BOT_ROW, false, NOW)).toEqual({
       word: "Idle",
       detail: time,
     });
-    expect(botActivityParts(state({}), BOT_ROW, SEEN_BEFORE, NOW)).toEqual({
+    expect(botActivityParts(state({}), BOT_ROW, true, NOW)).toEqual({
       word: "Replied",
       detail: time,
     });
-    expect(botActivityParts(state({}), BOT_ROW, SEEN_SINCE, NOW).word).toBe(
-      "Idle",
-    );
   });
 
   it("keeps the resting word and time with Needs you and Failed set", () => {
@@ -127,7 +122,7 @@ describe("botActivityParts", () => {
       botActivityParts(
         state({ needsYou: "approval", failed: true }),
         BOT_ROW,
-        SEEN_BEFORE,
+        true,
         NOW,
       ).word,
     ).toBe("Replied");

@@ -25,9 +25,12 @@ import {
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { contentFingerprint } from "@/lib/text-hash";
 import {
+  captureCourierAnchorBodyInset,
+  courierReplayViewOffset,
   placeChatReaderAnchor,
   readingViewOffset,
   resolveReaderAnchorNode,
+  savedCourierBodyInsetFor,
   savedReaderAnchorFields,
 } from "@/components/chat/chat-reader-anchor";
 import type { ChatTimelineReaderAnchorCapture } from "@/components/chat/chat-timeline-follow-latch";
@@ -846,5 +849,224 @@ describe("a saved reading's paragraph", () => {
     expect(
       savedAt(laidOut(38, 400), "other").readerAnchorReading,
     ).toBeUndefined();
+  });
+});
+
+describe("Courier message body inset replay", () => {
+  type CourierRowKind =
+    | "bubble-box"
+    | "bubble-group"
+    | "exchange-line"
+    | "documents-line"
+    | "skill-line"
+    | "plain";
+
+  interface CourierRowSpec {
+    readonly key: string;
+    readonly kind: CourierRowKind;
+    readonly rowTop: number;
+    readonly rowHeight: number;
+    readonly bodyTop: number;
+    readonly bodyHeight: number;
+    readonly nonLineSibling: boolean;
+  }
+
+  const BODY_MARKER: Readonly<
+    Record<Exclude<CourierRowKind, "plain">, readonly [string, string]>
+  > = {
+    "bubble-box": ["data-courier-bubble-box", ""],
+    "bubble-group": ["data-courier-bubble-group", ""],
+    "exchange-line": ["data-courier-exchange-line", "received"],
+    "documents-line": ["data-courier-documents-line", ""],
+    "skill-line": ["data-courier-skill-line", ""],
+  };
+
+  const WITH_HEADING: CourierRowSpec = {
+    key: "row",
+    kind: "bubble-box",
+    rowTop: -44,
+    rowHeight: 120,
+    bodyTop: -2,
+    bodyHeight: 78,
+    nonLineSibling: false,
+  };
+  const WITHOUT_HEADING: CourierRowSpec = {
+    ...WITH_HEADING,
+    rowHeight: 78,
+    bodyTop: -44,
+  };
+  const CAPTURE_BASE = {
+    courierSkin: true,
+    mode: "free-scrolling" as const,
+    key: "row",
+    outerOffset: -44,
+  };
+
+  function placeRect(element: Element, top: number, height: number): void {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, top, 400, height),
+    );
+  }
+
+  function courierList(spec: CourierRowSpec): LegendListRef {
+    const node = document.createElement("div");
+    const row = document.createElement("div");
+    if (spec.kind !== "plain") {
+      const courierBox = document.createElement("div");
+      courierBox.setAttribute("data-courier-row-box", "");
+      const body = document.createElement("div");
+      const [attr, value] = BODY_MARKER[spec.kind];
+      body.setAttribute(attr, value);
+      placeRect(body, spec.bodyTop, spec.bodyHeight);
+      if (
+        spec.kind === "exchange-line" ||
+        spec.kind === "documents-line" ||
+        spec.kind === "skill-line"
+      ) {
+        const inner = document.createElement("div");
+        inner.setAttribute("data-row-key", spec.key);
+        if (spec.bodyTop > spec.rowTop) {
+          const day = document.createElement("span");
+          day.setAttribute("data-legend-list-anchor-skip", "");
+          day.textContent = "Jan 1, 1970";
+          inner.append(day);
+        }
+        inner.append(body);
+        if (spec.nonLineSibling) {
+          inner.append(document.createElement("div"));
+        }
+        courierBox.append(inner);
+      } else {
+        courierBox.append(body);
+      }
+      row.append(courierBox);
+    }
+    placeRect(row, spec.rowTop, spec.rowHeight);
+    return makeUnimplementedListRef(node, () =>
+      makeFakeListState({
+        rowTops: new Map([[spec.key, 0]]),
+        contentLength: 0,
+        rowElements: new Map([[spec.key, row]]),
+        renderedEnd: null,
+        rowSizes: new Map(),
+      }),
+    );
+  }
+
+  it("captures the body inset only while free-scrolling a measurable Courier row", () => {
+    const withHeading = courierList(WITH_HEADING);
+    const bubbleGroup = courierList({
+      ...WITH_HEADING,
+      kind: "bubble-group",
+      bodyTop: 20,
+    });
+
+    expect(
+      captureCourierAnchorBodyInset({ ...CAPTURE_BASE, list: withHeading }),
+    ).toEqual({ key: "row", outerOffset: -44, insetPx: 42 });
+    expect(
+      captureCourierAnchorBodyInset({ ...CAPTURE_BASE, list: bubbleGroup }),
+    ).toEqual({ key: "row", outerOffset: -44, insetPx: 64 });
+    for (const kind of [
+      "exchange-line",
+      "documents-line",
+      "skill-line",
+    ] as const) {
+      expect(
+        captureCourierAnchorBodyInset({
+          ...CAPTURE_BASE,
+          list: courierList({ ...WITH_HEADING, kind }),
+        }),
+      ).toEqual({ key: "row", outerOffset: -44, insetPx: 42 });
+    }
+    expect(
+      captureCourierAnchorBodyInset({
+        ...CAPTURE_BASE,
+        list: courierList({
+          ...WITH_HEADING,
+          kind: "exchange-line",
+          nonLineSibling: true,
+        }),
+      }),
+    ).toBeNull();
+    expect(
+      captureCourierAnchorBodyInset({
+        ...CAPTURE_BASE,
+        courierSkin: false,
+        list: withHeading,
+      }),
+    ).toBeNull();
+    expect(
+      captureCourierAnchorBodyInset({
+        ...CAPTURE_BASE,
+        mode: "following-end",
+        list: withHeading,
+      }),
+    ).toBeNull();
+    expect(
+      captureCourierAnchorBodyInset({
+        ...CAPTURE_BASE,
+        list: courierList({ ...WITH_HEADING, kind: "plain" }),
+      }),
+    ).toBeNull();
+    expect(
+      captureCourierAnchorBodyInset({
+        ...CAPTURE_BASE,
+        list: courierList({ ...WITH_HEADING, rowHeight: 0, bodyHeight: 0 }),
+      }),
+    ).toBeNull();
+    expect(
+      captureCourierAnchorBodyInset({
+        ...CAPTURE_BASE,
+        key: "missing",
+        list: withHeading,
+      }),
+    ).toBeNull();
+  });
+
+  it("returns the saved body inset only on a collapsed hide matching both key and outerOffset", () => {
+    const saved = { key: "row", outerOffset: -44, insetPx: 42 };
+
+    expect(savedCourierBodyInsetFor(saved, "row", -44, true)).toBe(42);
+    expect(savedCourierBodyInsetFor(saved, "row", -44, false)).toBeNull();
+    expect(savedCourierBodyInsetFor(saved, "other", -44, true)).toBeNull();
+    expect(savedCourierBodyInsetFor(saved, "row", -45, true)).toBeNull();
+    expect(savedCourierBodyInsetFor(null, "row", -44, true)).toBeNull();
+  });
+
+  it("compensates collapsed replay for added or removed headings while leaving unchanged dividers and plain rows alone", () => {
+    expect(
+      courierReplayViewOffset(courierList(WITHOUT_HEADING), "row", -44, 42),
+    ).toBe(-2);
+    expect(
+      courierReplayViewOffset(
+        courierList({ ...WITHOUT_HEADING, kind: "exchange-line" }),
+        "row",
+        -44,
+        42,
+      ),
+    ).toBe(-2);
+    expect(
+      courierReplayViewOffset(
+        courierList({ ...WITH_HEADING, rowTop: -10, bodyTop: 32 }),
+        "row",
+        -10,
+        0,
+      ),
+    ).toBe(-52);
+    expect(
+      courierReplayViewOffset(courierList(WITH_HEADING), "row", -44, 42),
+    ).toBe(-44);
+    expect(
+      courierReplayViewOffset(
+        courierList({ ...WITHOUT_HEADING, kind: "plain" }),
+        "row",
+        -44,
+        42,
+      ),
+    ).toBe(-44);
+    expect(
+      courierReplayViewOffset(courierList(WITHOUT_HEADING), "row", -44, null),
+    ).toBe(-44);
   });
 });

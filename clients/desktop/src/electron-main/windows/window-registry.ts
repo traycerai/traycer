@@ -24,6 +24,9 @@ export interface WindowRegistryCreateWithIdOptions {
 export interface RegistryManagedWindow {
   readonly webContents: {
     readonly id: number;
+    isCrashed?(): boolean;
+    on?(event: "render-process-gone", listener: () => void): unknown;
+    off?(event: "render-process-gone", listener: () => void): unknown;
   };
   close(): void;
   destroy(): void;
@@ -71,7 +74,7 @@ type WindowRegistryListener = () => void;
  * restored / (un)maximized - nothing the summary carries, so only listeners
  * that actually reposition native content subscribe to it.
  */
-type WindowRegistryEvent = "change" | "geometry";
+type WindowRegistryEvent = "change" | "geometry" | "moved";
 
 export class WindowRegistry<
   TWindow extends RegistryManagedWindow = BrowserWindow,
@@ -161,6 +164,15 @@ export class WindowRegistry<
     const onGeometry = (): void => {
       this.events.emit("geometry");
     };
+    // A drag to another display changes the window's scale and nothing else.
+    // Linux has no event for the end of a move.
+    const movedEvent = process.platform === "linux" ? "move" : "moved";
+    const onMoved = (): void => {
+      this.events.emit("moved");
+    };
+    const contents = window.webContents;
+    contents.on?.("render-process-gone", onChange);
+    window.on(movedEvent, onMoved);
     window.on("closed", onClosed);
     window.on("focus", onFocus);
     window.on("show", onChange);
@@ -171,6 +183,8 @@ export class WindowRegistry<
     window.on("unmaximize", onGeometry);
     window.on("page-title-updated", onChange);
     this.disposersByWindowId.set(windowId, () => {
+      contents.off?.("render-process-gone", onChange);
+      window.off(movedEvent, onMoved);
       window.off("closed", onClosed);
       window.off("focus", onFocus);
       window.off("show", onChange);
@@ -293,6 +307,19 @@ export class WindowRegistry<
 
   getWebContentsById(windowId: string): TWindow["webContents"] | null {
     return this.recordsByWindowId.get(windowId)?.window.webContents ?? null;
+  }
+
+  windowIdsByRecency(): readonly string[] {
+    // A crash-looping renderer can remain registered indefinitely without
+    // ever publishing its restored attempts.
+    return this.mru.list().filter((id) => {
+      const window = this.getWindowById(id);
+      return (
+        window !== null &&
+        !window.isDestroyed() &&
+        !window.webContents.isCrashed?.()
+      );
+    });
   }
 
   mostRecentlyFocusedId(): string | null {

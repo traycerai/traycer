@@ -169,7 +169,7 @@ describe("chatWorkerRows: a thread's chat", () => {
     expect(idsOf("th", chats)).toEqual(["w1", "w2"]);
   });
 
-  it("lists them before the thread has a title", () => {
+  it("lists them under a thread with an empty title", () => {
     const chats = [
       bot("bot", {}),
       thread("th", "bot", { title: "" }),

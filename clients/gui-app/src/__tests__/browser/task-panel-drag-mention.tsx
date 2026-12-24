@@ -6,11 +6,9 @@ import {
   type ReactNode,
 } from "react";
 import { useDroppable } from "@dnd-kit/core";
-import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ComposerAttachmentDropZone } from "@/components/chat/composer/composer-attachment-drop-zone";
 import {
   ComposerPromptEditor,
@@ -47,6 +45,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A TASK PANEL ROW DRAGGED TO A MESSAGE BOX, in real Chrome with real mouse
@@ -146,7 +145,18 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
       state: REST,
       threads: threadArchived
         ? []
-        : [{ chat: THREAD, botId: BOT_ID, working: false, needsYou: false }],
+        : [
+            {
+              chat: THREAD,
+              botId: BOT_ID,
+              activity: "idle",
+              workerActivity: "idle",
+              needsYou: null,
+              failed: false,
+              workerFailedHostIds: [],
+              failedHostIds: [],
+            },
+          ],
       archivedThreadIds: threadArchived ? [THREAD_ID] : [],
       failedHostIds: [],
       archivedThreads: threadArchived ? [THREAD] : [],
@@ -199,9 +209,7 @@ document.addEventListener(
   { capture: true },
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-drag-mention",
@@ -228,13 +236,8 @@ const messengerFactory = createFixtureMessengerFactory({
   },
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Ship the release",
@@ -255,15 +258,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -368,6 +369,7 @@ function MessageBox(props: {
         viewTabId={props.viewTabId}
         hostId={HOST_ID}
         chatId={null}
+        mentionRoots={[]}
         editorRef={editorRef}
       >
         <div

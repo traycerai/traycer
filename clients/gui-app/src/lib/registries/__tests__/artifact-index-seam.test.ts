@@ -8,7 +8,6 @@ import {
 } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { artifactIndexLaneServed } from "@/lib/registries/artifact-index-seam";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
-import type { EpicAdapterArm } from "@/stores/epics/open-epic/runtime/epic-adapter-selection";
 
 // The pin itself is not under test: the constant is moved per case.
 const pin = vi.hoisted(() => ({ supported: true }));
@@ -33,13 +32,9 @@ function clientWith(
   return client;
 }
 
-/** The task state the worker published: the arm it installed and its authorized pair. */
-function taskState(
-  installedArm: EpicAdapterArm | null,
-  pair: EpicArtifactPair | null,
-) {
+/** The task state the worker published: its authorized pair. */
+function taskState(pair: EpicArtifactPair | null) {
   return {
-    installedArm,
     artifactRecordMode:
       pair === null
         ? null
@@ -61,7 +56,7 @@ describe("artifactIndexLaneServed", () => {
     expect(
       artifactIndexLaneServed(
         clientWith("supported"),
-        taskState("lanes", "state2Index1"),
+        taskState("state2Index1"),
       ),
     ).toBe(false);
   });
@@ -69,25 +64,13 @@ describe("artifactIndexLaneServed", () => {
   it("waits for the worker's task mode: no mode yet is not proof the index is absent", () => {
     expect(artifactIndexLaneServed(clientWith("supported"), null)).toBeNull();
     expect(
-      artifactIndexLaneServed(
-        clientWith("supported"),
-        taskState("lanes", null),
-      ),
+      artifactIndexLaneServed(clientWith("supported"), taskState(null)),
     ).toBeNull();
   });
 
   it("is false for a task whose state line carries the artifact rows itself", () => {
     expect(
-      artifactIndexLaneServed(
-        clientWith("supported"),
-        taskState("lanes", "state1"),
-      ),
-    ).toBe(false);
-    expect(
-      artifactIndexLaneServed(
-        clientWith("supported"),
-        taskState("legacy", null),
-      ),
+      artifactIndexLaneServed(clientWith("supported"), taskState("state1")),
     ).toBe(false);
   });
 
@@ -95,7 +78,7 @@ describe("artifactIndexLaneServed", () => {
     expect(
       artifactIndexLaneServed(
         clientWith("supported"),
-        taskState("lanes", "state2Index1"),
+        taskState("state2Index1"),
       ),
     ).toBe(true);
   });
@@ -103,10 +86,7 @@ describe("artifactIndexLaneServed", () => {
   it("keeps waiting on an indexed task until the lane's support is positively known", () => {
     for (const lane of ["unknown", "unsupported"] as const) {
       expect(
-        artifactIndexLaneServed(
-          clientWith(lane),
-          taskState("lanes", "state2Index1"),
-        ),
+        artifactIndexLaneServed(clientWith(lane), taskState("state2Index1")),
       ).toBeNull();
     }
   });

@@ -16,6 +16,13 @@ import {
 import { bindTaskStreams } from "@/lib/perf/open-timing";
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
 import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
+import {
+  readHostDirectoryEntry,
+  subscribeHostRowChanged,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { hostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { appLogger } from "@/lib/logger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ARTIFACT_SUBSCRIBE_METHOD } from "@traycer-clients/shared/host-transport/artifact-stream-client";
@@ -230,6 +237,7 @@ export function createEpicSessionHandle(
   let pendingTransportCloseTrigger: EpicSessionTransportCloseTrigger | null =
     null;
   let detachSessionHealthy: (() => void) | null = null;
+  let detachTeamCensusHost: (() => void) | null = null;
   // The handle this run stamped into `handleStreamClients`, so the close below
   // can un-stamp it. Held in a slot because the close is composed before the
   // handle exists, and a construction that throws must leave no entry behind.
@@ -252,6 +260,8 @@ export function createEpicSessionHandle(
     }
     detachSessionHealthy?.();
     detachSessionHealthy = null;
+    detachTeamCensusHost?.();
+    detachTeamCensusHost = null;
     // The transport owns ordering: it tears down wake/endpoint wiring before
     // closing the socket with this attributed reason. Keeping the
     // `durable-transport-closed` prefix preserves existing log searches.
@@ -488,6 +498,7 @@ export function createEpicSessionHandle(
         onBodyCutCoverage: (coverage) =>
           bodyTarget?.onBodyCutCoverage?.(coverage),
         onBodyOffered: (offered) => bodyTarget?.onBodyOffered?.(offered),
+        onPlacedRefused: (refused) => bodyTarget?.onPlacedRefused?.(refused),
         applyDocUpdate: (docKey, update, docGuid, attachment) => {
           bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
         },
@@ -557,6 +568,7 @@ export function createEpicSessionHandle(
         },
       },
     });
+    detachTeamCensusHost = bindTeamCensusHost(created);
     bindTaskStreams(created.store, wsStreamClient);
     projection.attach(created.projection);
     bodyTarget = created.body;
@@ -610,6 +622,12 @@ export function createEpicSessionHandle(
     };
     detachSessionHealthy = created.store.subscribe(noteSessionHealth);
     noteSessionHealth(created.store.getState());
+    transport.subscribeHostRedial?.(() => {
+      runtimeWorker.command({
+        kind: "request-fresh-snapshot",
+        payload: { hostChanged: true },
+      });
+    });
 
     // Construction-honest stamp, written exactly once: the transport above was
     // opened with this run's `hostId`, so the stamp IS the handle's transport
@@ -682,4 +700,38 @@ export function createEpicSessionHandle(
     closeSessionTransport("construction-failed");
     throw error;
   }
+}
+
+/** The task census follows the bound host's directory and capability evidence. */
+function bindTeamCensusHost(handle: OpenEpicStoreHandle): () => void {
+  const { hostId, store } = handle;
+  const publish = (qualifiedHost: string | null): void => {
+    if (store.getState().ordinaryTeamCensusHostId !== qualifiedHost)
+      store.setState({ ordinaryTeamCensusHostId: qualifiedHost });
+  };
+  const read = (): void => {
+    const entry = readHostDirectoryEntry(hostId);
+    publish(
+      entry !== null &&
+        entry.hostId === hostId &&
+        isTeamComputer(entry) &&
+        !hostRunsOlderTraycer(hostId)
+        ? hostId
+        : null,
+    );
+  };
+  const unsubscribeRow = subscribeHostRowChanged(hostId, read);
+  const unsubscribeManifest = subscribeNegotiatedManifests(read);
+  const detach = (): void => {
+    unsubscribeRow();
+    unsubscribeManifest();
+    publish(null);
+  };
+  try {
+    read();
+  } catch (error) {
+    detach();
+    throw error;
+  }
+  return detach;
 }

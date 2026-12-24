@@ -1,14 +1,29 @@
 import {
+  createContext,
+  memo,
   use,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
+import {
+  defaultRangeExtractor,
+  measureElement as measureRenderedElement,
+  useVirtualizer,
+  type Range,
+  type Rect,
+  type VirtualItem,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
+import { QueryClientContext, type Mutation } from "@tanstack/react-query";
 import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
@@ -28,14 +43,23 @@ import {
 } from "@/components/chat/chat-dock-compact-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
+  ChatRetirementHoldContext,
+  RETIREMENT_HOLD_SHORT,
+} from "@/components/chat/composer/chat-retirement-hold-context";
+import {
   courierWorkingLineState,
   courierWorkingLineText,
   type CourierWorkingLineState,
 } from "@/components/courier/courier-bot-doing";
 import { useCourierBotDoing } from "@/components/courier/courier-skin-context";
-import type {
-  CourierWorker,
-  CourierWorkerLists,
+import {
+  NO_WORKER_MODELS,
+  overlayWorkerModels,
+  PreloadedWorkerModelsContext,
+  workerModel,
+  type CourierWorker,
+  type CourierWorkerLists,
+  type WorkerModels,
 } from "@/components/courier/courier-worker-lists";
 import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
@@ -46,8 +70,13 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { displayTitle } from "@/lib/display-title";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { cn } from "@/lib/utils";
-import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import {
+  createVirtualRowPinStore,
+  usePinnedRowKeys,
+  VirtualRowPinContext,
+} from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   setWorkerListOpen,
@@ -59,6 +88,20 @@ import {
   courierWorkerSections,
   workerSegmentId,
 } from "@/components/courier/courier-worker-sections";
+import { WorkerModelsReader } from "@/components/courier/worker-models";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { useHostClientFor } from "@/hooks/host/use-host-client-for";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import {
+  HostDirectoryReadingContext,
+  useHostDirectoryReading,
+} from "@/hooks/host/use-host-directory-reading";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
+import { isUnknownHost } from "@/lib/host/constants";
+import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
+import { agentMutationKeys } from "@/lib/query-keys";
 
 /**
  * The least time one wording of the line stays up, so a turn moving quickly
@@ -162,6 +205,7 @@ export function CourierWorkingLine(props: {
             workers={workers[shownList]}
             stopTargets={props.stopTargets}
             self={self}
+            surface="card"
           />
         </div>
       )}
@@ -232,10 +276,12 @@ export function CourierWorkingStatus(props: {
   readonly workers: number;
 }) {
   const botDoing = useCourierBotDoing();
+  const retirementHeld = use(ChatRetirementHoldContext);
+  const waitingForRetirement = retirementHeld && botDoing !== "stopping";
   const line = useHeldLine(
     courierWorkingLineState({
-      working: props.working,
-      doing: botDoing,
+      working: props.working || waitingForRetirement,
+      doing: waitingForRetirement ? "waiting" : botDoing,
       workers: props.workers,
     }),
     props.workers,
@@ -245,6 +291,7 @@ export function CourierWorkingStatus(props: {
     <span
       data-testid="courier-working-status"
       data-waiting={line.waiting ? "" : undefined}
+      aria-label={waitingForRetirement ? RETIREMENT_HOLD_SHORT : undefined}
       // Muted, as a chat app's typing indicator is: it says the chat is busy
       // without asking to be read.
       className="pointer-events-none flex max-w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-ui-sm font-medium text-muted-foreground"
@@ -275,15 +322,133 @@ export function CourierWorkingStatus(props: {
  */
 const STATUS_DOTS_REST_OPACITY = 0.9;
 
+type WorkerVirtualizer = Virtualizer<HTMLDivElement, HTMLDivElement>;
+
 /**
- * The open list. In the dock it fills the frame where a pill's list opens,
- * which draws its outline; where the dock is not drawn it stands in a card of
- * its own on a line under the row. Escape anywhere in it closes it
- * and leaves focus on the segment that opened it, in one press: a worker's
- * title shows a tooltip while it holds focus, and the tooltip's own dismissal
- * of the same key does not keep the list open.
+ * Short and medium lists mount their rows directly, keeping them free of
+ * virtualizer observers; larger lists mount only the visible window and
+ * overscan.
  */
-export function CourierWorkerList(props: {
+const WORKER_LIST_WINDOW_THRESHOLD = 64;
+const WORKER_ROW_OVERSCAN = 8;
+const WORKER_ROW_ESTIMATE_PX = 32;
+const WORKER_ROW_COARSE_ESTIMATE_PX = 44;
+const WORKER_LIST_UNMEASURED_WIDTH_PX = 320;
+const WORKER_LIST_UNMEASURED_VIEWPORT_PX = 360;
+
+function defaultWorkerRowEstimatePx(): number {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  ) {
+    return WORKER_ROW_COARSE_ESTIMATE_PX;
+  }
+  return WORKER_ROW_ESTIMATE_PX;
+}
+
+function observeWorkerListRect(
+  instance: WorkerVirtualizer,
+  cb: (rect: Rect) => void,
+): void | (() => void) {
+  const element = instance.scrollElement;
+  if (element === null) return;
+  const publish = (): void => {
+    const width = element.clientWidth || element.offsetWidth;
+    const height = element.clientHeight || element.offsetHeight;
+    cb({
+      width: width > 0 ? width : WORKER_LIST_UNMEASURED_WIDTH_PX,
+      height: height > 0 ? height : WORKER_LIST_UNMEASURED_VIEWPORT_PX,
+    });
+  };
+  publish();
+  const targetWindow = instance.targetWindow;
+  if (
+    targetWindow === null ||
+    typeof targetWindow.ResizeObserver !== "function"
+  ) {
+    return;
+  }
+  const observer = new targetWindow.ResizeObserver(publish);
+  observer.observe(element);
+  return () => observer.disconnect();
+}
+
+function scrollWorkerList(
+  offset: number,
+  options: {
+    readonly adjustments?: number;
+    readonly behavior?: "auto" | "smooth" | "instant";
+  },
+  instance: WorkerVirtualizer,
+): void {
+  const element = instance.scrollElement;
+  if (element === null) return;
+  const top = offset + (options.adjustments ?? 0);
+  if (typeof element.scrollTo === "function") {
+    element.scrollTo({
+      top,
+      behavior: options.behavior === "smooth" ? "smooth" : "auto",
+    });
+  }
+  if (element.scrollTop === top) return;
+  element.scrollTop = top;
+  element.dispatchEvent(new Event("scroll"));
+}
+
+function measureWorkerRow(
+  element: HTMLDivElement,
+  entry: ResizeObserverEntry | undefined,
+  instance: WorkerVirtualizer,
+): number {
+  const measured = measureRenderedElement(element, entry, instance);
+  if (measured > 0) return measured;
+  const index = instance.indexFromElement(element);
+  return index < 0
+    ? WORKER_ROW_ESTIMATE_PX
+    : instance.options.estimateSize(index);
+}
+
+function sameActiveWorkerIds(
+  left: ReadonlyArray<string> | null,
+  right: ReadonlyArray<string> | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  if (left.length !== right.length) return false;
+  return left.every((id, index) => id === right[index]);
+}
+
+function WorkerSpacer(props: { readonly height: number }): ReactNode {
+  if (props.height <= 0) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="col-span-full overflow-hidden"
+      style={{ height: props.height }}
+    />
+  );
+}
+
+function WorkerStopColumnSizer(): ReactNode {
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none invisible col-span-full grid h-0 grid-cols-subgrid overflow-hidden pr-1 pl-2.5"
+    >
+      <span />
+      <span />
+      <span />
+      <span className="inline-flex">
+        <span className="inline-flex shrink-0 border border-transparent px-2">
+          <span className="size-3" />
+        </span>
+      </span>
+    </div>
+  );
+}
+
+interface CourierWorkerListProps {
   readonly epicId: string;
   readonly chatId: string;
   readonly list: WorkerList;
@@ -292,16 +457,309 @@ export function CourierWorkerList(props: {
   readonly stopTargets: ReadonlyArray<AgentRow>;
   /** The chat's own agent, which Stop all stops together with its workers. */
   readonly self: AgentRow;
-}) {
-  const { epicId, chatId, list, listId } = props;
-  const mobileTarget = use(MobileTileOpenTargetContext);
-  // Under the phone's switcher the list is its selected tab's panel, named by
-  // that tab.
-  const phoneLine = use(ChatDockPhoneLineContext);
-  const tab = phoneLine === null ? null : phoneLine.tab;
-  const { doing } = useEpicAgentActivity(epicId);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
+  /**
+   * What the list is drawn on: the row's own card, or the dock's frame. Stop
+   * all's row is painted as it, so rows scrolling under it do not show.
+   */
+  readonly surface: WorkerListSurface;
+}
+
+/** One reading of the computers for the open list and every row in it. */
+function WorkerHostDirectoryScope(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const inherited = use(HostDirectoryReadingContext);
+  const queryClient = use(QueryClientContext);
+  if (inherited !== null || queryClient === undefined) {
+    return props.children;
+  }
+  return <LiveHostDirectoryScope>{props.children}</LiveHostDirectoryScope>;
+}
+
+function LiveHostDirectoryScope(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const reading = useHostDirectoryReading(true);
+  return (
+    <HostDirectoryReadingContext value={reading}>
+      {props.children}
+    </HostDirectoryReadingContext>
+  );
+}
+
+interface WorkerStopAvailability {
+  readonly tabHostId: string;
+  readonly localEnabled: boolean;
+  readonly enabledRemoteHostIds: ReadonlySet<string>;
+  readonly pendingTargetKeys: ReadonlySet<string>;
+}
+
+const NO_STRING_SET: ReadonlySet<string> = new Set();
+const NO_HOST_IDS: ReadonlyArray<string> = [];
+const WorkerStopAvailabilityContext =
+  createContext<WorkerStopAvailability | null>(null);
+
+function pendingStopTargetKey(hostId: string, agentId: string): string {
+  return `${encodeURIComponent(hostId)}:${agentId}`;
+}
+
+function selectMutationKey(mutation: Mutation): readonly unknown[] | undefined {
+  return mutation.options.mutationKey;
+}
+
+function distinctPendingMoveRemoteHosts(
+  tabHostId: string,
+  workers: ReadonlyArray<CourierWorker>,
+  stopTargets: ReadonlyArray<AgentRow>,
+): ReadonlyArray<string> {
+  if (stopTargets.length === 0) return NO_HOST_IDS;
+  const hostByWorkerId = new Map<string, string>();
+  for (const target of stopTargets) {
+    hostByWorkerId.set(target.id, target.hostId);
+  }
+  const remoteHostIds = new Set<string>();
+  for (const worker of workers) {
+    if (!worker.pendingMove) continue;
+    const hostId = hostByWorkerId.get(worker.id);
+    if (
+      hostId !== undefined &&
+      !isUnknownHost(hostId) &&
+      hostId !== tabHostId
+    ) {
+      remoteHostIds.add(hostId);
+    }
+  }
+  return remoteHostIds.size === 0 ? NO_HOST_IDS : [...remoteHostIds].sort();
+}
+
+function sameStringSet(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const item of left) {
+    if (!right.has(item)) return false;
+  }
+  return true;
+}
+
+function RemoteHostStopAvailabilityReader(props: {
+  readonly hostId: string;
+  readonly onEnabledChange: (hostId: string, enabled: boolean) => void;
+}): null {
+  const { hostId, onEnabledChange } = props;
+  const reachability = useHostReachability(hostId);
+  const { entries } = useHostDirectoryReading(true);
+  const entry = useMemo(
+    () => entries?.find((item) => item.hostId === hostId) ?? null,
+    [entries, hostId],
+  );
+  const client = useHostClientFor(entry);
+  const enabled = reachability.status === "reachable" && client !== null;
+  useLayoutEffect(() => {
+    onEnabledChange(hostId, enabled);
+    return () => {
+      onEnabledChange(hostId, false);
+    };
+  }, [enabled, hostId, onEnabledChange]);
+  return null;
+}
+
+function PendingMoveMutationAvailabilityReader(props: {
+  readonly epicId: string;
+  readonly onPendingKeysChange: (keys: ReadonlySet<string>) => void;
+}): null {
+  const { epicId, onPendingKeysChange } = props;
+  const pendingMutationKeys = useMutationStateOf(
+    { mutationKey: agentMutationKeys.stop(), status: "pending" },
+    selectMutationKey,
+  );
+  const pendingTargetKeys = useMemo(() => {
+    if (pendingMutationKeys.length === 0) return NO_STRING_SET;
+    const keys = new Set<string>();
+    for (const key of pendingMutationKeys) {
+      if (
+        key !== undefined &&
+        key.length === 4 &&
+        key[0] === "agent.stop" &&
+        typeof key[1] === "string" &&
+        key[2] === epicId &&
+        typeof key[3] === "string"
+      ) {
+        keys.add(pendingStopTargetKey(key[1], key[3]));
+      }
+    }
+    return keys.size === 0 ? NO_STRING_SET : keys;
+  }, [epicId, pendingMutationKeys]);
+  useLayoutEffect(() => {
+    onPendingKeysChange(pendingTargetKeys);
+    return () => {
+      onPendingKeysChange(NO_STRING_SET);
+    };
+  }, [onPendingKeysChange, pendingTargetKeys]);
+  return null;
+}
+
+function PendingMoveStopAvailabilityReaders(props: {
+  readonly epicId: string;
+  readonly tabHostId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly stopTargets: ReadonlyArray<AgentRow>;
+  readonly onLocalEnabledChange: (enabled: boolean) => void;
+  readonly onRemoteHostEnabledChange: (
+    hostId: string,
+    enabled: boolean,
+  ) => void;
+  readonly onPendingKeysChange: (keys: ReadonlySet<string>) => void;
+}): ReactNode {
+  const {
+    epicId,
+    tabHostId,
+    workers,
+    stopTargets,
+    onLocalEnabledChange,
+    onRemoteHostEnabledChange,
+    onPendingKeysChange,
+  } = props;
+  const tabHostClient = useHostClientForHostId(tabHostId);
+  const localEnabled = tabHostClient !== null;
+  useLayoutEffect(() => {
+    onLocalEnabledChange(localEnabled);
+    return () => {
+      onLocalEnabledChange(true);
+    };
+  }, [localEnabled, onLocalEnabledChange]);
+  const remoteHostIds = useMemo(
+    () => distinctPendingMoveRemoteHosts(tabHostId, workers, stopTargets),
+    [stopTargets, tabHostId, workers],
+  );
+  return (
+    <>
+      <PendingMoveMutationAvailabilityReader
+        epicId={epicId}
+        onPendingKeysChange={onPendingKeysChange}
+      />
+      {remoteHostIds.map((hostId) => (
+        <RemoteHostStopAvailabilityReader
+          key={hostId}
+          hostId={hostId}
+          onEnabledChange={onRemoteHostEnabledChange}
+        />
+      ))}
+    </>
+  );
+}
+
+function WorkingStopAvailabilityScope(props: {
+  readonly active: boolean;
+  readonly epicId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly stopTargets: ReadonlyArray<AgentRow>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const tabHostId = use(TabHostContext);
+  const queryClient = use(QueryClientContext);
+  const [localEnabled, setLocalEnabled] = useState(true);
+  const [enabledRemoteHostIds, setEnabledRemoteHostIds] =
+    useState<ReadonlySet<string>>(NO_STRING_SET);
+  const [pendingTargetKeys, setPendingTargetKeys] =
+    useState<ReadonlySet<string>>(NO_STRING_SET);
+  const onRemoteHostEnabledChange = useCallback(
+    (hostId: string, enabled: boolean): void => {
+      setEnabledRemoteHostIds((previous) => {
+        const has = previous.has(hostId);
+        if (enabled ? has : !has) return previous;
+        const next = new Set(previous);
+        if (enabled) next.add(hostId);
+        else next.delete(hostId);
+        return next.size === 0 ? NO_STRING_SET : next;
+      });
+    },
+    [],
+  );
+  const onPendingKeysChange = useCallback(
+    (nextKeys: ReadonlySet<string>): void => {
+      setPendingTargetKeys((previous) =>
+        sameStringSet(previous, nextKeys) ? previous : nextKeys,
+      );
+    },
+    [],
+  );
+  const active =
+    props.active && tabHostId !== null && queryClient !== undefined;
+  const availability = useMemo((): WorkerStopAvailability | null => {
+    if (!active) return null;
+    return {
+      tabHostId,
+      localEnabled,
+      enabledRemoteHostIds,
+      pendingTargetKeys,
+    };
+  }, [
+    active,
+    enabledRemoteHostIds,
+    localEnabled,
+    pendingTargetKeys,
+    tabHostId,
+  ]);
+  return (
+    <WorkerStopAvailabilityContext value={availability}>
+      {active ? (
+        <PendingMoveStopAvailabilityReaders
+          epicId={props.epicId}
+          tabHostId={tabHostId}
+          workers={props.workers}
+          stopTargets={props.stopTargets}
+          onLocalEnabledChange={setLocalEnabled}
+          onRemoteHostEnabledChange={onRemoteHostEnabledChange}
+          onPendingKeysChange={onPendingKeysChange}
+        />
+      ) : null}
+      {props.children}
+    </WorkerStopAvailabilityContext>
+  );
+}
+
+/**
+ * The open list. In the dock it fills the frame where a pill's list opens,
+ * which draws its outline; where the dock is not drawn it stands in a card of
+ * its own on a line under the row. Escape anywhere in it closes it
+ * and leaves focus on the segment that opened it, in one press: a worker's
+ * title shows a tooltip while it holds focus, and the tooltip's own dismissal
+ * of the same key does not keep the list open.
+ */
+export function CourierWorkerList(props: CourierWorkerListProps): ReactNode {
+  const scopeKey = `${props.epicId}\0${props.chatId}\0${props.list}`;
+  const trackPendingMoveStops =
+    props.list === "working" &&
+    props.workers.length > WORKER_LIST_WINDOW_THRESHOLD &&
+    props.stopTargets.length > 0 &&
+    props.workers.some((worker) => worker.pendingMove);
+  return (
+    <WorkerHostDirectoryScope>
+      <WorkingStopAvailabilityScope
+        active={trackPendingMoveStops}
+        epicId={props.epicId}
+        workers={props.workers}
+        stopTargets={props.stopTargets}
+      >
+        <CourierWorkerListScoped key={scopeKey} {...props} />
+      </WorkingStopAvailabilityScope>
+    </WorkerHostDirectoryScope>
+  );
+}
+
+const NO_VIRTUAL_ITEMS: ReadonlyArray<VirtualItem> = [];
+
+function useWorkerListEscape(input: {
+  readonly listRef: RefObject<HTMLDivElement | null>;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly listId: string;
+  readonly list: WorkerList;
+}): void {
+  const { listRef, epicId, chatId, listId, list } = input;
   useEffect(() => {
     const listNode = listRef.current;
     if (listNode === null) return undefined;
@@ -328,11 +786,398 @@ export function CourierWorkerList(props: {
     return () => {
       listNode.removeEventListener("keydown", onKeyDown);
     };
-  }, [epicId, chatId, listId, list]);
-  const onOpenWorker = (worker: CourierWorker): void => {
-    setWorkerListOpen(epicId, chatId, null);
-    openTaskChat(epicId, worker.id, mobileTarget);
+  }, [listRef, epicId, chatId, listId, list]);
+}
+
+interface WorkerFocusContext {
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+  readonly stopAvailability: WorkerStopAvailability | null;
+}
+
+function isWorkerRowFocusable(
+  worker: CourierWorker | undefined,
+  context: WorkerFocusContext,
+): boolean {
+  if (worker === undefined) return false;
+  if (!worker.pendingMove) return true;
+  const target = context.stopTargetsById?.get(worker.id);
+  if (target === undefined) return false;
+  const { stopAvailability } = context;
+  if (stopAvailability === null) return true;
+  const targetHostId = isUnknownHost(target.hostId)
+    ? stopAvailability.tabHostId
+    : target.hostId;
+  const hostEnabled =
+    targetHostId === stopAvailability.tabHostId
+      ? stopAvailability.localEnabled
+      : stopAvailability.enabledRemoteHostIds.has(targetHostId);
+  return (
+    hostEnabled &&
+    !stopAvailability.pendingTargetKeys.has(
+      pendingStopTargetKey(targetHostId, target.id),
+    )
+  );
+}
+
+function findNeighborFocusableIndex(
+  context: WorkerFocusContext,
+  start: number,
+  step: -1 | 1,
+): number | null {
+  for (
+    let index = start + step;
+    index >= 0 && index < context.workers.length;
+    index += step
+  ) {
+    if (isWorkerRowFocusable(context.workers.at(index), context)) {
+      return index;
+    }
+  }
+  return null;
+}
+
+function extractPinnedWorkerRange(
+  range: Range,
+  focusedIndex: number | undefined,
+  context: WorkerFocusContext,
+  draggedIds: ReadonlySet<string>,
+): number[] {
+  const base = defaultRangeExtractor(range);
+  if (focusedIndex === undefined && draggedIds.size === 0) return base;
+  const pinned = new Set<number>(base);
+  context.workers.forEach((worker, index) => {
+    if (draggedIds.has(worker.id)) pinned.add(index);
+  });
+  if (focusedIndex === undefined) return sortedIndexes(pinned);
+  pinned.add(focusedIndex);
+  const before = findNeighborFocusableIndex(context, focusedIndex, -1);
+  if (before !== null) pinned.add(before);
+  const after = findNeighborFocusableIndex(context, focusedIndex, 1);
+  if (after !== null) pinned.add(after);
+  return sortedIndexes(pinned);
+}
+
+function sortedIndexes(indexes: ReadonlySet<number>): number[] {
+  return [...indexes].sort((left, right) => left - right);
+}
+
+function resolveFocusedWorkerIndex(
+  windowed: boolean,
+  focusedWorkerId: string | null,
+  workers: ReadonlyArray<CourierWorker>,
+): number | undefined {
+  if (!windowed || focusedWorkerId === null) return undefined;
+  const found = workers.findIndex((worker) => worker.id === focusedWorkerId);
+  return found >= 0 ? found : undefined;
+}
+
+function activeWorkerIdsForItems(
+  windowed: boolean,
+  workers: ReadonlyArray<CourierWorker>,
+  virtualItems: ReadonlyArray<VirtualItem>,
+): ReadonlyArray<string> | null {
+  if (!windowed) return null;
+  return virtualItems.flatMap((item) => {
+    const worker = workers.at(item.index);
+    return worker === undefined ? [] : [worker.id];
+  });
+}
+
+function needsWorkerStopColumnSizer(input: {
+  readonly windowed: boolean;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly virtualItems: ReadonlyArray<VirtualItem>;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+}): boolean {
+  const { windowed, workers, virtualItems, stopTargetsById } = input;
+  if (!windowed || stopTargetsById === null || stopTargetsById.size === 0) {
+    return false;
+  }
+  const anyHasStop = workers.some((worker) => stopTargetsById.has(worker.id));
+  if (!anyHasStop) return false;
+  return !virtualItems.some((item) => {
+    const worker = workers.at(item.index);
+    return worker !== undefined && stopTargetsById.has(worker.id);
+  });
+}
+
+function focusedWorkerIdFromTarget(
+  container: HTMLElement,
+  target: EventTarget | null,
+): string | null {
+  if (!(target instanceof Element)) return null;
+  const row = target.closest<HTMLElement>("[data-worker-id]");
+  if (row === null || !container.contains(row)) return null;
+  return row.dataset.workerId ?? null;
+}
+
+/**
+ * The directory's computers by id, without the bot's own (`botHostId`) and
+ * those it has no name for: a row names its computer only where that is not
+ * the bot's.
+ */
+function useOtherHostNames(botHostId: string): ReadonlyMap<string, string> {
+  const entries = use(HostDirectoryReadingContext)?.entries;
+  return useMemo(() => {
+    const names = new Map<string, string>();
+    for (const { hostId, label } of entries ?? []) {
+      const name = hostNameFromLabel(label, hostId);
+      if (hostId !== botHostId && name !== UNNAMED_HOST_LABEL) {
+        names.set(hostId, name);
+      }
+    }
+    return names;
+  }, [botHostId, entries]);
+}
+
+function workerHostName(
+  hostNames: ReadonlyMap<string, string>,
+  worker: CourierWorker,
+): string | null {
+  return worker.hostId === null ? null : (hostNames.get(worker.hostId) ?? null);
+}
+
+function buildDirectWorkerRows(input: {
+  readonly epicId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly list: WorkerList;
+  readonly models: WorkerModels;
+  readonly hostNames: ReadonlyMap<string, string>;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+  readonly onOpenWorker: (worker: CourierWorker) => void;
+}): ReactNode[] {
+  return input.workers.map((worker) => (
+    <CourierWorkerRow
+      key={worker.id}
+      epicId={input.epicId}
+      worker={worker}
+      list={input.list}
+      index={null}
+      measure={null}
+      model={workerModel(input.models, worker)}
+      hostName={workerHostName(input.hostNames, worker)}
+      stopTarget={input.stopTargetsById?.get(worker.id) ?? null}
+      onOpenWorker={input.onOpenWorker}
+    />
+  ));
+}
+
+function buildWindowedWorkerRows(input: {
+  readonly epicId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly list: WorkerList;
+  readonly models: WorkerModels;
+  readonly hostNames: ReadonlyMap<string, string>;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+  readonly onOpenWorker: (worker: CourierWorker) => void;
+  readonly virtualItems: ReadonlyArray<VirtualItem>;
+  readonly totalSize: number;
+  readonly measure: (element: HTMLDivElement | null) => void;
+}): ReactNode[] {
+  const rows: ReactNode[] = [];
+  let cursorPx = 0;
+  let previousIndex = -2;
+  for (const item of input.virtualItems) {
+    const worker = input.workers.at(item.index);
+    if (worker === undefined) continue;
+    const gapPx = item.index === previousIndex + 1 ? 0 : item.start - cursorPx;
+    if (gapPx > 0) {
+      rows.push(
+        <WorkerSpacer
+          key={`spacer-before-${String(item.index)}`}
+          height={gapPx}
+        />,
+      );
+    }
+    rows.push(
+      <CourierWorkerRow
+        key={worker.id}
+        epicId={input.epicId}
+        worker={worker}
+        list={input.list}
+        index={item.index}
+        measure={input.measure}
+        model={workerModel(input.models, worker)}
+        hostName={workerHostName(input.hostNames, worker)}
+        stopTarget={input.stopTargetsById?.get(worker.id) ?? null}
+        onOpenWorker={input.onOpenWorker}
+      />,
+    );
+    cursorPx = item.end;
+    previousIndex = item.index;
+  }
+  const trailingPx = input.totalSize - cursorPx;
+  if (trailingPx > 0) {
+    rows.push(<WorkerSpacer key="spacer-after" height={trailingPx} />);
+  }
+  return rows;
+}
+
+function useWorkerListWindow(input: {
+  readonly listRef: RefObject<HTMLDivElement | null>;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly windowed: boolean;
+  readonly focusedWorkerId: string | null;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+  readonly stopAvailability: WorkerStopAvailability | null;
+  /** The worker being dragged, which stays mounted wherever the list scrolls. */
+  readonly draggedIds: ReadonlySet<string>;
+}): {
+  readonly virtualItems: ReadonlyArray<VirtualItem>;
+  readonly totalSize: number;
+  readonly measureElement: (element: HTMLDivElement | null) => void;
+  readonly activeWorkerIds: ReadonlyArray<string> | null;
+  readonly needsStopColumnSizer: boolean;
+} {
+  const {
+    listRef,
+    workers,
+    windowed,
+    focusedWorkerId,
+    stopTargetsById,
+    stopAvailability,
+    draggedIds,
+  } = input;
+  const focusedIndex = useMemo(
+    () => resolveFocusedWorkerIndex(windowed, focusedWorkerId, workers),
+    [windowed, focusedWorkerId, workers],
+  );
+  const focusContext = useMemo(
+    (): WorkerFocusContext => ({
+      workers,
+      stopTargetsById,
+      stopAvailability,
+    }),
+    [workers, stopTargetsById, stopAvailability],
+  );
+  const extractWorkerRange = useCallback(
+    (range: Range): number[] =>
+      extractPinnedWorkerRange(range, focusedIndex, focusContext, draggedIds),
+    [draggedIds, focusContext, focusedIndex],
+  );
+  const getScrollElement = useCallback(() => listRef.current, [listRef]);
+  const getInitialScrollOffset = useCallback(
+    () => listRef.current?.scrollTop ?? 0,
+    [listRef],
+  );
+  const [rowEstimatePx] = useState(defaultWorkerRowEstimatePx);
+  const estimateRowSize = useCallback(() => rowEstimatePx, [rowEstimatePx]);
+  const getRowKey = useCallback(
+    (index: number) => workers.at(index)?.id ?? index,
+    [workers],
+  );
+  // `useVirtualizer` returns fresh function identities each render; this
+  // hook memoizes its own derived inputs and row callbacks around it.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count: windowed ? workers.length : 0,
+    enabled: windowed,
+    getScrollElement,
+    initialOffset: getInitialScrollOffset,
+    estimateSize: estimateRowSize,
+    getItemKey: getRowKey,
+    overscan: WORKER_ROW_OVERSCAN,
+    rangeExtractor: extractWorkerRange,
+    observeElementRect: observeWorkerListRect,
+    measureElement: measureWorkerRow,
+    scrollToFn: scrollWorkerList,
+    useAnimationFrameWithResizeObserver: true,
+    useFlushSync: false,
+    initialRect: {
+      width: WORKER_LIST_UNMEASURED_WIDTH_PX,
+      height: WORKER_LIST_UNMEASURED_VIEWPORT_PX,
+    },
+  });
+  const virtualItems = windowed
+    ? virtualizer.getVirtualItems()
+    : NO_VIRTUAL_ITEMS;
+  const activeWorkerIds = useStableValue(
+    activeWorkerIdsForItems(windowed, workers, virtualItems),
+    sameActiveWorkerIds,
+  );
+  const needsStopColumnSizer = needsWorkerStopColumnSizer({
+    windowed,
+    workers,
+    virtualItems,
+    stopTargetsById,
+  });
+  return {
+    virtualItems,
+    totalSize: windowed ? virtualizer.getTotalSize() : 0,
+    measureElement: virtualizer.measureElement,
+    activeWorkerIds,
+    needsStopColumnSizer,
   };
+}
+
+function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
+  const { epicId, chatId, list, listId, workers, stopTargets } = props;
+  const mobileTarget = use(MobileTileOpenTargetContext);
+  // Under the phone's switcher the list is its selected tab's panel, named by
+  // that tab.
+  const phoneLine = use(ChatDockPhoneLineContext);
+  const tab = phoneLine === null ? null : phoneLine.tab;
+  const stopAvailability = use(WorkerStopAvailabilityContext);
+  const preloaded = use(PreloadedWorkerModelsContext);
+  const [fresh, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
+  const models = useMemo(
+    () => overlayWorkerModels(preloaded, fresh),
+    [preloaded, fresh],
+  );
+  const hostNames = useOtherHostNames(props.self.hostId);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [focusedWorkerId, setFocusedWorkerId] = useState<string | null>(null);
+  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
+  useWorkerListEscape({ listRef, epicId, chatId, listId, list });
+  const onOpenWorker = useCallback(
+    (worker: CourierWorker): void => {
+      setWorkerListOpen(epicId, chatId, null);
+      openTaskChat(epicId, worker.id, mobileTarget);
+    },
+    [epicId, chatId, mobileTarget],
+  );
+  const stopTargetsById = useMemo(
+    () =>
+      list === "working"
+        ? new Map(stopTargets.map((agent) => [agent.id, agent]))
+        : null,
+    [list, stopTargets],
+  );
+  const windowed = workers.length > WORKER_LIST_WINDOW_THRESHOLD;
+  const [rowPins] = useState(createVirtualRowPinStore);
+  const draggedIds = usePinnedRowKeys(rowPins);
+  const windowState = useWorkerListWindow({
+    listRef,
+    workers,
+    windowed,
+    focusedWorkerId,
+    stopTargetsById,
+    stopAvailability,
+    draggedIds,
+  });
+  const renderedRows = windowed
+    ? buildWindowedWorkerRows({
+        epicId,
+        workers,
+        list,
+        models,
+        hostNames,
+        stopTargetsById,
+        onOpenWorker,
+        virtualItems: windowState.virtualItems,
+        totalSize: windowState.totalSize,
+        measure: windowState.measureElement,
+      })
+    : buildDirectWorkerRows({
+        epicId,
+        workers,
+        list,
+        models,
+        hostNames,
+        stopTargetsById,
+        onOpenWorker,
+      });
   return (
     <div
       ref={listRef}
@@ -344,43 +1189,64 @@ export function CourierWorkerList(props: {
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
+      onFocusCapture={(event) => {
+        const nextWorkerId = focusedWorkerIdFromTarget(
+          event.currentTarget,
+          event.target,
+        );
+        setFocusedWorkerId((previous) =>
+          previous === nextWorkerId ? previous : nextWorkerId,
+        );
+      }}
+      onBlurCapture={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
+          setFocusedWorkerId((previous) =>
+            previous === null ? previous : null,
+          );
+        }
+      }}
       // Capped, and in the dock fitted to the room the pane has left, so a
       // long list leaves the conversation, its chip and the message box in
       // view and scrolls on its own. One grid whose columns every row
       // shares (each row is a subgrid of it): the harness icon; the title,
-      // taking what is left; the state, as wide as the widest state up to
-      // 40% of the row, so every state starts at one x; and, in the working
-      // list, Stop, whose column is there on every row so the states do not
-      // move when it shows. The outer columns are sized by their content:
-      // a row's own padding counts as a margin on its first and last cells,
-      // and a fixed column would let it run into the gap.
+      // taking what is left; the state, as wide as its widest word
+      // (`StateWords`) and never as what any row says, so every state starts
+      // at one x whatever the states are; and, in the working list, Stop,
+      // right after the state, whose column is there on every row so the
+      // states do not move when it shows. The outer columns are
+      // sized by their content: a row's own padding counts as a margin on its
+      // first and last cells, and a fixed column would let it run into the
+      // gap.
       className={cn(
-        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25",
+        // On touch, where a row may take a second line for its model, a
+        // scrollbar that takes room is kept room for while the list does not
+        // scroll, so a list that comes to scroll moves no state. Overlay
+        // scrollbars take no room.
+        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25 pointer-coarse:[scrollbar-gutter:stable]",
         CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
         list === "working"
-          ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
-          : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
+          ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]"
+          : "grid-cols-[auto_minmax(0,1fr)_auto]",
       )}
     >
+      <WorkerModelsReader
+        epicId={epicId}
+        workers={workers}
+        activeWorkerIds={windowState.activeWorkerIds}
+        onModels={setModels}
+      />
       {list === "working" ? (
-        <WorkersStopAll epicId={epicId} self={props.self} />
-      ) : null}
-      {props.workers.map((worker) => (
-        <CourierWorkerRow
-          key={worker.id}
+        <WorkersStopAll
           epicId={epicId}
-          worker={worker}
-          list={list}
-          doing={doing.get(worker.id) ?? null}
-          stopTarget={
-            list === "working"
-              ? (props.stopTargets.find((agent) => agent.id === worker.id) ??
-                null)
-              : null
-          }
-          onOpenWorker={onOpenWorker}
+          self={props.self}
+          surface={props.surface}
         />
-      ))}
+      ) : null}
+      {windowState.needsStopColumnSizer ? <WorkerStopColumnSizer /> : null}
+      <VirtualRowPinContext value={rowPins}>
+        {renderedRows}
+      </VirtualRowPinContext>
     </div>
   );
 }
@@ -395,14 +1261,22 @@ export function CourierWorkerList(props: {
  * that row: a phone moves a tap that lands on nothing onto the nearest
  * control, so a tap on the top of the first worker's row must not find Stop
  * all within reach.
+ *
+ * Its row stays at the top while the list scrolls, painted as the list's
+ * surface, so a list scrolled part of the way never shows it cut by the top
+ * edge.
  */
 function WorkersStopAll(props: {
   readonly epicId: string;
   readonly self: AgentRow;
+  readonly surface: WorkerListSurface;
 }): ReactNode {
   return (
     <div
-      className="col-span-full flex items-center justify-end pointer-coarse:mb-3 pointer-coarse:min-h-[44px]"
+      className={cn(
+        "sticky top-0 z-10 col-span-full flex items-center justify-end pointer-coarse:min-h-[calc(44px+0.75rem)] pointer-coarse:pb-3",
+        STOP_ALL_SURFACE[props.surface],
+      )}
       data-testid="courier-workers-stop-all-row"
     >
       <AgentStopButton
@@ -417,6 +1291,15 @@ function WorkersStopAll(props: {
     </div>
   );
 }
+
+export type WorkerListSurface = "card" | "dock";
+
+/** Stop all's row painted as each surface the list is drawn on. */
+const STOP_ALL_SURFACE: Readonly<Record<WorkerListSurface, string>> = {
+  card: "bg-card",
+  // The dock frame's own fill (`DOCK_FRAME_CLASS`): the canvas under a tint.
+  dock: "isolate bg-canvas before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3",
+};
 
 interface HeldLine {
   /** `null` while the line has nothing to say. */
@@ -478,12 +1361,16 @@ function useHeldLine(
   return shown;
 }
 
-function CourierWorkerRow(props: {
+const CourierWorkerRow = memo(function CourierWorkerRow(props: {
   readonly epicId: string;
   readonly worker: CourierWorker;
   readonly list: WorkerList;
-  /** The line its host reports for the tool it is running, if any. */
-  readonly doing: string | null;
+  readonly index: number | null;
+  readonly measure: ((element: HTMLDivElement | null) => void) | null;
+  /** The model it runs, by name, once its host has said; else `null`. */
+  readonly model: string | null;
+  /** The computer it runs on, by name, where that is not the bot's. */
+  readonly hostName: string | null;
   /**
    * The worker as this chat could always stop it, with the host its Stop goes
    * to; `null` draws no Stop.
@@ -491,16 +1378,30 @@ function CourierWorkerRow(props: {
   readonly stopTarget: AgentRow | null;
   readonly onOpenWorker: (worker: CourierWorker) => void;
 }) {
-  const { epicId, worker, list, stopTarget } = props;
+  const { epicId, worker, list, index, measure, stopTarget } = props;
+  const { model, hostName } = props;
   const name = displayTitle(worker.title, "agent");
   const press = useRowPress();
+  const drag = useTaskChatNameDrag({
+    chatId: worker.id,
+    hostId: worker.hostId,
+    jump: null,
+  });
+  const dragRef = drag.setNodeRef;
+  const bind = useCallback(
+    (element: HTMLDivElement | null) => {
+      measure?.(element);
+      dragRef(element);
+    },
+    [dragRef, measure],
+  );
   return (
     // A row of the list's shared columns. Every cell is at least the row's
     // height and centres its content in it, and the row aligns them at the
-    // top: with a mouse a row is one line of one height. On touch, where no
-    // tooltip can hold the rest, the title and the state may each take two
-    // lines; the row grows to its tallest, never over the next row, and the
-    // icon, both first lines and Stop stay level. A touch row is at least 44px
+    // top: with a mouse a row is one line of one height. On touch the title
+    // is one line with the model on a line under it, and the state may take
+    // two lines; the row grows to its tallest, never over the next row, and
+    // the icon, both first lines and Stop stay level. A touch row is at least 44px
     // and its first line sits in the middle of that, so the 44px a finger gets
     // around its title and its Stop stays inside it: a tap never reaches the
     // next row's worker.
@@ -512,14 +1413,22 @@ function CourierWorkerRow(props: {
     // itself takes no role, and while the title holds keyboard focus the row
     // lights up as it does under the pointer.
     <div
+      ref={bind}
+      data-index={index === null ? undefined : index}
+      data-worker-id={worker.id}
       role="presentation"
       className={cn(
         "group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5 has-[[data-worker-open]:focus-visible]:bg-foreground/5",
         worker.pendingMove ? undefined : "cursor-pointer",
+        drag.cursorClass,
+        drag.isDragging && "opacity-60",
       )}
       data-testid="courier-worker-row"
       data-worker-state={workerState(worker, list)}
-      onPointerDown={press.onPointerDown}
+      onPointerDown={(event) => {
+        press.onPointerDown(event);
+        if (!inStopCell(event.target)) drag.onPointerDown?.(event);
+      }}
       onPointerUp={press.onPointerUp}
       onPointerCancel={press.onPointerCancel}
       onClick={(event) => {
@@ -535,21 +1444,24 @@ function CourierWorkerRow(props: {
       <span
         className={cn(
           ROW_CELL,
-          "min-w-0 pointer-coarse:items-start",
+          // On touch the model takes a line of its own under the name.
+          "min-w-0 pointer-coarse:flex-col pointer-coarse:items-start",
           TOUCH_TITLE_PAD,
         )}
       >
         <TooltipWrapper
           label={
             // A worker whose chat is still being moved cannot be opened yet,
-            // so its label is its name alone. Its button is disabled and takes
-            // no pointer, so the label hangs on a box around it.
-            worker.pendingMove ? (
+            // so its label does not offer to. Its button is disabled and takes
+            // no pointer, so the label hangs on a box around it. Either names
+            // another computer, which a narrow row cuts.
+            worker.pendingMove && hostName === null ? (
               name
             ) : (
               <span className="flex flex-col">
                 <span>{name}</span>
-                <span>Open this worker</span>
+                {hostName === null ? null : <span>On {hostName}</span>}
+                {worker.pendingMove ? null : <span>Open this worker</span>}
               </span>
             )
           }
@@ -559,29 +1471,34 @@ function CourierWorkerRow(props: {
         >
           {worker.pendingMove ? (
             <span
-              className="flex max-w-full min-w-0"
+              className="flex max-w-full min-w-0 shrink-0"
               data-testid="courier-worker-pending-title"
             >
-              {workerTitleButton(name, true, () => {
+              {workerTitleButton(name, true, null, () => {
                 props.onOpenWorker(worker);
               })}
             </span>
           ) : (
             // The button itself, not a component around it: the tooltip's
             // trigger hands its hover and focus handlers to this element.
-            workerTitleButton(name, false, () => {
+            workerTitleButton(name, false, drag.cursorClass, () => {
               props.onOpenWorker(worker);
             })
           )}
         </TooltipWrapper>
+        {/* Its model, and its computer where that is not the bot's, after it,
+            in quieter text, cut and then gone before the name is cut. */}
+        {model === null && hostName === null ? null : (
+          <WorkerDetailsText model={model} hostName={hostName} />
+        )}
       </span>
-      <WorkerStateText worker={worker} list={list} doing={props.doing} />
+      <WorkerStateText worker={worker} list={list} />
       {list === "working" ? (
         <WorkerStopCell epicId={epicId} stopTarget={stopTarget} />
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * The working list's last cell: the worker's Stop, or nothing where this chat
@@ -614,13 +1531,14 @@ function WorkerStopCell(props: {
 }
 
 /**
- * The worker's title, opening its chat. One line (two on touch), cut with an
+ * The worker's title, opening its chat. One line, cut with an
  * ellipsis where it runs out of room; the whole name is its tooltip and what a
  * screen reader reads.
  */
 function workerTitleButton(
   name: string,
   disabled: boolean,
+  cursorClass: string | null,
   onOpen: () => void,
 ): ReactNode {
   return (
@@ -628,15 +1546,54 @@ function workerTitleButton(
       type="button"
       variant="ghost"
       size="inline-xs"
-      className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
+      className={cn("max-w-full min-w-0 shrink-0 justify-start", cursorClass)}
       disabled={disabled}
       onClick={onOpen}
       data-worker-open=""
     >
-      <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-        {name}
-      </span>
+      <span className="truncate">{name}</span>
     </Button>
+  );
+}
+
+/**
+ * The worker's model, and its computer where that is not the bot's, in the
+ * state column's quiet text.
+ *
+ * With a mouse it follows the name on its line. The name does not shrink for
+ * it: it takes the room the name leaves, cut with an ellipsis, and where that
+ * room is under a few characters it is not shown at all. Its box is one line
+ * high and clips: the text wraps onto a second line there, past an empty
+ * anchor on the first, rather than show a sliver. Its gap sits inside that
+ * box, so once it is gone the name may use the whole cell. Its 1px padding
+ * matches the title button's border, so the two lines of text sit level.
+ *
+ * On touch, where the name has one line and no tooltip, it has a line of its
+ * own under the name, as wide as the cell and cut with an ellipsis, so every
+ * worker's details show; its 1px inset matches the name's under the button's
+ * border.
+ */
+function WorkerDetailsText(props: {
+  readonly model: string | null;
+  readonly hostName: string | null;
+}): ReactNode {
+  const { model, hostName } = props;
+  return (
+    <span className="flex h-[calc(1rem+2px)] min-w-0 flex-wrap gap-y-2 overflow-hidden py-px pointer-coarse:h-auto pointer-coarse:max-w-full pointer-coarse:px-px pointer-coarse:py-0">
+      <span className="h-4 w-0 pointer-coarse:hidden" aria-hidden />
+      <span
+        className="ml-1.5 h-4 max-w-max min-w-10 flex-1 basis-0 truncate text-ui-xs text-muted-foreground pointer-coarse:ml-0 pointer-coarse:min-w-0 pointer-coarse:basis-auto"
+        data-testid="courier-worker-details"
+      >
+        {model === null ? null : (
+          <span data-testid="courier-worker-model">{model}</span>
+        )}
+        {model === null || hostName === null ? null : " · "}
+        {hostName === null ? null : (
+          <span data-testid="courier-worker-host">{hostName}</span>
+        )}
+      </span>
+    </span>
   );
 }
 
@@ -663,6 +1620,13 @@ function onRowOpenArea(event: ReactPointerEvent<HTMLDivElement>): boolean {
   if (!event.currentTarget.contains(target)) return false;
   if (target.closest(ROW_CONTROL_SELECTOR) !== null) return false;
   return !underOpenTooltip(target.ownerDocument, event.clientX, event.clientY);
+}
+
+/** A press on Stop's cell stops a worker; it never picks up the row. */
+function inStopCell(target: EventTarget): boolean {
+  return (
+    target instanceof Element && target.closest("[data-row-control]") !== null
+  );
 }
 
 function underOpenTooltip(doc: Document, x: number, y: number): boolean {
@@ -775,13 +1739,13 @@ const STATE_CELL = cn(
 
 /**
  * What a row says of its worker, in the state column: in the working list,
- * typing dots and the line its host reports (else "Working") while it is in a
- * turn, else "Waiting"; in the failed list, "Failed".
+ * typing dots and "Working" while it is in a turn, else "Waiting"; in the
+ * failed list, "Failed". Never the step a worker is on: only a bot's own line
+ * names that.
  */
 function WorkerStateText(props: {
   readonly worker: CourierWorker;
   readonly list: WorkerList;
-  readonly doing: string | null;
 }) {
   const state = workerState(props.worker, props.list);
   if (state === "failed") {
@@ -797,11 +1761,12 @@ function WorkerStateText(props: {
         {/* Where a working row's typing dots stand, so its word lines up
             with theirs. */}
         <span className={cn(TYPING_DOTS_WIDTH, "shrink-0")} aria-hidden />
-        <small className="min-w-0 truncate text-ui-xs">Waiting</small>
+        <StateWords>
+          <small className={STATE_WORDS}>Waiting</small>
+        </StateWords>
       </span>
     );
   }
-  const doing = props.doing ?? "Working";
   return (
     <span className={cn(STATE_CELL, "gap-1.5 text-muted-foreground")}>
       <span className="flex h-4 shrink-0 items-center">
@@ -811,21 +1776,30 @@ function WorkerStateText(props: {
           variant="typing"
         />
       </span>
-      <TooltipWrapper
-        label={doing}
-        side="top"
-        sideOffset={undefined}
-        align="start"
-      >
-        {/* Wraps to two lines on touch, where the tooltip that holds the
-            rest cannot open, then is cut. */}
-        <small className="min-w-0 flex-1 truncate text-ui-xs pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-          {doing}
-        </small>
-      </TooltipWrapper>
+      <StateWords>
+        <small className={STATE_WORDS}>Working</small>
+      </StateWords>
     </span>
   );
 }
+
+/**
+ * The state's words, in a box as wide as the wider of the two words the
+ * working list says ("Working", "Waiting") and no wider: the shown word
+ * counts for no width (`contain: inline-size`), so the column keeps one width
+ * whichever word its rows say. The two words are drawn invisibly by the box's
+ * own pseudo-elements, so they are no text of the row.
+ */
+function StateWords(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <span className="grid min-w-0 flex-1 text-ui-xs before:invisible before:col-start-1 before:row-start-1 before:h-0 before:content-['Working'] after:invisible after:col-start-1 after:row-start-1 after:h-0 after:content-['Waiting']">
+      {props.children}
+    </span>
+  );
+}
+
+const STATE_WORDS =
+  "col-start-1 row-start-1 min-w-0 truncate text-ui-xs [contain:inline-size]";
 
 function workerState(
   worker: CourierWorker,

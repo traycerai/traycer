@@ -1,12 +1,14 @@
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import type { ReactNode } from "react";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
-import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
+import { displayTitle } from "@/lib/display-title";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import { useThreadStart } from "@/components/courier/use-thread-start";
 import { CourierEmptyStart } from "@/components/courier/courier-empty-start";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
@@ -17,7 +19,6 @@ interface ThreadStartFacts {
   readonly botChatId: string;
   readonly botName: string;
   readonly botAppearance: ChatAppearance | null;
-  readonly botHostId: string | null;
   readonly title: string;
   readonly createdAt: number;
   readonly anchorMessageId: string | null;
@@ -35,16 +36,10 @@ export function CourierThreadStart(props: {
   readonly sessionHostId: string | null;
   readonly hasMessages: boolean;
 }): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   const facts = useEpicStore(
-    useShallow((s) => threadStartFacts(s, props.chatId, props.sessionHostId)),
+    useShallow((s) => threadStartFacts(s, props.chatId)),
   );
-  const anchorSource = {
-    taskId: props.taskId,
-    botChatId: facts?.botChatId ?? props.chatId,
-    botHostId: facts?.botHostId ?? null,
-    anchorMessageId: facts?.anchorMessageId ?? null,
-  };
-  const anchorText = useThreadAnchorText(anchorSource);
   const start = useThreadStart(props.chatId);
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
@@ -58,13 +53,20 @@ export function CourierThreadStart(props: {
     );
   }
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pt-6 pb-4">
+    <div
+      className={cn(
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "pt-6 pb-4",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
       <div className="flex flex-col items-start gap-1.5 border-b border-input pb-3.5">
         <span className="flex size-12 items-center justify-center rounded-full bg-foreground/6 text-muted-foreground">
           <ThreadMark className="size-5" />
         </span>
         <h2 className="m-0 mt-1.5 text-title-md font-bold text-foreground">
-          {threadDisplayTitle(facts.title, anchorText)}
+          {displayTitle(facts.title, "thread")}
         </h2>
         <p className="m-0 text-ui-sm text-muted-foreground">
           <StartedLine facts={facts} start={start} />
@@ -111,7 +113,6 @@ function startedSuffix(facts: ThreadStartFacts): string {
 function threadStartFacts(
   s: OpenEpicState,
   chatId: string,
-  sessionHostId: string | null,
 ): ThreadStartFacts | null {
   const chats = s.chats.byId;
   if (!Object.hasOwn(chats, chatId)) return null;
@@ -121,10 +122,8 @@ function threadStartFacts(
   const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
   return {
     botChatId,
-    botName:
-      bot === null || bot.title.length === 0 ? BOT_NAME_FALLBACK : bot.title,
+    botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
     botAppearance: bot?.appearance ?? null,
-    botHostId: bot?.hostId ?? sessionHostId,
     title: chat.title,
     createdAt: chat.createdAt,
     anchorMessageId: chat.anchorMessageId ?? null,

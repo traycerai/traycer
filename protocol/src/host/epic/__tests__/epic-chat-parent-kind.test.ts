@@ -6,12 +6,12 @@ import {
 } from "@traycer/protocol/host/index";
 
 const listLine = hostRpcRegistry["epic.listChatRecords"][1];
-const listV112 = listLine.versions[12].contract;
-const listV113 = listLine.versions[13].contract;
-const streamV111 =
-  hostStreamRpcRegistry["host.chatRecords.subscribe"][1].versions[11].contract;
-const streamV112 =
-  hostStreamRpcRegistry["host.chatRecords.subscribe"][1].versions[12].contract;
+const listV115 = listLine.versions[15].contract;
+const listV116 = listLine.versions[16].contract;
+const streamV114 =
+  hostStreamRpcRegistry["host.chatRecords.subscribe"][1].versions[14].contract;
+const streamV115 =
+  hostStreamRpcRegistry["host.chatRecords.subscribe"][1].versions[15].contract;
 
 const row = {
   chatId: "chat-1",
@@ -33,6 +33,7 @@ const row = {
   pendingMove: false,
   initialPermissionMode: null,
   publicId: null,
+  ownerEpoch: 0,
 } as const;
 
 const listRow = { ...row, docResident: false, evicted: false } as const;
@@ -61,7 +62,7 @@ function withParent<Row extends object>(
   return { ...base, parentChatId: "parent-1", parentKind };
 }
 
-describe("parentKind on the chat list at epic.listChatRecords@1.13", () => {
+describe("parentKind on the chat list at epic.listChatRecords@1.16", () => {
   const snapshot = (chats: readonly object[]) => ({
     kind: "snapshot",
     listStamp: stamp,
@@ -72,16 +73,16 @@ describe("parentKind on the chat list at epic.listChatRecords@1.13", () => {
   it("is required on every snapshot row and takes each parent kind", () => {
     for (const parentKind of [...PARENT_NAMING_KINDS, ...PARENTLESS_KINDS]) {
       expect(
-        listV113.responseSchema.safeParse(
+        listV116.responseSchema.safeParse(
           snapshot([withParent(listRow, parentKind)]),
         ).success,
       ).toBe(true);
     }
-    expect(listV113.responseSchema.safeParse(snapshot([listRow])).success).toBe(
+    expect(listV116.responseSchema.safeParse(snapshot([listRow])).success).toBe(
       false,
     );
     expect(
-      listV113.responseSchema.safeParse(
+      listV116.responseSchema.safeParse(
         snapshot([{ ...listRow, parentKind: "folder" }]),
       ).success,
     ).toBe(false);
@@ -89,7 +90,7 @@ describe("parentKind on the chat list at epic.listChatRecords@1.13", () => {
 
   it("names a parent for artifact, deleted-artifact and chat, and accepts none and unconfirmed without one", () => {
     const parse = (parentKind: string) =>
-      listV113.responseSchema.safeParse(
+      listV116.responseSchema.safeParse(
         snapshot([{ ...listRow, parentChatId: null, parentKind }]),
       ).success;
     for (const parentKind of PARENT_NAMING_KINDS) {
@@ -100,12 +101,12 @@ describe("parentKind on the chat list at epic.listChatRecords@1.13", () => {
     }
   });
 
-  it("is filled as unconfirmed when a @1.12 snapshot is upgraded", () => {
+  it("is filled as unconfirmed when a @1.15 snapshot is upgraded", () => {
     const upgraded = upgradeResponseToVersion(
       hostRpcRegistry["epic.listChatRecords"],
-      { major: 1, minor: 12 },
-      { major: 1, minor: 13 },
-      listV112.responseSchema.parse(
+      { major: 1, minor: 15 },
+      { major: 1, minor: 16 },
+      listV115.responseSchema.parse(
         snapshot([listRow, { ...listRow, chatId: "c2" }]),
       ),
     );
@@ -114,11 +115,11 @@ describe("parentKind on the chat list at epic.listChatRecords@1.13", () => {
       "unconfirmed",
       "unconfirmed",
     ]);
-    expect(listV113.responseSchema.safeParse(upgraded).success).toBe(true);
+    expect(listV116.responseSchema.safeParse(upgraded).success).toBe(true);
   });
 
   it("passes an unchanged answer through the upgrade", () => {
-    const unchanged = listV112.responseSchema.parse({
+    const unchanged = listV115.responseSchema.parse({
       kind: "unchanged",
       listStamp: stamp,
       touched: [],
@@ -127,28 +128,28 @@ describe("parentKind on the chat list at epic.listChatRecords@1.13", () => {
     expect(
       upgradeResponseToVersion(
         hostRpcRegistry["epic.listChatRecords"],
-        { major: 1, minor: 12 },
-        { major: 1, minor: 13 },
+        { major: 1, minor: 15 },
+        { major: 1, minor: 16 },
         unchanged,
       ),
     ).toEqual(unchanged);
   });
 });
 
-describe("parentKind on host.chatRecords.subscribe@1.12", () => {
+describe("parentKind on host.chatRecords.subscribe@1.15", () => {
   it("is required on an upsert row", () => {
     expect(
-      streamV112.serverFrameSchema.safeParse({
+      streamV115.serverFrameSchema.safeParse({
         ...upsert,
         record: withParent(row, "chat"),
       }).success,
     ).toBe(true);
-    expect(streamV112.serverFrameSchema.safeParse(upsert).success).toBe(false);
+    expect(streamV115.serverFrameSchema.safeParse(upsert).success).toBe(false);
   });
 
   it("names a parent for artifact, deleted-artifact and chat, and accepts none and unconfirmed without one", () => {
     const parse = (parentKind: string) =>
-      streamV112.serverFrameSchema.safeParse({
+      streamV115.serverFrameSchema.safeParse({
         ...upsert,
         record: { ...row, parentChatId: null, parentKind },
       }).success;
@@ -160,8 +161,8 @@ describe("parentKind on host.chatRecords.subscribe@1.12", () => {
     }
   });
 
-  it("is stripped by a @1.11 reader", () => {
-    const parsed = streamV111.serverFrameSchema.parse({
+  it("is stripped by a @1.14 reader", () => {
+    const parsed = streamV114.serverFrameSchema.parse({
       ...upsert,
       record: withParent(row, "chat"),
     });

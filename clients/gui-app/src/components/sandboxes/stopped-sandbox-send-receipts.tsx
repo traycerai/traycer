@@ -1,3 +1,4 @@
+import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
@@ -16,7 +17,10 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { Button } from "@/components/ui/button";
@@ -119,9 +123,13 @@ export function StoppedSandboxSendReceipts(): ReactNode {
     },
     [userId],
   );
-  return receipts.map((receipt) => (
-    <StoppedReceipt key={receipt.id} receipt={receipt} tabId={null} />
-  ));
+  return (
+    <>
+      {receipts.map((receipt) => (
+        <StoppedReceipt key={receipt.id} receipt={receipt} tabId={null} />
+      ))}
+    </>
+  );
 }
 
 /** A mounted task keeps its confirmation beside the setup line it replaced. */
@@ -130,6 +138,7 @@ export function StoppedSandboxSendReceiptStrip(props: {
   readonly tabId: string;
   readonly chatId?: string;
 }): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const key = receiptScopeKey(userId, props.epicId, props.chatId);
   const receipts = useStoppedSandboxSendReceiptStore(
@@ -167,9 +176,25 @@ export function StoppedSandboxSendReceiptStrip(props: {
       }));
     };
   }, [key]);
-  return receipts.map((receipt) => (
-    <StoppedReceipt key={receipt.id} receipt={receipt} tabId={props.tabId} />
-  ));
+  if (receipts.length === 0) return null;
+  return (
+    <div
+      className={cn(
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "flex flex-col gap-2 py-2",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
+      {receipts.map((receipt) => (
+        <StoppedReceipt
+          key={receipt.id}
+          receipt={receipt}
+          tabId={props.tabId}
+        />
+      ))}
+    </div>
+  );
 }
 
 function StoppedReceipt(props: {
@@ -317,6 +342,21 @@ function StoppedReceiptOwner(props: {
   );
 }
 
+function canOpenReturnedTask(receipt: StoppedSandboxSendReceipt): boolean {
+  if (receipt.returned.kind !== "task") return false;
+  if ((useAuthStore.getState().profile?.userId ?? null) !== receipt.userId)
+    return false;
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[
+      receipt.epicId
+    ];
+  return (
+    current !== undefined &&
+    newChatDraftSlotId(receipt.userId, receipt.epicId, current) ===
+      receipt.returned.draftId
+  );
+}
+
 function ReturnedSendReceipt(props: {
   readonly receipt: StoppedSandboxSendReceipt;
   readonly tabId: string | null;
@@ -335,8 +375,14 @@ function ReturnedSendReceipt(props: {
   const sends = usePendingSandboxSendStore((state) => state.sends);
   const pins = useSurfaceHostSelectionStore((state) => state.selections);
   const stages = useStagedSandboxStore((state) => state.bySurface);
-  const taskDraftId = useNewConversationModalStore(
-    (state) => state.draftPatchesByEpicId[receipt.epicId]?.draftId ?? null,
+  const taskDraftId = useNewConversationModalStore((state) =>
+    receipt.returned.kind === "task"
+      ? newChatDraftSlotId(
+          receipt.userId,
+          receipt.epicId,
+          state.draftPatchesByEpicId[receipt.epicId],
+        )
+      : null,
   );
   const chatDraftRevision = useComposerDraftStore((state) =>
     receipt.returned.kind === "chat"
@@ -371,30 +417,30 @@ function ReturnedSendReceipt(props: {
   const row = sandboxList.data?.sandboxes.find(
     (sandbox) => sandbox.id === sandboxId,
   );
-  const obsolete =
-    userId !== receipt.userId ||
-    !returnedMessagePresent(
-      receipt.returned,
-      taskDraftId,
-      savedDraftPresent,
-      chatDraftRevision,
-    ) ||
-    Object.values(sends).some(
-      (send) =>
-        send.userId === userId &&
-        !receipt.existingSendIds.has(send.id) &&
-        (receipt.returned.kind === "landing-draft" ||
-          send.epicId === receipt.epicId),
-    ) ||
-    picksChanged ||
-    (!sandboxList.isError && rowOutlivedReceipt(receipt, row, readAt));
+  const obsolete = isReceiptObsolete({
+    receipt,
+    userId,
+    taskDraftId,
+    savedDraftPresent,
+    chatDraftRevision,
+    sends,
+    picksChanged,
+    sandboxListIsError: sandboxList.isError,
+    row,
+    readAt,
+  });
   useEffect(() => {
     if (obsolete) dismissReceipt(receipt.id);
   }, [obsolete, receipt.id]);
   // Reopens the composer and keeps this line, unlike `openDraft`: the Stop's
   // actions are still the person's.
   const openAddBot = useCallback((): void => {
-    if (receipt.returned.kind !== "task" || props.tabId === null) return;
+    if (
+      receipt.returned.kind !== "task" ||
+      props.tabId === null ||
+      !canOpenReturnedTask(receipt)
+    )
+      return;
     useNewConversationModalOpenStore.getState().open({
       epicId: receipt.epicId,
       tabId: props.tabId,
@@ -410,7 +456,11 @@ function ReturnedSendReceipt(props: {
     if (receipt.returned.kind === "landing-draft") {
       useLandingDraftStore.getState().openDraft(receipt.returned.draftId);
       router?.navigateToTabIntent(draftTabIntent(receipt.returned.draftId));
-    } else if (receipt.returned.kind === "task" && props.tabId !== null) {
+    } else if (
+      receipt.returned.kind === "task" &&
+      props.tabId !== null &&
+      canOpenReturnedTask(receipt)
+    ) {
       useNewConversationModalOpenStore.getState().open({
         epicId: receipt.epicId,
         tabId: props.tabId,
@@ -420,83 +470,64 @@ function ReturnedSendReceipt(props: {
       });
     }
   }, [receipt, router, props.tabId]);
+  const showOpenDraft =
+    receipt.returned.kind === "landing-draft" ||
+    // Back in this task's composer: the way back to it, where Stop's
+    // Choose another host is not offered.
+    (receipt.returned.kind === "task" &&
+      props.tabId !== null &&
+      startSandbox === null);
+  const hasActions = showOpenDraft || startSandbox !== null;
+  const receiptSentence =
+    receipt.kind === "stopped"
+      ? stoppedReceiptLine(receipt, inAddBot)
+      : returnedSandboxMessageLine(receipt.returned.kind === "landing-draft");
+  const actionButtons = useMemo(
+    () =>
+      hasActions ? (
+        <ReturnedSendReceiptActions
+          showOpenDraft={showOpenDraft}
+          openDraft={openDraft}
+          startSandbox={startSandbox}
+          inAddBot={inAddBot}
+          openAddBot={openAddBot}
+          returnedKind={receipt.returned.kind}
+        />
+      ) : null,
+    [
+      hasActions,
+      showOpenDraft,
+      openDraft,
+      startSandbox,
+      inAddBot,
+      openAddBot,
+      receipt.returned.kind,
+    ],
+  );
   const content = useMemo(
     () => (
       <div
         data-testid="sandbox-stopped-line"
         className="flex flex-col gap-2 text-ui-xs"
       >
-        {sandboxLine ?? (
-          <span>
-            {receipt.kind === "stopped"
-              ? stoppedReceiptLine(receipt, inAddBot)
-              : returnedSandboxMessageLine(
-                  receipt.returned.kind === "landing-draft",
-                )}
-          </span>
-        )}
-        <div className="flex flex-wrap gap-2">
-          {receipt.returned.kind === "landing-draft" ||
-          // Back in this task's composer: the way back to it, where Stop's
-          // Choose another host is not offered.
-          (receipt.returned.kind === "task" &&
-            props.tabId !== null &&
-            startSandbox === null) ? (
-            <Button
-              type="button"
-              variant="link"
-              size="inline-xs"
-              onClick={openDraft}
-            >
-              Open draft
-            </Button>
-          ) : null}
-          {startSandbox === null ? null : (
-            <>
-              {inAddBot ? (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="inline-xs"
-                  onClick={openAddBot}
-                >
-                  Add bot
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="link"
-                size="inline-xs"
-                disabled={startSandbox.pending}
-                onClick={startSandbox.start}
-              >
-                Start
-              </Button>
-              {receipt.returned.kind === "task" && !inAddBot ? (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="inline-xs"
-                  onClick={openDraft}
-                >
-                  {CHOOSE_ANOTHER_HOST}
-                </Button>
-              ) : null}
-            </>
-          )}
-        </div>
+        {sandboxLine ?? <span>{receiptSentence}</span>}
+        {actionButtons}
         {startSandbox?.failure}
       </div>
     ),
-    [
-      receipt,
-      openDraft,
-      openAddBot,
-      inAddBot,
-      startSandbox,
-      props.tabId,
-      sandboxLine,
-    ],
+    [sandboxLine, receiptSentence, actionButtons, startSandbox],
+  );
+  const inlineContent = useMemo(
+    () => (
+      <ReturnedSendReceiptInline
+        sandboxLine={sandboxLine}
+        receiptSentence={receiptSentence}
+        hasActions={hasActions}
+        actionButtons={actionButtons}
+        failure={startSandbox?.failure ?? null}
+      />
+    ),
+    [sandboxLine, receiptSentence, hasActions, actionButtons, startSandbox],
   );
   const onToastDismissRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
@@ -521,7 +552,158 @@ function ReturnedSendReceipt(props: {
       onDismiss: onToastDismissRef.current,
     });
   }, [content, props.tabId, obsolete, receipt.id]);
-  return obsolete || props.tabId === null ? null : content;
+  return obsolete || props.tabId === null ? null : inlineContent;
+}
+
+function isReceiptObsolete(input: {
+  readonly receipt: StoppedSandboxSendReceipt;
+  readonly userId: string | null;
+  readonly taskDraftId: string | null;
+  readonly savedDraftPresent: boolean;
+  readonly chatDraftRevision: number | null;
+  readonly sends: Record<
+    string,
+    {
+      readonly id: string;
+      readonly userId: string | null;
+      readonly epicId: string;
+    }
+  >;
+  readonly picksChanged: boolean;
+  readonly sandboxListIsError: boolean;
+  readonly row: SandboxSummary | undefined;
+  readonly readAt: number | null;
+}): boolean {
+  const { receipt, userId } = input;
+  if (userId !== receipt.userId) return true;
+  if (
+    !returnedMessagePresent(
+      receipt.returned,
+      input.taskDraftId,
+      input.savedDraftPresent,
+      input.chatDraftRevision,
+    )
+  )
+    return true;
+  const newerSend = Object.values(input.sends).some(
+    (send) =>
+      send.userId === userId &&
+      !receipt.existingSendIds.has(send.id) &&
+      (receipt.returned.kind === "landing-draft" ||
+        send.epicId === receipt.epicId),
+  );
+  if (newerSend || input.picksChanged) return true;
+  return (
+    !input.sandboxListIsError &&
+    rowOutlivedReceipt(receipt, input.row, input.readAt)
+  );
+}
+
+function ReturnedSendReceiptActions(props: {
+  readonly showOpenDraft: boolean;
+  readonly openDraft: () => void;
+  readonly startSandbox: {
+    readonly start: () => void;
+    readonly pending: boolean;
+    readonly failure: ReactNode;
+  } | null;
+  readonly inAddBot: boolean;
+  readonly openAddBot: () => void;
+  readonly returnedKind: StoppedSandboxSendReceipt["returned"]["kind"];
+}): ReactNode {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {props.showOpenDraft ? (
+        <Button
+          type="button"
+          variant="link"
+          size="inline-xs"
+          onClick={props.openDraft}
+        >
+          Open draft
+        </Button>
+      ) : null}
+      {props.startSandbox === null ? null : (
+        <>
+          {props.inAddBot ? (
+            <Button
+              type="button"
+              variant="link"
+              size="inline-xs"
+              onClick={props.openAddBot}
+            >
+              Add bot
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="link"
+            size="inline-xs"
+            disabled={props.startSandbox.pending}
+            onClick={props.startSandbox.start}
+          >
+            Start
+          </Button>
+          {props.returnedKind === "task" && !props.inAddBot ? (
+            <Button
+              type="button"
+              variant="link"
+              size="inline-xs"
+              onClick={props.openDraft}
+            >
+              {CHOOSE_ANOTHER_HOST}
+            </Button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ReturnedSendReceiptInline(props: {
+  readonly sandboxLine: ReactNode;
+  readonly receiptSentence: string;
+  readonly hasActions: boolean;
+  readonly actionButtons: ReactNode;
+  readonly failure: ReactNode;
+}): ReactNode {
+  const hasFailure = props.failure !== null && props.failure !== undefined;
+  if (props.sandboxLine === null) {
+    return (
+      <div
+        data-testid="sandbox-stopped-line"
+        className="flex w-full min-w-0 flex-col gap-1 text-ui-xs"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+          <span className="min-w-0 text-center text-foreground/85 wrap-anywhere">
+            {props.receiptSentence}
+          </span>
+          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        </div>
+        {props.hasActions || hasFailure ? (
+          // muted-fill-ok: the receipt renders on the chat canvas, not a raised surface
+          <div className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
+            {props.actionButtons}
+            {props.failure}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    // muted-fill-ok: the receipt renders on the chat canvas, not a raised surface
+    <div
+      data-testid="sandbox-stopped-line"
+      className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere"
+    >
+      <div className="flex flex-wrap items-center gap-2 text-foreground/85">
+        {props.sandboxLine}
+      </div>
+      {props.actionButtons}
+      {props.failure}
+    </div>
+  );
 }
 
 function stoppedReceiptLine(

@@ -1,3 +1,6 @@
+import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import { connectorCatalogueIdForProvider } from "@traycer/protocol/environment/connector-catalogue";
 import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-grammar";
 import type { RegionId } from "@/lib/layout/region-id";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -177,4 +180,14 @@ export function rememberSettingsTabSection(sectionId: SettingsSectionId): void {
   useTabsStore
     .getState()
     .rememberSystemTabPath("settings", settingsSectionPath(sectionId));
+}
+
+/** The visit is held at the opener, so closing it never navigates the task away. */
+export function connectorSettingsIntent(
+  provider: ConnectorProviderId,
+  returnTo: ConnectorSettingsIntent["returnTo"],
+): ConnectorSettingsIntent {
+  const catalogueId = connectorCatalogueIdForProvider(provider);
+  if (catalogueId === null) throw new Error("Unknown connector");
+  return { catalogueId, returnTo };
 }

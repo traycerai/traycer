@@ -1,18 +1,5 @@
 /**
- * The worker-side composition root, as far as it can be built without the
- * pieces that are still main-thread.
- *
- * What this module is FOR is naming the ports and fixing the shutdown order.
- * Everything the relocated runtime needs from the worker's side of the bridge
- * arrives through {@link EpicRuntimeCorePorts}; nothing is constructed here,
- * because the things that would be constructed - the stream clients, the lane
- * and legacy adapters, the root replica, the cold tier, the durable store -
- * are the very files that have not moved yet. A skeleton that guessed at their
- * construction would have to be rewritten when they arrive, and would read as
- * settled design in the meantime.
- *
- * The shutdown order IS settled, and is the reason this exists now rather than
- * later. It runs in one direction only:
+ * Implements the worker's bridge ports and fixes the teardown order:
  *
  *   1. stop serving - after this, a late call is answered by the host's
  *      no-core defaults (`unavailable` / `accepted: false`), never by a
@@ -28,6 +15,7 @@
  * aborts as its own transaction; a "flush" here would be this module claiming
  * a guarantee the store already owns and stating it in a second, weaker place.
  */
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { RetainedChatCreation } from "../../pending-chat-creations";
 import {
@@ -103,27 +91,14 @@ interface SettledDemote {
 }
 
 export interface EpicRuntimeCorePorts {
-  /**
-   * The root replica's content-addressed attachment map.
-   *
-   * Answers `null` for a hash it does not hold rather than waiting for one to
-   * arrive - the waiting variant of that read is a main-thread concern with
-   * its own abort signal, and a worker that parked on a hash would hold a call
-   * slot open indefinitely.
-   */
-  readonly attachments: {
-    read(hash: string): Promise<Uint8Array | null>;
-    /** Waits. Settles `null` on cancel or on {@link cancelAll}. */
-    await(awaitId: number, hash: string): Promise<Uint8Array | null>;
-    cancel(awaitId: number): boolean;
-    /** Settle every pending wait `null`. Teardown must not park callers. */
-    cancelAll(): void;
-  };
   /** The cold-byte tier: encoded bodies in, encoded bodies out. */
   readonly bodies: {
     readTakeoverSeed?(
       input: RuntimeWorkerCallRequest<"body/takeover-seed">,
     ): Promise<ArtifactBodyTakeoverSeed | null>;
+    readSessionRecords?(
+      input: RuntimeWorkerCallRequest<"body/session-records">,
+    ): Promise<readonly ArtifactSeedCoverage[]>;
     acceptCarry?(
       input: RuntimeWorkerCallRequest<"body/accept-carry">,
     ): Promise<boolean>;
@@ -219,11 +194,6 @@ export interface EpicRuntimeCorePorts {
   /** The chat creations held open, read when the session is swapped. */
   readonly chatCreations: {
     read(): readonly RetainedChatCreation[];
-  };
-  /** The root replica's state, in and out, for session-to-session transfers. */
-  readonly root: {
-    encode(): Promise<Uint8Array>;
-    apply(update: Uint8Array, asLocalEdit: boolean): Promise<boolean>;
   };
   /** The one durable transport owned by this worker session. */
   readonly transport: { close(): void };
@@ -345,14 +315,6 @@ export function createEpicRuntimeWorkerCore(
   }
 
   return {
-    async readAttachmentBytes(hash): Promise<Uint8Array | null> {
-      // Every read is gated on `serving` rather than only the first: disposal
-      // can land between a call arriving and its await resuming, and a replica
-      // read after close is the failure that presents as a bewildering error
-      // inside teardown rather than as "this is shutting down".
-      if (!serving) return null;
-      return ports.attachments.read(hash);
-    },
     async materializeBody(
       request,
     ): Promise<ArtifactBodyMaterialization | null> {
@@ -425,29 +387,11 @@ export function createEpicRuntimeWorkerCore(
       if (!serving) return Promise.resolve(inertMutationResult(mutation));
       return Promise.resolve(ports.mutations.apply(mutation));
     },
-    awaitAttachmentBytes(awaitId, hash) {
-      if (!serving) return Promise.resolve(null);
-      return ports.attachments.await(awaitId, hash);
-    },
-    cancelAttachmentAwait(awaitId) {
-      return ports.attachments.cancel(awaitId);
-    },
     readPendingChatCreations() {
       // None while shutting down: a swap that reads nothing carries nothing,
       // which loses a row rather than putting back one already removed.
       if (!serving) return [];
       return ports.chatCreations.read();
-    },
-    encodeRootState() {
-      // Empty rather than a throw while shutting down: the caller is a
-      // transfer, and its `applied` check is what decides whether the source
-      // may be retired.
-      if (!serving) return Promise.resolve(new Uint8Array());
-      return ports.root.encode();
-    },
-    applyRootUpdate(update, asLocalEdit) {
-      if (!serving) return Promise.resolve(false);
-      return ports.root.apply(update, asLocalEdit);
     },
     adoptReplacementWrites(request) {
       return serving && ports.commands.adoptReplacement(request);
@@ -491,6 +435,12 @@ export function createEpicRuntimeWorkerCore(
       return (
         (serving ? ports.bodies.readTakeoverSeed?.(input) : undefined) ??
         Promise.resolve(null)
+      );
+    },
+    readBodySessionRecords(input) {
+      return (
+        (serving ? ports.bodies.readSessionRecords?.(input) : undefined) ??
+        Promise.resolve([])
       );
     },
     acceptBodyCarry(input) {
@@ -539,11 +489,6 @@ export function createEpicRuntimeWorkerCore(
       bodyEpochs.clear();
       demoteTails.clear();
       demotesInFlight.clear();
-      // BEFORE the transport closes. A pending wait settles `null` rather than
-      // outliving the runtime it was waiting on - a caller parked on a
-      // disposed replica is the failure this pair was built to prevent, and
-      // teardown is the easiest way to reintroduce it.
-      ports.attachments.cancelAll();
       ports.releaseAllBodyHolds();
       ports.transport.close();
       ports.durableStore.close();

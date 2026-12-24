@@ -39,7 +39,7 @@ interface ChildSession {
   retirement: Promise<boolean> | null;
 }
 
-interface ResolvedTargetRoute {
+export interface ResolvedTargetRoute {
   readonly attachmentGeneration: number;
   readonly topologyRevision: number;
   readonly frameId: string | null;
@@ -181,6 +181,27 @@ export class BrowserFrameRoutes {
     );
   }
 
+  /** Whether `frameId` is already present in the recorded frame tree. */
+  hasFrame(frameId: string): boolean {
+    return this.frameRouteById.has(frameId);
+  }
+
+  /**
+   * Records `frameId` under `parentFrameId` as its `Page.frameAttached`
+   * would, for a frame an element's `DOM.describeNode` names in
+   * `sessionId`'s document: a frame attached before the Page domain was
+   * enabled raised no event, and a frame tree read leaves out frames in other
+   * processes. True once the frame is recorded.
+   */
+  recordFrameOwner(
+    frameId: string,
+    parentFrameId: string,
+    sessionId: string | undefined,
+  ): boolean {
+    this.handleFrameAttached({ frameId, parentFrameId }, sessionId);
+    return this.frameRouteById.has(frameId);
+  }
+
   handleTargetDetached(params: Record<string, unknown>): void {
     const sessionId = stringValue(params.sessionId);
     if (sessionId !== null) {
@@ -261,6 +282,15 @@ export class BrowserFrameRoutes {
       return;
     }
     this.refreshFrameBranch(frameId, recordedParentFrameId, sessionId);
+  }
+
+  /** Whether `params` name the page `sessionId` is for, not one inside it. */
+  isSessionPage(params: Record<string, unknown>, sessionId: string): boolean {
+    const frameId = stringValue(recordValue(params.frame)?.id);
+    return (
+      frameId !== null &&
+      this.childSessionByTargetId.get(frameId)?.sessionId === sessionId
+    );
   }
 
   handleFrameDetached(

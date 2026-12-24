@@ -7,7 +7,6 @@ import {
   type EdgeSide,
   type LayoutArrangement,
   type OrderGroupId,
-  type SideStripView,
   type StatusBarProviderLimitSelection,
   type TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
@@ -180,14 +179,6 @@ export function sidebarSideChanged(
   return a.sidebarSide !== b.sidebarSide;
 }
 
-/** Whether the vertical strip's view differs between two arrangements. */
-export function sideStripViewChanged(
-  a: LayoutArrangement,
-  b: LayoutArrangement,
-): boolean {
-  return a.sideStripView !== b.sideStripView;
-}
-
 // ── The change list ─────────────────────────────────────────────────────────
 
 /** Any one leaf some region's value bag holds. */
@@ -209,7 +200,6 @@ export interface StyleChange {
 /** The arrangement's single-valued fields a change line can name. */
 export type ArrangementField =
   | "tabStripPlacement"
-  | "sideStripView"
   | "taskTabLayout"
   | "readingWidth"
   | "wideReadingWidthPx"
@@ -224,7 +214,6 @@ export type ArrangementField =
 
 const ARRANGEMENT_FIELDS: ReadonlyArray<ArrangementField> = [
   "tabStripPlacement",
-  "sideStripView",
   "taskTabLayout",
   "readingWidth",
   "wideReadingWidthPx",
@@ -880,7 +869,6 @@ export interface LayoutSnapshotProperties {
   readonly layout_resource_side: EdgeSide;
   readonly layout_tab_strip_placement: TabStripPlacement;
   readonly layout_sidebar_side: EdgeSide;
-  readonly layout_side_strip_view: SideStripView;
   readonly layout_dock_reordered: boolean;
   readonly layout_toolbar_left_reordered: boolean;
   readonly layout_toolbar_right_reordered: boolean;
@@ -919,7 +907,6 @@ export function layoutSnapshotProperties(
     layout_resource_side: snapshot.arrangement.resourceSide,
     layout_tab_strip_placement: snapshot.arrangement.tabStripPlacement,
     layout_sidebar_side: snapshot.arrangement.sidebarSide,
-    layout_side_strip_view: snapshot.arrangement.sideStripView,
     layout_dock_reordered: reordered.has("dock"),
     layout_toolbar_left_reordered: reordered.has("toolbarLeft"),
     layout_toolbar_right_reordered: reordered.has("toolbarRight"),

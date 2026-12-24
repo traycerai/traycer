@@ -11,6 +11,7 @@ import type {
   AttachmentId,
   CompletionId,
   HoldId,
+  OwedSource,
   ReplayCompletion,
   RuntimeWorkerCallResponse,
   WriteBinding,
@@ -21,11 +22,8 @@ import type {
   HotBodyBudget,
   MainThreadBodyDocs,
 } from "./artifact-body-lease-bridge";
+import type { SessionRecords } from "../session-records";
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
-import {
-  canApplyBodyEdit,
-  deferUntilUnsyncedExitFenceReleased,
-} from "@/lib/windows/unsynced-exit-fence";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
 import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
@@ -43,6 +41,7 @@ export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
 
 export interface OwedRendererEdit {
   readonly bindDeviceCopy?: (cut: RendererBodyCutRef) => void;
+  readonly placedIn?: readonly string[];
   readonly cut?: RendererBodyCutRef | undefined;
   readonly source: BodyProof;
   readonly sequence: number;
@@ -55,6 +54,8 @@ export interface RestoredRendererEdit {
   readonly source: BodyProof;
   readonly basis: RendererBodyBasis;
   readonly update: Uint8Array;
+  /** The documents that run placed it in. */
+  readonly placedIn?: readonly string[];
 }
 
 /** Edits restored into a room, and whether an install places them. */
@@ -82,6 +83,7 @@ type Materialize = RuntimeWorkerCallResponse<"body/materialize"> & {
     id: CompletionId;
     admission: AcceptedAdmission;
   }>[];
+  readonly records?: SessionRecords;
 };
 
 type Frame = {
@@ -138,10 +140,10 @@ interface AcknowledgedEdit {
   readonly sequence: number;
   /**
    * The highest chain position the entry's acknowledgements named, or null
-   * when any edit in it was acknowledged without one. Only a server whose
-   * positions cover its earlier acknowledgements can end that
-   * (`positionsCoverEarlierAcks`); from any other, a later positioned edit
-   * cannot vouch for an earlier one.
+   * when any edit in it was acknowledged without one. A server ends that by
+   * naming the edit in a saved version ({@link coverSavedEdits}), or with any
+   * later position when its positions cover its earlier acknowledgements
+   * (`positionsCoverEarlierAcks`).
    */
   publishedSeq: number | null;
 }
@@ -176,6 +178,7 @@ function acknowledgedSource(
     sourceDocGuid: edit.docGuid,
     includedLocalSequence: edit.sequence,
     rawUpdate: edit.update,
+    restored: edit.basis.restored,
     get baseUpdate() {
       return read().baseUpdate;
     },
@@ -246,6 +249,10 @@ interface Room {
   pending: PendingSettlement | null;
   installing: RendererPlacement | null;
   transferRevision: number | null;
+  /** The documents shown since the last install that owed nothing. */
+  readonly shown: Set<string>;
+  /** How many changes others made to the document since it was opened. */
+  changes: number;
   cursor: number;
   attempted: number;
   rank: number;
@@ -311,6 +318,11 @@ interface Options {
     readonly previousHold: HoldId | null;
     readonly sourceGuid: string | null;
     readonly completionIds: readonly CompletionId[];
+    /**
+     * The documents this room's held edits were made in or placed in since,
+     * those of the worker's `sources` included. None when it holds no edit.
+     */
+    readonly heldSessions: (sources: readonly OwedSource[]) => string[];
   }) => Promise<Materialize>;
   readonly endGrant: (
     key: string,
@@ -449,6 +461,18 @@ export function createNamedBodyObligations(options: Options) {
       workerReadCut: seed?.workerOwesBodyWork === true,
       ...options.readCarryWork(room.key),
     });
+  }
+
+  function heldSessions(room: Room, sources: readonly OwedSource[]): string[] {
+    if (sources.length === 0 && room.edits.size === 0) return [];
+    return [
+      ...room.shown,
+      ...sources.map(({ sourceDocGuid }) => sourceDocGuid),
+      ...[...room.edits.values()].flatMap(({ source, placedIn }) => [
+        source.docGuid,
+        ...(placedIn ?? []),
+      ]),
+    ];
   }
 
   /** Whether the room materializes its current proof when the proof moves. */
@@ -811,9 +835,44 @@ export function createNamedBodyObligations(options: Options) {
     const publishedSeq = acknowledgement?.publishedSeq;
     if (!options.positionsCoverEarlierAcks || publishedSeq === undefined)
       return false;
-    const uncovered = (acknowledgedEdits.get(key) ?? []).filter(
+    return positionEdits(
+      key,
+      publishedSeq,
+      ({ docGuid }) => docGuid === acknowledgement?.docGuid,
+    );
+  }
+
+  /**
+   * Gives the entries a saved version is proven to hold that version's
+   * position, whichever attachment they were typed in. Whether any took it.
+   */
+  function coverSavedEdits({
+    docKey,
+    binding: typedUnder,
+    savedSequences,
+    acknowledgement,
+  }: BodyCutCoverage): boolean {
+    const publishedSeq = acknowledgement?.publishedSeq;
+    if (savedSequences === undefined || publishedSeq === undefined)
+      return false;
+    const saved = new Set(savedSequences);
+    return positionEdits(
+      docKey,
+      publishedSeq,
       (edit) =>
-        edit.publishedSeq === null && edit.docGuid === acknowledgement?.docGuid,
+        edit.docGuid === acknowledgement?.docGuid &&
+        edit.binding === typedUnder &&
+        saved.has(edit.sequence),
+    );
+  }
+
+  function positionEdits(
+    key: string,
+    publishedSeq: number,
+    isCovered: (edit: AcknowledgedEdit) => boolean,
+  ): boolean {
+    const uncovered = (acknowledgedEdits.get(key) ?? []).filter(
+      (edit) => edit.publishedSeq === null && isCovered(edit),
     );
     for (const edit of uncovered) edit.publishedSeq = publishedSeq;
     if (uncovered.length > 0) {
@@ -1010,10 +1069,12 @@ export function createNamedBodyObligations(options: Options) {
     for (const resolve of acquires) resolve(grant);
   }
 
-  function applyFrame(room: Room, frame: Frame): void {
+  /** Whether the frame changed the document shown. */
+  function applyFrame(room: Room, frame: Frame): boolean {
     if (frame.kind === "update")
-      options.docs.applyRemote(room.key, frame.bytes);
-    else options.docs.applyRemoteAwareness(room.key, frame.bytes);
+      return options.docs.applyRemote(room.key, frame.bytes);
+    options.docs.applyRemoteAwareness(room.key, frame.bytes);
+    return false;
   }
 
   function releaseOrphan(
@@ -1158,6 +1219,8 @@ export function createNamedBodyObligations(options: Options) {
       if (room.edits.size > 0) wakeCapture(room, false);
     }
     room.unreadable = null;
+    if (!hasOwedWork(room, seed)) room.shown.clear();
+    room.shown.add(target.docGuid);
     reportUnreadable(room, null);
     stagePlacements(room, rendererTail);
     for (const frame of seed.awarenessFrames)
@@ -1311,6 +1374,7 @@ export function createNamedBodyObligations(options: Options) {
         previousHold: room.hold,
         sourceGuid: installed?.docGuid ?? null,
         completionIds: attempt.completionIds,
+        heldSessions: (sources) => heldSessions(room, sources),
       });
     };
     const reportFailure = (error: unknown) => {
@@ -1393,6 +1457,8 @@ export function createNamedBodyObligations(options: Options) {
       pending: null,
       installing: null,
       transferRevision: null,
+      shown: new Set(),
+      changes: 0,
       cursor: 0,
       attempted: -1,
       rank: ++rank,
@@ -1572,14 +1638,7 @@ export function createNamedBodyObligations(options: Options) {
           },
         );
     };
-    // An exit seal holds only the send. The edit is owed from now, so it shows
-    // as unsynced and a replacement or a takeover meanwhile still carries it.
-    const held =
-      !canApplyBodyEdit() &&
-      deferUntilUnsyncedExitFenceReleased(() => {
-        if (room.edits.has(edit.sequence)) send();
-      });
-    if (!held) send();
+    send();
     return true;
   }
 
@@ -1648,10 +1707,12 @@ export function createNamedBodyObligations(options: Options) {
           binding,
           uses: coverage.archives,
         });
-      const raised = coverEarlierAcks(
+      const savedCovered = coverSavedEdits(coverage);
+      const earlierCovered = coverEarlierAcks(
         coverage.docKey,
         coverage.acknowledgement,
       );
+      const raised = savedCovered || earlierCovered;
       if (raised) publishDelivery();
       const room = rooms.get(coverage.docKey);
       if (room === undefined) {
@@ -1746,6 +1807,7 @@ export function createNamedBodyObligations(options: Options) {
       };
     },
     displayed: (key: string) => rooms.get(key)?.displayed ?? null,
+    changes: (key: string) => rooms.get(key)?.changes ?? 0,
     /** What refused this room's last seed install, if this app cannot read it. */
     unreadable: (key: string) => rooms.get(key)?.unreadable ?? null,
     target(key: string): BodyTarget | null {
@@ -1820,9 +1882,11 @@ export function createNamedBodyObligations(options: Options) {
     receive(key: string, frame: Frame): void {
       const room = rooms.get(key);
       if (room === undefined) return;
-      if (sameProof(room.displayed, frame.source)) {
-        applyFrame(room, frame);
-      }
+      let changed = frame.kind === "update";
+      // What the person types here comes back too, and changes nothing.
+      if (sameProof(room.displayed, frame.source))
+        changed = applyFrame(room, frame);
+      if (changed) room.changes += 1;
       if (room.attempt !== null) {
         room.attempt.frames.push(frame);
       } else if (

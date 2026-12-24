@@ -3,14 +3,32 @@ import {
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
+import {
+  CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
+  chatSubscribeSupportsCodexGoal,
+} from "./codex-goal";
+export {
+  CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+  chatSubscribeSupportsAccessPublication,
+} from "./chat-subscribe-access-publication";
 /**
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.
@@ -42,6 +60,7 @@ import {
 } from "@traycer/protocol/environment/connector-provider-labels";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   autoJudgeNoticeRowSource,
   autoJudgeUnattendedDenialRowSource,
@@ -69,11 +88,42 @@ const CHAT_SUBSCRIBE_DRAFT_IMAGE_CAUSE_MINOR = 12;
  */
 export const CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR = 40;
 
+/**
+ * Whether the negotiated line has a person's steer with other settings end
+ * the running turn at its next step gap
+ * ({@link CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR}).
+ */
+export function chatSubscribeSteerWithOtherSettingsEndsTurn(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR
+  );
+}
+
+function requireDeferredTriggers(
+  kind: string,
+  negotiated: SchemaVersion | null,
+): void {
+  if (
+    negotiated?.major !== 1 ||
+    negotiated.minor < CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR
+  ) {
+    throw new Error(
+      `${kind} requires chat.subscribe@1.${CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR} or newer`,
+    );
+  }
+}
+
 export function projectChatActionAckForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
   if (frame.kind !== "actionAck") return frame;
+  if (frame.action === "dismissWaitingTrigger")
+    requireDeferredTriggers(frame.action, negotiated);
   const minor =
     negotiated !== null && negotiated.major === 1 ? negotiated.minor : null;
   let projected = frame;
@@ -1895,21 +1945,33 @@ export function chatSubscribeHostHandlesPersonReaction(
 
 /**
  * Skeleton entries as the negotiated line carries them: below 1.53 without
- * the `personReaction` flag, which those lines' frozen entry does not have.
- * The host projects outbound skeleton frames AND its resume digest through
- * this one function, so a client agrees on every block its line can see.
+ * `personReaction` or `usage.costEstimated`, which those lines' frozen entry
+ * does not have. The host projects outbound skeleton frames AND its resume
+ * digest through this one function, so a client agrees on every block its
+ * line can see.
  */
-export function rowSkeletonEntriesForLine<
-  Entry extends { readonly personReaction?: true },
->(
-  entries: readonly Entry[],
+export function rowSkeletonEntriesForLine(
+  entries: readonly RowSkeletonEntry[],
   negotiated: SchemaVersion | null,
-): readonly Omit<Entry, "personReaction">[] | readonly Entry[] {
+): readonly RowSkeletonEntry[] {
   if (chatSubscribeSupportsPersonReaction(negotiated)) return entries;
-  if (!entries.some((entry) => entry.personReaction !== undefined)) {
+  if (
+    !entries.some(
+      (entry) =>
+        entry.personReaction !== undefined ||
+        entry.usage?.costEstimated !== undefined,
+    )
+  ) {
     return entries;
   }
-  return entries.map(({ personReaction: _personReaction, ...entry }) => entry);
+  return entries.map((entry) => {
+    const { personReaction: _personReaction, ...rest } = entry;
+    if (entry.usage?.costEstimated === undefined) {
+      return rest;
+    }
+    const { costEstimated: _costEstimated, ...usage } = entry.usage;
+    return { ...rest, usage };
+  });
 }
 
 /**
@@ -1933,6 +1995,15 @@ export function chatSubscribeSupportsPersonWrite(
     negotiated !== null &&
     negotiated.major === 1 &&
     negotiated.minor >= CHAT_SUBSCRIBE_PERSON_WRITE_MINOR
+  );
+}
+export function chatSubscribeSupportsHistoryFact(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_HISTORY_FACT_MINOR
   );
 }
 
@@ -2092,6 +2163,20 @@ export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
+  if (
+    frame.kind === "resolveWaitingTriggers" ||
+    frame.kind === "dismissWaitingTrigger"
+  ) {
+    requireDeferredTriggers(frame.kind, negotiated);
+  }
+  if (
+    frame.kind === "retryHistoryBackfill" &&
+    !chatSubscribeSupportsHistoryFact(negotiated)
+  ) {
+    throw new Error(
+      `retryHistoryBackfill requires chat.subscribe@1.${CHAT_SUBSCRIBE_HISTORY_FACT_MINOR} or newer`,
+    );
+  }
   let projected = projectChatClientFrameBeforeUltracode(frame, negotiated);
   // A null choice is "unchanged" and leaves a lower line's bytes as they were;
   // a real choice cannot be carried there, and dropping it would run the
@@ -2128,30 +2213,39 @@ export function projectChatClientFrameForVersion(
  */
 export const CHAT_SUBSCRIBE_DELIVERY_INTENT_MINOR = 42;
 
-function omitDeliveryWorktreeIntent(delivery: unknown): unknown {
-  if (!isRecord(delivery) || !("worktreeIntent" in delivery)) return delivery;
-  const { worktreeIntent: _worktreeIntent, ...rest } = delivery;
-  return rest;
+function deliveryForMinor(delivery: unknown, minor: number): unknown {
+  if (!isRecord(delivery)) return delivery;
+  let projected = delivery;
+  if (
+    minor < CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR &&
+    "senderUserId" in projected
+  ) {
+    const { senderUserId: _senderUserId, ...rest } = projected;
+    projected = rest;
+  }
+  if (
+    minor < CHAT_SUBSCRIBE_DELIVERY_INTENT_MINOR &&
+    "worktreeIntent" in projected
+  ) {
+    const { worktreeIntent: _worktreeIntent, ...rest } = projected;
+    projected = rest;
+  }
+  return projected;
 }
 
-function projectDeliveryWorktreeIntent(
+function projectMessageDeliveryFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  if (
-    negotiated !== null &&
-    negotiated.major === 1 &&
-    negotiated.minor >= CHAT_SUBSCRIBE_DELIVERY_INTENT_MINOR
-  ) {
-    return frame;
-  }
+  const minor = negotiated?.major === 1 ? negotiated.minor : -1;
   if (frame.kind === "messageDeliveryChanged") {
-    const delivery = omitDeliveryWorktreeIntent(frame.delivery);
+    const delivery = deliveryForMinor(frame.delivery, minor);
     return delivery === frame.delivery ? frame : { ...frame, delivery };
   }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
-  const messageDelivery = omitDeliveryWorktreeIntent(
+  const messageDelivery = deliveryForMinor(
     frame.snapshot.messageDelivery,
+    minor,
   );
   return messageDelivery === frame.snapshot.messageDelivery
     ? frame
@@ -2400,12 +2494,49 @@ function projectToolCallStampsFrame(
   });
 }
 
+function projectCodexGoalFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsCodexGoal(negotiated)) return frame;
+  if (frame.kind === "codexGoalChanged") {
+    throw new Error(
+      `codexGoalChanged requires chat.subscribe@1.${CHAT_SUBSCRIBE_CODEX_GOAL_MINOR} or newer`,
+    );
+  }
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "codexGoal" in frame.snapshot
+  ) {
+    const { codexGoal: _codexGoal, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  return frame;
+}
+
+function projectHistoryFactFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsHistoryFact(negotiated)) return frame;
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "history" in frame.snapshot
+  ) {
+    const { history: _history, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  return frame;
+}
+
 export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
   const projected = projectChatServerFrameBeforeUltracode(
-    projectDeliveryWorktreeIntent(
+    projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(
         projectProviderSelectionFrame(
           projectQueuedWorktreeIntentFrame(
@@ -2413,8 +2544,14 @@ export function projectChatServerFrameForVersion(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
                   projectToolCallStampsFrame(
-                    projectSkillChangeFrame(
-                      projectHeldRecordsFrame(frame, negotiated),
+                    projectHostCardFrame(
+                      projectHeldRecordsFrame(
+                        projectHistoryFactFrame(
+                          projectCodexGoalFrame(frame, negotiated),
+                          negotiated,
+                        ),
+                        negotiated,
+                      ),
                       negotiated,
                     ),
                     negotiated,
@@ -2576,40 +2713,59 @@ function projectSandboxFrame(
   return projectTranscriptRows(frame, projectSandboxBlocks);
 }
 
-// A changed skill's card is a block the host writes itself, as a created
-// sandbox's is: a peer that cannot draw it is sent none of it, since stripped
-// of its stamp it would draw as a second row of the agent's own call.
-function dropSkillChangeBlocks(row: unknown): unknown {
-  if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
-    return row;
-  const original = row.blocks;
-  const blocks = original.filter(
-    (block) => !isRecord(block) || block.skillChange === undefined,
-  );
-  return blocks.length === original.length ? row : { ...row, blocks };
-}
-
-function projectSkillChangeFrame(
+// These host-written cards would draw as a second row of the agent's call
+// without their stamps. Drop the whole block for peers that cannot draw it.
+function projectHostCardFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  const minor = negotiated?.major === 1 ? negotiated.minor : -1;
+  const hideSkill = minor < CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR;
+  const hideTrigger = minor < CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR;
+  const hideDeferred = minor < CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR;
+  if (!hideDeferred) return frame;
   if (
-    negotiated?.major === 1 &&
-    negotiated.minor >= CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR
-  )
-    return frame;
-  // The host drops a stamped completion for such a peer before this
-  // projection (it cannot return no frame); this only keeps an unknown key
-  // off the wire if one gets here.
-  if (
-    frame.kind === "blockDelta" &&
-    isRecord(frame.event) &&
-    "skillChange" in frame.event
+    frame.kind === "waitingTriggerStatus" ||
+    (frame.kind === "blockDelta" &&
+      isRecord(frame.event) &&
+      frame.event.deferredTriggerProposal !== undefined)
   ) {
-    const { skillChange: _stamp, ...event } = frame.event;
-    return { ...frame, event };
+    requireDeferredTriggers(
+      frame.kind === "blockDelta"
+        ? "blockDelta.deferredTriggerProposal"
+        : frame.kind,
+      negotiated,
+    );
   }
-  return projectTranscriptRows(frame, dropSkillChangeBlocks);
+  // The host drops the completion before projection. Keep an unknown key
+  // off the wire even if one gets here.
+  if (frame.kind === "blockDelta" && isRecord(frame.event)) {
+    if (hideSkill && "skillChange" in frame.event) {
+      const { skillChange: _stamp, ...event } = frame.event;
+      return { ...frame, event };
+    }
+    if (hideTrigger && "triggerProposal" in frame.event) {
+      const { triggerProposal: _stamp, ...event } = frame.event;
+      return { ...frame, event };
+    }
+  }
+  return projectTranscriptRows(frame, (row) => {
+    if (
+      !isRecord(row) ||
+      row.role !== "assistant" ||
+      !Array.isArray(row.blocks)
+    )
+      return row;
+    const original: unknown[] = row.blocks;
+    const blocks = original.filter(
+      (block) =>
+        !isRecord(block) ||
+        ((!hideSkill || block.skillChange === undefined) &&
+          (!hideTrigger || block.triggerProposal === undefined) &&
+          block.deferredTriggerProposal === undefined),
+    );
+    return blocks.length === original.length ? row : { ...row, blocks };
+  });
 }
 
 /** The first `chat.subscribe` minor that carries a shell on another host. */

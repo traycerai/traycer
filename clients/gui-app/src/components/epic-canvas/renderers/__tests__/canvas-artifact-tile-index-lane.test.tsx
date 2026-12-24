@@ -4,11 +4,11 @@
  * folder the answer's own row places the canvas at, and read through the task
  * session's requester. The canvas editor is replaced by a recorder of what it
  * is given (`sourceForBoard`, `boardFiles`, `boardByteLengths`) and of its
- * mounts; the layout is the tab host's, as on any task.
+ * mounts; the layout is the task's records session, as on any task, and is
+ * opened only for a canvas the app draws.
  */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, type ReactNode } from "react";
-import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { markerOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -18,6 +18,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -71,13 +72,12 @@ const mocks = vi.hoisted(() => ({
   editorProps: [] as EditorProps[],
   editorMounts: 0,
   editorUnmounts: 0,
-  // The tab host's answer to "does it keep canvas layouts in its records hub".
-  recordsHub: false as boolean | null,
   // What the app draws a canvas as; `null` is a shell that cannot.
   runnerHost: null as { readonly menu: { readonly platform: string } } | null,
   leases: [] as Array<string | null>,
-  recordsHubCalls: 0,
-  layoutDoc: null as Y.Doc | null,
+  /** The `[epicId, artifactId]` each canvas layout was asked for. */
+  layoutOpens: [] as Array<readonly [string, string]>,
+  layoutStore: null as RecordsCanvasLayoutStore | null,
   tabHostReads: [] as unknown[],
   sessionClient: null as HostClient<HostRpcRegistry> | null,
 }));
@@ -94,19 +94,20 @@ vi.mock("@/components/canvas-artifact/canvas-artifact-editor", () => ({
     return <div data-testid="canvas-editor" />;
   },
 }));
-vi.mock("@/hooks/host/use-host-records-hub", () => ({
-  useHostRecordsHubQuery: () => {
-    mocks.recordsHubCalls += 1;
-    return {
-      data:
-        mocks.recordsHub === null
-          ? undefined
-          : { recordsHub: mocks.recordsHub },
-      isError: false,
-      refetch: () => Promise.resolve(),
-    };
-  },
-}));
+vi.mock(
+  "@/components/canvas-artifact/use-canvas-layout",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/canvas-artifact/use-canvas-layout")
+    >()),
+    useRecordsCanvasLayout: (epicId: string, artifactId: string) => {
+      mocks.layoutOpens.push([epicId, artifactId]);
+      return mocks.layoutStore === null
+        ? null
+        : { store: mocks.layoutStore, failure: null };
+    },
+  }),
+);
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
@@ -114,9 +115,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifactBodyLease: (artifactId: string | null) => {
     mocks.leases.push(artifactId);
   },
-  useEpicArtifactFragment: () =>
-    mocks.layoutDoc === null ? null : { doc: mocks.layoutDoc },
-  useEpicArtifactBodyAwareness: () => null,
   useEpicCommentRoomAvailability: () => ({ kind: "checking" as const }),
 }));
 vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
@@ -356,11 +354,10 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     mocks.editorProps = [];
     mocks.editorMounts = 0;
     mocks.editorUnmounts = 0;
-    mocks.recordsHub = false;
     mocks.runnerHost = DESKTOP;
     mocks.leases = [];
-    mocks.recordsHubCalls = 0;
-    mocks.layoutDoc = new Y.Doc();
+    mocks.layoutOpens = [];
+    mocks.layoutStore = new RecordsCanvasLayoutStore(EPIC_ID, "board");
     mocks.tabHostReads = [];
     resetSessionReads();
     payloads.set(SHA_A, BOARD_A);
@@ -376,6 +373,8 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
 
   afterEach(() => {
     cleanup();
+    mocks.layoutStore?.dispose();
+    mocks.layoutStore = null;
     disposeIndexLaneRig();
     mocks.sessionClient = null;
   });
@@ -391,6 +390,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     expect(mocks.editorMounts).toBe(0);
     expect(sessionReads).toEqual([]);
     expect(mocks.tabHostReads).toEqual([]);
+    expect(mocks.layoutOpens).toEqual([]);
 
     act(() => {
       rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
@@ -398,6 +398,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     await screen.findByTestId("canvas-editor");
 
     expect(mocks.editorMounts).toBe(1);
+    expect(mocks.layoutOpens.at(-1)).toEqual([EPIC_ID, "board"]);
     const editor = latestEditor();
     expect(editor.boardFiles).toEqual(new Set([A_PATH, B_PATH]));
     expect(editor.boardByteLengths).toEqual({
@@ -687,20 +688,18 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
   });
 
   describe("the lease on the canvas's body", () => {
-    it("is held while the content is unavailable and no editor is drawn, when the tab's host keeps layouts outside its records hub", async () => {
+    it("is held by nobody while the content is unavailable, nor once the boards are drawn: the layout comes from the task's records session", async () => {
       rig.lane.upsert(placement(null, AT_DESIGNS));
       mountCanvas();
       await screen.findByText("Its content can't be shown here yet.");
 
       expect(mocks.editorMounts).toBe(0);
-      expect(mocks.leases.at(-1)).toBe("board");
-    });
+      expect(mocks.leases.filter((id) => id !== null)).toEqual([]);
 
-    it("is held by nobody when the tab's host keeps layouts in its records hub", async () => {
-      mocks.recordsHub = true;
-      rig.lane.upsert(placement(null, AT_DESIGNS));
-      mountCanvas();
-      await screen.findByText("Its content can't be shown here yet.");
+      act(() => {
+        rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
+      });
+      await screen.findByTestId("canvas-editor");
 
       expect(mocks.leases.filter((id) => id !== null)).toEqual([]);
     });
@@ -717,6 +716,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       ).toBeTruthy();
       expect(mocks.leases.filter((id) => id !== null)).toEqual([]);
       expect(mocks.editorMounts).toBe(0);
+      expect(mocks.layoutOpens).toEqual([]);
     });
   });
   describe("an artifact replaced under the same id by another kind", () => {
@@ -738,7 +738,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
           .slice(drawn)
           .filter((props) => props.boardFiles?.has("index.html") === true),
       ).toEqual([]);
-      expect(mocks.leases.at(-1)).toBeNull();
+      expect(mocks.leases.filter((id) => id !== null)).toEqual([]);
     });
 
     it("draws no editor and holds no lease when the first answer is already another kind", async () => {
@@ -911,7 +911,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       mocks.runnerHost = null;
     });
 
-    it("pins only the row, asks the host about no records hub and holds no lease, and says where to open the canvas", async () => {
+    it("pins only the row, opens no layout and holds no lease, and says where to open the canvas", async () => {
       rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
       mountCanvas();
 
@@ -924,7 +924,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
         expect(pinGradesOf("board")).not.toEqual([]);
       });
       expect(new Set(pinGradesOf("board"))).toEqual(new Set(["row"]));
-      expect(mocks.recordsHubCalls).toBe(0);
+      expect(mocks.layoutOpens).toEqual([]);
       expect(mocks.leases.filter((id) => id !== null)).toEqual([]);
     });
 

@@ -9,11 +9,7 @@ import { useLayoutCanvas } from "@/components/layout-editor/canvas/layout-canvas
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/region-drag";
 import { LeftPanelRailDivider } from "@/components/epic-canvas/sidebar/left-panel-rail-divider";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
-import {
-  useLayoutSettingPart,
-  useLayoutSurface,
-} from "@/components/layout-editor/use-layout-surface";
-import { SIDE_STRIP_VIEW_AT_TOP } from "@/components/layout-editor/regions/region-grammar";
+import { useLayoutSurface } from "@/components/layout-editor/use-layout-surface";
 import { railDividerId } from "@/lib/layout/rail";
 import type { RegionId } from "@/lib/layout/region-id";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
@@ -77,38 +73,6 @@ function SurfaceCanvas(): ReactElement {
     </div>
   );
 }
-
-/**
- * The strip plus Side tab view's own canvas part (D9, item B): a
- * `[data-layout-setting]` element inside the strip's own space, registered
- * exactly as `StripAgentGroup` registers it via `useLayoutSettingPart`
- * - a separate component from `SurfaceCanvas` above, rather than a prop on it,
- * so none of that component's many existing call sites need to change.
- */
-function SurfaceCanvasWithSetting(): ReactElement {
-  const [column, setColumn] = useState<HTMLElement | null>(null);
-  useLayoutCanvas(column);
-  const topBarRef = useLayoutSurface("topBar");
-  const settingRef = useLayoutSettingPart("sideStripView");
-  return (
-    <div ref={setColumn} data-layout-column data-testid="column">
-      <div ref={topBarRef} role="tablist" data-testid="tab-strip">
-        <Region regionId="homeTab" instanceId={null} testId="home" />
-        <div ref={settingRef} data-testid="setting-part">
-          agents
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function chip(): HTMLElement | null {
-  const element = document.querySelector("[data-layout-hover-chip]");
-  return element instanceof HTMLElement ? element : null;
-}
-
-/** The pointer the canvas decorates for: a mouse, never a touch (C-09). */
-const MOUSE = { pointerType: "mouse" } as const;
 
 function openSession(): void {
   act(() => {
@@ -404,51 +368,5 @@ describe("dragging a selected surface to an edge writes the placement as one ges
 
     useLayoutEditorStore.getState().undo();
     expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
-  });
-});
-
-describe("Side tab view's own part on the canvas (D9, item B)", () => {
-  it("a pointerdown on a [data-layout-setting] element inside the strip selects the setting, not the topBar surface", () => {
-    openSession();
-    const view = render(<SurfaceCanvasWithSetting />);
-
-    fireEvent.pointerDown(view.getByTestId("setting-part"), { button: 0 });
-
-    expect(useLayoutEditorStore.getState().selectedSetting).toBe(
-      "sideStripView",
-    );
-    expect(useLayoutEditorStore.getState().selectedSurface).toBeNull();
-    expect(useLayoutEditorStore.getState().selected).toBeNull();
-  });
-
-  it("hovering the part shows the chip on its own node, naming the current option", () => {
-    openSession();
-    const view = render(<SurfaceCanvasWithSetting />);
-
-    fireEvent.pointerMove(view.getByTestId("setting-part"), MOUSE);
-
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBe(
-      "sideStripView",
-    );
-    expect(chip()?.textContent).toBe("Side tab view · Tabs and agents");
-    expect(chip()?.hidden).toBe(false);
-  });
-
-  it("with no part registered (top placement), the chip goes on the topBar surface and names the reason", () => {
-    useLayoutStore.getState().setArrangement({
-      ...useLayoutStore.getState().arrangement,
-      tabStripPlacement: "top",
-    });
-    openSession();
-    render(<SurfaceCanvas />);
-
-    act(() => {
-      useLayoutEditorStore.getState().setHoveredSetting("sideStripView");
-    });
-
-    expect(chip()?.textContent).toBe(
-      `Side tab view · ${SIDE_STRIP_VIEW_AT_TOP}`,
-    );
-    expect(chip()?.getAttribute("data-placement")).toBe("below");
   });
 });

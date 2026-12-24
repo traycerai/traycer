@@ -69,6 +69,7 @@ function sandboxHost(
     kind: "sandbox",
     sandbox: {
       state,
+      registryState: state,
       frozen: false,
       summary: sandboxSummaryFixture({
         id: `sandbox-${hostId}`,

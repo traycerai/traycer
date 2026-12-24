@@ -23,26 +23,31 @@ import {
   ARTIFACT_TAB_DND_TYPE,
   BROWSER_TILE_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   EPIC_CANVAS_DND_SOURCE_TYPES,
-  GIT_DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   railDragCarry,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
   PANEL_NODE_FAMILY,
   SIDEBAR_NODE_DND_TYPE,
   SIMULATOR_TILE_DND_TYPE,
+  TASK_BOT_ORDER_DROP_TARGET_TYPE,
   TERMINAL_TILE_DND_TYPE,
   WORKSPACE_FILE_DND_TYPE,
   getArtifactTabDropIndexFromPoint,
   getEpicCanvasDropPreview,
   getLeftPanelSectionDropPreview,
+  isBotOrderOnlySource,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropPreview,
   type EpicCanvasDropTargetData,
+  type EpicCanvasSidebarNodeDragData,
   type PointLike,
   type RectLike,
 } from "@/components/epic-canvas/dnd/dnd";
 import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop-preview";
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
+import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
@@ -50,7 +55,9 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import { requestSimulatorConnect } from "@/lib/simulator-view/simulator-connect-requests";
 import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   isOpenableEpicNodeKind,
@@ -86,6 +93,7 @@ import {
   epicNodeRefForIndexArtifact,
   epicNodeRefForNodeId,
 } from "@/lib/epic-selectors";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   draggedTaskChatTileRef,
   droppedTaskChatTileRef,
@@ -131,7 +139,7 @@ export function canDropOnHeaderStrip(
       | typeof TERMINAL_TILE_DND_TYPE
       | typeof BROWSER_TILE_DND_TYPE
       | typeof SIMULATOR_TILE_DND_TYPE
-      | typeof GIT_DIFF_TILE_DND_TYPE
+      | typeof DIFF_TILE_DND_TYPE
       | typeof WORKSPACE_FILE_DND_TYPE
       | typeof CHAT_ARTIFACT_DND_TYPE
       | typeof ACTIVE_AGENT_DND_TYPE
@@ -146,6 +154,33 @@ export function canDropOnHeaderStrip(
   return source !== null && EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind);
 }
 
+/** The tile ref a sidebar artifact row's drag stands for. */
+function sidebarArtifactTileRef(
+  source: EpicCanvasSidebarNodeDragData,
+): EpicCanvasTileRef | null {
+  // An artifact row of a drag bound to the index lane: its bound row, as
+  // its own tab draws it now.
+  const dragged = readDraggedSidebarArtifact(source);
+  if (dragged !== "projection") {
+    return dragged === null || !isOpenableEpicNodeKind(dragged.kind)
+      ? null
+      : epicNodeRefForIndexArtifact(dragged, source.hostId);
+  }
+  const handle = getOpenEpicRegistry().peek(source.epicId);
+  if (handle === null) return null;
+  // The payload's host, never the app-wide one. The sidebar producers stamp
+  // the chat owner (or the Epic session host for artifacts and legacy chats)
+  // into `source.hostId`, and the ref minted here is bound for life: this
+  // root provider mounts at the app shell, so during an A->B re-point the
+  // app-wide client already answers B while the dragged row still belongs
+  // to the A-backed Epic.
+  return epicNodeRefForNodeId(
+    handle.store.getState(),
+    source.nodeId,
+    source.hostId,
+  );
+}
+
 /**
  * Single source of truth for "openable (non-tab) source -> tile ref": the
  * header-strip commit, the canvas-drop commit, and the drag overlay all map
@@ -156,6 +191,8 @@ export function canDropOnHeaderStrip(
 export function sourceToTileRef(
   source: EpicCanvasDragSourceData,
 ): EpicCanvasTileRef | null {
+  // A teammate's bot row only reorders its list: it opens nothing.
+  if (isBotOrderOnlySource(source)) return null;
   if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
     // A task panel bot or thread row stands for the tile a click on it opens:
     // its tab already open in the drag's view (as a fresh instance, which a
@@ -165,42 +202,36 @@ export function sourceToTileRef(
     return draggedTaskChatTileRef(source);
   }
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
-    // An artifact row of a drag bound to the index lane: its bound row, as
-    // its own tab draws it now.
-    const dragged = readDraggedSidebarArtifact(source);
-    if (dragged !== "projection") {
-      return dragged === null || !isOpenableEpicNodeKind(dragged.kind)
-        ? null
-        : epicNodeRefForIndexArtifact(dragged, source.hostId);
-    }
-    const handle = getOpenEpicRegistry().peek(source.epicId);
-    if (handle === null) return null;
-    // The payload's host, never the app-wide one. The sidebar producers stamp
-    // the chat owner (or the Epic session host for artifacts and legacy chats)
-    // into `source.hostId`, and the ref minted here is bound for life: this
-    // root provider mounts at the app shell, so during an A->B re-point the
-    // app-wide client already answers B while the dragged row still belongs
-    // to the A-backed Epic.
-    return epicNodeRefForNodeId(
-      handle.store.getState(),
-      source.nodeId,
-      source.hostId,
-    );
+    return sidebarArtifactTileRef(source);
   }
   if (source.kind === TERMINAL_TILE_DND_TYPE) return source.tile;
-  if (source.kind === BROWSER_TILE_DND_TYPE) return source.tile;
   if (source.kind === SIMULATOR_TILE_DND_TYPE) return source.tile;
-  if (source.kind === GIT_DIFF_TILE_DND_TYPE) return source.tile;
+  // A control carries one ref for as long as it is mounted, and its next drop
+  // may open in another header tab, so a browser's, a diff's and a file's
+  // instance id is fresh per call (constraint C2).
+  if (source.kind === BROWSER_TILE_DND_TYPE) {
+    return { ...source.tile, instanceId: uuidv4() };
+  }
+  if (source.kind === DIFF_TILE_DND_TYPE) {
+    return { ...source.tile, instanceId: uuidv4() };
+  }
+  if (source.kind === WORKSPACE_FILE_DND_TYPE) {
+    return { ...source.ref, instanceId: uuidv4() };
+  }
   // The ref was minted at the menu row; the drop dedupes on its content id
   // (the command id), so an already-open output window moves rather than
   // doubling.
   if (source.kind === MANAGED_COMMAND_OUTPUT_DND_TYPE) return source.tile;
-  if (source.kind === WORKSPACE_FILE_DND_TYPE) return source.ref;
   if (source.kind === CHAT_ARTIFACT_DND_TYPE) {
     // Mint a FRESH instanceId per call (constraint C2): the payload carries
-    // artifact identity only, so two drags of the same card never reuse an
-    // instanceId and collide in `tilesByInstanceId`.
-    return makeOpenableNodeRef({ ...source.artifact, instanceId: uuidv4() });
+    // none, so two drags of the same card never reuse an instanceId and collide
+    // in `tilesByInstanceId`.
+    const ref = makeOpenableNodeRef({
+      ...source.artifact,
+      instanceId: uuidv4(),
+    });
+    const { shownHtmlVersion } = source.artifact;
+    return shownHtmlVersion ? { ...ref, htmlVersion: shownHtmlVersion } : ref;
   }
   if (source.kind === ACTIVE_AGENT_DND_TYPE) {
     // The payload preserves the agent's bound host; never substitute the app's
@@ -243,7 +274,28 @@ export function resolveOverlayTileForSource(
     }
     return canvas.tilesByInstanceId[source.tabId] ?? null;
   }
+  if (source.kind === SIDEBAR_NODE_DND_TYPE && isBotOrderOnlySource(source))
+    return teammateBotChipTileRef(source);
   return sourceToTileRef(source);
+}
+
+/**
+ * The chip a teammate's bot row drags as: its read-only copy's, a lock and
+ * its name, as the copy's tab shows it. This window holds no chat for the row,
+ * and the tile is only drawn: the row is dropped nowhere it would open.
+ */
+function teammateBotChipTileRef(
+  source: EpicCanvasSidebarNodeDragData,
+): EpicCanvasTileRef | null {
+  if (source.ownerUserId === null) return null;
+  return makePublishedChatTileRef({
+    taskId: source.epicId,
+    chatId: source.nodeId,
+    ownerUserId: source.ownerUserId,
+    ownerHostId: source.hostId,
+    name: source.title ?? "",
+    hostId: source.hostId,
+  });
 }
 
 // ── Preview resolution ──────────────────────────────────────────────────────
@@ -507,14 +559,18 @@ function placeResolvedCanvasTile(
     readonly tile: EpicCanvasTileRef;
     readonly target: EpicCanvasDropTargetData;
     readonly preview: NonNullable<EpicCanvasDropPreview>;
+    /** The open-tile move's {@link TileOpenIntent.adoptHtmlVersion}. */
+    readonly adoptHtmlVersion: boolean;
   },
   navigateNested: NavigateNestedFocus,
 ): boolean {
-  const { epicId, tile, target, preview } = resolved;
+  const { epicId, tile, target, preview, adoptHtmlVersion } = resolved;
+  // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
     preview.kind === "left-panel-rail" ||
     preview.kind === "left-panel-rail-list" ||
-    preview.kind === "left-panel-section"
+    preview.kind === "left-panel-section" ||
+    preview.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE
   ) {
     return false;
   }
@@ -536,23 +592,39 @@ function placeResolvedCanvasTile(
     const existing = findOpenTileInTab(viewTabId, tile);
     if (existing !== null) {
       const canvasStore = useEpicCanvasStore.getState();
+      adoptIntentHtmlVersion(
+        { node: tile, store: canvasStore, adoptHtmlVersion },
+        viewTabId,
+        existing.instanceId,
+      );
+      notePersonTileOpening(existing.instanceId);
       navigateNested(
         epicId,
         viewTabId,
-        () =>
-          placement.kind === "tab"
-            ? canvasStore.prepareMoveActiveTabOnTabStripFocusTarget(viewTabId, {
-                sourcePaneId: existing.paneId,
-                tabId: existing.instanceId,
-                targetPaneId: placement.paneId,
-                targetIndex: placement.index ?? 0,
-              })
-            : canvasStore.prepareSplitPaneWithTabFocusTarget(viewTabId, {
-                sourcePaneId: existing.paneId,
-                tabId: existing.instanceId,
-                targetPaneId: placement.paneId,
-                position: placement.edge,
-              }),
+        () => {
+          if (placement.kind === "split") {
+            return canvasStore.prepareSplitPaneWithTabFocusTarget(viewTabId, {
+              sourcePaneId: existing.paneId,
+              tabId: existing.instanceId,
+              targetPaneId: placement.paneId,
+              position: placement.edge,
+            });
+          }
+          canvasStore.prepareMoveActiveTabOnTabStripFocusTarget(viewTabId, {
+            sourcePaneId: existing.paneId,
+            tabId: existing.instanceId,
+            targetPaneId: placement.paneId,
+            targetIndex: placement.index ?? 0,
+          });
+          // The move names no target unless the tile was in front already, and
+          // it often is not: a press inside a chat fronts the chat. The moved
+          // tile comes to the front either way, as one the drop opened would.
+          return canvasStore.prepareSetActiveTileTabFocusTarget(
+            viewTabId,
+            placement.paneId,
+            existing.instanceId,
+          );
+        },
         "user",
       );
       return true;
@@ -642,10 +714,16 @@ export function commitResolvedCanvasDrop(
         tile,
         target: drop.target,
         preview: drop.preview,
+        adoptHtmlVersion:
+          drop.source.kind === CHAT_ARTIFACT_DND_TYPE &&
+          drop.source.artifact.shownHtmlVersion !== undefined,
       },
       navigateNested,
     );
-    if (placed) requestConnectForDroppedSimulator(drop.source);
+    if (placed) {
+      requestConnectForDroppedSimulator(drop.source);
+      goToDroppedPlace(drop.source, tile, drop.source.viewTabId);
+    }
     return placed;
   }
   return false;
@@ -688,9 +766,40 @@ export function commitHeaderStripDrop(
   // observes a transient appended-at-the-end order.
   const tabId = canvasStore.openTileInNewTab(source.epicId, tile, insertIndex);
   if (tabId === null) return null;
+  notePersonTileOpening(tile.instanceId);
   copyEpicSidebarTabState(source.viewTabId, tabId);
   requestConnectForDroppedSimulator(source);
+  goToDroppedPlace(source, tile, tabId);
   return { epicId: source.epicId, tabId };
+}
+
+/**
+ * A dropped link to a line of a file, or name of a chat whose click goes to a
+ * message in it, goes there, as its click does. Only in the tile the drop
+ * opened: a drop on a pane that has just closed opens none, and a chat's
+ * published copy takes no jump, so either would go there whenever it was next
+ * opened; and another tab showing the same chat would take the jump first.
+ */
+function goToDroppedPlace(
+  source: EpicCanvasDragSourceData,
+  tile: EpicCanvasTileRef,
+  viewTabId: string,
+): void {
+  const open = findOpenTileInTab(viewTabId, tile);
+  if (open === null) return;
+  if (source.kind === WORKSPACE_FILE_DND_TYPE && source.reveal) {
+    const { line, col } = source.reveal;
+    setWorkspaceFileRevealTarget(viewTabId, tile.id, line, col);
+  }
+  if (
+    source.kind === SIDEBAR_NODE_DND_TYPE &&
+    source.jump &&
+    tile.type === "chat"
+  ) {
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileJump(tile.hostId, tile.id, open.instanceId, source.jump);
+  }
 }
 
 /**

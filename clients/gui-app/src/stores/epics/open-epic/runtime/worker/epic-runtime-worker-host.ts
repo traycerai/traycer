@@ -12,15 +12,15 @@
  * arrives through {@link EpicRuntimeWorkerHost.installCore}, which is the one
  * named seam that phase adds. Until something installs a core, the host is a
  * fully working bridge over an empty runtime: it records the bootstrap's facts,
- * it forwards logs, and it answers the reads it can answer - `{ bytes: null }`
- * for an attachment, which is the honest "not available from here" every
- * surviving caller already handles, and not a throw.
+ * it forwards logs, and it answers every call with its "not available from
+ * here" value, which every caller already handles, and not a throw.
  *
  * The two things a core needs from OUTSIDE the worker are reachable here before
  * it exists: `bootstrapFacts()` (the window it serves), and `streams` -
  * the `IStreamClient` proxy the four typed wrappers are constructed over. The
  * socket behind it never leaves the main thread.
  */
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   createWorkerBridgeEndpoint,
   type BridgeTransport,
@@ -38,6 +38,7 @@ import {
   type AttachmentId,
   type BodyCutCoverage,
   type BodyOffered,
+  type BodyPlacedRefused,
   type HoldId,
   type OwedSource,
   type SettledBodyCompletion,
@@ -62,6 +63,7 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/worker-stream-client";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
 import { createWorkerRuntimeEnvironment } from "../worker-runtime-environment";
+import { createProjectionTableEncoder } from "./projection-table-wire";
 import { createWorkerAccountingPort } from "./worker-accounting-port";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 
@@ -77,15 +79,6 @@ export type EnqueuedWriteCommand = RuntimeWorkerCallResponse<"command/enqueue">;
  * the runtime does travels outward as events.
  */
 export interface EpicRuntimeWorkerCore {
-  /**
-   * Content-addressed attachment bytes from the root replica, or `null` when
-   * this replica does not hold the hash.
-   *
-   * Returns the bytes; the host owns handing over the buffer. A core that
-   * returned a view into a live decode buffer would otherwise have that buffer
-   * transferred out from under it.
-   */
-  readAttachmentBytes(hash: string): Promise<Uint8Array | null>;
   /**
    * The cold bytes for an artifact body, or `null` when this replica cannot
    * serve one. The live `Y.Doc` is built from these on the MAIN thread, which
@@ -117,6 +110,9 @@ export interface EpicRuntimeWorkerCore {
   readBodyTakeoverSeed?(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
+  readBodySessionRecords?(
+    input: RuntimeWorkerCallRequest<"body/session-records">,
+  ): Promise<readonly ArtifactSeedCoverage[]>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
@@ -171,22 +167,8 @@ export interface EpicRuntimeWorkerCore {
    */
   enqueueWriteCommand(intent: unknown): Promise<EnqueuedWriteCommand>;
   adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
-  /**
-   * Wait for attachment bytes. Settles `null` on cancel or teardown, never on
-   * a timeout - "resolves when they land" is the contract.
-   */
-  awaitAttachmentBytes(
-    awaitId: number,
-    hash: string,
-  ): Promise<Uint8Array | null>;
-  /** Stop a wait. `false` when the id was never pending or has settled. */
-  cancelAttachmentAwait(awaitId: number): boolean;
   /** The chat creations held open now, for a session swap to carry. */
   readPendingChatCreations(): readonly unknown[];
-  /** The root replica's encoded state, for a transfer into another session. */
-  encodeRootState(): Promise<Uint8Array>;
-  /** Take a root state in. `applied` is a data-loss guard, never optimistic. */
-  applyRootUpdate(update: Uint8Array, asLocalEdit: boolean): Promise<boolean>;
   dispose(): void;
 }
 
@@ -210,7 +192,7 @@ export interface EpicRuntimeWorkerCore {
  *
  * The awaiting answer states nothing it does not know: `docGuid: null` because
  * no bytes were cut so no identity was cut either (and fabricating one is
- * forbidden - `artifact-room-tier.ts:325`), `hostStateVector: null` because
+ * forbidden - `artifact-body-tier.ts`), `hostStateVector: null` because
  * there is no coverage to claim, `awarenessFrames: []` because presence rides
  * an INSTALL and there is no doc for a peer to be present in yet - the retry's
  * own answer carries the real set. `seedMode` is the union's inert `"full"`,
@@ -224,7 +206,7 @@ export interface ArtifactBodyMaterialization {
    * The identity these bytes were cut at, or `null` when the arm states none.
    *
    * `null` is the `@1` arm's truth carried forward, never a value invented
-   * here - `artifact-room-tier.ts:325` forbids fabricating one. A `null` guid
+   * here - `artifact-body-tier.ts` forbids fabricating one. A `null` guid
    * marks the body FORWARD-ONLY: the lease bridge installs it and never posts
    * a demote for it, because `settleColdState` decides its refusal on an
    * identity and would refuse these bytes anyway.
@@ -232,6 +214,7 @@ export interface ArtifactBodyMaterialization {
   readonly docGuid: string | null;
   readonly seedMode: ArtifactBodySeedMode;
   readonly hostStateVector: string | null;
+  readonly publishedSeq?: number;
   /** The room's known remote peers. See the protocol field for the ordering. */
   readonly awarenessFrames: readonly Uint8Array[];
   readonly replay?: ArtifactBodyReplaySource;
@@ -297,6 +280,7 @@ export interface EpicRuntimeWorkerHost {
   ): void;
   publishBodyCutCoverage?(coverage: BodyCutCoverage): void;
   publishBodyOffered?(offered: BodyOffered): void;
+  publishPlacedRefused?(refused: BodyPlacedRefused): void;
   /** Push a remote presence frame for one body (`body/awareness-in`). */
   publishBodyAwareness(
     docKey: string,
@@ -348,6 +332,7 @@ export function startEpicRuntimeWorkerHost(
   let currentUserId: string | null = null;
   let viewerEpoch = 0;
   let externalFactsEpoch: number | null = null;
+  const tables = createProjectionTableEncoder();
   let stopped = false;
   // A repeated prepare can arrive while equality still awaits coverage, or
   // after its answer was lost. Both deliveries share the original ruling.
@@ -392,30 +377,6 @@ export function startEpicRuntimeWorkerHost(
   }
 
   const handlers: RuntimeWorkerCallHandlers = {
-    "attachment/read": async (request) => {
-      const held =
-        core === null ? null : await core.readAttachmentBytes(request.hash);
-      if (held === null)
-        return { value: { bytes: null }, transfer: NO_TRANSFER };
-      // COPIED FIRST, because these bytes are the replica's, not ours.
-      //
-      // `readAttachmentBytes` returns the value held in the root doc's
-      // `attachments` map BY REFERENCE. `takeBytesForTransfer` transfers a
-      // full-span standalone buffer in place - a judgement about GEOMETRY,
-      // sound only for a buffer the caller owns - so handing it this array
-      // detaches the one still sitting in the `Y.Map`. The attachment reads as
-      // zero bytes from then on, for every later reader.
-      //
-      // The pre-existing comment here worried about the opposite case, "a
-      // window onto a buffer the replica is still using": a VIEW is the arm
-      // the helper already copies. A locally-pasted attachment is stored as a
-      // standalone full-span array, which is exactly the arm it transfers.
-      const prepared = takeBytesForTransfer(held.slice());
-      return {
-        value: { bytes: prepared.bytes },
-        transfer: prepared.transfer,
-      };
-    },
     "body/materialize": async (request) => {
       const held = core === null ? null : await core.materializeBody(request);
       if (held === null) {
@@ -472,6 +433,9 @@ export function startEpicRuntimeWorkerHost(
           seedMode: held.seedMode,
           hostStateVector: held.hostStateVector,
           awarenessFrames: held.awarenessFrames,
+          ...(held.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: held.publishedSeq }),
           ...(held.replay === undefined ? {} : { replay: held.replay }),
           ...grant,
           ...(held.attachment === undefined
@@ -524,6 +488,10 @@ export function startEpicRuntimeWorkerHost(
       value: { seed: (await core?.readBodyTakeoverSeed?.(request)) ?? null },
       transfer: NO_TRANSFER,
     }),
+    "body/session-records": async (request) => ({
+      value: { records: (await core?.readBodySessionRecords?.(request)) ?? [] },
+      transfer: NO_TRANSFER,
+    }),
     "body/pause-sending": (request) => {
       core?.pauseBodySending?.(request.paused);
       return Promise.resolve({ value: {}, transfer: NO_TRANSFER });
@@ -563,49 +531,10 @@ export function startEpicRuntimeWorkerHost(
         transfer: NO_TRANSFER,
       };
     },
-    "attachment/await": async (request) => {
-      // `null` without a core, immediately: there is no replica to wait on, and
-      // a wait that never settles is the park this pair exists to avoid.
-      const bytes =
-        core === null
-          ? null
-          : await core.awaitAttachmentBytes(request.awaitId, request.hash);
-      if (bytes === null)
-        return { value: { bytes: null }, transfer: NO_TRANSFER };
-      // Same ownership rule as `attachment/read` above - the waiter resolves
-      // with the map's own value, so it is copied before it can be
-      // transferred out from under the replica.
-      const encoded = takeBytesForTransfer(bytes.slice());
-      return { value: { bytes: encoded.bytes }, transfer: encoded.transfer };
-    },
-    "attachment/cancel": (request) => {
-      const cancelled =
-        core === null ? false : core.cancelAttachmentAwait(request.awaitId);
-      return Promise.resolve({ value: { cancelled }, transfer: NO_TRANSFER });
-    },
     "chat-creations/read": () => {
       // None without a core: the swap then carries nothing.
       const creations = core === null ? [] : core.readPendingChatCreations();
       return Promise.resolve({ value: { creations }, transfer: NO_TRANSFER });
-    },
-    "root/encode": async () => {
-      // Empty bytes without a core, and the caller's `applied` guard is what
-      // makes that safe: an empty update applies as nothing rather than as a
-      // document, and the transfer site checks the answer before retiring the
-      // source.
-      const update =
-        core === null ? new Uint8Array() : await core.encodeRootState();
-      const encoded = takeBytesForTransfer(update);
-      return { value: { update: encoded.bytes }, transfer: encoded.transfer };
-    },
-    "root/apply": async (request) => {
-      // FALSE without a core. A `true` here would tell a retention decision
-      // the edits are safely in the replacement when nothing received them.
-      const applied =
-        core === null
-          ? false
-          : await core.applyRootUpdate(request.update, request.asLocalEdit);
-      return { value: { applied }, transfer: NO_TRANSFER };
     },
     "command/adopt-replacement": (request) =>
       Promise.resolve({
@@ -861,6 +790,10 @@ export function startEpicRuntimeWorkerHost(
       if (stopped) return;
       bridge.emit({ kind: "body/offered", ...offered }, NO_TRANSFER);
     },
+    publishPlacedRefused(refused): void {
+      if (stopped) return;
+      bridge.emit({ kind: "body/placed-refused", ...refused }, NO_TRANSFER);
+    },
     publishBodyAwareness(docKey, frame, docGuid, attachment): void {
       if (stopped) return;
       const encoded = takeBytesForTransfer(frame);
@@ -886,17 +819,26 @@ export function startEpicRuntimeWorkerHost(
       ) {
         dirtyProjectionRevision = projectionRevision;
       }
-      bridge.emit(
-        {
-          kind: "projection",
-          revision: projectionRevision,
-          value:
-            typeof value === "object" && value !== null
-              ? { ...value, externalFactsEpoch }
-              : value,
-        },
-        NO_TRANSFER,
-      );
+      if (typeof value !== "object" || value === null) {
+        bridge.emit(
+          { kind: "projection", revision: projectionRevision, value },
+          NO_TRANSFER,
+        );
+        return;
+      }
+      try {
+        bridge.emit(
+          {
+            kind: "projection",
+            revision: projectionRevision,
+            value: tables.encode({ ...value, externalFactsEpoch }),
+          },
+          NO_TRANSFER,
+        );
+      } catch (error) {
+        tables.forget();
+        throw error;
+      }
     },
     dirtyProjectionRevision: () => dirtyProjectionRevision,
     onBootstrap(listener): () => void {
