@@ -2,11 +2,13 @@
  * Held edits moved to a server that does not say which of them arrived: it is
  * too old to be asked, or it keeps no record of the document they were made in.
  */
+import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   edits,
   openReleaseRig,
+  paragraphBodyDoc,
   prepareHeldBodyReleaseWorld,
   type BodyEdit,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
@@ -48,6 +50,65 @@ it.each([
     expect(rig.computerSaved()).toEqual(saved);
   },
 );
+
+const known = "alpha zwei one";
+const typedInMiddle = ["alpha zwei Zug one"];
+const nobodyKnows = { pool: 7, computer: 7 };
+
+it("puts a word typed in the middle into its line as the pool goes and a computer takes over", async () => {
+  const rig = await openReleaseRig({
+    name: "unanswered-middle-to-computer",
+    paragraphs: [known],
+    minors: nobodyKnows,
+    staysOnComputer: false,
+  });
+  rig.typeWithoutSending(edits.after(0, "zwei", "Zug"));
+  await rig.poolLeaves();
+  await rig.computerSeeds({ paragraphs: [known], position: 72 });
+  await rig.drive();
+  expect(rig.computerSaved()).toEqual(typedInMiddle);
+  expect(rig.snapshot().shown).toEqual(typedInMiddle);
+});
+
+it("puts a word typed in the middle into its line as the computer goes and another one takes over", async () => {
+  const rig = await openReleaseRig({
+    name: "unanswered-middle-to-other-computer",
+    paragraphs: [known],
+    minors: nobodyKnows,
+    staysOnComputer: true,
+  });
+  rig.sameComputerAway();
+  rig.typeWithoutSending(edits.after(0, "zwei", "Zug"));
+  await rig.otherComputerSeeds({ paragraphs: [known], position: 72 });
+  await rig.drive();
+  expect(rig.computerSaved()).toEqual(typedInMiddle);
+  expect(rig.snapshot().shown).toEqual(typedInMiddle);
+});
+
+it("puts a word typed in the middle into its line as the computer goes and the pool takes over", async () => {
+  const rig = await openReleaseRig({
+    name: "unanswered-middle-to-pool",
+    paragraphs: [known],
+    minors: nobodyKnows,
+    staysOnComputer: true,
+  });
+  const { receipt } = rig.saveSourceSeed(72);
+  const seed = paragraphBodyDoc(rig.artifactId, [known], 4101);
+  rig.sameComputerAway();
+  rig.typeWithoutSending(edits.after(0, "zwei", "Zug"));
+  const pool = await rig.openPoolFromComputer({
+    position: 72,
+    update: Y.encodeStateAsUpdate(seed),
+    receipt: { ...receipt, docGuid: "somebody-else" },
+  });
+  seed.destroy();
+  await pool.deliverSeed();
+  await waitFor(async () => {
+    await pool.acknowledgeWrites();
+    expect(pool.saved()).toEqual(typedInMiddle);
+  });
+  expect(rig.snapshot().shown).toEqual(typedInMiddle);
+});
 
 function lineBreak(): Y.XmlElement {
   return new Y.XmlElement("hardBreak");
