@@ -37,15 +37,17 @@ export function SkillModeSelect<Setting extends SkillSetting>({
 }): ReactNode {
   // An open list keeps the values it opened with, so that none moves under the
   // pointer when a read that adds one is answered. What it says of each, and
-  // whether it is off, stays the newest.
+  // whether it is off, stays the newest; one no longer offered is off.
   const [openedWith, setOpenedWith] = useState<typeof props.options | null>(
     null,
   );
   const options =
     openedWith?.map(
       (opened) =>
-        props.options.find(({ setting }) => setting === opened.setting) ??
-        opened,
+        props.options.find(({ setting }) => setting === opened.setting) ?? {
+          ...opened,
+          off: true,
+        },
     ) ?? props.options;
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">

@@ -21,7 +21,7 @@ import "@/index.css";
  * THE REAL `Select` WHOSE CHOICE OPENS A QUESTION, as a skill's setting does.
  * The question takes the focus to Cancel while the key that chose is still down.
  */
-function Fixture(): ReactElement {
+export function Fixture(): ReactElement {
   const [asks, setAsks] = useState(false);
   return (
     <div style={{ padding: 16 }}>
