@@ -7,8 +7,31 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { branchSkillSource, importedSkill, pinnedSkillSource } from "./skill-repository-import-test-support";
-import { SkillStoreShell, answered, byBot, byPerson, bySource, chooseMode, diffLines, findListRow, findNotice, historyVersion, minutesAgo, mountSkillsPage, needsApprovalRowButton, needsApprovalRowButtons, tooltipOf, unmountSkillsPage, waitingChange, openNeedsApproval } from "./skill-store-test-support";
+import {
+  branchSkillSource,
+  importedSkill,
+  pinnedSkillSource,
+} from "./skill-repository-import-test-support";
+import {
+  SkillStoreShell,
+  answered,
+  byBot,
+  byPerson,
+  bySource,
+  chooseMode,
+  diffLines,
+  findListRow,
+  findNotice,
+  historyVersion,
+  minutesAgo,
+  mountSkillsPage,
+  needsApprovalRowButton,
+  needsApprovalRowButtons,
+  tooltipOf,
+  unmountSkillsPage,
+  waitingChange,
+  openNeedsApproval,
+} from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
 

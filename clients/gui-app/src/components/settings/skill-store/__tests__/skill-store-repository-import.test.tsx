@@ -3,8 +3,30 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
-import { BRANCH_COMMIT, BRANCH_SCAN_SOURCE, openAddSkillDialog, submitRepoInput, PINNED_COMMIT, branchSkillSource, importedSkill, pinnedSkillSource } from "./skill-repository-import-test-support";
-import { SkillStoreShell, answered, dropFiles, findListRow, findNotice, labeledModeSelectOf, modeSelectOf, modeTooltipTriggerOf, modeValue, mountSkillsPage, tooltipOf, unmountSkillsPage } from "./skill-store-test-support";
+import {
+  BRANCH_COMMIT,
+  BRANCH_SCAN_SOURCE,
+  openAddSkillDialog,
+  submitRepoInput,
+  PINNED_COMMIT,
+  branchSkillSource,
+  importedSkill,
+  pinnedSkillSource,
+} from "./skill-repository-import-test-support";
+import {
+  SkillStoreShell,
+  answered,
+  dropFiles,
+  findListRow,
+  findNotice,
+  labeledModeSelectOf,
+  modeSelectOf,
+  modeTooltipTriggerOf,
+  modeValue,
+  mountSkillsPage,
+  tooltipOf,
+  unmountSkillsPage,
+} from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
