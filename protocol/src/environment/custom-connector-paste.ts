@@ -25,7 +25,9 @@ export type PasteNote =
   | "user-password"
   | "password"
   | "split-key"
-  | "link-not-server";
+  | "link-not-server"
+  /** A key in a place that nothing here reads. */
+  | "unused-key";
 
 export interface PastedServer {
   readonly kind: "web" | "command";
@@ -63,14 +65,16 @@ type ServerDraft = {
 };
 
 interface HeaderDraft {
-  headers: PastedHeader[];
+  headers: readonly PastedHeader[];
   key: string;
   keyHeader: string | null;
   wantsKey: boolean;
 }
 
 const PLACEHOLDER =
-  /^(?:<.*>|\[.*\]|\{.*\}|\$.*|%.*%|\*+|\.+|x{3,}|(?:your|my|insert|replace|enter|example|changeme|todo|some|the)(?:[-_ ].*)?|[A-Z]+(?:_[A-Z]+)+)$/i;
+  /^(?:<.*>|\[.*\]|\{.*\}|\$.*|%.*%|\*+|\.+|x{3,}|(?:your|my|insert|replace|enter|example|changeme|todo|some|the)(?:[-_ ].*)?)$/i;
+/** `ACME_API_KEY`. The same words in small letters may be a password. */
+const VARIABLE_NAME = /^[A-Z]+(?:_[A-Z]+)+$/;
 const KEY_PREFIX =
   /^(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[a-z]|xapp|pat|lin|key|tok|token|ntn|secret|figd|shpat|npm|hf|api|dop|pypi)[-_]/i;
 const TOKEN_START = /^(?:eyJ|AKIA|AIza)/;
@@ -84,11 +88,12 @@ const SITE = new RegExp(
 );
 const LOCAL_SITE = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/\S*)?$/;
 const SECRET_LABEL =
-  /(?:api[-_]?key|apikey|access[-_]?key|private[-_]?key|token|secret|passw(?:or)?d|passcode|passphrase|credential|^pat$|_pat$|^key$|[-_]key$|^sig$|^auth$|^authorization$)/i;
+  /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_](?:key|pass|pwd)$|^(?!no[-_]).*[-_]auth$)/i;
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
 /** `sam@acme.example:password` */
 const EMAIL_LOGIN = /(?<![^\s@:])[^\s@:]+@[^\s@:]+\.[a-z]+:([^\s/]{6,})/gi;
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const MARK = "•";
 
 function digitCount(value: string): number {
@@ -97,7 +102,11 @@ function digitCount(value: string): number {
 
 export function isPlaceholder(value: string): boolean {
   const text = value.trim();
-  return text === "" || (PLACEHOLDER.test(text) && !/\d{3}/.test(text));
+  return (
+    text === "" ||
+    VARIABLE_NAME.test(text) ||
+    (PLACEHOLDER.test(text) && !/\d{3}/.test(text))
+  );
 }
 
 /** A site without `https://`. A long mixed run in it is a key, whatever it ends with. */
@@ -115,6 +124,28 @@ function isBareSite(value: string): boolean {
     );
 }
 
+/**
+ * Whether one word is a program's path. A key may start with a slash and hold
+ * more, but then none of its parts is a folder's plain name, and one of them
+ * mixes letters and digits as no file does.
+ */
+function isPath(value: string): boolean {
+  if (/^(?:~|\.\.?|[A-Za-z]:)\//.test(value)) return true;
+  if (!value.startsWith("/") || /[+=]/.test(value)) return false;
+  return (
+    /^\/[A-Z]?[a-z]{2,}\//.test(value) ||
+    !value
+      .split("/")
+      .some(
+        (part) =>
+          part.length >= 12 &&
+          /\d/.test(part) &&
+          (/^[0-9a-f]+$/i.test(part) ||
+            (/[A-Z]/.test(part) && /[a-z]/.test(part))),
+      )
+  );
+}
+
 /** Whether one word reads as a key. */
 export function looksLikeKey(value: string): boolean {
   if (
@@ -122,7 +153,8 @@ export function looksLikeKey(value: string): boolean {
     isPlaceholder(value) ||
     value.includes("://") ||
     isBareSite(value) ||
-    LOCAL_SITE.test(value)
+    LOCAL_SITE.test(value) ||
+    isPath(value)
   )
     return false;
   if (TOKEN_START.test(value)) return true;
@@ -163,6 +195,11 @@ function isSecretLabel(label: string): boolean {
 
 const AUTH_SCHEME = /^(?:bearer|basic|token)\s+/i;
 
+/** A word as any sentence has it, without a digit, a symbol or a hyphen. */
+function isPlainWord(value: string): boolean {
+  return /^[A-Za-z]+[.,;:!?)]*$/.test(value);
+}
+
 /** Reads the characters that match from one place on. */
 function readAt(text: string, at: number, characters: RegExp): string {
   const sticky = new RegExp(characters, "y");
@@ -179,16 +216,25 @@ function quotedAt(text: string, at: number, quote: string): string {
   );
 }
 
+/** Whether a quote that ends `text` opens a shell's `-c` script. */
+function opensScript(text: string): boolean {
+  return /(?:^|\s)-\w*c\s+["'`]$/.test(text);
+}
+
 /**
  * The value behind a label that starts at `label` and is followed by the value
- * at `at`. A quoted value is read to its closing quote, spaces included, and
- * one in an address to the next parameter.
+ * at `at`. A quoted value is read to its closing quote, spaces included, one in
+ * an address to the next parameter, and one in a script to its next word.
  */
 function valueAt(text: string, label: number, at: number): string {
   const before = text.charAt(label - 1);
   const first = text.charAt(at);
   if (/["'`]/.test(first)) return quotedAt(text, at + 1, first);
-  if (/["'`]/.test(before) && !text.slice(label, at).includes(before))
+  if (
+    /["'`]/.test(before) &&
+    !text.slice(label, at).includes(before) &&
+    !opensScript(text.slice(Math.max(0, label - 16), label))
+  )
     return quotedAt(text, at, before);
   return /[?&#]/.test(before)
     ? readAt(text, at, /[^\s"'`<>&#]+/)
@@ -196,14 +242,19 @@ function valueAt(text: string, label: number, at: number): string {
 }
 
 /**
- * Every secret a text holds, longest first. Each pattern starts only where a
- * run of characters starts and no value is read twice, so a long paste is read
- * in one pass.
+ * Every secret a text holds. A placeholder under a secret's name counts too:
+ * hiding one costs nothing. Each pattern starts only where a run of characters
+ * starts and no value is read twice, so a long paste is read in one pass.
  */
 function secretsIn(text: string): readonly string[] {
   const found = new Set<string>();
   const add = (value: string): void => {
-    if (value.length >= 6 && !value.includes(MARK) && !isPlaceholder(value))
+    // `${NAME}` names a variable, and a person has to see which.
+    if (
+      value.length >= 6 &&
+      !value.includes(MARK) &&
+      !/^\$\{\w+\}?$/.test(value)
+    )
       found.add(value);
   };
   const addLabelled = (
@@ -214,7 +265,10 @@ function secretsIn(text: string): readonly string[] {
     for (const match of text.matchAll(labels)) {
       const [whole, label = ""] = match;
       const at = match.index + whole.length;
-      if (match.index < read || !isSecretLabel(label)) continue;
+      const isSecret =
+        isSecretLabel(label) ||
+        (label === "code" && /[?&]/.test(text.charAt(match.index - 1)));
+      if (match.index < read || !isSecret) continue;
       const value = valueAt(text, match.index, at);
       read = at + value.length;
       add(take(value));
@@ -225,8 +279,10 @@ function secretsIn(text: string): readonly string[] {
     (value) => value.replace(AUTH_SCHEME, ""),
   );
   addLabelled(/(?<![\w-])([\w-]+)\s+is\s+/gi, (value) =>
-    digitCount(value) > 0 ? value.replace(/[.!?]+$/, "") : "",
+    isPlainWord(value) ? "" : value.replace(/[.!?]+$/, ""),
   );
+  for (const [, value = ""] of text.matchAll(/\bbearer\s+([^\s"'`<>]+)/gi))
+    if (!isPlainWord(value)) add(value.replace(/[.,;!?)]+$/, ""));
   addLabelled(/(?<!\S)(--?[A-Za-z][\w-]*)\s+(?=[^\s-])/g, (value) => value);
   for (const [, phrase = ""] of text.matchAll(
     /^[^\n:"'{]{0,40}\bpass(?:word|code|phrase)[ \t]*:[ \t]*([^\s"'].*)$/gim,
@@ -236,7 +292,11 @@ function secretsIn(text: string): readonly string[] {
     /:\/\/[^\s/:@"']*:([^\s/"']+)@/g,
   ))
     add(password);
-  for (const match of text.matchAll(/(?<!\S)-u\s+(["']?)[^\s:"']+:/g)) {
+  for (const [, login = ""] of text.matchAll(/:\/\/([^\s/:@"']+)@/g))
+    if (!isPlainWord(login)) add(login);
+  for (const match of text.matchAll(
+    /(?<!\S)(?:-u\s*|--user[\s=]\s*)(["']?)[^\s:"'=/]+:/g,
+  )) {
     const at = match.index + match[0].length;
     const [, quote = ""] = match;
     add(quote === "" ? valueAt(text, 0, at) : quotedAt(text, at, quote));
@@ -249,7 +309,31 @@ function secretsIn(text: string): readonly string[] {
         if (isSurelyKey(part)) add(part);
   }
   for (const [, password = ""] of text.matchAll(EMAIL_LOGIN)) add(password);
-  return [...found].sort((a, b) => b.length - a.length);
+  // An address with an id like this in it may need no other key.
+  for (const [address] of text.matchAll(/:\/\/[^\s"'`<>]+/g))
+    for (const [id] of address.matchAll(UUID)) add(id);
+  return [...found];
+}
+
+/** Where a text holds its secrets. Those that overlap or touch are one part. */
+function hiddenParts(text: string): readonly (readonly [number, number])[] {
+  const parts = secretsIn(text).flatMap((secret) => {
+    const found: [number, number][] = [];
+    for (
+      let at = text.indexOf(secret);
+      at >= 0;
+      at = text.indexOf(secret, at + secret.length)
+    )
+      found.push([at, at + secret.length]);
+    return found;
+  });
+  const merged: [number, number][] = [];
+  for (const [from, to] of parts.sort(([a], [b]) => a - b)) {
+    const last = merged.at(-1);
+    if (last !== undefined && from <= last[1]) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
+  }
+  return merged;
 }
 
 /** Each mark a hidden text shows, and the secret it stands for. */
@@ -264,15 +348,18 @@ export function hideSecrets(
   whole: boolean,
 ): { readonly text: string; readonly marks: SecretMarks } {
   const marks: Record<string, string> = {};
-  let shown = text;
-  for (const secret of whole ? [text] : secretsIn(text)) {
+  let shown = "";
+  let read = 0;
+  for (const [from, to] of whole ? [[0, text.length]] : hiddenParts(text)) {
+    const secret = text.slice(from, to);
     let mark = MARK.repeat(4) + (secret.length >= 12 ? secret.slice(-4) : "");
     while (Object.hasOwn(marks, mark) && marks[mark] !== secret)
       mark = MARK + mark;
     marks[mark] = secret;
-    shown = shown.split(secret).join(mark);
+    shown += text.slice(read, from) + mark;
+    read = to;
   }
-  return { text: shown, marks };
+  return { text: shown + text.slice(read), marks };
 }
 
 export function revealSecrets(text: string, marks: SecretMarks): string {
@@ -311,7 +398,7 @@ export function webAddress(text: string): string | null {
 
 /** Splits a command line as a shell would, without running or expanding any of it. */
 export function commandWords(line: string): readonly string[] {
-  const text = line.replace(/\\\r?\n/g, " ");
+  const text = line.replace(/\\\r\n/g, "\\\n");
   const words: string[] = [];
   let word = "";
   let quote = "";
@@ -321,18 +408,18 @@ export function commandWords(line: string): readonly string[] {
     const next = text.charAt(i + 1);
     if (quote !== "") {
       if (char === quote) quote = "";
-      else if (char === "\\" && quote === '"' && /["\\$`]/.test(next)) {
-        word += next;
+      else if (char === "\\" && quote === '"' && /["\\$`\n]/.test(next)) {
+        if (next !== "\n") word += next;
         i += 1;
       } else word += char;
     } else if (char === '"' || char === "'") {
       quote = char;
       open = true;
-    } else if (char === "\\" && /[\s"'$&|;]/.test(next)) {
+    } else if (char === "\\" && /[^\S\n]|["'$&|;]/.test(next)) {
       word += next;
       i += 1;
       open = true;
-    } else if (/\s/.test(char)) {
+    } else if (/\s/.test(char) || (char === "\\" && next === "\n")) {
       if (open || word !== "") words.push(word);
       word = "";
       open = false;
@@ -374,52 +461,67 @@ export function isCommandLine(line: string): boolean {
   const [program = ""] = words;
   return (
     (LAUNCHER.test(program) && words.length > 1) ||
-    /^(?:\/|~\/|\.\.?\/|[A-Z]:\\)\S/.test(program)
+    /^(?:\/|~\/|\.\.?\/|[A-Z]:[\\/])\S/.test(program)
   );
 }
 
-/** A connector's name from an id such as `acme-tools`. Empty for a key. */
+/** A connector's name from an id such as `acme-tools`. Empty when it holds a key. */
 export function readableName(id: string): string {
   const text = id
     .replace(/[-_]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 128);
-  return text === "" || looksLikeKey(id)
+  return text === "" ||
+    id.split(/[\s/]+/).some(looksLikeKey) ||
+    secretsIn(id).length > 0
     ? ""
     : text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** Options that take no value: the word behind any other one is its value. */
+const PLAIN_OPTION =
+  /^(?:-[yqitdAum]|-it|-jar|--(?:yes|quiet|silent|rm|init|interactive|tty|detach|privileged|read-only|bun|offline|isolated|frozen|locked)|--(?:prefer|no|allow|experimental)-[\w-]+)$/;
+
+/** The package, image, file or program that a command runs. */
 function packageWord(words: readonly string[]): string {
   const [program = "", ...rest] = words;
-  if (/^(?:docker|podman)$/.test(program))
-    return (
-      rest
-        .filter((word) => /^[\w.-]+\/[\w./-]+(?::[\w.-]+)?$/.test(word))
-        .at(-1) ?? ""
-    );
   if (!LAUNCHER.test(program)) return program;
+  const container = /^(?:docker|podman)$/.test(program);
   return (
-    rest.find(
-      (word, index) =>
+    rest.find((word, index) => {
+      const before = rest[index - 1] ?? "";
+      return (
         !word.startsWith("-") &&
         !/^(?:run|exec|tool|dlx|x|install)$/.test(word) &&
-        !/^--?(?:directory|project|cwd|from|with|package)$/.test(
-          rest[index - 1] ?? "",
-        ),
-    ) ?? ""
+        (!before.startsWith("-") ||
+          before.includes("=") ||
+          PLAIN_OPTION.test(before)) &&
+        (!container || word.includes("/"))
+      );
+    }) ?? ""
   );
 }
 
-/** A connector's name from the package or program a command runs. */
-export function commandName(words: readonly string[]): string {
-  const parts = packageWord(words)
+/** A connector's name from what a command runs. Empty when that holds a secret. */
+function commandName(words: readonly string[]): string {
+  const word = packageWord(words);
+  if (
+    !/^[\w@.:~+/\\-]+$/.test(word) ||
+    secretsIn(commandLine(words)).some((secret) => word.includes(secret))
+  )
+    return "";
+  const parts = word
+    .replace(/^[\w+]+:\/\/[^/]*/, "")
     .replace(/(.)@[^/@]*$/, "$1")
     .replace(/:[\w.-]+$/, "")
     .replace(/^@/, "")
     .split(/[/\\]/)
     .filter((part) => part !== "");
-  let name = (parts.pop() ?? "").replace(/\.(?:m?js|ts|py|sh|exe|cmd)$/, "");
+  let name = (parts.pop() ?? "").replace(
+    /\.(?:m?js|ts|py|sh|exe|cmd|jar|git|tgz)$/,
+    "",
+  );
   if (/^(?:mcp|server|mcp-server|index|main|cli)$/.test(name))
     name = parts.pop() ?? name;
   return readableName(
@@ -452,7 +554,10 @@ function headerDraft(): HeaderDraft {
 const CLIENT_HEADER =
   /^(?:accept|accept-encoding|content-type|content-length|user-agent|mcp-.*)$/i;
 
-/** Takes a header as the key when its name says so, else as a header of its own. */
+/**
+ * Takes a header as the key when its name says so, else as a header of its own.
+ * Of two keys the one in `Authorization` is the key, whichever comes first.
+ */
 function takeHeader(
   draft: HeaderDraft,
   rawName: string,
@@ -463,13 +568,20 @@ function takeHeader(
   if (CLIENT_HEADER.test(name)) return;
   if (AUTHORIZATION.test(name)) {
     if (!/^bearer(?:\s|$)/i.test(value) && /^\w+\s/.test(value)) {
-      draft.headers.push({ name, value });
+      draft.headers = [...draft.headers, { name, value }];
       return;
+    }
+    if (draft.keyHeader !== null && !AUTHORIZATION.test(draft.keyHeader)) {
+      draft.headers = [
+        ...draft.headers,
+        { name: draft.keyHeader, value: draft.key },
+      ];
+      draft.key = "";
     }
     const key = value.replace(/^bearer\s*/i, "");
     draft.wantsKey = true;
     draft.keyHeader = "Authorization";
-    if (!isPlaceholder(key)) draft.key = key;
+    if (draft.key === "" && !isPlaceholder(key)) draft.key = key;
     return;
   }
   if (
@@ -483,7 +595,7 @@ function takeHeader(
     return;
   }
   const unfilled = isPlaceholder(value) && /[$<{]|^your/i.test(value);
-  draft.headers.push({ name, value: unfilled ? "" : value });
+  draft.headers = [...draft.headers, { name, value: unfilled ? "" : value }];
 }
 
 /** Takes a header written as one text, such as `X-Workspace: acme`. */
@@ -522,6 +634,111 @@ function containerVariables(words: readonly string[]): {
   return { words: kept, variables };
 }
 
+/** A login this form can't use, and the text without it. */
+function unusableLogin(text: string): {
+  readonly note: PasteNote | null;
+  readonly rest: string;
+} {
+  const cut = (note: PasteNote, login: RegExp) => ({
+    note,
+    rest: text.replace(login, " "),
+  });
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(text))
+    return cut(
+      "private-key",
+      /-----BEGIN [A-Z ]*PRIVATE KEY[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-*|$)/g,
+    );
+  if (/client[ _-]?id\b/i.test(text) && /client[ _-]?secret\b/i.test(text))
+    return cut(
+      "client-secret",
+      /client[ _-]?(?:id|secret)\b["']?\s*[:=]?\s*["']?[^\s"',;}]+/gi,
+    );
+  if (
+    /\buser(?:name)?\b["']?\s*[:=]/i.test(text) &&
+    /\bpass(?:word|code)?\b["']?\s*[:=]/i.test(text)
+  )
+    return cut(
+      "user-password",
+      /\b(?:user(?:name)?|pass(?:word|code)?)\b["']?\s*[:=]\s*(?:"[^"\n]*"|\S+)/gi,
+    );
+  return { note: null, rest: text };
+}
+
+/** "Password: …", to the end of its line or its quotes. */
+const PASSWORD_ENTRY =
+  /\bpass(?:word|code|phrase)["']?[ \t]*[:=][ \t]*(?:"[^"\n]*"|[^\n"]+)/gi;
+
+/** Sure enough to say a key was left out: "Key: required" and "auth: oauth" hold none. */
+function isWorthNaming(secret: string): boolean {
+  return (
+    secret.length >= 8 &&
+    !isPlaceholder(secret) &&
+    !/^(?:\d+|oauth.*)$/i.test(secret) &&
+    (digitCount(secret) > 0 ||
+      /[^\w\s.-]/.test(secret) ||
+      secret.split(/[-_\s]+/).length > 2)
+  );
+}
+
+/** The login behind `Basic`, which a paste may hold as plain text. */
+function basicText(value: string): string {
+  const [, login] = /^basic\s+(\S+)$/i.exec(value) ?? [];
+  if (login === undefined) return "";
+  try {
+    return new TextDecoder().decode(
+      Uint8Array.from(atob(login), (char) => char.charCodeAt(0)),
+    );
+  } catch {
+    return "";
+  }
+}
+
+/** What to say about the secrets of a text that are nowhere in its reading. */
+function leftOut(
+  text: string,
+  read: Pick<PastedServer, "address" | "key" | "keys" | "headers">,
+): readonly PasteNote[] {
+  const { note, rest } = unusableLogin(
+    text
+      .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, " ")
+      .replace(/\bmcp-[\w-]+["']?\s*:\s*["']?[^\s"']+/gi, " "),
+  );
+  const keys = [
+    read.key,
+    ...read.keys.map(({ key }) => key),
+    ...read.headers.map(({ value }) => value),
+  ].map((key) => key.replace(/\\/g, ""));
+  const held = [
+    read.address,
+    ...keys,
+    ...read.headers.map(({ value }) => basicText(value)),
+  ].join("\n");
+  const unused = (from: string): number =>
+    secretsIn(from).filter((secret) => {
+      const value = secret.replace(/\\/g, "").replace(/[.,;:!?)\]}*]+$/, "");
+      return (
+        isWorthNaming(value) &&
+        !held.includes(value) &&
+        !keys.some((key) => key.length >= 6 && value.includes(key))
+      );
+    }).length;
+  const all = unused(rest);
+  const others = all === 0 ? 0 : unused(rest.replace(PASSWORD_ENTRY, " "));
+  return [
+    ...(note === null ? [] : [note]),
+    ...(all > others ? (["password"] as const) : []),
+    ...(others > 0 ? (["unused-key"] as const) : []),
+  ];
+}
+
+/** A server with a note for each secret of `source` that it does not hold. */
+function noted(server: ServerDraft, source: string): ServerDraft {
+  return {
+    ...server,
+    notes: [...new Set([...server.notes, ...leftOut(source, server)])],
+  };
+}
+
 /** The web server behind a command that only forwards to one. */
 function forwardedServer(
   words: readonly string[],
@@ -537,16 +754,21 @@ function forwardedServer(
   if (address === undefined) return null;
   const draft = headerDraft();
   rest.forEach((word, index) => {
-    if (word === "--header")
-      takeHeaderLine(
-        draft,
-        (rest[index + 1] ?? "").replace(
-          /\$\{(\w+)\}/g,
-          (whole, variable: string) => variables[variable] ?? whole,
-        ),
-      );
+    const [, option = "", attached] =
+      /^(-H|--header|--oauth2Bearer)(?:=(.*))?$/s.exec(word) ?? [];
+    if (option === "") return;
+    const value = (attached ?? rest[index + 1] ?? "").replace(
+      /\$\{(\w+)\}/g,
+      (whole, variable: string) => variables[variable] ?? whole,
+    );
+    if (option === "--oauth2Bearer") takeHeader(draft, "Authorization", value);
+    else takeHeaderLine(draft, value);
   });
-  return { ...webDraft(address, name), ...draft };
+  const given = Object.entries(variables).map((entry) => entry.join("="));
+  return noted(
+    { ...webDraft(address, name), ...draft },
+    commandLine([...words, ...given]),
+  );
 }
 
 function commandServer(
@@ -612,10 +834,12 @@ function texts(fields: Fields): Record<string, string> {
   );
 }
 
+const ADDRESS_FIELDS = ["url", "serverUrl", "httpUrl", "server_url"];
+
 /** One server of a client's settings, under the name it has there. */
 function settingsServer(name: string, value: unknown): ServerDraft | null {
   if (!isFields(value)) return null;
-  const address = firstText(value, ["url", "serverUrl", "httpUrl", "uri"]);
+  const address = firstText(value, [...ADDRESS_FIELDS, "uri"]);
   if (address !== undefined) {
     const draft = headerDraft();
     const headers = firstFields(
@@ -624,15 +848,25 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
     );
     for (const [header, text] of Object.entries(texts(headers)))
       takeHeader(draft, header, text);
-    const bearer = firstText(value, ["bearer_token"]);
-    if (bearer !== undefined && !isPlaceholder(bearer)) draft.key = bearer;
+    const bearer = firstText(value, [
+      "bearer_token",
+      "authorization_token",
+      "authorization",
+    ]);
+    if (bearer !== undefined) takeHeader(draft, "Authorization", bearer);
+    const key = firstText(value, ["apiKey", "api_key"]);
+    if (key !== undefined && draft.key === "" && !isPlaceholder(key))
+      draft.key = key;
     if (
-      bearer !== undefined ||
+      key !== undefined ||
       Boolean(value.bearer_token_env_var) ||
       Boolean(value.env_http_headers)
     )
       draft.wantsKey = true;
-    return { ...webDraft(address, name), ...draft };
+    return noted(
+      { ...webDraft(address, name), ...draft },
+      JSON.stringify(value),
+    );
   }
   const nested = isFields(value.command) ? value.command : {};
   const command = nested.path ?? value.command;
@@ -679,13 +913,13 @@ function jsonServers(text: string): readonly ServerDraft[] | null {
   if (end < 0 || !/["'\w]\s*:/.test(text)) return null;
   const brace = text.indexOf("{");
   const quote = text.indexOf('"');
-  const whole = brace < 0 ? null : text.slice(brace, end + 1);
-  const inner = quote < 0 ? null : `{${text.slice(quote, end + 1)}}`;
+  const whole = { from: brace, json: text.slice(brace, end + 1) };
+  const inner = { from: quote, json: `{${text.slice(quote, end + 1)}}` };
   const tries = /^\s*"[^"]+"\s*:\s*\{/.test(text)
     ? [inner, whole]
     : [whole, inner];
-  for (const attempt of tries) {
-    const read = attempt === null ? null : looseJson(attempt);
+  for (const { from, json } of tries) {
+    const read = from < 0 ? null : looseJson(json);
     if (!isFields(read)) continue;
     const nested = isFields(read.mcp)
       ? firstFields({ servers: read.mcp.servers, mcp: read.mcp }, [
@@ -700,13 +934,16 @@ function jsonServers(text: string): readonly ServerDraft[] | null {
       nested,
     ].find(isFields);
     const single =
-      firstText(read, ["url", "serverUrl", "httpUrl"]) !== undefined ||
-      Boolean(read.command);
+      firstText(read, ADDRESS_FIELDS) !== undefined || Boolean(read.command);
     const servers =
       listed === undefined && single
-        ? settingsServers({ [firstText(read, ["name"]) ?? ""]: read })
+        ? settingsServers({
+            [firstText(read, ["name", "server_label"]) ?? ""]: read,
+          })
         : settingsServers(listed ?? read);
-    if (servers.length > 0) return servers;
+    const around = `${text.slice(0, from)} ${text.slice(end + 1)}`;
+    if (servers.length > 0)
+      return servers.map((server) => noted(server, around));
   }
   return null;
 }
@@ -729,6 +966,7 @@ function tomlValue(text: string): unknown {
 function tomlServers(text: string): readonly ServerDraft[] | null {
   const servers: Record<string, Record<string, unknown>> = {};
   let table: Record<string, unknown> | null = null;
+  let around = "";
   for (const line of text.split(/\r?\n/)) {
     const heading =
       /^\s*\[mcp_servers\.(?:"([^"]+)"|([\w-]+))(?:\.(\w+))?\]/.exec(line);
@@ -746,9 +984,10 @@ function tomlServers(text: string): readonly ServerDraft[] | null {
       /^\s*"?([\w-]+)"?\s*=\s*(.*\S)\s*$/.exec(line) ?? [];
     if (table !== null && name !== undefined && value !== undefined)
       table[name] = tomlValue(value);
+    else around += `${line}\n`;
   }
   const read = settingsServers(servers);
-  return read.length > 0 ? read : null;
+  return read.length > 0 ? read.map((server) => noted(server, around)) : null;
 }
 
 /** `claude mcp add …` and the same command of other clients. */
@@ -781,16 +1020,19 @@ function clientCommandServers(
     } else if (word === "--url") address = next;
     else if (word === "--bearer-token-env-var") draft.wantsKey = true;
     if (
-      /^(?:-H|--header|-e|--env|--url|--bearer-token-env-var|-t|--transport|-s|--scope|--type)$/.test(
+      /^(?:-H|--header|-e|--env|--url|--bearer-token-env-var|-t|--transport|-s|--scope|--type|--client-id|--callback-port|--timeout|--description)$/.test(
         word,
-      )
+      ) ||
+      (/^--[\w-]+$/.test(word) && isSecretLabel(word))
     )
       i += 1;
   }
   address ??= plain.find((word) => /^https?:\/\//.test(word));
   const name = plain.find((word) => word !== address) ?? "";
   if (run === null && address !== undefined)
-    return [{ ...webDraft(address, name), ...draft }];
+    return [
+      noted({ ...webDraft(address, name), ...draft }, commandLine(words)),
+    ];
   const command = run ?? plain.slice(1);
   return command.length > 0 ? [commandServer(command, variables, name)] : null;
 }
@@ -809,14 +1051,21 @@ function curlServers(words: readonly string[]): readonly ServerDraft[] | null {
     if (attached !== undefined) {
       takeHeaderLine(draft, attached === "" ? next : attached);
       if (attached === "") i += 1;
-    } else if (/^(?:-u|--user)$/.test(word)) {
-      if (next.includes(":"))
-        draft.headers.push({ name: "Authorization", value: basicLogin(next) });
+    } else if (/^(?:-u|--user=?)/.test(word)) {
+      const [, given = ""] = /^(?:-u|--user=?)(.*)$/s.exec(word) ?? [];
+      const login = given === "" ? next : given;
+      if (login.includes(":"))
+        takeHeader(draft, "Authorization", basicLogin(login));
+      if (given === "") i += 1;
+    } else if (word === "--oauth2-bearer") {
+      takeHeader(draft, "Authorization", next);
       i += 1;
     } else if (/^(?:-X|--request|-d|--data(?:-raw)?)$/.test(word)) i += 1;
     else address ??= webAddress(word.replace(/^--url=/, ""));
   }
-  return address === null ? null : [{ ...webDraft(address, ""), ...draft }];
+  return address === null
+    ? null
+    : [noted({ ...webDraft(address, ""), ...draft }, commandLine(words))];
 }
 
 function toolServers(text: string): readonly ServerDraft[] | null {
@@ -879,21 +1128,35 @@ function serverLinks(links: readonly Link[]): readonly Link[] {
   return links.filter((link) => link.score === best && best >= -1);
 }
 
-/** The words before a key on its line, when they are short and hold no secret. */
-function keyLabel(text: string, key: string): string {
+/** The words before a key on its line, from the last key or odd word on. */
+function keyLabel(
+  text: string,
+  key: string,
+  keys: ReadonlySet<string>,
+): string {
   const line = text.split(/\r?\n/).find((each) => each.includes(key)) ?? "";
-  const label = line
-    .slice(0, line.indexOf(key))
+  const words = line.slice(0, line.indexOf(key)).slice(-64).split(/\s+/);
+  const last = words.findLastIndex((word) => {
+    const bare = word.replace(/^["'`*(<]+|["'`*)>.,;:!?]+$/g, "");
+    return keys.has(bare) || (bare.length >= 6 && /\d/.test(bare));
+  });
+  const label = words
+    .slice(last + 1)
+    .join(" ")
+    .replace(/^\s*(?:and|or)\s+/i, "")
     .replace(/[\s:=>*-]+$/, "")
     .trim();
   return label.length > 32 || secretsIn(label).length > 0 ? "" : label;
 }
 
-/** A mixed value right after "API key:" is one, whatever characters it uses. */
+/**
+ * A mixed value right after "API key:" is one, whatever characters it uses, and
+ * so are several words joined by `_`, which no sentence has.
+ */
 function isLabelledKey(value: string): boolean {
+  if (!/^[!-~]{8,4096}$/.test(value) || isPlaceholder(value)) return false;
+  if (value.length >= 16 && /^[a-z]+(?:_[a-z]+){2,}$/.test(value)) return true;
   return (
-    /^[!-~]{8,4096}$/.test(value) &&
-    !isPlaceholder(value) &&
     digitCount(value) >= 2 &&
     /[a-z]/i.test(value) &&
     (/[^\w.:/-]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)))
@@ -924,7 +1187,10 @@ function keysIn(text: string, original: string): readonly PastedKey[] {
   if (keys.size === 0)
     for (const line of text.split(/\r?\n/))
       if (looksLikeKey(line.trim())) keys.add(line.trim());
-  return [...keys].map((key) => ({ label: keyLabel(original, key), key }));
+  return [...keys].map((key) => ({
+    label: keyLabel(original, key, keys),
+    key,
+  }));
 }
 
 /** Whether a mail program broke the key over two lines. */
@@ -936,66 +1202,53 @@ function isSplitKey(text: string, key: string): boolean {
   return rest !== undefined && digitCount(rest) > 0 && looksLikeKey(key + rest);
 }
 
-function unusableLogin(text: string, original: string): PasteNote | null {
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(original)) return "private-key";
-  if (/\bclient[ _-]?id\b/i.test(text) && /\bclient[ _-]?secret\b/i.test(text))
-    return "client-secret";
-  if (
-    (/\buser(?:name)?\b\s*[:=]/i.test(text) &&
-      /\bpass(?:word|code)?\b\s*[:=]/i.test(text)) ||
-    original.search(EMAIL_LOGIN) >= 0
-  )
-    return "user-password";
-  return null;
-}
-
 /** An email, a chat message or a note. */
 function readProse(text: string): PasteReading {
-  const links = linksIn(text);
+  const emailLogin = text.search(EMAIL_LOGIN) >= 0;
+  const links = linksIn(emailLogin ? text.replace(EMAIL_LOGIN, " ") : text);
   const servers = serverLinks(links);
-  const rest = links.reduce(
-    (left, link) => left.split(link.raw).join(" "),
-    text,
+  const login = unusableLogin(
+    links.reduce(
+      (left, link) => left.split(link.raw).join(" "),
+      emailLogin ? text.replace(EMAIL_LOGIN, " ") : text,
+    ),
   );
-  const draft = webDraft("", "");
-  const unusable = unusableLogin(rest, text);
-  if (unusable !== null) draft.notes = [unusable];
-  if (unusable !== "private-key") {
-    const headers = headerDraft();
-    for (const [, name = "", value = ""] of rest.matchAll(
-      /^[ \t>*-]*((?:x-[\w-]+)|authorization|api-?key)[ \t]*:[ \t]*(\S.*)$/gim,
-    ))
-      takeHeader(headers, name, value);
-    Object.assign(draft, headers);
-  }
-  if (unusable === null && draft.key === "") {
+  const { rest } = login;
+  const draft = { ...webDraft("", ""), ...headerDraft() };
+  const notes = new Set<PasteNote>(login.note === null ? [] : [login.note]);
+  if (emailLogin) notes.add("user-password");
+  for (const [, name = "", value = ""] of rest.matchAll(
+    /^[ \t>*-]*((?:x-[\w-]+)|authorization|api-?key)[ \t]*:[ \t]*(\S.*)$/gim,
+  ))
+    takeHeader(draft, name, value);
+  if (draft.key === "") {
     const keys = keysIn(rest, text);
     const [only] = keys;
     draft.wantsKey ||=
       keys.length > 0 || /\b(?:key|token)\b\s*[:=]/i.test(rest);
     if (keys.length > 1) draft.keys = keys;
     else if (only !== undefined && isSplitKey(text, only.key))
-      draft.notes = ["split-key"];
+      notes.add("split-key");
     else if (only !== undefined) draft.key = only.key;
     else if (/\bpass(?:word|code|phrase)\b[ \t]*[:=][ \t]*\S/i.test(rest))
-      draft.notes = ["password"];
+      notes.add("password");
   }
-  if (servers.length > 0)
-    return {
-      servers: servers.map((link) => ({ ...draft, address: link.address })),
-      key: null,
-      keys: [],
-      notes: [],
-      text: null,
-    };
   const found = draft.key !== "" || draft.keys.length > 0;
+  // With nothing read the text stays in the box, and all it holds with it.
+  if ((found || servers.length > 0) && !notes.has("split-key"))
+    for (const note of leftOut(rest, draft)) notes.add(note);
+  if (servers.length > 0)
+    return serversOnly(
+      servers.map(({ address }) => ({ ...draft, address, notes: [...notes] })),
+    );
+  if (links.length > 0 && found) notes.add("link-not-server");
   return {
     servers: [],
     key:
       draft.key === "" ? null : { value: draft.key, header: draft.keyHeader },
     keys: draft.keys,
-    notes: links.length > 0 && found ? ["link-not-server"] : draft.notes,
-    text: found || draft.notes.length > 0 ? null : text,
+    notes: [...notes],
+    text: found || notes.size > 0 ? null : text,
   };
 }
 
@@ -1011,6 +1264,11 @@ function keyOnly(value: string): PasteReading {
     notes: [],
     text: null,
   };
+}
+
+/** What a command line runs, for one that was typed and not pasted. */
+export function readCommand(line: string): PastedServer {
+  return commandServer(commandWords(line), {}, "");
 }
 
 export function readPaste(pasted: string): PasteReading {
@@ -1031,7 +1289,14 @@ export function readPaste(pasted: string): PasteReading {
     return keyOnly(assigned);
 
   const word = body.replace(/^bearer\s+/i, "");
-  if (looksLikeKey(word)) return keyOnly(word);
+  if (
+    looksLikeKey(word) ||
+    (word !== body &&
+      /^[!-~]{8,}$/.test(word) &&
+      !isPlainWord(word) &&
+      !isPlaceholder(word))
+  )
+    return keyOnly(word);
 
   const address = webAddress(body.replace(/^<|>$/g, ""));
   if (address !== null && !/[[\]()]/.test(body))
@@ -1048,5 +1313,7 @@ export function readPaste(pasted: string): PasteReading {
     jsonServers(body) ??
     tomlServers(body) ??
     (command ? [commandServer(commandWords(line), {}, "")] : null);
-  return servers === null ? readProse(text) : serversOnly(servers);
+  if (servers === null) return readProse(text);
+  const around = fenced === undefined ? "" : text.replace(fenced, " ");
+  return serversOnly(servers.map((server) => noted(server, around)));
 }

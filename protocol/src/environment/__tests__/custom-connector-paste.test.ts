@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   commandLine,
   commandWords,
+  hideSecrets,
   readPaste,
+  revealSecrets,
 } from "../custom-connector-paste";
-import { READ_CASES } from "./custom-connector-fixtures";
+import { KEY, READ_CASES } from "./custom-connector-fixtures";
 
 function reading(text: string) {
   const { servers, key } = readPaste(text);
@@ -54,7 +56,33 @@ describe("a command line", () => {
     ["backticks", ["acme", "`id`"]],
     ["an empty word", ["acme", "", "last"]],
     ["a newline", ["acme", "one\ntwo"]],
+    ["a backslash before a line break", ["acme", "one\\\ntwo"]],
   ])("gives back the same words with %s", (_name, words) => {
     expect(commandWords(commandLine(words))).toEqual(words);
+  });
+});
+
+describe("hiding and revealing", () => {
+  /** Another key with the ending of the first. */
+  const SAME_ENDING = `other-${KEY.slice(-10)}`;
+
+  it.each([
+    ["overlap", `'https://${KEY}password=ks91@x.example/`, [KEY]],
+    [
+      "touch",
+      "token=hunter22 pass=madeup99 hunter22madeup99",
+      ["hunter22", "madeup99"],
+    ],
+    [
+      "show the same ending",
+      `a ${KEY} b token=${SAME_ENDING}`,
+      [KEY, SAME_ENDING],
+    ],
+  ])("gives the text back when two secrets %s", (_name, text, secrets) => {
+    const hidden = hideSecrets(text, false);
+    expect(secrets.filter((secret) => hidden.text.includes(secret))).toEqual(
+      [],
+    );
+    expect(revealSecrets(hidden.text, hidden.marks)).toBe(text);
   });
 });

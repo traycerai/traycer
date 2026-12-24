@@ -2,6 +2,7 @@ import type {
   CustomConnectorCheckAnswer,
   CustomConnectorCheckBody,
   CustomConnectorCredentialPatch,
+  CustomConnectorSignIn,
   CustomHeaderChanges,
 } from "./custom-connector-requests";
 import {
@@ -82,13 +83,13 @@ export function customConnectorDefinition(
 }
 
 /** The sign-in a save leaves the connector with. */
-function savedSignIn(form: CustomConnectorForm) {
+function savedSignIn(form: CustomConnectorForm): CustomConnectorSignIn {
   // A header sent in place of the key leaves the key without a use.
   return keyReplacedByHeader(form) ? "none" : (form.signIn ?? "none");
 }
 
 /** Null for the address's own default, which is what a released app saves. */
-function savedKeyHeader(form: CustomConnectorForm): string | null {
+export function savedKeyHeader(form: CustomConnectorForm): string | null {
   const name = shownKeyHeader(form).trim();
   return sameHeaderName(name, defaultKeyHeader(form)) ? null : name;
 }
@@ -214,14 +215,16 @@ export function patchAddedCredential(
       secret: null,
       headerNames: Object.keys(typedHeaders(added.headers)),
     },
+    connected: false,
   };
   return patchCredential({ ...form, mode: { kind: "edit", saved } });
 }
 
 /**
  * What to try before saving, or null when nothing about the connection needs
- * it or can be tried: a saved header's value is never here to send. A test
- * that names a saved secret belongs to a press on Add or Save only.
+ * it or can be tried: a saved header's value is never here to send, and a key
+ * in the connector's own row has no id to name it by. A test that names a saved
+ * secret belongs to a press on Add or Save only.
  */
 export function trialBody(
   form: CustomConnectorForm,
@@ -248,6 +251,7 @@ export function trialBody(
     form.key.kind === "kept" && form.mode.kind === "edit"
       ? (form.mode.saved.signIn?.secret?.id ?? null)
       : null;
+  if (form.key.kind === "kept" && keptId === null) return null;
   const { pat, patSecretId = keptId } = keyFields(form.key);
   return {
     url: target.url,
@@ -267,6 +271,8 @@ export type CustomConnectorOutcome =
   | { readonly kind: "added" }
   | { readonly kind: "connected"; readonly tools: number | null }
   | { readonly kind: "key-refused" }
+  /** Only headers were sent, and the server refused them. */
+  | { readonly kind: "headers-refused" }
   | { readonly kind: "not-checked" };
 
 export type CustomConnectorTrial = Pick<
@@ -294,9 +300,10 @@ export function customConnectorOutcome(
   if (trial !== null) {
     if (trial.accepted === true)
       return { kind: "connected", tools: trial.tools };
-    return trial.accepted === false
+    if (trial.accepted === null) return { kind: "not-checked" };
+    return savedSignIn(form) === "key"
       ? { kind: "key-refused" }
-      : { kind: "not-checked" };
+      : { kind: "headers-refused" };
   }
   return target.check.kind === "answered" &&
     target.check.signIn === "none" &&

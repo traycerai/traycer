@@ -39,10 +39,13 @@ import {
   type SavedSecret,
 } from "../custom-connector-form";
 import {
+  customConnectorDefinition,
   customConnectorOutcome,
   lastTrial,
+  patchCredential,
   trialBody,
 } from "../custom-connector-form-body";
+import { customConnectorCheckBodySchema } from "../custom-connector-requests";
 import {
   anywayLabel,
   boxLines,
@@ -59,13 +62,14 @@ import {
   signInStatus,
   submitLabel,
   submitOpensBrowser,
-  teamLine,
+  signInLine,
 } from "../custom-connector-form-words";
 import { GITHUB_ACCOUNT_COPY } from "../connector-installs";
 import {
   ADDRESS,
   BASIC_LOGIN,
   DOTTED_KEY,
+  HEX_ID,
   JWT,
   KEY,
   LIVE_KEY,
@@ -75,8 +79,10 @@ import {
   SECRET_ID,
   SERVICES,
   SLASHED_KEY,
+  SLASH_KEY,
   TEST_KEY,
   TOKEN,
+  UUID,
   answered,
   paste,
   pasted,
@@ -104,6 +110,40 @@ const SECRETS = [
   "a1b2c3d4",
   "abc12345",
   BASIC_LOGIN,
+  "correct_horse_battery",
+  "my-secret-word",
+  "some-secret-word",
+  "example-9f8e7d",
+  "MY_PASS_WORD",
+  "the-hidden-door",
+  "hunter22word",
+];
+
+/** Secrets under a clear name: a placeholder's shape, and names added since. */
+const NAMED_SECRETS: readonly string[] = [
+  "npx acme-mcp --password correct_horse_battery",
+  "npx acme-mcp --password MY_PASS_WORD",
+  "npx acme-mcp --token my-secret-word",
+  "npx acme-mcp --token some-secret-word",
+  "npx acme-mcp --api-key example-9f8e7d",
+  `${ADDRESS}?token=correct_horse_battery`,
+  `${ADDRESS}?token=the-hidden-door`,
+  "https://hunter22word@tools.acme.example/mcp",
+  "npx acme-mcp --pass hunter22word",
+  "npx acme-mcp --pwd hunter22word",
+  "npx acme-mcp --bearer hunter22word",
+  "npx acme-mcp --basic-auth sam:hunter22word",
+  "npx acme-mcp --user sam:hunter22word",
+  'npx acme-mcp --header "X-Auth: hunter22word"',
+  'npx acme-mcp --header "Cookie: session=hunter22word"',
+  `${ADDRESS}?pass=hunter22word`,
+  `${ADDRESS}?pwd=hunter22word`,
+  `${ADDRESS}?jwt=hunter22word`,
+  `${ADDRESS}?bearer=hunter22word`,
+  `${ADDRESS}?signature=hunter22word`,
+  `${ADDRESS}?access_code=hunter22word`,
+  "Bearer correct-horse-battery",
+  "The key is correct-horse-battery",
 ];
 
 /** A paste, and a label the form shows for it at some step, or null. */
@@ -218,6 +258,7 @@ const SECRET_PASTES: readonly (readonly [string, string | null])[] = [
     `Hallo,\nder Server ist ${ADDRESS}\nDein API-Schlüssel: ${KEY}\nViele Grüße`,
     "Found an address and a key",
   ],
+  ...NAMED_SECRETS.map((text) => [text, null] as const),
   ...READ_CASES.map((each) => [each.paste, null] as const),
 ];
 
@@ -774,7 +815,8 @@ describe("editing", () => {
     });
 
     const back = answered(typed(answeredMove, ADDRESS), "key");
-    expect(canKeepSavedKey(back)).toBe(true);
+    expect(back.key).toEqual({ kind: "kept" });
+    expect(back.headers).toMatchObject([{ name: "X-Workspace", kept: true }]);
   });
 
   it("keeps the saved headers when a new key is pasted", () => {
@@ -805,17 +847,72 @@ describe("a service that takes only a key", () => {
   });
 });
 
-describe("the team line", () => {
-  const line = "Works in sandboxes, not on computers";
+/** The address answered for, then the sign-in chosen by hand. */
+function signingIn(url: string, signIn: "browser" | "key" | "none") {
+  return chooseSignIn(answered(pasted(url), "none"), signIn);
+}
 
-  it("is shown to a team for a key or a header, and for nothing else", () => {
-    const key = atAddress("key");
-    const none = atAddress("none");
-    expect(teamLine(key, true)).toBe(line);
-    expect(teamLine(key, false)).toBeNull();
-    expect(teamLine(none, true)).toBeNull();
-    expect(teamLine(addHeader(none), true)).toBe(line);
-    expect(teamLine(atAddress("browser"), true)).toBeNull();
+function withHeader(form: CustomConnectorForm) {
+  const id = form.nextHeaderId;
+  return typeHeaderValue(
+    typeHeaderName(addHeader(form), id, "X-Workspace"),
+    id,
+    "acme",
+  );
+}
+
+describe("the line under the sign-in choices", () => {
+  const sandboxes = "Works in sandboxes, not on computers";
+  const computers = "Works on computers, not in sandboxes";
+  const neither = "Won’t work with this address";
+  /** Addresses a sandbox takes no header for. */
+  const PLAIN = "http://10.0.0.5:3000/mcp";
+  const LOGIN = `https://sam:${PASSWORD}@tools.acme.example/mcp`;
+  const HASH = `${ADDRESS}#tools`;
+
+  it.each<[string, CustomConnectorForm, string | null, string | null]>([
+    ["a default key", signingIn(ADDRESS, "key"), sandboxes, null],
+    ["no login and no header", signingIn(ADDRESS, "none"), null, null],
+    ["a header", withHeader(signingIn(ADDRESS, "none")), sandboxes, null],
+    [
+      "a header over http",
+      withHeader(signingIn(PLAIN, "none")),
+      neither,
+      computers,
+    ],
+    [
+      "a header beside a login in the address",
+      withHeader(signingIn(LOGIN, "none")),
+      neither,
+      computers,
+    ],
+    [
+      "a header beside a # in the address",
+      withHeader(signingIn(HASH, "none")),
+      neither,
+      computers,
+    ],
+    ["a default key over http", signingIn(PLAIN, "key"), sandboxes, null],
+    [
+      "a key in its own header over http",
+      typeKeyHeader(signingIn(PLAIN, "key"), "X-API-Key"),
+      neither,
+      computers,
+    ],
+    [
+      "a browser login with a header over http",
+      withHeader(signingIn(PLAIN, "browser")),
+      null,
+      null,
+    ],
+  ])("for %s", (_name, form, team, personal) => {
+    expect(signInLine(form, true)).toBe(team);
+    expect(signInLine(form, false)).toBe(personal);
+  });
+
+  it("never stops a save", () => {
+    const form = withHeader(signingIn(PLAIN, "none"));
+    expect(submit(form).step).toBe("save");
   });
 });
 
@@ -874,4 +971,701 @@ it("does not read a box whose hidden secret was half erased", () => {
   const form = pasted(`npx acme-mcp --token ${TOKEN}`);
   const broken = settleBox(typeInBox(form, "npx acme-mcp --token •••4vR8"));
   expect(submit(broken).form.errors.box).toBe("Paste an address or a command");
+});
+
+const NEW_SITE = "https://new.other.example/mcp";
+const NEW_SITE_CLEARED = /^New address, .+ cleared$/;
+
+/** What an edit holds on to of the saved connector's values. */
+function savedValues(form: CustomConnectorForm) {
+  return {
+    key: form.key,
+    kept: form.headers.map((row) => row.kept),
+  };
+}
+
+describe("a move to another site, whatever the box held in between", () => {
+  const edit = () => openEditForm(savedConnector({}, {}));
+  const added = () =>
+    answered(pasted(`${ADDRESS}\nAPI key: ${KEY}\nX-Workspace: acme`), "key");
+  const marked = () =>
+    answered(pasted(`${ADDRESS}?api_key=${TOKEN}\nX-Workspace: acme`), "none");
+
+  it.each([
+    ["nothing", ""],
+    ["a service name", "linear"],
+    ["a command", "npx -y acme-mcp"],
+  ])("clears the saved values of an edit after %s", (_name, between) => {
+    const moved = answered(typed(typed(edit(), between), NEW_SITE), "key");
+    expect(lineTexts(moved)).toContain(
+      "New address, saved key and header values cleared",
+    );
+    expect(submit(moved).form.errors).toEqual({
+      key: "Paste the key",
+      headerValue0: "Add a value",
+    });
+  });
+
+  it.each([
+    ["nothing", ""],
+    ["a service name", "linear"],
+    ["a command", "npx -y acme-mcp"],
+  ])("clears a pasted key and header after %s", (_name, between) => {
+    const moved = answered(typed(typed(added(), between), NEW_SITE), "key");
+    expect(moved.key).toMatchObject({ value: "" });
+    expect(moved.headers.map((row) => row.value)).toEqual([""]);
+    expect(lineTexts(moved)).toContain(
+      "New address, key and header values cleared",
+    );
+  });
+
+  it("clears a header after half a hidden secret was erased", () => {
+    const start = marked();
+    const broken = typed(start, start.box.slice(0, -2));
+    const moved = answered(typed(broken, NEW_SITE), "none");
+    expect(moved.headers.map((row) => row.value)).toEqual([""]);
+    expect(lineTexts(moved).some((line) => NEW_SITE_CLEARED.test(line))).toBe(
+      true,
+    );
+  });
+
+  it("clears a picked secret, with the box emptied in between", () => {
+    const picked = pickSavedSecret(atAddress("key"), SECRET_ID);
+    const moved = answered(typed(typed(picked, ""), NEW_SITE), "key");
+    expect(moved.key).toMatchObject({ kind: "typed", value: "" });
+    expect(lineTexts(moved).some((line) => NEW_SITE_CLEARED.test(line))).toBe(
+      true,
+    );
+  });
+
+  it("clears a key that was pasted before its address was checked", () => {
+    const first = answered(typed(pasted(KEY), ADDRESS), "key");
+    const moved = answered(typed(first, NEW_SITE), "key");
+    expect(moved.key).toMatchObject({ value: "" });
+  });
+
+  it("drops two keys that were not chosen between", () => {
+    const two = answered(
+      pasted(`${ADDRESS}\nLive key: ${LIVE_KEY}\nTest key: ${TEST_KEY}`),
+      "key",
+    );
+    const moved = answered(typed(two, NEW_SITE), "key");
+    expect(moved.keys).toEqual([]);
+  });
+
+  it("clears a key that was chosen between two", () => {
+    const two = answered(
+      pasted(`${ADDRESS}\nLive key: ${LIVE_KEY}\nTest key: ${TEST_KEY}`),
+      "key",
+    );
+    const chosen = chooseKey(two, 1);
+    expect(chosen.key).toMatchObject({ value: TEST_KEY });
+    const moved = answered(typed(chosen, NEW_SITE), "key");
+    expect(moved.key).toMatchObject({ value: "" });
+  });
+
+  it("keeps everything when the box is emptied and the same site pasted", () => {
+    const back = paste(typed(edit(), ""), `${ADDRESS}/v2`);
+    expect(savedValues(back)).toEqual(savedValues(edit()));
+    expect(lineTexts(back).some((line) => NEW_SITE_CLEARED.test(line))).toBe(
+      false,
+    );
+  });
+
+  it("says what was cleared when another site is pasted over an edit", () => {
+    expect(lineTexts(paste(edit(), NEW_SITE))).toContain(
+      "New address, saved key and header values cleared",
+    );
+  });
+
+  it.each([
+    ["typed", typed],
+    ["pasted", paste],
+  ])("shows them as saved again when the saved site is %s", (_name, back) => {
+    const moved = answered(typed(edit(), NEW_SITE), "key");
+    expect(savedValues(back(moved, ADDRESS))).toEqual(savedValues(edit()));
+  });
+});
+
+describe("a name never holds a secret", () => {
+  it.each([
+    [`sh -c "ACME_TOKEN=${KEY} acme-mcp"`, "Acme"],
+    [`sh -c "export ACME_TOKEN=${KEY}; npx acme-mcp"`, ""],
+    [`python -c "import acme; acme.run('${TOKEN}')"`, ""],
+    ["npx --token hunter2x acme-mcp", "Acme"],
+    ['npx --password "correct horse battery" acme-mcp', "Acme"],
+    [`deno run https://sam:${TOKEN}@x.example/mcp.ts`, ""],
+    [`npx https://x.example/pkg?token=${KEY}`, ""],
+  ])("names %s %j", (text, name) => {
+    expect(pasted(text).name).toBe(name);
+    expect(typed(openAddForm(SERVICES), text).name).toBe(name);
+  });
+
+  it("takes the address's name over a given one that holds a key", () => {
+    const form = pasted(`claude mcp add "acme ${KEY}" ${ADDRESS}`);
+    expect(form.name).toBe("");
+    expect(answered(form, "key").name).toBe("Tools");
+  });
+});
+
+describe("a key's label never holds another key", () => {
+  it.each([
+    ["Test token a1b2c3d4, live token e5f6g7h8", ["a1b2c3d4", "e5f6g7h8"]],
+    ["key a1b2c3d4 or key e5f6g7h8", ["a1b2c3d4", "e5f6g7h8"]],
+    [
+      `login sam pw hunter22 key ${KEY}\nkey ${TOKEN}`,
+      ["hunter22", KEY, TOKEN],
+    ],
+  ])("%s", (text, secrets) => {
+    const form = answered(pasted(`${ADDRESS}\n${text}`), "key");
+    const labels = keyChoices(form)
+      .map((choice) => choice.label)
+      .join("\n");
+    expect(form.keys.length).toBeGreaterThan(1);
+    expect(secrets.filter((secret) => labels.includes(secret))).toEqual([]);
+  });
+});
+
+describe("what hiding does not change", () => {
+  it("takes a snake_case value after its label as the key", () => {
+    const form = pasted(`${ADDRESS}\nAPI key: correct_horse_battery`);
+    expect(form.key).toMatchObject({ value: "correct_horse_battery" });
+  });
+
+  it("does not call a placeholder a key in the address", () => {
+    const form = answered(pasted(`${ADDRESS}?api_key=YOUR_KEY`), "key");
+    expect(signInStatus(form)?.text).not.toBe("Key is in the address");
+    expect(form.signIn).toBe("key");
+  });
+});
+
+describe("a program's path", () => {
+  const PATHS = [
+    "/home/sam1234/bin/acme-mcp",
+    "/opt/acme/server2024",
+    "~/bin/acme2024",
+    "C:/Users/sam1234/acme.exe",
+    `/srv/${HEX_ID.slice(0, 12)}/acme-mcp`,
+  ];
+
+  it.each(PATHS)("is a command on a new form: %s", (path) => {
+    for (const form of [pasted(path), typed(openAddForm(SERVICES), path)]) {
+      expect(form.box).toBe(path);
+      expect(form.target).toEqual({ kind: "command" });
+      expect(form.key).toMatchObject({ value: "" });
+    }
+  });
+
+  it.each(PATHS)("takes the place of a saved command: %s", (path) => {
+    const edit = openEditForm({
+      ...savedConnector({ url: null, command: "npx", args: ["acme-mcp"] }, {}),
+      signIn: null,
+    });
+    const form = typed(edit, path);
+    expect(form.box).toBe(path);
+    const { step, form: sent } = submit(form);
+    expect(step).toBe("save");
+    expect(customConnectorDefinition(sent)).toMatchObject({
+      command: path,
+      args: [],
+    });
+  });
+
+  it("is not a key that starts with a slash", () => {
+    for (const form of [
+      pasted(SLASH_KEY),
+      typed(openAddForm(SERVICES), SLASH_KEY),
+    ])
+      expect(form.key).toMatchObject({ value: SLASH_KEY });
+  });
+});
+
+describe("a UUID", () => {
+  it("is hidden in an address and saved whole", () => {
+    const address = `https://eu2.acme.example/mcp/api/v1/u/${UUID}/sse`;
+    const form = answered(pasted(address), "none");
+    expect(form.box).not.toContain(UUID.slice(0, -4));
+    const { step, form: sent } = submit(form);
+    expect(step).toBe("save");
+    expect(customConnectorDefinition(sent).url).toBe(address);
+  });
+
+  it("stays readable in a command", () => {
+    const command = `npx acme-mcp --id ${UUID}`;
+    expect(pasted(command).box).toBe(command);
+  });
+});
+
+/** Before the pause that settles the box. */
+function lettersOf(text: string): CustomConnectorForm {
+  let form = openAddForm(SERVICES);
+  for (const letter of text) form = typeInBox(form, form.box + letter);
+  return form;
+}
+
+function typedByLetter(text: string): CustomConnectorForm {
+  return settleBox(lettersOf(text));
+}
+
+describe("a key that came before its address", () => {
+  it.each([
+    [KEY, null],
+    [`x-api-key: ${KEY}`, "x-api-key"],
+  ])("stays when the address is pasted after %s", (text, keyHeader) => {
+    const form = answered(paste(pasted(text), ADDRESS), "none");
+    expect(form.key).toMatchObject({ value: KEY });
+    expect(form.keyHeader).toBe(keyHeader);
+    expect(form.signIn).toBe("key");
+  });
+
+  it("is named as not used when a command is pasted", () => {
+    const form = paste(pasted(KEY), "npx -y acme-mcp");
+    expect(lineTexts(form)).toContain("Key not used");
+  });
+
+  it("is used in an edit of a connector saved with no login", () => {
+    const edit = openEditForm(
+      savedConnector({}, { signIn: "none", secret: null, headerNames: [] }),
+    );
+    const form = typed(paste(typed(edit, ""), KEY), ADDRESS);
+    const { step, form: sent } = submit(answered(form, "none"));
+    expect(step).toBe("save");
+    expect(sent.signIn).toBe("key");
+    expect(patchCredential(sent)).toMatchObject({ pat: KEY });
+  });
+});
+
+it("names the headers a service has no use for", () => {
+  const form = pasted('curl https://mcp.linear.app/mcp -H "X-Team: acme"');
+  expect(form.target).toMatchObject({ kind: "service" });
+  expect(lineTexts(form)).toContain("Headers not used");
+});
+
+it("brings the saved key back for a pasted server without one", () => {
+  const two = paste(
+    openEditForm(savedConnector({}, {})),
+    `{"mcpServers":{"a":{"url":"${ADDRESS}","headers":{"Authorization":"Bearer ${KEY}"}},"b":{"url":"${ADDRESS}/v2"}}}`,
+  );
+  expect(two.key).toMatchObject({ value: KEY });
+  expect(chooseServer(two, 1).key).toEqual({ kind: "kept" });
+});
+
+describe("text that arrives at once", () => {
+  it("is a command without the prompt before it", () => {
+    const form = typed(openAddForm(SERVICES), "$ npx -y acme-mcp");
+    expect(form.box).toBe("npx -y acme-mcp");
+  });
+
+  it("gives only the key of a variable", () => {
+    const form = typed(openAddForm(SERVICES), `ACME_TOKEN=${KEY}`);
+    expect(form.key).toMatchObject({ value: KEY });
+  });
+
+  it.each([
+    [
+      `ACME_TOKEN=${KEY} npx acme-mcp`,
+      "npx acme-mcp",
+      "ACME_TOKEN not saved: commands can’t use keys",
+    ],
+    [
+      `docker run -i -e ACME_TOKEN=${KEY} acme/mcp`,
+      "docker run -i -e ACME_TOKEN acme/mcp",
+      "ACME_TOKEN not saved: commands can’t use keys",
+    ],
+  ])("reads %s as a paste is read", (text, box, line) => {
+    const form = typed(openAddForm(SERVICES), text);
+    expect(form.box).toBe(box);
+    expect(lineTexts(form)).toContain(line);
+  });
+
+  it.each([
+    [`curl ${ADDRESS} -H "X-API-Key: ${KEY}"`, ADDRESS, "X-API-Key"],
+    [
+      `claude mcp add acme ${ADDRESS} --header "X-API-Key: ${KEY}"`,
+      ADDRESS,
+      "X-API-Key",
+    ],
+    [`API key: ${KEY}`, "", null],
+  ])("moves the key of %s into its field", (text, box, keyHeader) => {
+    const form = typed(openAddForm(SERVICES), text);
+    expect(form.box).toBe(box);
+    expect(form.key).toMatchObject({ value: KEY });
+    expect(form.keyHeader).toBe(keyHeader);
+  });
+});
+
+describe("text typed letter by letter", () => {
+  it.each([
+    [
+      `ACME_TOKEN=${KEY} npx acme-mcp`,
+      "ACME_TOKEN not saved: commands can’t use keys",
+      ["npx", "acme-mcp"],
+    ],
+    [
+      `docker run -i -e ACME_TOKEN=${KEY} acme/mcp`,
+      "ACME_TOKEN not saved: commands can’t use keys",
+      ["docker", "run", "-i", "-e", "ACME_TOKEN", "acme/mcp"],
+    ],
+  ])(
+    "is saved once the form has said what it drops: %s",
+    (text, line, words) => {
+      const early = submit(lettersOf(text));
+      expect(early.step).toBe("stopped");
+      expect(lineTexts(early.form)).toContain(line);
+
+      const settled = typedByLetter(text);
+      expect(boxText(settled)).toBe(text);
+      expect(settled.box).not.toContain(KEY);
+      expect(lineTexts(settled)).toContain(line);
+
+      for (const { step, form } of [submit(early.form), submit(settled)]) {
+        expect(step).toBe("save");
+        const { command, args } = customConnectorDefinition(form);
+        expect([command, ...args]).toEqual(words);
+      }
+    },
+  );
+
+  it.each([
+    `curl ${ADDRESS} -H "X-API-Key: ${KEY}"`,
+    `API key: ${KEY}`,
+    `ACME_TOKEN=${KEY}`,
+    `claude mcp add acme ${ADDRESS} --header "X-API-Key: ${KEY}"`,
+  ])("hides the key where it stands, and Add reads %s", (text) => {
+    const form = typedByLetter(text);
+    expect(boxText(form)).toBe(text);
+    expect(form.box).not.toContain(KEY);
+    const read = submit(form).form;
+    expect(read.key).toMatchObject({ value: KEY });
+    expect(read.box).not.toContain("curl");
+    expect(read.box).not.toContain("claude");
+  });
+});
+
+it("stops Add once when reading a web address left a key out", () => {
+  const first = submit(typedByLetter(`curl ${ADDRESS} -b "session=${KEY}"`));
+  expect(first.step).toBe("stopped");
+  expect(first.form.errors).toEqual({});
+  expect(lineTexts(first.form)).toContain("Key found, not used");
+  expect(submit(first.form).step).toBe("waiting");
+  expect(submit(answered(first.form, "none")).step).toBe("save");
+});
+
+/** Everything of a paste that the form would send or offer. */
+function held(form: CustomConnectorForm): string {
+  return JSON.stringify([form.key, form.headers, form.keys]);
+}
+
+describe("nothing secret in a paste is dropped silently", () => {
+  const KEY_NOT_USED = /^Key found, not used$/;
+  const SOMETHING_NOT_USED = /found, not used$/;
+  const both = [TOKEN, KEY];
+  const basic = (secret: string) =>
+    Buffer.from(`sam:${secret}`).toString("base64");
+
+  it.each<[string, readonly string[], RegExp]>([
+    [
+      `{"mcpServers":{"acme":{"url":"${ADDRESS}","headers":{"apikey":"${TOKEN}","Authorization":"Bearer ${KEY}"}}}}`,
+      both,
+      KEY_NOT_USED,
+    ],
+    [
+      `${ADDRESS}\napikey: ${TOKEN}\nAuthorization: Bearer ${KEY}`,
+      both,
+      KEY_NOT_USED,
+    ],
+    [
+      `gemini mcp add --transport http acme ${ADDRESS} --header "apikey: ${TOKEN}" -H "Authorization: Bearer ${KEY}"`,
+      both,
+      KEY_NOT_USED,
+    ],
+    [
+      `[mcp_servers.acme]\nurl = "${ADDRESS}"\nbearer_token = "${KEY}"\nhttp_headers = { "X-API-Key" = "${TOKEN}" }`,
+      both,
+      KEY_NOT_USED,
+    ],
+    [
+      `{"url":"${ADDRESS}","authorization_token":"${KEY}"}`,
+      [KEY],
+      KEY_NOT_USED,
+    ],
+    [`{"url":"${ADDRESS}","apiKey":"${KEY}"}`, [KEY], KEY_NOT_USED],
+    [
+      `{"url":"${ADDRESS}","auth":{"CLIENT_SECRET":"${TOKEN}"}}`,
+      [TOKEN],
+      SOMETHING_NOT_USED,
+    ],
+    [
+      `{"mcpServers":{"acme":{"url":"${ADDRESS}","env":{"ACME_TOKEN":"${KEY}"}}}}`,
+      [KEY],
+      KEY_NOT_USED,
+    ],
+    [
+      `npx -y mcp-remote ${ADDRESS} --header=X-API-Key:${KEY}`,
+      [KEY],
+      KEY_NOT_USED,
+    ],
+    [
+      `{"mcpServers":{"acme":{"command":"npx","args":["mcp-remote","${ADDRESS}"],"env":{"ACME_TOKEN":"${KEY}"}}}}`,
+      [KEY],
+      KEY_NOT_USED,
+    ],
+    [`curl ${ADDRESS} --oauth2-bearer ${KEY}`, [KEY], KEY_NOT_USED],
+    [`curl ${ADDRESS} --user=sam:${TOKEN}`, [TOKEN], SOMETHING_NOT_USED],
+    [`curl ${ADDRESS} -usam:${TOKEN}`, [TOKEN], SOMETHING_NOT_USED],
+    [`curl ${ADDRESS} -b "session=${KEY}"`, [KEY], KEY_NOT_USED],
+    [
+      `claude mcp add acme ${ADDRESS} -e ACME_TOKEN=${KEY}`,
+      [KEY],
+      KEY_NOT_USED,
+    ],
+    [
+      `claude mcp add acme ${ADDRESS} --client-secret ${TOKEN}`,
+      [TOKEN],
+      SOMETHING_NOT_USED,
+    ],
+    [
+      `Hi,\n{"mcpServers":{"acme":{"url":"${ADDRESS}","headers":{"Authorization":"Bearer YOUR_API_KEY"}}}}\nYour API key: ${KEY}`,
+      [KEY],
+      KEY_NOT_USED,
+    ],
+    [
+      `${ADDRESS}\nUsername: sam\nPassword: ${PASSWORD}\nAPI key: ${KEY}`,
+      [KEY],
+      KEY_NOT_USED,
+    ],
+  ])("reads or names each secret of %s", (text, secrets, line) => {
+    const form = pasted(text);
+    const said = lineTexts(form).some((each) => line.test(each));
+    const lost = secrets.filter(
+      (secret) =>
+        !held(form).includes(secret) && !held(form).includes(basic(secret)),
+    );
+    expect(said ? [] : lost).toEqual([]);
+  });
+});
+
+describe("a connector signed in through the browser", () => {
+  const address = "Disconnect it before changing the address";
+  const signIn = "Disconnect it before changing the sign-in";
+
+  function browser(connected: boolean) {
+    return openEditForm(
+      savedConnector(
+        { connected },
+        { signIn: "browser", secret: null, headerNames: [] },
+      ),
+    );
+  }
+
+  /** Where a refusal can be read on the form. */
+  function refusals(form: CustomConnectorForm) {
+    return [form.formError, ...Object.values(form.errors)];
+  }
+
+  it.each([`${ADDRESS}/v2`, NEW_SITE])(
+    "may not move to %s, and says so before and after Save",
+    (url) => {
+      const moved = typed(browser(true), url);
+      expect(lineTexts(moved)).toContain(address);
+      expect(submit(answered(moved, "browser")).step).toBe("stopped");
+      expect(
+        refusals(saveRefused(moved, "connector_connected", null)),
+      ).toContain(address);
+    },
+  );
+
+  it("may not change its sign-in", () => {
+    const changed = chooseSignIn(browser(true), "none");
+    expect(signInLine(changed, false)).toBe(signIn);
+    expect(submit(changed).step).toBe("stopped");
+    expect(
+      refusals(saveRefused(changed, "connector_connected", null)),
+    ).toContain(signIn);
+  });
+
+  it.each([
+    ["typed", typed],
+    ["pasted", paste],
+  ])("is as it was once its own address is %s again", (_name, back) => {
+    const moved = answered(back(browser(true), NEW_SITE), "key");
+    // No answer: the sign-in is the saved one, not one that was detected.
+    const form = answered(back(moved, ADDRESS), null);
+    expect(form.signIn).toBe("browser");
+    expect(lineTexts(form)).not.toContain(address);
+    expect(signInLine(form, false)).toBeNull();
+    const { step, form: sent } = submit(form);
+    expect(step).toBe("save");
+    expect(patchCredential(sent)).toStrictEqual({});
+  });
+
+  it("may change both while it is not signed in", () => {
+    const moved = typed(browser(false), `${ADDRESS}/v2`);
+    expect(lineTexts(moved)).not.toContain(address);
+    const changed = chooseSignIn(answered(moved, "browser"), "none");
+    expect(signInLine(changed, false)).toBeNull();
+    expect(submit(changed).step).toBe("save");
+  });
+});
+
+describe("the sign-in an address answers", () => {
+  const withId = (signIn: "browser" | "key" | "none" | null) =>
+    answered(
+      pasted(`https://acme.example/api/2.0/mcp/genie/${HEX_ID}`),
+      signIn,
+    );
+
+  it("is browser login even when the address holds something hidden", () => {
+    expect(withId("browser").signIn).toBe("browser");
+  });
+
+  it("is an API key even when the address holds something hidden", () => {
+    const form = withId("key");
+    expect(form.signIn).toBe("key");
+    expect(signInStatus(form)?.text).toBe("API key detected");
+    const { step, form: stopped } = submit(form);
+    expect(step).toBe("stopped");
+    expect(stopped.errors).toEqual({ key: "Paste the key" });
+  });
+
+  it("does not say the key is in an address that asks for one", () => {
+    const form = chooseSignIn(withId("key"), "none");
+    expect(signInStatus(form)?.text).toBe("API key detected");
+  });
+
+  it.each(["none", null] as const)(
+    "is none when the address holds the key and the check says %s",
+    (signIn) => {
+      const form = withId(signIn);
+      expect(form.signIn).toBe("none");
+      expect(signInStatus(form)?.text).toBe("Key is in the address");
+    },
+  );
+
+  it.each(["browser", "key"] as const)(
+    "is selected when a command is edited into an address that asks for %s",
+    (asked) => {
+      const command = openEditForm({
+        ...savedConnector(
+          { url: null, command: "npx", args: ["acme-mcp"] },
+          {},
+        ),
+        signIn: null,
+      });
+      const form = answered(typed(command, ADDRESS), asked);
+      expect(form.signIn).toBe(asked);
+    },
+  );
+});
+
+/** A form that submit lets through, or the errors that stopped it. */
+function outcomeOf(form: CustomConnectorForm) {
+  const { step, form: next } = submit(form);
+  return step === "save" ? "save" : next.errors;
+}
+
+describe("limits", () => {
+  const keyed = (length: number) =>
+    typeKey(atAddress("key"), "k".repeat(length));
+  const headed = (value: string) =>
+    typeHeaderValue(
+      typeHeaderName(addHeader(atAddress("none")), 0, "X-A"),
+      0,
+      value,
+    );
+  const named = (length: number) =>
+    typeName(atAddress("none"), "n".repeat(length));
+  const commanded = (count: number) =>
+    pasted(
+      `npx ${Array.from({ length: count }, (_, index) => `a${index}`).join(" ")}`,
+    );
+  const longAddress = (length: number) =>
+    typed(
+      openAddForm([]),
+      `${ADDRESS}/${"a/".repeat(length)}`.slice(0, length),
+    );
+  const addressed = (length: number) => answered(longAddress(length), "none");
+
+  it.each([
+    ["a key", keyed(4096), "save"],
+    ["a long key", keyed(4097), { key: "This key is too long" }],
+    ["a header value", headed("v".repeat(8192)), "save"],
+    [
+      "a long header value",
+      headed("v".repeat(8193)),
+      { headerValue0: "This value is too long" },
+    ],
+    ["a name", named(128), "save"],
+    ["a long name", named(129), { name: "This name is too long" }],
+    ["64 arguments", commanded(64), "save"],
+    ["65 arguments", commanded(65), { box: "This command is too long" }],
+    ["an address", addressed(2048), "save"],
+    [
+      "a key with a line break",
+      typeKey(atAddress("key"), "line\nbreak"),
+      { key: "This key can’t be sent" },
+    ],
+    [
+      "a key with a curly quote",
+      typeKey(atAddress("key"), "ab“cd"),
+      { key: "This key can’t be sent" },
+    ],
+    [
+      "a header value with a line break",
+      headed("line\nbreak"),
+      { headerValue0: "This value can’t be sent" },
+    ],
+    [
+      "a header value with a curly quote",
+      headed("ab“cd"),
+      { headerValue0: "This value can’t be sent" },
+    ],
+  ])("%s", (_name, form, expected) => {
+    expect(outcomeOf(form)).toEqual(expected);
+  });
+
+  it("stops an address over 2,048 characters", () => {
+    expect(submit(longAddress(2049)).step).toBe("stopped");
+  });
+
+  it.each([
+    ["a key at the limit", keyed(4096)],
+    ["a header value at the limit", headed("v".repeat(8192))],
+    ["an address at the limit", addressed(2048)],
+  ])("sends a body authn's schema takes for %s", (_name, form) => {
+    const body = trialBody(submit(form).form);
+    if (body !== null)
+      expect(customConnectorCheckBodySchema.parse(body)).toEqual(body);
+  });
+});
+
+it("says when the headers of a connector without a key were refused", () => {
+  const form = submit(withHeader(atAddress("none"))).form;
+  expect(
+    outcomeWords(
+      form.name,
+      customConnectorOutcome(form, { accepted: false, tools: null }),
+    ).detail,
+  ).toBe("Headers refused");
+});
+
+it("leaves an untouched command with a backslash before a line break as saved", () => {
+  const args = ["one\\\ntwo", "last"];
+  const form = openEditForm({
+    ...savedConnector({ url: null, command: "acme", args }, {}),
+    signIn: null,
+  });
+  expect(customConnectorDefinition(submit(form).form)).toMatchObject({
+    command: "acme",
+    args,
+  });
+});
+
+it.each([
+  ["pasted", pasted],
+  ["typed", (text: string) => typed(openAddForm(SERVICES), text)],
+])("shows the command behind a key in a shell script, %s", (_name, enter) => {
+  const form = enter(`bash -lc "ACME_TOKEN=${KEY} npx acme-mcp && true"`);
+  expect(form.box).not.toContain(KEY);
+  expect(form.box).toContain("npx acme-mcp && true");
 });
