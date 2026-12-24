@@ -560,6 +560,14 @@ export function hostOverviewTabForIntent(
   return RETIRED_HOST_OVERVIEW_TABS.get(value) ?? null;
 }
 
+/**
+ * Whether a tab takes the pane's full height on desktop. Worktrees does: its
+ * list scrolls on its own, so it cannot give the pane a height to size to.
+ */
+export function hostOverviewTabFillsPane(tab: HostOverviewTab): boolean {
+  return tab === "worktrees";
+}
+
 /** The tab-trigger group each tab draws and anchors on. */
 export const HOST_OVERVIEW_TAB_GROUPS = {
   overview: HOST_OVERVIEW.definitions.overviewTab,
