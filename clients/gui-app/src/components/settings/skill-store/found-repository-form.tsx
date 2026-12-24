@@ -545,9 +545,10 @@ function SelectAll(props: {
 }): ReactNode {
   const { tickedCount, tickableCount } = props;
   const anyTicked = tickedCount > 0;
+  const label = anyTicked ? "Clear selection" : "Select all";
   return (
     <TooltipWrapper
-      label={anyTicked ? "Clear selection" : null}
+      label={label}
       side="top"
       sideOffset={undefined}
       align="start"
@@ -557,7 +558,7 @@ function SelectAll(props: {
         <Checkbox
           checked={headerCheckboxState(tickableCount, tickedCount)}
           disabled={props.disabled || tickableCount === 0}
-          aria-label={anyTicked ? "Clear selection" : "Select all"}
+          aria-label={label}
           onCheckedChange={() => props.onChange(!anyTicked)}
         />
       </span>
