@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
+import { useEffect, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Popover } from "@/components/ui/popover";
+import { Popover, PopoverContent } from "@/components/ui/popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StatusBarUsageTrigger } from "@/components/layout/status-bar/status-bar-rate-limit-cluster";
 import { StatusBarResourceSegment } from "@/components/layout/status-bar/status-bar-resource-segment";
@@ -94,6 +95,7 @@ function clusterOf(accountCount: number): StatusBarRateLimitCluster {
 
 export function StatusBarUsageScrollFixture(props: {
   readonly cluster: StatusBarRateLimitCluster;
+  readonly warningFixture: boolean;
 }): React.ReactElement {
   const display = useStatusBarUsageDisplay();
   return (
@@ -126,6 +128,14 @@ export function StatusBarUsageScrollFixture(props: {
               <span className="block size-5" />
             </span>
           </span>
+          {props.warningFixture ? (
+            <PopoverContent
+              aria-label="Usage details"
+              onOpenAutoFocus={(event) => event.preventDefault()}
+            >
+              Usage details
+            </PopoverContent>
+          ) : null}
         </Popover>
         <StatusBarResourceSegment
           hostId={FIXTURE_HOST_ID}
@@ -142,13 +152,39 @@ export function StatusBarUsageScrollFixture(props: {
 const accountCount = Number(
   new URLSearchParams(window.location.search).get("accounts") ?? "6",
 );
+function FixtureRoot(): React.ReactElement {
+  const [failed, setFailed] = useState(true);
+  const warningFixture =
+    new URLSearchParams(window.location.search).get("warning") === "1";
+  useEffect(() => {
+    Object.assign(window, { __recoverUsage: () => setFailed(false) });
+  }, []);
+  const cluster: StatusBarRateLimitCluster = warningFixture
+    ? {
+        kind: "segments",
+        segments: [
+          accountSegment(0),
+          ...(failed
+            ? [{ ...accountSegment(1), state: "transient" as const }]
+            : []),
+        ],
+      }
+    : clusterOf(accountCount);
+  return (
+    <StatusBarUsageScrollFixture
+      cluster={cluster}
+      warningFixture={warningFixture}
+    />
+  );
+}
+
 const queryClient = createPageQueryClient();
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 createRoot(container).render(
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>
-      <StatusBarUsageScrollFixture cluster={clusterOf(accountCount)} />
+      <FixtureRoot />
     </TooltipProvider>
   </QueryClientProvider>,
 );

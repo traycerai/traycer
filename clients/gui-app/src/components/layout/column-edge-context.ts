@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
+import { watchOverlayGeometry } from "@/lib/dom/watch-overlay-geometry";
 
 /** The edge of the nearest vertical column; null outside a column. */
 export const ColumnEdgeContext = createContext<EdgeSide | null>(null);
@@ -51,7 +52,6 @@ export function useColumnOverlayGeometry({
   }>({ side: "bottom", offset: 4 });
   useLayoutEffect(() => {
     if (!open || preferred === undefined) return;
-    let frame = 0;
     const measure = (): void => {
       const node = trigger.current;
       const column =
@@ -62,7 +62,6 @@ export function useColumnOverlayGeometry({
             ? old
             : { side: "bottom", offset: 4 },
         );
-        frame = requestAnimationFrame(measure);
         return;
       }
       const button = node.getBoundingClientRect();
@@ -90,10 +89,14 @@ export function useColumnOverlayGeometry({
       setGeometry((old) =>
         old.side === side && old.offset === offset ? old : { side, offset },
       );
-      frame = requestAnimationFrame(measure);
     };
     measure();
-    return () => cancelAnimationFrame(frame);
+    return watchOverlayGeometry(
+      trigger,
+      content,
+      "[data-epic-sidebar-panel]",
+      measure,
+    );
   }, [trigger, content, preferred, open, minimumWidthRem]);
   return open && preferred !== undefined
     ? geometry

@@ -307,7 +307,6 @@ export function TaskLabelsPanel(props: {
   );
 }
 
-/** The task's labels as the panel reads them, and what the person may do. */
 function EmptyLabelCatalog(props: {
   readonly surface: TaskLabelsSurface;
   readonly labels: TaskLabels;
@@ -330,6 +329,7 @@ function EmptyLabelCatalog(props: {
   );
 }
 
+/** The task's labels as the panel reads them, and what the person may do. */
 interface TaskLabels {
   readonly ready: boolean;
   /** The person's own labels, by name. */

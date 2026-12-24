@@ -265,3 +265,28 @@ test.describe("two accounts at 1400px", () => {
     expectResourcesWhole(wide, WIDE_WIDTH_PX);
   });
 });
+
+declare global {
+  interface Window {
+    __recoverUsage: () => void;
+  }
+}
+
+test("recovers focus when a focused usage warning disappears with the panel open", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 600 });
+  await page.goto(`${fixture("status-bar-usage-scroll")}?warning=1`);
+  const warning = page.getByRole("button", { name: "Review usage failures" });
+  await warning.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("dialog", { name: "Usage details" }),
+  ).toBeVisible();
+  await expect(warning).toBeFocused();
+  await page.evaluate(() => window.__recoverUsage());
+  await expect(page.getByTestId("status-bar-rate-limit-trigger")).toBeFocused();
+  await expect(
+    page.getByRole("dialog", { name: "Usage details" }),
+  ).toBeVisible();
+});

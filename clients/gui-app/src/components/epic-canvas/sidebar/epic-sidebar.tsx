@@ -2442,7 +2442,7 @@ function ArtifactHeaderMoreMenu(props: {
     content: contentRef,
     preferred: mobile ? undefined : placement?.side,
     open: menu.open,
-    minimumWidthRem: 13,
+    minimumWidthRem: 8,
   });
 
   return (
@@ -2461,7 +2461,7 @@ function ArtifactHeaderMoreMenu(props: {
             ? "end"
             : (placement?.align ?? "start")
         }
-        className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
+        className="w-max min-w-0 max-w-[min(13rem,var(--radix-dropdown-menu-content-available-width))]"
       >
         <DropdownMenuItem
           disabledReason={selection.canSelect ? null : "No artifacts to select"}

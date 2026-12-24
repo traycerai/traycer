@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { ChevronDown } from "lucide-react";
+import { useCommandState } from "cmdk";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -165,10 +166,18 @@ export function HiddenTileTabs(props: {
               }
               const tabBox = tab.getBoundingClientRect();
               const viewport = scroller.getBoundingClientRect();
-              if (tabBox.left < viewport.left) {
-                scroller.scrollLeft += tabBox.left - viewport.left;
-              } else if (tabBox.right > viewport.right) {
-                scroller.scrollLeft += tabBox.right - viewport.right;
+              const fade =
+                Number.parseFloat(
+                  getComputedStyle(scroller).scrollPaddingRight,
+                ) || 0;
+              const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+              const leftInset = scroller.scrollLeft > 1 ? fade : 0;
+              const rightInset = scroller.scrollLeft < maxScroll - 1 ? fade : 0;
+              if (tabBox.left < viewport.left + leftInset) {
+                scroller.scrollLeft += tabBox.left - viewport.left - leftInset;
+              } else if (tabBox.right > viewport.right - rightInset) {
+                scroller.scrollLeft +=
+                  tabBox.right - viewport.right + rightInset;
               }
               tab.focus({ preventScroll: true });
             });
@@ -212,7 +221,7 @@ export function HiddenTileTabs(props: {
                     }}
                   >
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate group-data-[selected=true]/command-item:whitespace-normal group-data-[selected=true]/command-item:break-all">
+                      <span className="truncate group-data-[selected=true]/command-item:line-clamp-2 group-data-[selected=true]/command-item:whitespace-normal group-data-[selected=true]/command-item:break-all">
                         {title}
                       </span>
                       {detail === null && !preview ? null : (
@@ -227,9 +236,40 @@ export function HiddenTileTabs(props: {
                 ))}
               </CommandGroup>
             </CommandList>
+            <HiddenTabDetail items={items} />
           </Command>
         </PopoverContent>
       </Popover>
     </div>
+  );
+}
+
+function HiddenTabDetail({
+  items,
+}: {
+  readonly items: readonly HiddenTileTab[];
+}) {
+  const highlightedId = useCommandState((state) => state.value);
+  const item = items.find((entry) => entry.tab.instanceId === highlightedId);
+  if (item === undefined) return null;
+  return (
+    <details
+      key={item.tab.instanceId}
+      className="border-t border-border px-2 py-1 text-ui-xs"
+    >
+      <summary
+        className="cursor-pointer"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ")
+            event.stopPropagation();
+        }}
+      >
+        Full tab title
+      </summary>
+      <div className="max-h-32 overflow-y-auto break-all">
+        {item.title}
+        {item.detail === null ? null : ` · ${item.detail}`}
+      </div>
+    </details>
   );
 }

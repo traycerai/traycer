@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { watchOverlayGeometry } from "@/lib/dom/watch-overlay-geometry";
 import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
@@ -88,7 +89,8 @@ export function NotificationFilterMenu(
   const [placement, setPlacement] = useState<{
     side: "left" | "right" | "bottom";
     offset: number;
-  }>({ side: "bottom", offset: 4 });
+    maxHeight: number | null;
+  }>({ side: "bottom", offset: 4, maxHeight: null });
   const measure = useCallback(() => {
     const trigger = triggerRef.current;
     const feed = trigger?.closest<HTMLElement>("[data-notification-center]");
@@ -101,18 +103,39 @@ export function NotificationFilterMenu(
         16);
     const left = box.left - 12;
     const right = window.innerWidth - box.right - 12;
-    let next: { side: "left" | "right" | "bottom"; offset: number };
+    let next: {
+      side: "left" | "right" | "bottom";
+      offset: number;
+      maxHeight: number | null;
+    };
     if (right >= width)
       next = {
         side: "right",
         offset: Math.max(4, box.right - button.right + 4),
+        maxHeight: null,
       };
     else if (left >= width)
       next = {
         side: "left",
         offset: Math.max(4, button.left - box.left + 4),
+        maxHeight: null,
       };
-    else next = { side: "bottom", offset: 4 };
+    else {
+      const footerHeight =
+        feed.querySelector("footer")?.getBoundingClientRect().height ?? 0;
+      const rem =
+        Number.parseFloat(
+          getComputedStyle(document.documentElement).fontSize,
+        ) || 16;
+      next = {
+        side: "bottom",
+        offset: 4,
+        maxHeight: Math.max(
+          2 * rem,
+          Math.floor(box.bottom - button.bottom - footerHeight - 6 * rem - 8),
+        ),
+      };
+    }
     const scrollport = feed.querySelector<HTMLElement>(
       '[data-testid="notifications-feed-scrollport"]',
     );
@@ -131,7 +154,9 @@ export function NotificationFilterMenu(
       }
     }
     setPlacement((previous) =>
-      previous.side === next.side && previous.offset === next.offset
+      previous.side === next.side &&
+      previous.offset === next.offset &&
+      previous.maxHeight === next.maxHeight
         ? previous
         : next,
     );
@@ -141,14 +166,14 @@ export function NotificationFilterMenu(
     const feed = triggerRef.current?.closest<HTMLElement>(
       "[data-notification-center]",
     );
-    let frame = 0;
-    const update = () => {
-      measure();
-      frame = requestAnimationFrame(update);
-    };
-    update();
+    const stop = watchOverlayGeometry(
+      triggerRef,
+      contentRef,
+      "[data-notification-center]",
+      measure,
+    );
     return () => {
-      cancelAnimationFrame(frame);
+      stop();
       feed?.style.removeProperty("--notification-filter-space");
       reservedSpace.current = 0;
     };
@@ -202,6 +227,13 @@ export function NotificationFilterMenu(
         align={mobile || placement.side === "bottom" ? "end" : "start"}
         data-testid="notifications-filter-menu"
         className="w-52"
+        style={
+          mobile || placement.maxHeight === null
+            ? undefined
+            : {
+                maxHeight: `min(${placement.maxHeight}px, var(--radix-dropdown-menu-content-available-height))`,
+              }
+        }
         onPointerDownOutside={(event) => {
           const { clientX, clientY } = event.detail.originalEvent;
           props.onPointerDownOutside({ clientX, clientY });

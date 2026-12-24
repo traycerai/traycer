@@ -54,7 +54,9 @@ createRoot(root).render(
         <DropdownMenu>
           <DropdownMenuTrigger>Account actions</DropdownMenuTrigger>
           <DropdownMenuContent>
-            <DropdownMenuItem>Settings</DropdownMenuItem>
+            <DropdownMenuItem>
+              <span>Settings</span>
+            </DropdownMenuItem>
             <DropdownMenuItem variant="destructive">Sign out</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

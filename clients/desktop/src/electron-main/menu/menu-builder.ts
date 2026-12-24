@@ -55,7 +55,7 @@ function buildAppMenu(
   const updates = [
     ...hostUpdateItems(state, actions),
     ...restartHostItems(state, actions),
-    ...(state.canCheckForUpdates ? [checkForUpdatesItem(state, actions)] : []),
+    ...(state.canCheckForUpdates ? [checkForUpdatesItem(actions)] : []),
   ];
   return [
     {
@@ -356,7 +356,7 @@ function buildHelpMenu(
 ): MenuItemConstructorOptions {
   const updates = [
     ...restartHostItems(state, actions),
-    ...(state.canCheckForUpdates ? [checkForUpdatesItem(state, actions)] : []),
+    ...(state.canCheckForUpdates ? [checkForUpdatesItem(actions)] : []),
   ];
   return {
     id: desktopTopLevelMenuItemId("help"),
@@ -497,12 +497,10 @@ function hostUpdateItems(
 }
 
 function checkForUpdatesItem(
-  state: MenuState,
   actions: MenuBuildActions,
 ): MenuItemConstructorOptions {
   return {
     label: "Check for updates",
-    enabled: state.canCheckForUpdates,
     click: (_item, browserWindow) =>
       actions.command("app.checkForUpdates", browserWindow ?? null),
   };

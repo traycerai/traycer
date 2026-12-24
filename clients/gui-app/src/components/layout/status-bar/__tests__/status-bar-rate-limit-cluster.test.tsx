@@ -422,6 +422,37 @@ describe("desktop usage", () => {
     });
   });
 
+  it("opens the named active failure and returns focus when the secondary warning recovers", () => {
+    mocks.mobile = false;
+    mocks.focusedProvider = "codex";
+    const active = {
+      ...segmentFixture("codex", null),
+      state: "transient" as const,
+    };
+    const secondary = {
+      ...segmentFixture("grok", null),
+      state: "transient" as const,
+    };
+    mocks.cluster = { kind: "segments", segments: [active, secondary] };
+    const view = renderCluster({});
+    const trigger = screen.getByTestId("status-bar-rate-limit-trigger");
+    expect(trigger.getAttribute("aria-label")).toContain("Codex");
+    fireEvent.click(trigger);
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "codex",
+      profileId: null,
+    });
+    const warning = screen.getByRole("button", {
+      name: "Review usage failures",
+    });
+    warning.focus();
+    expect(document.activeElement).toBe(warning);
+    mocks.cluster = { kind: "segments", segments: [active] };
+    view.rerenderCluster();
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("data-state")).toBe("open");
+  });
+
   it("keeps focus on Usage across failure and gives a same-provider failure its own action", () => {
     mocks.mobile = false;
     mocks.focusedProvider = "codex";

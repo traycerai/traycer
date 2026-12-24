@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { THEME_PRESETS, type ThemePreset } from "../src/lib/theme-presets";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { paintedContrast } from "./support/color-contrast.ts";
@@ -7,6 +7,44 @@ declare global {
   interface Window {
     __setSearchTheme: (preset: ThemePreset, mode: "light" | "dark") => void;
   }
+}
+
+interface BoundaryColors {
+  readonly border: string;
+  readonly fill: string;
+  readonly surface: string;
+}
+
+function readBoundary(group: Locator): Promise<BoundaryColors> {
+  return group.evaluate((element) => {
+    const surface =
+      element.closest('[data-slot="popover-content"]') ??
+      element.closest("main");
+    if (!(surface instanceof HTMLElement))
+      throw new Error("Missing search surface");
+    const style = getComputedStyle(element);
+    return {
+      border: style.borderBottomColor,
+      fill: style.backgroundColor,
+      surface: getComputedStyle(surface).backgroundColor,
+    };
+  });
+}
+
+function expectBoundary(
+  colors: BoundaryColors,
+  label: string,
+  outer: boolean,
+): void {
+  expect(
+    paintedContrast(colors.border, colors.fill, colors.surface),
+    `${label} inner`,
+  ).toBeGreaterThanOrEqual(3);
+  if (outer)
+    expect(
+      paintedContrast(colors.border, colors.surface, colors.surface),
+      `${label} outer`,
+    ).toBeGreaterThanOrEqual(3);
 }
 
 test("searches keep a resting edge and keyboard focus, including forced colors", async ({
@@ -29,29 +67,43 @@ test("searches keep a resting edge and keyboard focus, including forced colors",
         new RegExp(`\\b${mode}\\b`),
       );
       await nextFrames(page, 2);
-      for (const name of ["Panel search", "Folder search", "Form field"]) {
+      for (const name of [
+        "Panel search",
+        "Folder search",
+        "Raised search",
+        "Form field",
+      ]) {
         const input = page.getByRole(
-          name === "Folder search" ? "combobox" : "textbox",
+          name === "Folder search" || name === "Raised search"
+            ? "combobox"
+            : "textbox",
           { name },
         );
         const group = input.locator("xpath=ancestor::fieldset");
-        const colors = await group.evaluate((element) => {
-          const main = element.closest("main");
-          if (!(main instanceof HTMLElement))
-            throw new Error("Missing search surface");
-          const style = getComputedStyle(element);
-          return {
-            border: style.borderBottomColor,
-            fill: style.backgroundColor,
-            surface: getComputedStyle(main).backgroundColor,
-          };
-        });
-        expect(
-          paintedContrast(colors.border, colors.fill, colors.surface),
-          `${preset} ${mode} ${name} ${JSON.stringify(colors)}`,
-        ).toBeGreaterThanOrEqual(3);
+        await page.mouse.move(0, 0);
+        const colors = await readBoundary(group);
+        expectBoundary(
+          colors,
+          `${preset} ${mode} ${name} rest`,
+          name === "Raised search",
+        );
+        if (name !== "Form field") {
+          await input.hover();
+          expectBoundary(
+            await readBoundary(group),
+            `${preset} ${mode} ${name} hover`,
+            name === "Raised search",
+          );
+        }
         await input.focus();
         await expect(input).toBeFocused();
+        if (name !== "Form field") {
+          expectBoundary(
+            await readBoundary(group),
+            `${preset} ${mode} ${name} focus`,
+            name === "Raised search",
+          );
+        }
         const shadow = await group.evaluate(
           (element) => getComputedStyle(element).boxShadow,
         );

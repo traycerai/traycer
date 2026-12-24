@@ -416,6 +416,7 @@ export function NotificationsPopover(
     shellStyle,
     onFilterMenuOpenChange,
   } = props;
+  const mobile = useIsMobileViewport();
   const inbox = variant === "inbox";
   const chrome = VARIANT_CHROME[variant];
   const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
@@ -542,6 +543,7 @@ export function NotificationsPopover(
     recentIds,
     skillNews.times,
     relocatedIds,
+    !mobile,
   );
   const handleFilterPointerDownOutside = useCallback(
     (point: { readonly clientX: number; readonly clientY: number }) => {

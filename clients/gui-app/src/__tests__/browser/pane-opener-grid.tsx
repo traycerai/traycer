@@ -642,7 +642,7 @@ export function RequestContext() {
   return null;
 }
 
-export function Pane() {
+function Pane() {
   const secondMounted = useSyncExternalStore(
     subscribeSecondPane,
     () => secondPane.mounted,

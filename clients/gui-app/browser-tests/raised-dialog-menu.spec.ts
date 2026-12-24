@@ -120,6 +120,27 @@ test("destructive text and keyboard outlines remain readable in every built-in t
         });
       await page.getByRole("menuitem", { name: "Settings" }).focus();
       const rest = await read();
+      const ordinary = await page
+        .getByRole("menuitem", { name: "Settings" })
+        .evaluate((item) => {
+          const plate = item.closest('[data-slot="dropdown-menu-content"]');
+          if (!(plate instanceof HTMLElement)) throw new Error("Missing menu");
+          const style = getComputedStyle(item);
+          return {
+            ink: style.color,
+            fill: style.backgroundColor,
+            outline: style.outlineColor,
+            plate: getComputedStyle(plate).backgroundColor,
+          };
+        });
+      expect(
+        paintedContrast(ordinary.ink, ordinary.fill, ordinary.plate),
+        `${mode}/${id} ordinary focused`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        paintedContrast(ordinary.outline, ordinary.fill, ordinary.plate),
+        `${mode}/${id} ordinary outline inside`,
+      ).toBeGreaterThanOrEqual(3);
       await page.keyboard.press("End");
       await expect(danger).toBeFocused();
       const focus = await read();
@@ -132,6 +153,10 @@ test("destructive text and keyboard outlines remain readable in every built-in t
       expect(entry.rest, `${mode}/${id} rest`).toBeGreaterThanOrEqual(4.5);
       expect(entry.focused, `${mode}/${id} focus`).toBeGreaterThanOrEqual(4.5);
       expect(entry.outline, `${mode}/${id} outline`).toBeGreaterThanOrEqual(3);
+      expect(
+        paintedContrast(focus.outline, focus.fill, focus.plate),
+        `${mode}/${id} destructive outline inside`,
+      ).toBeGreaterThanOrEqual(3);
       expect(focus.outlineStyle).toBe("solid");
       expect(Number.parseFloat(focus.outlineWidth)).toBeGreaterThanOrEqual(2);
     }
@@ -148,4 +173,47 @@ test("destructive text and keyboard outlines remain readable in every built-in t
   expect(forced.style).toBe("solid");
   expect(Number.parseFloat(forced.width)).toBeGreaterThanOrEqual(2);
   await expect(menu).toBeVisible();
+});
+
+test("normal focused Select options stay readable in built-in themes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(fixture("raised-dialog-menu"));
+  await page.addStyleTag({
+    content:
+      "*, *::before, *::after { transition: none !important; animation: none !important; }",
+  });
+  await page.getByRole("combobox", { name: "Notification level" }).click();
+  await page.keyboard.press("Home");
+  const option = page.getByRole("option", { name: "Automatic" });
+  for (const mode of ["light", "dark"] as const) {
+    for (const { id } of THEME_PRESETS) {
+      await page.evaluate(
+        ([preset, scheme]) => window.__setRaisedPreset(preset, scheme),
+        [id, mode] as const,
+      );
+      await nextFrames(page, 2);
+      const colors = await option.evaluate((item) => {
+        const menu = item.closest('[data-slot="select-content"]');
+        if (!(menu instanceof HTMLElement))
+          throw new Error("Missing select menu");
+        const style = getComputedStyle(item);
+        return {
+          ink: getComputedStyle(item.lastElementChild ?? item).color,
+          fill: style.backgroundColor,
+          outline: style.outlineColor,
+          plate: getComputedStyle(menu).backgroundColor,
+        };
+      });
+      expect(
+        paintedContrast(colors.ink, colors.fill, colors.plate),
+        `${mode}/${id} select ink`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        paintedContrast(colors.outline, colors.fill, colors.plate),
+        `${mode}/${id} select outline`,
+      ).toBeGreaterThanOrEqual(3);
+    }
+  }
 });

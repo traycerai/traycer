@@ -707,3 +707,68 @@ test("closing the hidden-tab list after a resize keeps focus and does not reopen
   await expect(hidden).toBeVisible();
   await expect(chooser).toBeHidden();
 });
+
+test("hidden middle tabs reveal outside both fades and long titles stay bounded", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=150&kind=chat`);
+  const scroller = page.locator(SCROLLER);
+  const middle = page.getByTestId("tab-item-fixture-chat-inst-70");
+  await middle.evaluate((element) => (element as HTMLElement).click());
+  for (const direction of ["left", "right"] as const) {
+    await scroller.evaluate((element, edge) => {
+      element.scrollLeft = edge === "left" ? 0 : element.scrollWidth;
+    }, direction);
+    await nextFrames(page, 4);
+    await page.getByTestId("hidden-tile-tabs").click();
+    await page
+      .getByRole("combobox", { name: "Search hidden tabs" })
+      .fill("Chat 70");
+    await page.keyboard.press("Enter");
+    await expect(middle).toBeFocused();
+    const distance = await middle.evaluate((element) => {
+      const scroll = element.closest<HTMLElement>(
+        '[data-testid="tab-strip-end"]',
+      );
+      if (scroll === null) throw new Error("Missing scroller");
+      const item = element.getBoundingClientRect();
+      const box = scroll.getBoundingClientRect();
+      return {
+        left: item.left - box.left,
+        right: box.right - item.right,
+        fade: Number.parseFloat(getComputedStyle(scroll).scrollPaddingRight),
+      };
+    });
+    if (direction === "left")
+      expect(distance.right).toBeGreaterThanOrEqual(distance.fade - 1);
+    else expect(distance.left).toBeGreaterThanOrEqual(distance.fade - 1);
+  }
+  await scroller.evaluate((element) => {
+    element.scrollLeft = 0;
+  });
+  const fullTitle = `Long title ${"unbroken".repeat(40)}`;
+  await middle.evaluate(
+    (element, title) => element.setAttribute("data-tab-title", title),
+    fullTitle,
+  );
+  await nextFrames(page, 4);
+  await page.getByTestId("hidden-tile-tabs").click();
+  const search = page.getByRole("combobox", { name: "Search hidden tabs" });
+  await search.fill("Long title");
+  const option = page.getByRole("option", { name: fullTitle });
+  await expect(option).toBeVisible();
+  const height = await option.evaluate(
+    (element) => element.getBoundingClientRect().height,
+  );
+  expect(height).toBeLessThan(100);
+  await page.getByText("Full tab title", { exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Hidden tabs" })).toBeVisible();
+  await expect(page.locator("details")).toHaveAttribute("open", "");
+  await expect(page.locator("details")).toContainText(fullTitle);
+  await page.screenshot({
+    path: test.info().outputPath("long-hidden-tab-title.png"),
+    animations: "disabled",
+  });
+});

@@ -1653,10 +1653,8 @@ describe("NotificationsPopover", () => {
   });
 
   it("clears every lane the mixed feed renders, not just the cloud one", async () => {
-    // The confirmation promises "every notification currently visible in this
-    // feed". In mixed mode that feed is four lanes, so a cloud-only call left
-    // the host, app-local and collaboration rows sitting there after a
-    // confirmed permanent clear.
+    // The confirmation covers the whole feed, including rows outside the
+    // current filter and page. All four mixed-feed lanes must be cleared.
     notificationFeedMode.value = "cloud";
     bindHostClient();
     useCloudNotificationsStore.getState().applySnapshot({
