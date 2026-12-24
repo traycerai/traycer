@@ -23,6 +23,7 @@ export type PasteNote =
   | "private-key"
   | "client-secret"
   | "user-password"
+  | "password"
   | "split-key"
   | "link-not-server";
 
@@ -83,7 +84,7 @@ const SITE = new RegExp(
 );
 const LOCAL_SITE = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/\S*)?$/;
 const SECRET_LABEL =
-  /(?:api[-_]?key|apikey|access[-_]?key|private[-_]?key|token|secret|passw(?:or)?d|passcode|credential|^pat$|_pat$|^key$|[-_]key$|^sig$|^auth$|^authorization$)/i;
+  /(?:api[-_]?key|apikey|access[-_]?key|private[-_]?key|token|secret|passw(?:or)?d|passcode|passphrase|credential|^pat$|_pat$|^key$|[-_]key$|^sig$|^auth$|^authorization$)/i;
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
 /** `sam@acme.example:password` */
@@ -160,40 +161,86 @@ function isSecretLabel(label: string): boolean {
   return SECRET_LABEL.test(label.replace(/^[^A-Za-z]+/, ""));
 }
 
+const AUTH_SCHEME = /^(?:bearer|basic|token)\s+/i;
+
+/** Reads the characters that match from one place on. */
+function readAt(text: string, at: number, characters: RegExp): string {
+  const sticky = new RegExp(characters, "y");
+  sticky.lastIndex = at;
+  return sticky.exec(text)?.[0] ?? "";
+}
+
+/** The rest of a quoted text, whose opening quote stands before `at`. */
+function quotedAt(text: string, at: number, quote: string): string {
+  return readAt(
+    text,
+    at,
+    quote === '"' ? /(?:\\.|[^"\\\n])+/ : new RegExp(`[^${quote}\\n]+`),
+  );
+}
+
+/**
+ * The value behind a label that starts at `label` and is followed by the value
+ * at `at`. A quoted value is read to its closing quote, spaces included, and
+ * one in an address to the next parameter.
+ */
+function valueAt(text: string, label: number, at: number): string {
+  const before = text.charAt(label - 1);
+  const first = text.charAt(at);
+  if (/["'`]/.test(first)) return quotedAt(text, at + 1, first);
+  if (/["'`]/.test(before) && !text.slice(label, at).includes(before))
+    return quotedAt(text, at, before);
+  return /[?&#]/.test(before)
+    ? readAt(text, at, /[^\s"'`<>&#]+/)
+    : readAt(text, at, /[^\s"'`]+/).replace(/[,;)}\]>]+$/, "");
+}
+
 /**
  * Every secret a text holds, longest first. Each pattern starts only where a
- * run of characters starts, so a long paste is read in one pass.
+ * run of characters starts and no value is read twice, so a long paste is read
+ * in one pass.
  */
 function secretsIn(text: string): readonly string[] {
   const found = new Set<string>();
-  const add = (value: string | undefined): void => {
-    if (
-      value !== undefined &&
-      value.length >= 6 &&
-      !value.includes(MARK) &&
-      !isPlaceholder(value)
-    )
+  const add = (value: string): void => {
+    if (value.length >= 6 && !value.includes(MARK) && !isPlaceholder(value))
       found.add(value);
   };
-  for (const [, password] of text.matchAll(/:\/\/[^\s/:@"']*:([^\s/@"']+)@/g))
+  const addLabelled = (
+    labels: RegExp,
+    take: (value: string) => string,
+  ): void => {
+    let read = 0;
+    for (const match of text.matchAll(labels)) {
+      const [whole, label = ""] = match;
+      const at = match.index + whole.length;
+      if (match.index < read || !isSecretLabel(label)) continue;
+      const value = valueAt(text, match.index, at);
+      read = at + value.length;
+      add(take(value));
+    }
+  };
+  addLabelled(
+    /(?<![\w-])([\w-]+)["']?\s*(?:=|:(?!\/\/))\s*(?:(?:bearer|basic|token)\s+)?/gi,
+    (value) => value.replace(AUTH_SCHEME, ""),
+  );
+  addLabelled(/(?<![\w-])([\w-]+)\s+is\s+/gi, (value) =>
+    digitCount(value) > 0 ? value.replace(/[.!?]+$/, "") : "",
+  );
+  addLabelled(/(?<!\S)(--?[A-Za-z][\w-]*)\s+(?=[^\s-])/g, (value) => value);
+  for (const [, phrase = ""] of text.matchAll(
+    /^[^\n:"'{]{0,40}\bpass(?:word|code|phrase)[ \t]*:[ \t]*([^\s"'].*)$/gim,
+  ))
+    add(phrase.trim());
+  for (const [, password = ""] of text.matchAll(
+    /:\/\/[^\s/:@"']*:([^\s/"']+)@/g,
+  ))
     add(password);
-  for (const [, label = "", value] of text.matchAll(
-    /(?<![\w-])([\w-]+)["']?\s*(?:=|:(?!\/\/))\s*["']?(?:(?:bearer|basic|token)\s+)?([^\s"'&#,;<>]+)/gi,
-  ))
-    if (isSecretLabel(label)) add(value);
-  for (const [, label = "", value = ""] of text.matchAll(
-    /(?<![\w-])([\w-]+)\s+is\s+["']?([^\s"',;<>]+)/gi,
-  ))
-    if (isSecretLabel(label) && digitCount(value) > 0)
-      add(value.replace(/[.!?)]+$/, ""));
-  for (const [, label = "", value] of text.matchAll(
-    /(?:^|\s)--?([A-Za-z][\w-]*)\s+["']?([^\s"'-][^\s"']*)/g,
-  ))
-    if (isSecretLabel(label)) add(value);
-  for (const [, password] of text.matchAll(
-    /(?:^|\s)-u\s+["']?[^\s:"']+:([^\s"']+)/g,
-  ))
-    add(password);
+  for (const match of text.matchAll(/(?<!\S)-u\s+(["']?)[^\s:"']+:/g)) {
+    const at = match.index + match[0].length;
+    const [, quote = ""] = match;
+    add(quote === "" ? valueAt(text, 0, at) : quotedAt(text, at, quote));
+  }
   for (const chunk of text.split(/[\s"'`<>,]+/)) {
     const word = chunk.replace(/[.,;!?)]+$/, "");
     if (isSurelyKey(word)) add(word);
@@ -201,7 +248,7 @@ function secretsIn(text: string): readonly string[] {
       for (const part of word.split(/[=/&?#:@]+/))
         if (isSurelyKey(part)) add(part);
   }
-  for (const [, password] of text.matchAll(EMAIL_LOGIN)) add(password);
+  for (const [, password = ""] of text.matchAll(EMAIL_LOGIN)) add(password);
   return [...found].sort((a, b) => b.length - a.length);
 }
 
@@ -303,11 +350,9 @@ export function hasShellOperators(line: string): boolean {
 }
 
 function quotedWord(word: string): string {
-  const plain =
-    !hasShellOperators(word) &&
-    commandWords(word).length === 1 &&
-    commandWords(word)[0] === word;
-  if (plain) return word;
+  // Read with a word behind it, which a last backslash would swallow.
+  const [first, second] = commandWords(`${word} x`);
+  if (!hasShellOperators(word) && first === word && second === "x") return word;
   if (!/["\\$`]/.test(word)) return `"${word}"`;
   if (!word.includes("'")) return `'${word}'`;
   return `"${word.replace(/["\\$`]/g, "\\$&")}"`;
@@ -844,6 +889,17 @@ function keyLabel(text: string, key: string): string {
   return label.length > 32 || secretsIn(label).length > 0 ? "" : label;
 }
 
+/** A mixed value right after "API key:" is one, whatever characters it uses. */
+function isLabelledKey(value: string): boolean {
+  return (
+    /^[!-~]{8,4096}$/.test(value) &&
+    !isPlaceholder(value) &&
+    digitCount(value) >= 2 &&
+    /[a-z]/i.test(value) &&
+    (/[^\w.:/-]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)))
+  );
+}
+
 /** Every key in a text without its links, in reading order. */
 function keysIn(text: string, original: string): readonly PastedKey[] {
   const keys = new Set<string>();
@@ -852,6 +908,13 @@ function keysIn(text: string, original: string): readonly PastedKey[] {
   )) {
     const key = word.replace(/[.,;!?)]+$/, "");
     if (looksLikeKey(key)) keys.add(key);
+  }
+  for (const [, word = ""] of text.matchAll(
+    /\b(?:api[ _-]?key|token|key)\b[ \t]*[:=][ \t]*["'`*]*([^\s"'`]{8,})/gi,
+  )) {
+    const key = word.replace(/[.,;*]+$/, "");
+    if (![...keys].some((read) => key.includes(read)) && isLabelledKey(key))
+      keys.add(key);
   }
   for (const word of text.split(/[\s"'`*<>(),]+/)) {
     const key = word.replace(/[.,;!?]+$/, "");
@@ -914,6 +977,8 @@ function readProse(text: string): PasteReading {
     else if (only !== undefined && isSplitKey(text, only.key))
       draft.notes = ["split-key"];
     else if (only !== undefined) draft.key = only.key;
+    else if (/\bpass(?:word|code|phrase)\b[ \t]*[:=][ \t]*\S/i.test(rest))
+      draft.notes = ["password"];
   }
   if (servers.length > 0)
     return {

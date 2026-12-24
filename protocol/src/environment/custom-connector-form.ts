@@ -345,6 +345,44 @@ export function canKeepSavedKey(form: CustomConnectorForm): boolean {
   );
 }
 
+/** A secret of this environment, as the settings list it. */
+export interface SavedSecret {
+  readonly secretId: string;
+  readonly name: string;
+  readonly kind: string;
+  /** Each host it may be sent to, with or without a port. */
+  readonly destinations: readonly string[];
+  readonly revoked: boolean;
+}
+
+/** The secrets to pick a key from: those that may be sent to this address. */
+export function savedSecretsFor(
+  form: CustomConnectorForm,
+  secrets: readonly SavedSecret[],
+): readonly { readonly id: string; readonly name: string }[] {
+  const { mode, target } = form;
+  if (target?.kind !== "web") return [];
+  const { hostname } = new URL(target.url);
+  const usable = secrets
+    .filter(
+      (secret) =>
+        !secret.revoked &&
+        // A key typed into another connector's form belongs to that connector.
+        secret.kind !== "mcp_credential" &&
+        secret.destinations.some(
+          (host) => host.replace(/:\d+$/, "").toLowerCase() === hostname,
+        ),
+    )
+    .map(({ secretId, name }) => ({ id: secretId, name }));
+  const saved = mode.kind === "edit" ? mode.saved.signIn?.secret : null;
+  return saved == null ||
+    saved.owned ||
+    !onSavedSite(form) ||
+    usable.some(({ id }) => id === saved.id)
+    ? usable
+    : [{ id: saved.id, name: saved.name }, ...usable];
+}
+
 /** The address to ask authn about, or null. */
 export function addressToCheck(form: CustomConnectorForm): string | null {
   return form.target?.kind === "web" && form.target.check.kind === "checking"
@@ -388,6 +426,15 @@ function showText(
   return { ...form, box, marks };
 }
 
+/** The box once it is read. Spaces around a text that is still typed stay. */
+function showSettled(
+  form: CustomConnectorForm,
+  text: string,
+): CustomConnectorForm {
+  const next = showText(form, text, false);
+  return next.box === form.box.trim() ? { ...next, box: form.box } : next;
+}
+
 function listed(words: readonly string[]): string {
   const last = words.at(-1) ?? "";
   return words.length < 2
@@ -409,6 +456,8 @@ function noteWords(note: PasteNote): string {
       return "Client ID and secret found, not used";
     case "user-password":
       return "Username and password found, not used";
+    case "password":
+      return "Password found, not used";
     case "split-key":
       return "Key is split over two lines, not used";
     case "link-not-server":
@@ -742,7 +791,7 @@ function settleAddress(
 export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   const text = boxText(form);
   if (holdsBrokenMark(text)) return { ...form, target: null, read: "" };
-  if (text === form.read) return showText(form, text, false);
+  if (text === form.read) return showSettled(form, text);
   if (looksLikeKey(text) && (!text.includes(".") || text.startsWith("eyJ")))
     return takeKey(form, text, null, []);
   const service =
@@ -756,11 +805,10 @@ export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
       boxOffer: null,
     };
   const url = webAddress(text);
-  if (url !== null)
-    return settleAddress(showText(form, text, false), text, url);
+  if (url !== null) return settleAddress(showSettled(form, text), text, url);
   if (form.asCommand || isCommandLine(text))
     return {
-      ...showText(form, text, false),
+      ...showSettled(form, text),
       read: text,
       target: { kind: "command" },
       name: form.nameTyped ? form.name : commandName(commandWords(text)),

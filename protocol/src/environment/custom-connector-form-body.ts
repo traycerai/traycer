@@ -14,6 +14,7 @@ import {
   type CustomConnectorForm,
   type CustomConnectorHeader,
   type CustomConnectorKey,
+  type SavedCustomConnector,
 } from "./custom-connector-form";
 import { commandWords } from "./custom-connector-paste";
 
@@ -45,6 +46,12 @@ export interface CustomConnectorCreateCredential {
 export type CustomConnectorPatchCredential =
   | CustomConnectorCredentialPatch
   | { readonly pat: null; readonly customHeaders: null }
+  /** A service's own row takes its key as a released app sends it. */
+  | {
+      readonly customHeaders: null;
+      readonly pat?: string;
+      readonly patSecretId?: string;
+    }
   | Readonly<Record<string, never>>;
 
 export function customConnectorDefinition(
@@ -159,6 +166,8 @@ function headerChanges(
 export function patchCredential(
   form: CustomConnectorForm,
 ): CustomConnectorPatchCredential {
+  if (form.mode.kind === "key-only")
+    return { customHeaders: null, ...keyFields(form.key) };
   const saved = form.mode.kind === "edit" ? form.mode.saved : null;
   if (form.target?.kind !== "web")
     return saved?.url == null ? {} : { pat: null, customHeaders: null };
@@ -187,6 +196,26 @@ export function patchCredential(
         ...(sameKey ? {} : keyFields(form.key)),
         ...customHeaderChanges,
       };
+}
+
+/**
+ * The credential part of a second Add. The first one saved `added`, whose
+ * browser sign-in did not finish, and the form may have changed since.
+ */
+export function patchAddedCredential(
+  form: CustomConnectorForm,
+  added: CustomConnectorForm,
+): CustomConnectorPatchCredential {
+  const saved: SavedCustomConnector = {
+    ...customConnectorDefinition(added),
+    signIn: {
+      signIn: "browser",
+      keyHeader: null,
+      secret: null,
+      headerNames: Object.keys(typedHeaders(added.headers)),
+    },
+  };
+  return patchCredential({ ...form, mode: { kind: "edit", saved } });
 }
 
 /**
@@ -240,10 +269,24 @@ export type CustomConnectorOutcome =
   | { readonly kind: "key-refused" }
   | { readonly kind: "not-checked" };
 
+export type CustomConnectorTrial = Pick<
+  CustomConnectorCheckAnswer,
+  "accepted" | "tools"
+>;
+
+/** How the last try ended, for "Add anyway", which tries nothing again. */
+export function lastTrial(
+  form: CustomConnectorForm,
+): CustomConnectorTrial | null {
+  return form.keyTrial === null
+    ? null
+    : { accepted: form.keyTrial === "refused" ? false : null, tools: null };
+}
+
 /** `trial` is the answer to `trialBody`, null when nothing was tried. */
 export function customConnectorOutcome(
   form: CustomConnectorForm,
-  trial: Pick<CustomConnectorCheckAnswer, "accepted" | "tools"> | null,
+  trial: CustomConnectorTrial | null,
 ): CustomConnectorOutcome {
   const { mode, target } = form;
   if (mode.kind === "edit") return { kind: "saved" };
