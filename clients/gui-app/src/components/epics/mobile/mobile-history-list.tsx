@@ -365,7 +365,8 @@ const PINNED_SHOWN = 2;
  * the title being typed.
  */
 function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
-  const { items, sort, selectionMode, onTrayOpenChange } = props;
+  const { items, sort, selectionMode, openTrayEpicId, onTrayOpenChange } =
+    props;
   const now = useSampledNow();
   const [pinnedUnfolded, setPinnedUnfolded] = useState(false);
   // The row whose tray or menu was opened last. It is not folded away under the
@@ -378,6 +379,11 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
     },
     [onTrayOpenChange],
   );
+  const changePinnedFold = (unfolded: boolean) => {
+    setPinnedUnfolded(unfolded);
+    setActedEpicId(null);
+    if (openTrayEpicId !== null) onTrayOpenChange(openTrayEpicId, false);
+  };
   const preserved = items.filter((item) => item.isPreservedOrphan === true);
   const ordinary = items.filter((item) => item.isPreservedOrphan !== true);
   const groups = groupHistoryRows(ordinary, sort, now);
@@ -391,7 +397,7 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
       selectionMode={selectionMode}
       isSelected={props.selectedIds.has(item.epicId)}
       isOpen={props.openEpicIds.has(item.epicId)}
-      isTrayOpen={props.openTrayEpicId === item.epicId}
+      isTrayOpen={openTrayEpicId === item.epicId}
       isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
       onTrayOpenChange={handleTrayOpenChange}
       onMenuOpen={setActedEpicId}
@@ -413,19 +419,18 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
       )}
       <ul data-testid="epics-list-rows">
         {groups.flatMap((group) => {
-          const folded =
-            props.foldsPinned && group.key === "pinned" && !pinnedUnfolded;
-          const shown = folded
-            ? group.items.filter(
-                (item, index) =>
-                  index < PINNED_SHOWN || item.epicId === actedEpicId,
-              )
-            : group.items;
-          const folds = folded
-            ? shown.length < group.items.length
-            : props.foldsPinned &&
-              group.key === "pinned" &&
-              group.items.length > PINNED_SHOWN;
+          const folds =
+            props.foldsPinned &&
+            group.key === "pinned" &&
+            group.items.length > PINNED_SHOWN;
+          const shown =
+            folds && !pinnedUnfolded
+              ? group.items.filter(
+                  (item, index) =>
+                    index < PINNED_SHOWN || item.epicId === actedEpicId,
+                )
+              : group.items;
+          const unfolded = shown.length === group.items.length;
           return [
             <li
               key={`group:${group.key}`}
@@ -441,11 +446,11 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
                 <Button
                   variant="muted"
                   size="xs"
-                  aria-expanded={pinnedUnfolded}
-                  onClick={() => setPinnedUnfolded(!pinnedUnfolded)}
+                  aria-expanded={unfolded}
+                  onClick={() => changePinnedFold(!unfolded)}
                 >
                   {historyPinnedFoldLabel({
-                    unfolded: pinnedUnfolded,
+                    unfolded,
                     items: ordinary,
                     hasNextPage: props.hasNextPage,
                   })}

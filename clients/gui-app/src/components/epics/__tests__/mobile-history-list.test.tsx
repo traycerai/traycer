@@ -1336,7 +1336,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
     });
 
-    it("keeps the one whose tray is open when others move above it", async () => {
+    it("keeps the one whose tray is open when others move above it, until folded", async () => {
       testState.items = pinned;
       renderPanel("page", "/");
       const [, second] = await screen.findAllByTestId("epics-list-row-card");
@@ -1349,12 +1349,18 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         }));
       });
 
-      expect(
+      const openTrays = () =>
         screen
           .getAllByTestId("epics-list-row")
           .filter((row) => row.getAttribute("data-tray-open") === "true")
-          .map((row) => within(row).getByRole("link").ariaLabel),
-      ).toEqual(["Open task Pinned 2"]);
+          .map((row) => within(row).getByRole("link").ariaLabel);
+      expect(openTrays()).toEqual(["Open task Pinned 2"]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+      expect(screen.queryByText("Pinned 2")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Show all 3" }));
+      expect(screen.getByText("Pinned 2")).not.toBeNull();
+      expect(openTrays()).toEqual([]);
     });
 
     it("gives no number while more of them may follow", async () => {
