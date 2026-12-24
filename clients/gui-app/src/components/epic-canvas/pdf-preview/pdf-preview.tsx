@@ -44,6 +44,7 @@ import { useWheelZoom } from "@/hooks/ui/use-wheel-zoom";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import { DocumentSearchBar } from "@/components/epic-canvas/document-preview/document-search-bar";
 import { DocumentPreviewToolbar } from "@/components/epic-canvas/document-preview/document-preview-toolbar";
+import { useRegisterTileFindOpener } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { FileCommentContext } from "../document-preview/file-comment-context";
 import { PdfComments } from "./pdf-comments";
 import { pdfDataFileUrls } from "./pdf-asset-urls";
@@ -505,6 +506,15 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
     () => setOutlineOpen((value) => !value),
     [],
   );
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    // Already open: select its words, ready to be typed over.
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, []);
+  useRegisterTileFindOpener(documentReady ? openSearch : null);
+
   const toggleSearch = useCallback(() => {
     if (searchOpen) {
       closeSearch();

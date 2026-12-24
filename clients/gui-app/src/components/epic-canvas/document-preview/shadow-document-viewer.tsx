@@ -20,6 +20,7 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { appLogger } from "@/lib/logger";
 import { isFindEngineSupported } from "@/lib/find-engine/find-engine";
+import { useRegisterTileFindOpener } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { registerTileSelectionRoot } from "@/lib/commands/tile-select-all";
 import { useOpenLink } from "@/lib/links/open-link";
 import { usePinchZoom, type PinchFocal } from "@/hooks/ui/use-pinch-zoom";
@@ -476,6 +477,16 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
     setMatchState(null);
     renderedRef.current?.find.search("");
   }, []);
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    // Already open: select its words, ready to be typed over.
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, []);
+  useRegisterTileFindOpener(
+    documentReady && searchSupported ? openSearch : null,
+  );
 
   const toggleSearch = useCallback(() => {
     if (searchOpen) {
