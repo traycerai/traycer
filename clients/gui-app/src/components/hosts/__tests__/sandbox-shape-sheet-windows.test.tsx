@@ -117,8 +117,8 @@ describe("<SandboxShapeSheet />", () => {
       expect(
         screen.getAllByRole("option").map((option) => option.textContent),
       ).toEqual([
-        sizeOption("1 vCPU · 4 GB", null, "$0.25/h"),
-        sizeOption("2 vCPU · 8 GB", null, "$0.50/h"),
+        sizeOption("1 vCPU · 4 GB", "10 GB disk", "$0.25/h"),
+        sizeOption("2 vCPU · 8 GB", "20 GB disk", "$0.50/h"),
       ]);
     });
 

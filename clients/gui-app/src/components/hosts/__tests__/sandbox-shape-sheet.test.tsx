@@ -276,10 +276,23 @@ describe("<SandboxShapeSheet />", () => {
     fireEvent.click(size);
     expect(
       screen.getByRole("option", { name: /1 vCPU · 1 GB/ }).textContent,
-    ).toBe(sizeOption("1 vCPU · 1 GB", null, "$0.08/h"));
+    ).toBe(sizeOption("1 vCPU · 1 GB", "10 GB disk", "$0.08/h"));
     expect(
       screen.getByRole("option", { name: /4 vCPU · 8 GB/ }).textContent,
-    ).toBe(sizeOption("4 vCPU · 8 GB", null, "from $0.08/h"));
+    ).toBe(sizeOption("4 vCPU · 8 GB", "40 GB disk", "from $0.08/h"));
+  });
+
+  it("shows a fixed listed size's disk, and no disk for a size that grows", () => {
+    state.catalogueInUse = mixedLadderCatalogue(80, 50);
+    renderSheet(vi.fn());
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([
+      sizeOption("2 vCPU · 4 GB", GROWS_LINE, "$0.14–$1.44/h"),
+      sizeOption("4 vCPU · 8 GB", "80 GB disk", "$0.26/h"),
+    ]);
   });
 
   it("shows growing Linux starts and their disk-based prices, keeping a chosen disk across sizes", () => {
@@ -359,7 +372,7 @@ describe("<SandboxShapeSheet />", () => {
     const size = screen.getByRole("combobox", { name: "Size" });
     fireEvent.click(size);
     const fixedOption = screen.getByRole("option", {
-      name: sizeOption("2 vCPU · 4 GB", null, "$0.13/h"),
+      name: sizeOption("2 vCPU · 4 GB", "80 GB disk", "$0.13/h"),
     });
     fireEvent.click(fixedOption);
     expect(size.textContent).toBe("2 vCPU · 4 GB");
@@ -390,7 +403,7 @@ describe("<SandboxShapeSheet />", () => {
       expect(option.textContent).toBe(
         sizeOption(
           "2 vCPU · 4 GB",
-          growingFirst ? GROWS_LINE : null,
+          growingFirst ? GROWS_LINE : "50 GB disk",
           "$0.10/h",
         ),
       );
@@ -436,7 +449,7 @@ describe("<SandboxShapeSheet />", () => {
     expect(new Set(initialOptionLabels).size).toBe(2);
     fireEvent.click(
       screen.getByRole("option", {
-        name: sizeOption("2 vCPU · 4 GB", null, "$0.10/h"),
+        name: sizeOption("2 vCPU · 4 GB", "50 GB disk", "$0.10/h"),
       }),
     );
 
@@ -515,7 +528,7 @@ describe("<SandboxShapeSheet />", () => {
     fireEvent.click(size);
     fireEvent.click(
       screen.getByRole("option", {
-        name: sizeOption("2 vCPU · 4 GB", null, "$0.10/h"),
+        name: sizeOption("2 vCPU · 4 GB", "50 GB disk", "$0.10/h"),
       }),
     );
     expect(disk.disabled).toBe(true);
@@ -528,7 +541,9 @@ describe("<SandboxShapeSheet />", () => {
       .getAllByRole("option")
       .map((option) => option.textContent);
     expect(optionLabels).toHaveLength(2);
-    expect(optionLabels[0]).toBe(sizeOption("2 vCPU · 4 GB", null, "$0.10/h"));
+    expect(optionLabels[0]).toBe(
+      sizeOption("2 vCPU · 4 GB", "50 GB disk", "$0.10/h"),
+    );
     expect(optionLabels[1]).toContain(GROWS_LINE);
 
     fireEvent.click(screen.getByRole("option", { name: /Grows to/ }));

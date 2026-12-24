@@ -33,13 +33,13 @@ import { expect } from "vitest";
 export const NO_DESKTOP_ON_WINDOWS = "No desktop or Computer Use on Windows.";
 export const GROWS_LINE = "Grows to 16 vCPU · 64 GB";
 
-/** A Size option's text: the size, what it grows to and its price. */
+/** A Size option's text: the size, what it grows to or its disk, and its price. */
 export function sizeOption(
   size: string,
-  growth: string | null,
+  detail: string | null,
   price: string | null,
 ): string {
-  return [size, growth, price].filter((part) => part !== null).join("");
+  return [size, detail, price].filter((part) => part !== null).join("");
 }
 
 export function diskField(): HTMLInputElement {

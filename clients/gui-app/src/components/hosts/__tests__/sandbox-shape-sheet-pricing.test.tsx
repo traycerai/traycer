@@ -252,10 +252,10 @@ describe("<SandboxShapeSheet />", () => {
     fireEvent.click(size);
     expect(
       screen.getByRole("option", { name: /4 vCPU · 8 GB/ }).textContent,
-    ).toBe(sizeOption("4 vCPU · 8 GB", null, "$0.08/h"));
+    ).toBe(sizeOption("4 vCPU · 8 GB", "40 GB disk", "$0.08/h"));
     expect(
       screen.getByRole("option", { name: /2 vCPU · 4 GB/ }).textContent,
-    ).toBe(sizeOption("2 vCPU · 4 GB", null, null));
+    ).toBe(sizeOption("2 vCPU · 4 GB", "20 GB disk", null));
   });
 
   it("opens on the configuration's defaults, shape and periods, when the person has no pick", () => {
