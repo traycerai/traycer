@@ -211,7 +211,9 @@ export function settledHistoryContribution(
   const held = settled.get(key);
   if (held === undefined || holds.has(key)) return null;
   // The fraction orders this window's reads only; it says nothing in another.
-  return { ...held, readStartedAt: Math.floor(held.readStartedAt) };
+  const readStartedAt = Math.floor(held.readStartedAt);
+  // Ahead of the clock, which was set back: no other window can place it.
+  return readStartedAt > Date.now() ? null : { ...held, readStartedAt };
 }
 
 const PENDING: HistoryHostContributionState = { kind: "pending" };

@@ -595,6 +595,23 @@ describe("noteUnfilteredHistoryContribution read ordering", () => {
       expect(here.shown()).toBe(newer);
     });
 
+    it("hands nothing on while the clock, once set back, is behind its answer", async () => {
+      vi.setSystemTime(2_000);
+      const here = await openWindow();
+      const there = await openWindow();
+      there.read(older);
+      vi.setSystemTime(1_001);
+      there.read(older);
+      vi.setSystemTime(1_002);
+      here.read(newer);
+
+      expect(there.handOn()).toBeNull();
+      expect(here.shown()).toBe(newer);
+
+      vi.setSystemTime(2_000);
+      expect(there.handOn()).not.toBeNull();
+    });
+
     it("hands nothing on while a read is under way", async () => {
       const here = await openWindow();
       here.read(older);
