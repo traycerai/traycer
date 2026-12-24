@@ -3029,21 +3029,28 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     element: lowerSurfacesElement,
     height: lowerSurfacesHeight,
   } = useMeasuredElementHeight(!view.surfaceVisible);
+  // Every bubble holds the jump, so it reads the messages when it runs instead
+  // of being remade with each of them. Written before the effects that jump.
+  const messagesRef = useRef(view.messages);
+  useLayoutEffect(() => {
+    messagesRef.current = view.messages;
+  }, [view.messages]);
   // Shared transcript jump: resolve the owning message, expand the card via its
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
   // here so the two navigations behave identically.
   const scrollToBlock = useCallback(
     (blockId: string, card: ChatScrollCardKind, glide: QuoteGlide): void => {
+      const messages = messagesRef.current;
       if (
         pendingComposerInterviewBlockId === blockId ||
-        isStreamingInterviewBlock(view.messages, blockId)
+        isStreamingInterviewBlock(messages, blockId)
       ) {
         highlightComposerBlock(blockId);
         return;
       }
       clearComposerHighlight();
-      const messageId = messageIdForBlock(view.messages, blockId);
+      const messageId = messageIdForBlock(messages, blockId);
       if (messageId === null) return;
       if (card === "subagent") {
         useSubagentOpenStore
@@ -3069,7 +3076,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       highlightComposerBlock,
       pendingComposerInterviewBlockId,
       props.node.instanceId,
-      view.messages,
     ],
   );
   const scrollToTranscriptBlock = useCallback(

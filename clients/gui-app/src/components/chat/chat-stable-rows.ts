@@ -104,7 +104,7 @@ type ChatMessageComparableField = Exclude<keyof ChatMessage, "id">;
  * field here would make an actually-changed row look unchanged to LegendList
  * and freeze a row's rendered content mid-stream.
  */
-const CHAT_MESSAGE_FIELD_UNCHANGED: {
+export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   readonly [K in ChatMessageComparableField]: (
     a: ChatMessage,
     b: ChatMessage,

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import {
@@ -199,6 +200,34 @@ describe("<EpicConnectionStatusReader />", () => {
     expect(screen.getByText("Connecting…")).not.toBeNull();
     expect(screen.getByText("Connecting to server")).not.toBeNull();
     expect(screen.queryByText("Reconnecting…")).toBeNull();
+  });
+
+  it("redraws a consumer of the status only when what it says changes", () => {
+    const drawn = vi.fn<(text: string) => void>();
+    const Consumer = memo(function Consumer(props: {
+      readonly status: EpicConnectionStatus;
+    }) {
+      drawn(props.status.text);
+      return null;
+    });
+    const tree = () => (
+      <EpicConnectionStatusReader epicId="epic-a" durability={null}>
+        {(status) => <Consumer status={status} />}
+      </EpicConnectionStatusReader>
+    );
+    mocks.hostTransportStatus = "connecting";
+    mocks.useEpicSyncPillState.mockReturnValue("connecting");
+    const view = render(tree());
+    expect(drawn.mock.calls).toEqual([["Connecting…"]]);
+
+    view.rerender(tree());
+    expect(drawn.mock.calls).toEqual([["Connecting…"]]);
+
+    mocks.hostTransportStatus = "reconnecting";
+    mocks.useEpicSyncPillState.mockReturnValue("reconnecting");
+    view.rerender(tree());
+
+    expect(drawn.mock.calls).toEqual([["Connecting…"], ["Reconnecting…"]]);
   });
 
   it("renders reconnecting as a warning immediately on a host-link drop", () => {

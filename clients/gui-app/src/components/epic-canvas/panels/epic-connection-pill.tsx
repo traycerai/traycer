@@ -1,4 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { shallow } from "zustand/shallow";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   useEpicArtifactSyncReading,
   useEpicHasFreshCloudSyncStatus,
@@ -125,14 +127,31 @@ export function EpicConnectionStatusReader(
 ): ReactNode {
   const { state, selected, rawSelected, linkDownTooLong } =
     usePillReading(props);
-  return props.children({
-    text: selected.indicator.label ?? selected.indicator.ariaLabel,
-    sentences: [rawSelected.indicator, ...rawSelected.alsoReported].map(
-      (indicator) => indicator.tooltip ?? indicator.ariaLabel,
-    ),
-    severity: selected.indicator.severity,
-    announcement: warningAnnouncement(state, rawSelected, linkDownTooLong),
-  });
+  // The planes it reads publish far more often than what they say changes.
+  const status = useStableValue<EpicConnectionStatus>(
+    {
+      text: selected.indicator.label ?? selected.indicator.ariaLabel,
+      sentences: [rawSelected.indicator, ...rawSelected.alsoReported].map(
+        (indicator) => indicator.tooltip ?? indicator.ariaLabel,
+      ),
+      severity: selected.indicator.severity,
+      announcement: warningAnnouncement(state, rawSelected, linkDownTooLong),
+    },
+    sameConnectionStatus,
+  );
+  return props.children(status);
+}
+
+function sameConnectionStatus(
+  a: EpicConnectionStatus,
+  b: EpicConnectionStatus,
+): boolean {
+  return (
+    a.text === b.text &&
+    a.severity === b.severity &&
+    a.announcement === b.announcement &&
+    shallow(a.sentences, b.sentences)
+  );
 }
 
 const STATUS_DOT_CLASS: Readonly<Record<EpicConnectionSeverity, string>> = {
