@@ -5,15 +5,23 @@ import {
   useSandboxConfigurations,
   type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
-import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  configurationForPick,
+  configurationKeyOf,
+  type SandboxPageConfiguration,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import {
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  readEnvironmentPickSnapshot,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import {
   clearRequestedSandboxesConfiguration,
   sandboxSettingsRowAnchor,
+  selectSandboxesTab,
   useSandboxesPageStore,
   type SandboxesPageConfigurationId,
 } from "@/stores/sandboxes/sandboxes-page-store";
@@ -57,6 +65,7 @@ function sandboxEnvironmentPick(
  * configuration a caller opened the page on, once that team's environment is
  * known, as the act that opened it (`followPick`): a pick the person made
  * meanwhile stays. A team that never resolves leaves the pick where it is.
+ * Either way the page opens on its list, whichever tab was last used there.
  */
 export function useApplyRequestedSandboxesConfiguration(): void {
   const reads = useSandboxConfigurations();
@@ -91,6 +100,11 @@ export function useApplyRequestedSandboxesConfiguration(): void {
           .requestReveal("sandboxes", sandboxSettingsRowAnchor(summary.id));
       }
     }
+    const shown = configurationForPick(
+      reads.configurations,
+      readEnvironmentPickSnapshot(),
+    );
+    selectSandboxesTab(configurationKeyOf(shown), "list");
     clearRequestedSandboxesConfiguration();
   }, [reads, requested]);
 }

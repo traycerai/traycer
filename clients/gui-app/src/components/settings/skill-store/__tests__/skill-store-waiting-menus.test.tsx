@@ -126,8 +126,8 @@ describe("what the dropdown says of what waits", () => {
       fields: { mode: "self_evolving", waiting: [PROPOSAL] },
       expected: [
         "Self-evolving Agents change it at once.",
-        "Supervised Nothing changes until an admin accepts it. The change in use then stops until an admin accepts it.",
-        "Frozen Agents can't change it. The change in use then stops until an admin accepts it.",
+        "Supervised Nothing changes until an admin accepts it. The change in use then stops and waits.",
+        "Frozen Agents can't change it. The change in use then stops and waits.",
       ],
     },
     {
@@ -135,8 +135,8 @@ describe("what the dropdown says of what waits", () => {
       fields: { mode: "self_evolving", waiting: [PROPOSAL, SECOND_PROPOSAL] },
       expected: [
         "Self-evolving Agents change it at once.",
-        "Supervised Nothing changes until an admin accepts it. The changes in use then stop until an admin accepts them.",
-        "Frozen Agents can't change it. The changes in use then stop until an admin accepts them.",
+        "Supervised Nothing changes until an admin accepts it. The changes in use then stop and wait.",
+        "Frozen Agents can't change it. The changes in use then stop and wait.",
       ],
     },
     {
@@ -144,8 +144,8 @@ describe("what the dropdown says of what waits", () => {
       fields: { mode: "self_evolving", waiting: [IN_PERSONAL] },
       expected: [
         "Self-evolving Agents change it at once.",
-        "Supervised Nothing changes until an admin accepts it. The change in use in a member's Personal then stops until an admin accepts it.",
-        "Frozen Agents can't change it. The change in use in a member's Personal then stops until an admin accepts it.",
+        "Supervised Nothing changes until an admin accepts it. The change in use in a member's Personal then stops and waits.",
+        "Frozen Agents can't change it. The change in use in a member's Personal then stops and waits.",
       ],
     },
     {

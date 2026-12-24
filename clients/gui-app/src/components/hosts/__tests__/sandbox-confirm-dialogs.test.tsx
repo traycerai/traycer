@@ -299,8 +299,15 @@ describe("sandbox confirm dialogs", () => {
         },
         canvasByTabId: {
           "tab-1": {
-            root: null,
-            activePaneId: null,
+            root: {
+              kind: "pane",
+              id: "pane-1",
+              tabInstanceIds: ["inst-1"],
+              activeTabId: "inst-1",
+              previewTabId: null,
+              activationHistory: ["inst-1"],
+            },
+            activePaneId: "pane-1",
             sizesByGroupId: {},
             tilesByInstanceId: {
               "inst-1": {
@@ -459,7 +466,7 @@ describe("sandbox confirm dialogs", () => {
         expect(onOpenChange).toHaveBeenCalledWith(false);
       });
 
-      it("opens the tile of a terminal that has one, and lists one without a tile as plain text", () => {
+      it("routes to the tile of a terminal that has one, and lists one without a tile as plain text", () => {
         openTerminal("make watch", SANDBOX.hostId);
         mocks.report = liveSessionReport(
           {
@@ -491,11 +498,37 @@ describe("sandbox confirm dialogs", () => {
           within(list).getByRole("button", { name: "make watch" }),
         );
 
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-        expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
-          node: { type: "terminal", id: "term-1" },
-          target: { epicId: "epic-1" },
+        expect(mocks.routeNotification).toHaveBeenCalledTimes(1);
+        expect(mocks.routeNotification.mock.calls[0]?.[1]).toEqual({
+          kind: "terminal",
+          epicId: "epic-1",
+          terminalId: "term-1",
+          tabId: "tab-1",
+          paneId: "pane-1",
+          tileInstanceId: "inst-1",
         });
+      });
+
+      it("links no terminal to a tile on another host", () => {
+        openTerminal("make watch", "other-host");
+        mocks.report = liveSessionReport(
+          {
+            agents: [],
+            terminals: [
+              terminalSessionFixture({
+                sessionId: "term-1",
+                taskId: "epic-1",
+                name: "make watch",
+              }),
+            ],
+          },
+          false,
+        );
+        renderSuspend();
+
+        const list = screen.getByTestId("known-host-sessions");
+        expect(within(list).getByText("make watch")).toBeDefined();
+        expect(within(list).queryByRole("button")).toBeNull();
       });
 
       it("falls back to what this window knows when the report is not live", () => {

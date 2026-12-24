@@ -332,7 +332,7 @@ describe("removing and restoring", () => {
     expect(await screen.findByText("Nothing removed.")).toBeTruthy();
   });
 
-  it("restores a deleted skill from the removed version, brings it back to the list, and says Restored", async () => {
+  it("restores a deleted skill from the removed version, brings it back to the list, says Restored, and leaves the keyboard on the open tab", async () => {
     const shell = new SkillStoreShell();
     shell.deleted = [
       deletedSkill({
@@ -363,6 +363,9 @@ describe("removing and restoring", () => {
       },
     ]);
     expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: /^Deleted/ }),
+    );
     await openPageTab("Skills");
     expect(await findListRow("notes")).toBeTruthy();
   });

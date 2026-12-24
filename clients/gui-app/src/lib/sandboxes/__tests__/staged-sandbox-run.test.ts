@@ -1626,6 +1626,7 @@ describe("runStagedSandbox settling", () => {
       .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
     onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
     const { deps } = harness({}, true);
+    const reread = vi.spyOn(deps.queryClient, "cancelQueries");
 
     await runStagedSandbox(
       surfaceKey,
@@ -1645,6 +1646,8 @@ describe("runStagedSandbox settling", () => {
     expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
       NEW_HOST_ID,
     );
+    // No held message waits on the settings, so nothing asks for them again.
+    expect(reread).not.toHaveBeenCalled();
   });
 
   it("keeps a draft's restarted settings budget for a reload during its recovery", async () => {

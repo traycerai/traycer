@@ -6,10 +6,15 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  ChatQuoteJumpContext,
+  useChatQuoteJumpValue,
+} from "@/components/chat/chat-quote-jump";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import {
   courierSendKey,
   NO_COURIER_REACTIONS,
@@ -149,6 +154,11 @@ const MENTION =
   new URLSearchParams(window.location.search).get("mention") === "1";
 const SCENE = new URLSearchParams(window.location.search).get("scene");
 const SIDE_SCENE = SCENE === "side";
+/**
+ * `?scene=reply`: a bot's bubble, a line for a message another bot sent, and
+ * right under it the person's reply to that first bubble.
+ */
+const REPLY_SCENE = SCENE === "reply";
 /** `?greeted=1`: the fixed greeting was drawn at the start of this conversation. */
 const GREETED =
   new URLSearchParams(window.location.search).get("greeted") === "1";
@@ -620,6 +630,47 @@ function capsuleConversation(): ChatMessage[] {
   ];
 }
 
+const PEER_CHAT_ID = "courier-bubble-line-room-peer";
+/** Long, so the line reaches well past the reply bubble's left side. */
+const PEER_BOT_NAME = "Changelog and release notes bot";
+
+/** The rows of `?scene=reply`, in the order the list draws them. */
+function replyConversation(): ChatMessage[] {
+  const at = (minutes: number): number => START + minutes * MINUTE_MS;
+  const answered = say("Reply quoted");
+  return [
+    botRow(0, at(0), [bubble("reply-quoted", at(0), answered)]),
+    // A message another bot sent this chat, which the list draws as a line.
+    {
+      ...personRow(1, at(1), "Here is what you asked for."),
+      persistentMessageId: "record-1",
+      agentSenderInfo: {
+        agentId: PEER_CHAT_ID,
+        senderTitle: PEER_BOT_NAME,
+        expectReply: false,
+        responseId: null,
+      },
+    },
+    {
+      ...personRow(2, at(2), "Own reply: ship it."),
+      structuredContent: {
+        type: "doc",
+        content: [
+          courierReplyQuoteNode({
+            author: BOT_NAME,
+            text: answered,
+            quoted: { kind: "block", blockId: "reply-quoted" },
+          }),
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Own reply: ship it." }],
+          },
+        ],
+      },
+    },
+  ];
+}
+
 /** The bubbles of `?scene=widths`: short, medium and long of each author, a table and a code block. */
 function widthsConversation(): ChatMessage[] {
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
@@ -672,6 +723,7 @@ function conversation(): ChatMessage[] {
   if (WIDTHS_SCENE) return widthsConversation();
   if (SIDE_SCENE) return sideConversation();
   if (CAPSULE_SCENE) return capsuleConversation();
+  if (REPLY_SCENE) return replyConversation();
   if (new URLSearchParams(window.location.search).get("scene") === "tables") {
     const report = [
       "| PR | Scope | Merge commit | Reviews and checks | Conflicts | Landing | Final state |",
@@ -868,6 +920,19 @@ const BOT_CHATS = [
         }),
       ]
     : []),
+  // The bot the reply scene's line names.
+  ...(REPLY_SCENE
+    ? [
+        chatProjection(PEER_CHAT_ID, {
+          title: PEER_BOT_NAME,
+          hostId: HOST_ID,
+          userId: VIEWER_ID,
+          chatKind: "bot",
+          createdAt: 3,
+          updatedAt: 3,
+        }),
+      ]
+    : []),
 ];
 function bindChats(): void {
   SESSION.store.setState({
@@ -927,6 +992,10 @@ function threadDraftAnchors(): ReadonlyArray<string | null> {
         return thread?.botChatId === CHAT_ID ? [thread.anchorMessageId] : [];
       }),
   );
+}
+
+function noMemberName(): string | null {
+  return null;
 }
 
 function Conversation(): ReactNode {
@@ -1046,6 +1115,14 @@ function Conversation(): ReactNode {
         : null,
     [editable, noop, ownActions],
   );
+  // A bot chat's tile provides this, which makes a reply's quote a strip.
+  const quoteJump = useChatQuoteJumpValue({
+    enabled: REPLY_SCENE,
+    jump: noop,
+    messages,
+    transcriptWindow: null,
+    memberName: noMemberName,
+  });
   const list = (
     <ChatMessages
       taskTitle={BOT_NAME}
@@ -1079,7 +1156,7 @@ function Conversation(): ReactNode {
       {list}
     </SandboxSetupTranscriptContext>
   ) : (
-    list
+    <ChatQuoteJumpContext value={quoteJump}>{list}</ChatQuoteJumpContext>
   );
   const skinned = (
     <CourierSkinContext value>

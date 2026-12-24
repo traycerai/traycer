@@ -620,15 +620,16 @@ function isBoardNodeHidden(
 
 /**
  * Moves the keyboard into a playing board's frame on the app's own page.
- * Focusing the element sets `document.activeElement` and resets Tab order;
- * focusing `contentWindow` also delivers keyboard focus into an already-active
- * sandboxed iframe. On iPad, boards live in a second canvas page (`canvas-page.ts`)
- * where moving the keyboard needs a separate cross-view mechanism, so skip them here.
+ * Focusing its window is enough, and the element is only the fallback: once a
+ * script has focused the element, Chromium goes on naming it as
+ * `document.activeElement` after another frame has taken the keyboard. On iPad,
+ * boards live in a second canvas page (`canvas-page.ts`) where moving the
+ * keyboard needs a separate cross-view mechanism, so skip them here.
  */
 function focusBoardFrame(iframe: HTMLIFrameElement): void {
   if (iframe.ownerDocument !== document) return;
-  iframe.focus({ preventScroll: true });
   iframe.contentWindow?.focus();
+  if (document.activeElement !== iframe) iframe.focus({ preventScroll: true });
 }
 
 /**
@@ -1401,8 +1402,24 @@ function CanvasEditorSurface({
         frameEvents?.onBridge(path, bridge);
       },
       onFrame: (path, iframe) => {
-        if (iframe === null) boardFramesRef.current.delete(path);
-        else boardFramesRef.current.set(path, iframe);
+        if (iframe === null) {
+          // A reload takes the playing board's frame away with the keyboard in
+          // it: the page replacing it gets the keyboard once it is ready.
+          if (
+            playingBoard === path &&
+            boardFramesRef.current.get(path) === document.activeElement
+          )
+            awaitingPlayFocusRef.current = path;
+          boardFramesRef.current.delete(path);
+        } else {
+          // The same frame, handed back because these events were rebuilt.
+          if (
+            awaitingPlayFocusRef.current === path &&
+            iframe === document.activeElement
+          )
+            awaitingPlayFocusRef.current = null;
+          boardFramesRef.current.set(path, iframe);
+        }
         frameEvents?.onFrame?.(path, iframe);
       },
       onStatus: (path, status) => {

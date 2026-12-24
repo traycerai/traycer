@@ -6,7 +6,14 @@
  * through the real router, the real tab navigation controller and its route
  * bridge; the resize-driven hook is covered in `settings-page-becomes-modal`.
  */
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import {
   Outlet,
   RouterProvider,
@@ -17,6 +24,8 @@ import {
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { useSandboxesTab } from "@/components/settings/panels/sandboxes-tab-state";
+import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import {
   __resetTabNavigationControllerForTesting,
   activateTabIntent,
@@ -28,8 +37,11 @@ import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence"
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { Route as DiagnosticsRoute } from "@/routes/settings.diagnostics";
+import { Route as MachineSetupRoute } from "@/routes/settings.machine-setup";
 import { Route as WorktreesRoute } from "@/routes/settings.worktrees";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
@@ -46,6 +58,21 @@ import {
   restoreWindowWidth,
   setWindowWidth,
 } from "@/__tests__/window-width";
+
+/** The Sandboxes page's own tab state, and the watcher that spends its reveal. */
+function SandboxesPageProbe() {
+  const { tab, selectTab } = useSandboxesTab("personal");
+  useSettingsAnchorReveal("sandboxes");
+  return (
+    <button
+      type="button"
+      data-testid="sandboxes-tab"
+      onClick={() => selectTab("list")}
+    >
+      {tab}
+    </button>
+  );
+}
 
 function buildRouter(initialEntries: ReadonlyArray<string>) {
   const rootRoute = createRootRoute({
@@ -69,8 +96,14 @@ function buildRouter(initialEntries: ReadonlyArray<string>) {
       component: () => <div data-testid="settings-route" />,
     }),
   );
+  const sandboxesRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings/sandboxes",
+    component: SandboxesPageProbe,
+  });
   const aliases = [
     ["diagnostics", DiagnosticsRoute],
+    ["machine-setup", MachineSetupRoute],
     ["worktrees", WorktreesRoute],
   ] as const;
   const redirects = aliases.map(([section, route]) =>
@@ -86,6 +119,7 @@ function buildRouter(initialEntries: ReadonlyArray<string>) {
     routeTree: rootRoute.addChildren([
       epicRoute,
       ...settingsRoutes,
+      sandboxesRoute,
       ...redirects,
     ]),
     history: createMemoryHistory({
@@ -144,6 +178,7 @@ function seedHeldSettingsTab(): void {
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetSandboxesPage();
   setWindowWidth(DESKTOP_WIDTH);
   publishModalApi();
   vi.spyOn(
@@ -209,6 +244,29 @@ it.each([
     expect(router.history.canGoBack()).toBe(false);
   },
 );
+
+it("opens Setup from the Machine setup link once, not again on Back and Forward", async () => {
+  setWindowWidth(PHONE_WIDTH);
+  const router = buildRouter(["/settings/general"]);
+  render(<RouterProvider router={router} />);
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/settings/general"),
+  );
+  act(() => router.history.push("/settings/machine-setup"));
+  const tab = await screen.findByTestId("sandboxes-tab");
+  await waitFor(() => expect(tab.textContent).toBe("setup"));
+  fireEvent.click(tab);
+  expect(tab.textContent).toBe("list");
+
+  act(() => router.history.back());
+  await waitFor(() => {
+    expect(screen.queryByTestId("sandboxes-tab")).toBeNull();
+    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+  });
+  act(() => router.history.forward());
+
+  expect((await screen.findByTestId("sandboxes-tab")).textContent).toBe("list");
+});
 
 describe("a Settings intent on a wide window", () => {
   it("opens the modal over the current page and opens no Settings tab", async () => {

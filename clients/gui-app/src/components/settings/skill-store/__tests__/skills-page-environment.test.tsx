@@ -1,5 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openSkill } from "@/components/settings/skill-store/open-skills-page";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -9,8 +10,10 @@ import {
   ACME_PLACE,
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
+  PERSONAL_PLACE,
   SkillStoreShell,
   byBot,
+  chooseSkillMode,
   findListRow,
   listedSkill,
   mountSkillsPageInApp,
@@ -43,6 +46,43 @@ function shellOfTwoEnvironments(): SkillStoreShell {
   return shell;
 }
 
+/** A computer of the person's, which is in no environment. */
+const COMPUTER = {
+  kind: "local",
+  hostId: "host-old",
+  hostName: "Old laptop",
+} as const;
+
+/** Gives the environment one skill, "notes", with a change by a bot waiting on it. */
+function holdNotesForReview(
+  shell: SkillStoreShell,
+  environmentId: string,
+): void {
+  shell.skillsIn.set(environmentId, [
+    listedSkill({
+      skillId: "notes",
+      shared: "v1",
+      inUse: {
+        version: "v1",
+        name: "notes",
+        description: null,
+        places: [{ kind: "environment" }],
+        changedAt: 1_000,
+      },
+      waiting: [
+        waitingChange({
+          version: "w1",
+          name: "notes",
+          at: 1_000,
+          by: byBot("Scribe"),
+        }),
+      ],
+    }),
+  ]);
+  shell.addVersion("v1", { "SKILL.md": "old line\n" }, {});
+  shell.addVersion("w1", { "SKILL.md": "new line\n" }, { name: "notes" });
+}
+
 describe("where the Skills page opens", () => {
   it("opens on Personal the first time", async () => {
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
@@ -65,42 +105,6 @@ describe("the page and the sidebar's active Environment", () => {
 
     expect(await findListRow("acme-notes")).toBeTruthy();
     expect(screen.queryByText("own-notes")).toBeNull();
-  });
-
-  it("renders local provider skills instead of Personal's cloud Skill Store on a Local pick, without changing the sidebar pick", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
-    });
-    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
-    await findListRow("acme-notes");
-    const computer = {
-      kind: "local",
-      hostId: "host-old",
-      hostName: "Old laptop",
-    } as const;
-
-    act(() => {
-      useSettingsEnvironmentPickStore.getState().setPick(computer);
-    });
-
-    expect(screen.queryByText("own-notes")).toBeNull();
-    expect(screen.queryByText("acme-notes")).toBeNull();
-    expect(screen.queryByRole("table", { name: "Skills" })).toBeNull();
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(computer);
-  });
-
-  it("keeps the sidebar on the Local computer when Skills opens while on a Local pick", () => {
-    const computer = {
-      kind: "local",
-      hostId: "host-old",
-      hostName: "Old laptop",
-    } as const;
-    useSettingsEnvironmentPickStore.setState({ pick: computer });
-
-    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
-
-    expect(screen.queryByText("own-notes")).toBeNull();
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(computer);
   });
 
   it("follows the new account's default Personal environment on account switch without cross-environment sidebar mutation", async () => {
@@ -155,32 +159,98 @@ describe("the page and the sidebar's active Environment", () => {
   });
 });
 
+describe("the page with a computer picked in the sidebar", () => {
+  it("is Personal's page, and leaves the computer picked", async () => {
+    useSettingsEnvironmentPickStore.setState({ pick: COMPUTER });
+
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+
+    expect(await findListRow("own-notes")).toBeTruthy();
+    expect(screen.queryByText("acme-notes")).toBeNull();
+    expect(screen.getByRole("table", { name: "Skills" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /^Needs approval/ })).toBeTruthy();
+    // Off until the list that says who may add here has been read.
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Add skill" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(COMPUTER);
+  });
+
+  it("names the computer in the line under the title, only while it is picked", async () => {
+    useSettingsEnvironmentPickStore.setState({ pick: COMPUTER });
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+    expect(
+      await screen.findByText("in Personal · used on Old laptop"),
+    ).toBeTruthy();
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
+
+    expect(screen.getByText(/^in Personal/).textContent).not.toContain(
+      "Old laptop",
+    );
+  });
+
+  it("changes from a team's skills to Personal's when the pick moves from the team to the computer", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+    await findListRow("acme-notes");
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick(COMPUTER);
+    });
+
+    expect(await findListRow("own-notes")).toBeTruthy();
+    expect(screen.queryByText("acme-notes")).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(COMPUTER);
+  });
+
+  it("writes a change made there to Personal", async () => {
+    const shell = shellOfTwoEnvironments();
+    useSettingsEnvironmentPickStore.setState({ pick: COMPUTER });
+    mountSkillsPageInApp(shell, "admin");
+    const user = userEvent.setup();
+
+    await user.click(await findListRow("own-notes"));
+    chooseSkillMode(await screen.findByRole("dialog"), "frozen");
+
+    await waitFor(() => {
+      expect(shell.callsTo("write").map((call) => call.body)).toMatchObject([
+        {
+          caller: { environmentId: PERSONAL_ENVIRONMENT_ID },
+          operation: { kind: "set_mode", skillId: "own-notes" },
+        },
+      ]);
+    });
+  });
+
+  it("says Personal's skills couldn't be read, and shows them after Retry", async () => {
+    const shell = shellOfTwoEnvironments();
+    shell.directoryUnreadable = true;
+    useSettingsEnvironmentPickStore.setState({ pick: COMPUTER });
+    mountSkillsPageInApp(shell, "admin");
+    expect(
+      await screen.findByText("Couldn't read Personal's skills."),
+    ).toBeTruthy();
+
+    shell.directoryUnreadable = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await findListRow("own-notes")).toBeTruthy();
+  });
+});
+
 describe("a Review from the bell", () => {
   it("opens the Skills page on the review's environment, with the review of that change open", async () => {
     const shell = shellOfTwoEnvironments();
-    shell.skillsIn.set(ENVIRONMENT_ID, [
-      listedSkill({
-        skillId: "notes",
-        shared: "v1",
-        inUse: {
-          version: "v1",
-          name: "notes",
-          description: null,
-          places: [{ kind: "environment" }],
-          changedAt: 1_000,
-        },
-        waiting: [
-          waitingChange({
-            version: "w1",
-            name: "notes",
-            at: 1_000,
-            by: byBot("Scribe"),
-          }),
-        ],
-      }),
-    ]);
-    shell.addVersion("v1", { "SKILL.md": "old line\n" }, {});
-    shell.addVersion("w1", { "SKILL.md": "new line\n" }, { name: "notes" });
+    holdNotesForReview(shell, ENVIRONMENT_ID);
     mountSkillsPageInApp(shell, "admin");
     await findListRow("own-notes");
 
@@ -199,6 +269,23 @@ describe("a Review from the bell", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
       environmentId: ENVIRONMENT_ID,
+    });
+  });
+
+  it("moves the sidebar from a computer to Personal for a Personal change", async () => {
+    const shell = shellOfTwoEnvironments();
+    holdNotesForReview(shell, PERSONAL_ENVIRONMENT_ID);
+    useSettingsEnvironmentPickStore.setState({ pick: COMPUTER });
+    mountSkillsPageInApp(shell, "admin");
+    await findListRow("notes");
+
+    act(() => {
+      openSkill(PERSONAL_PLACE, "notes", { kind: "review", version: "w1" });
+    });
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
     });
   });
 });

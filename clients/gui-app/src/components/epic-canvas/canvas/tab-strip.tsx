@@ -54,6 +54,7 @@ import {
   ChatProgressIcon,
   type ChatProgressRollup,
 } from "@/components/chat/chat-progress-icon";
+import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
 import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import type { TaskChatMarkKind } from "@/components/task-bots/task-chat-mark";
@@ -1711,6 +1712,7 @@ function renderFixedTabIcon(
         <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" />
       );
     case "chat-draft":
+      return <ChatDraftMark draftId={tab.id} />;
     case "blank":
       return <FilePlus className="size-3.5 shrink-0 text-muted-foreground" />;
     case "managed-command-output":

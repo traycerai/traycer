@@ -95,7 +95,7 @@ export function hostRowDemotion(input: {
  * A remote computer the HOSTS list shows offline: the row's own verdict, with
  * no version folded in. {@link hostReadsAway} adds the lease.
  */
-function hostListedOffline(host: HostScopeOption): boolean {
+export function hostListedOffline(host: HostScopeOption): boolean {
   return !host.isLocalMachine && host.health.state === "offline";
 }
 

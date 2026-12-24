@@ -1019,7 +1019,12 @@ export interface AnalyticsEventProperties {
     readonly image: AnalyticsShareImage | "none";
     readonly char_count: number;
   };
-  readonly [AnalyticsEvent.CommentCreated]: { readonly has_mention: boolean };
+  readonly [AnalyticsEvent.CommentCreated]: {
+    readonly has_mention: boolean;
+    /** Both `null` for a comment that shows only once it is saved. */
+    readonly press_to_pin_ms: number | null;
+    readonly press_to_saved_ms: number | null;
+  };
   readonly [AnalyticsEvent.CommentReplied]: { readonly has_mention: boolean };
   readonly [AnalyticsEvent.CommentEdited]: null;
   readonly [AnalyticsEvent.CommentResolved]: null;
@@ -1967,9 +1972,10 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     ["line_id", "edited", "image", "char_count"],
   ),
   ...eventKeyEntries(
-    [AnalyticsEvent.CommentCreated, AnalyticsEvent.CommentReplied],
-    ["has_mention"],
+    [AnalyticsEvent.CommentCreated],
+    ["has_mention", "press_to_pin_ms", "press_to_saved_ms"],
   ),
+  ...eventKeyEntries([AnalyticsEvent.CommentReplied], ["has_mention"]),
   ...eventKeyEntries(
     [AnalyticsEvent.ShareInviteSent, AnalyticsEvent.ShareRoleChanged],
     ["target", "role"],
@@ -2629,6 +2635,8 @@ const MEASURE_PROPERTY_KEYS = new Set<string>([
   "heap_slope_mb_per_h",
   "js_heap_limit_mb",
   "js_heap_mb",
+  "press_to_pin_ms",
+  "press_to_saved_ms",
 ]);
 
 function analyticsPropertyHasValidator(

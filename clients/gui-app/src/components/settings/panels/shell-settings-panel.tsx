@@ -264,7 +264,10 @@ function HostShellSettingsPanel() {
     scope.host.name.trim().length > 0
       ? scope.host.name.trim()
       : null;
-  const localReachLine = useEnvironmentReachLine(localHostName);
+  const localReachLine = useEnvironmentReachLine({
+    localHostName,
+    usedOnHostName: null,
+  });
   const description =
     localReachLine ??
     (pick.kind === "personal" ? PERSONAL_PANEL_DESCRIPTION : PANEL_DESCRIPTION);
@@ -1266,7 +1269,10 @@ function ServiceShellSettingsPanel(props: {
   readonly chooseHost: (hostId: string) => void;
 }): ReactNode {
   const environmentId = useConfigurationEnvironmentId();
-  const reachLine = useEnvironmentReachLine(null);
+  const reachLine = useEnvironmentReachLine({
+    localHostName: null,
+    usedOnHostName: null,
+  });
   const { hosts: overrideHosts, complete: hostsComplete } =
     useEnvironmentOverrideHostList();
   const overrideSummary = useHostOverridesSummaryReadQuery({

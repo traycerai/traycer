@@ -40,8 +40,14 @@ import {
   SandboxUsageDetail,
   type SandboxDailyCharges,
 } from "@/components/sandboxes/sandbox-usage-detail";
-import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
-import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import {
+  SandboxUsageSummary,
+  type SandboxUsagePaging,
+} from "@/components/usage-analytics/sandbox-usage-summary";
+import {
+  useSandboxUsageSummary,
+  useTaskSandboxUsage,
+} from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import {
   useTaskSandboxRows,
   type TaskSandboxRows,
@@ -355,25 +361,22 @@ function EpicUsageContent(props: EpicUsageContentProps): ReactNode {
   );
 }
 
+/** Whether the task's sandbox charges may be read, and for which hosts. */
+interface SandboxReporting {
+  readonly enabled: boolean;
+  readonly membershipKey: string | null;
+  readonly membershipPending: boolean;
+}
+
+const REPORT_ONLY: SandboxReporting = {
+  enabled: true,
+  membershipKey: null,
+  membershipPending: false,
+};
+
 function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
-  const query = useSandboxUsageSummary({
-    client: props.client,
-    epicId: props.epicId,
-    owner: null,
-    windowDays: props.windowDays,
-    enabled: props.open,
-    membershipKey: null,
-  });
-  const summary =
-    query.isError || query.isFetching ? null : (query.data ?? null);
   return (
-    <EpicUsageContentBody
-      {...props}
-      taskData={null}
-      summary={summary}
-      reportLoading={query.isEnabled ? query.isFetching : false}
-      timezone={query.timezone}
-    />
+    <EpicUsageContentBody {...props} taskData={null} reporting={REPORT_ONLY} />
   );
 }
 
@@ -385,45 +388,59 @@ function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
     !(hosts.kind === "hosts" && hosts.stale === true);
   const hostIds =
     hosts.kind === "hosts" ? hosts.hosts.map((host) => host.hostId).sort() : [];
-  const membershipKey = membershipFresh ? JSON.stringify(hostIds) : null;
-  const query = useSandboxUsageSummary({
-    client: props.client,
-    epicId: props.epicId,
-    owner: null,
-    windowDays: props.windowDays,
-    enabled: props.open && membershipFresh,
-    membershipKey,
-  });
-  const summary =
-    membershipFresh && !query.isError && !query.isFetching
-      ? (query.data ?? null)
-      : null;
   return (
     <EpicUsageContentBody
       {...props}
       taskData={taskData}
-      summary={summary}
-      reportLoading={
-        (hosts.kind === "none" && hosts.pending === true) ||
-        (query.isEnabled && query.isFetching)
-      }
-      timezone={query.timezone}
+      reporting={{
+        enabled: membershipFresh,
+        membershipKey: membershipFresh ? JSON.stringify(hostIds) : null,
+        membershipPending: hosts.kind === "none" && hosts.pending === true,
+      }}
     />
   );
 }
 
-function EpicUsageContentBody(
-  props: EpicUsageContentProps & {
-    readonly taskData: TaskSandboxRows | null;
-    readonly summary: HostSandboxUsageSummaryResponse | null;
-    readonly reportLoading: boolean;
-    readonly timezone: string;
-  },
-): ReactNode {
+interface EpicUsageContentBodyProps extends EpicUsageContentProps {
+  readonly taskData: TaskSandboxRows | null;
+  readonly reporting: SandboxReporting;
+}
+
+/** The task's list of charged sandboxes, as its section draws it. */
+function useSandboxListSection(props: EpicUsageContentBodyProps): {
+  readonly summary: HostSandboxUsageSummaryResponse | null;
+  readonly loading: boolean;
+  readonly paging: SandboxUsagePaging;
+} {
+  const { reporting } = props;
+  // Read under a sandbox's detail too, so its row is there to take the focus,
+  // and the pages read so far are still listed, when the detail closes.
+  const query = useTaskSandboxUsage({
+    client: props.client,
+    epicId: props.epicId,
+    windowDays: props.windowDays,
+    enabled: props.open && reporting.enabled,
+    membershipKey: reporting.membershipKey,
+  });
+  const { isEnabled, isFetchingNextPage, isFetchNextPageError } = query;
+  const reloading = query.isFetching && !isFetchingNextPage;
+  const unread = query.isError && !isFetchNextPageError;
+  return {
+    summary: isEnabled && !reloading && !unread ? (query.data ?? null) : null,
+    loading: reporting.membershipPending || (isEnabled && reloading),
+    paging: {
+      hasMore: isEnabled && query.hasNextPage,
+      loadingMore: isFetchingNextPage,
+      failed: isFetchNextPageError,
+      onMore: () => void query.fetchNextPage(),
+    },
+  };
+}
+
+function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
   const id = props.selectedSandboxId;
+  const list = useSandboxListSection(props);
   const root = useRef<HTMLDivElement | null>(null);
-  // Held here so the list is still expanded when a sandbox's detail closes.
-  const [sandboxesExpanded, setSandboxesExpanded] = useState(false);
   const leftSandboxId = useRef<string | null>(null);
   // "All usage" unmounts with the detail it leaves, so focus moves to the
   // row that opened it, or to the report when that row is not listed.
@@ -456,20 +473,7 @@ function EpicUsageContentBody(
             All usage
           </Button>
         )}
-        <SandboxUsageDetail
-          key={id}
-          epicId={props.epicId}
-          sandboxId={id}
-          reportLoading={props.reportLoading}
-          {...(props.taskData === null ? {} : { taskData: props.taskData })}
-          dailyCharges={selectedDailyCharges(
-            props.summary,
-            id,
-            props.windowDays,
-            props.timezone,
-          )}
-          lifetimeAwakeMinutes={selectedLifetimeAwake(props.summary, id)}
-        />
+        <SelectedSandboxUsage key={id} {...props} sandboxId={id} />
       </div>
     );
   }
@@ -494,10 +498,7 @@ function EpicUsageContentBody(
       />
       <SandboxUsageSummary
         scope="task"
-        expanded={sandboxesExpanded}
-        onExpand={() => setSandboxesExpanded(true)}
-        summary={props.summary}
-        loading={props.reportLoading}
+        {...list}
         onSelect={
           props.onOverview === null
             ? null
@@ -507,6 +508,40 @@ function EpicUsageContentBody(
         {...roster}
       />
     </div>
+  );
+}
+
+function SelectedSandboxUsage(
+  props: EpicUsageContentBodyProps & { readonly sandboxId: string },
+): ReactNode {
+  const { reporting, sandboxId } = props;
+  const query = useSandboxUsageSummary({
+    client: props.client,
+    epicId: props.epicId,
+    sandboxId,
+    owner: null,
+    windowDays: props.windowDays,
+    enabled: props.open && reporting.enabled,
+    membershipKey: reporting.membershipKey,
+  });
+  const summary =
+    query.isError || query.isFetching ? null : (query.data ?? null);
+  return (
+    <SandboxUsageDetail
+      epicId={props.epicId}
+      sandboxId={sandboxId}
+      reportLoading={
+        reporting.membershipPending || (query.isEnabled && query.isFetching)
+      }
+      {...(props.taskData === null ? {} : { taskData: props.taskData })}
+      dailyCharges={selectedDailyCharges(
+        summary,
+        sandboxId,
+        props.windowDays,
+        query.timezone,
+      )}
+      lifetimeAwakeMinutes={selectedLifetimeAwake(summary, sandboxId)}
+    />
   );
 }
 

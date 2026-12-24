@@ -420,6 +420,38 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element.setAttribute("data-tid", params.tid);
     return { stamped: true };
   };
+  /** Changes one of an element's own texts as its file has it by now, with the
+   * element's id and the place of everything after it. */
+  const setText = (params: Record<string, unknown>) => {
+    const { index, before, after, tid, shifts } = params;
+    const element = locate(params);
+    const node = Array.from(element?.childNodes ?? [])
+      .filter((child) => child.nodeType === Node.TEXT_NODE)
+      .find((_child, place) => place === index);
+    if (
+      node === undefined ||
+      node.textContent !== before ||
+      typeof after !== "string" ||
+      typeof tid !== "string" ||
+      !Array.isArray(shifts)
+    )
+      return { changed: false };
+    // The file has no text node where there is no text.
+    if (after === "") node.remove();
+    else node.textContent = after;
+    element?.setAttribute("data-tid", tid);
+    shifts.filter(record).forEach(shiftMarkers);
+    return { changed: true };
+  };
+  // The page's script can have copied the element since, with its id.
+  const unstampTid = (params: Record<string, unknown>) => {
+    if (typeof params.tid !== "string") return { unstamped: false };
+    for (const element of document.querySelectorAll(
+      `[data-tid="${CSS.escape(params.tid)}"]`,
+    ))
+      element.removeAttribute("data-tid");
+    return { unstamped: true };
+  };
   const navigate = (
     params: Record<string, unknown>,
   ): Record<string, unknown> | null => {
@@ -468,6 +500,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     },
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/stamp-tid": stampTid,
+    "traycer/canvas/unstamp-tid": unstampTid,
+    "traycer/canvas/set-text": setText,
     "traycer/canvas/shift-markers": shiftMarkers,
     "traycer/canvas/navigate": navigate,
     "traycer/canvas/set-mode": (params) => {

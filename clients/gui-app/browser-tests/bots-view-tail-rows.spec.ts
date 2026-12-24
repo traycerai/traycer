@@ -1076,6 +1076,25 @@ async function expectHiddenReturnKeepsReadingTextAndDayHeading(
   expect(pageErrors).toEqual([]);
 }
 
+async function expectEarlierRowsLoaded(
+  page: Page,
+  messageId: string,
+): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const probe = window.__chatScrollProbe;
+        const ord = probe.ordinalOf(id);
+        const spans = probe.hydratedRange()?.spans ?? [];
+        return (
+          ord !== null &&
+          spans.some((s) => s.fromOrdinal < ord && s.toOrdinal > ord)
+        );
+      }, messageId),
+    )
+    .toBe(true);
+}
+
 test.describe("Courier date headers across unloaded history", () => {
   test.use({ timezoneId: "UTC" });
 
@@ -1165,19 +1184,7 @@ test.describe("Courier date headers across unloaded history", () => {
     expect(before.outerTop).toBeLessThanOrEqual(0);
     expect(before.bodyTop).toBeGreaterThan(0);
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
-    await expect
-      .poll(() =>
-        page.evaluate((id) => {
-          const probe = window.__chatScrollProbe;
-          const ord = probe.ordinalOf(id);
-          const spans = probe.hydratedRange()?.spans ?? [];
-          return (
-            ord !== null &&
-            spans.some((s) => s.fromOrdinal < ord && s.toOrdinal > ord)
-          );
-        }, messageId),
-      )
-      .toBe(true);
+    await expectEarlierRowsLoaded(page, messageId);
     await restHydrated(page);
     const after = await requireCourierRowGeometry(page, messageId);
     expect(after.heading).toBeNull();
@@ -1194,6 +1201,34 @@ test.describe("Courier date headers across unloaded history", () => {
     expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
       "free-scrolling",
     );
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("earlier same-day history loading after a reader returned to a hidden bot chat keeps the reading text still", async ({
+    page,
+  }) => {
+    await openBots(page, "bots", QUERY);
+    const messageId = await scrollToHeldEdgeHeadingRow(page);
+    await restHydrated(page);
+    const before = await requireCourierRowGeometry(page, messageId);
+    expect(before.heading).toBe("Jan 1, 1970");
+    await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+    await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
+    await page.evaluate(() => window.__chatScrollProbe.show());
+    await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
+    await restHydrated(page);
+
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await expectEarlierRowsLoaded(page, messageId);
+    await restHydrated(page);
+
+    const after = await requireCourierRowGeometry(page, messageId);
+    expect(after.heading).toBeNull();
+    expect(after.bodyText).toBe(before.bodyText);
+    expect(
+      Math.abs(after.bodyTop - before.bodyTop),
+      "the reading message body keeps its viewport offset",
+    ).toBeLessThanOrEqual(1);
     expect(pageErrors).toEqual([]);
   });
 });

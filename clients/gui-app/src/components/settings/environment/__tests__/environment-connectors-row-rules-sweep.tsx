@@ -8,6 +8,7 @@ import {
   slackServiceRow,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
+import { githubAccount, githubRow } from "./environment-connectors-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 import { render } from "@testing-library/react";
 import { expect } from "vitest";
@@ -17,10 +18,12 @@ import {
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
+  GITHUB_ACCOUNT_STATUS_REASONS,
   connectorInstallStatusSchema,
-  connectorServiceConnection,
   environmentConnectorSummarySchema,
+  githubConnectorAccountSchema,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
@@ -182,33 +185,71 @@ export function summariesFor(
   );
 }
 
+const ACCOUNT_STATES = connectorInstallStatusSchema.options
+  .flatMap((status) =>
+    [null, ...GITHUB_ACCOUNT_STATUS_REASONS].map((statusReason) => ({
+      status,
+      statusReason,
+    })),
+  )
+  .filter(
+    (account) =>
+      githubConnectorAccountSchema.safeParse(githubAccount(1, account))
+        .success &&
+      environmentConnectorSummarySchema.safeParse(
+        githubRow([githubAccount(1, account)], true),
+      ).success,
+  );
+
+export interface GithubState {
+  readonly name: string;
+  readonly accounts: readonly GithubConnectorAccount[];
+}
+
+function githubState(
+  accounts: readonly (typeof ACCOUNT_STATES)[number][],
+): GithubState {
+  const names = accounts.map(
+    (account) => `${account.status} ${account.statusReason ?? "(no reason)"}`,
+  );
+  return {
+    name: names.length === 0 ? "no account" : names.join(" and "),
+    accounts: accounts.map((account, at) => githubAccount(at + 1, account)),
+  };
+}
+
+/** No account, each account state alone, and each two of them together. */
+export const GITHUB_STATES: readonly GithubState[] = [
+  githubState([]),
+  ...ACCOUNT_STATES.map((account) => githubState([account])),
+  ...ACCOUNT_STATES.flatMap((first, at) =>
+    ACCOUNT_STATES.slice(at + 1).map((second) => githubState([first, second])),
+  ),
+];
+
+/** GitHub's row in the read at a sweep's step, walking its states in turn. */
+export function githubStateAt(step: number): GithubState {
+  return GITHUB_STATES[step % GITHUB_STATES.length];
+}
+
+export function githubSummary(state: GithubState): EnvironmentConnectorSummary {
+  return environmentConnectorSummarySchema.parse(
+    githubRow(state.accounts, true),
+  );
+}
+
 type ListedServer = (declaration: EnvironmentMcpServerDeclaration) => object;
 
 interface SignIn {
   readonly name: string;
-  /** OAuth is stored for the server, and it is not signed in with it. */
-  readonly unusable: boolean;
-  readonly signedIn: boolean;
   readonly listed: ListedServer;
 }
 
 const SIGN_INS: readonly SignIn[] = [
-  {
-    name: "OAuth connected",
-    unusable: false,
-    signedIn: true,
-    listed: connectedOAuthAuthnServer,
-  },
-  {
-    name: "OAuth started",
-    unusable: false,
-    signedIn: false,
-    listed: startedOAuthAuthnServer,
-  },
+  { name: "OAuth connected", listed: connectedOAuthAuthnServer },
+  { name: "OAuth started", listed: startedOAuthAuthnServer },
   {
     name: "stored sign-in no longer valid",
-    unusable: true,
-    signedIn: false,
     listed: (declaration) => ({
       ...connectedOAuthAuthnServer(declaration),
       status: "DISCONNECTED",
@@ -216,8 +257,6 @@ const SIGN_INS: readonly SignIn[] = [
   },
   {
     name: "stored sign-in without its relay token",
-    unusable: true,
-    signedIn: false,
     listed: (declaration) => ({
       ...connectedOAuthAuthnServer(declaration),
       credentials: {
@@ -229,8 +268,6 @@ const SIGN_INS: readonly SignIn[] = [
   },
   {
     name: "pasted token",
-    unusable: false,
-    signedIn: true,
     listed: (declaration) => ({
       ...connectedOAuthAuthnServer(declaration),
       authType: "PAT",
@@ -307,15 +344,49 @@ export function describeState(
   return `tools ${tools}; events ${events}; ${variant.teamsLink ? "with" : "no"} teamsAddUrl; ${server.name}`;
 }
 
-/** `rowActions` without the role query, which is too slow for this many rows. */
-function buttonsIn(row: Element): string[] {
-  return Array.from(row.querySelectorAll("button:not([aria-expanded])")).map(
-    (button) => button.getAttribute("aria-label") ?? button.textContent,
-  );
+/** A button's name, as `rowActions` reads it. */
+function labelOf(button: Element): string {
+  return button.getAttribute("aria-label") ?? button.textContent;
 }
+
+/** `rowActions` without the role query, which is too slow for this many rows. */
+function buttonsIn(row: Element): Element[] {
+  return Array.from(row.querySelectorAll("button:not([aria-expanded])"));
+}
+
+/**
+ * The action a button names. A switched-off server's "Turn on" carries the
+ * server's name and an account's buttons carry its login.
+ */
+function actionOf(label: string): string {
+  if (/^Disconnect octo-\d+$/.test(label)) return "Disconnect";
+  if (/^Cancel request for octo-\d+$/.test(label)) return "Cancel request";
+  if (label.startsWith("Turn on ")) return "Turn on";
+  return label;
+}
+
+/**
+ * The groups of buttons the rules judge, each under its row's heading. A row is
+ * one group, except GitHub's: its top is one and each account's line is one. One
+ * row can hold several accounts, so it can offer one account a Connect and
+ * another a Disconnect, while a line never holds both.
+ */
+function unitsOf(row: Element, service: string): string[][] {
+  const actionsOf = (buttons: readonly Element[]): string[] =>
+    buttons.map((button) => actionOf(labelOf(button)));
+  if (service !== GITHUB_NAME) return [actionsOf(buttonsIn(row))];
+  const lines = Array.from(row.querySelectorAll("li"));
+  const top = buttonsIn(row).filter(
+    (button) => !lines.some((line) => line.contains(button)),
+  );
+  return [top, ...lines.map(buttonsIn)].map(actionsOf);
+}
+
+export const GITHUB_NAME = "GitHub";
 
 /** What a row prints, its service's name or a hand-named server's. */
 const LONGEST_NAME_FIRST = [
+  { printed: GITHUB_NAME, service: GITHUB_NAME },
   ...ENTRIES.map((entry) => ({ printed: entry.name, service: entry.name })),
   ...CATALOGUE.map((entry) => ({
     printed: serverName(entry.id, true),
@@ -336,6 +407,7 @@ const ACTION_LABELS = [
   ...CONNECT_LABELS,
   "Reconnect",
   "Disconnect",
+  "Cancel request",
   "Turn on",
   "Add to a team",
 ];
@@ -362,155 +434,41 @@ function rulesBrokenBy(heading: string, buttons: readonly string[]): Rule[] {
   return broken;
 }
 
-interface BrokenRow {
-  readonly line: string;
-  readonly service: string;
-  readonly rules: readonly Rule[];
-  /** A listed server's own row, not the catalogue's. */
-  readonly listedServer: boolean;
-  readonly underConnected: boolean;
-  readonly buttons: readonly string[];
-}
-
 interface Reading {
   readonly services: ReadonlySet<string>;
-  readonly broken: readonly BrokenRow[];
+  /** A line for each group of buttons that breaks a rule. */
+  readonly broken: readonly string[];
+  /** How many of GitHub's account lines were judged. */
+  readonly accountLines: number;
 }
 
 /** The page's rows; `stateOf` names the state behind a service's row. */
 export function readRows(stateOf: (service: string) => string): Reading {
   const services = new Set<string>();
-  const broken: BrokenRow[] = [];
+  const broken: string[] = [];
+  let accountLines = 0;
   // Plain DOM reads: a role query over this many rows is many times slower.
-  const rows = document.querySelectorAll<HTMLElement>(
+  const items = document.querySelectorAll<HTMLElement>(
     "section[aria-label='Connectors'] ul > li:not([role='presentation'])",
   );
-  for (const row of rows) {
+  for (const row of items) {
+    // An account's line is an item of its row's own list, not a row.
+    if (row.parentElement?.closest("li")) continue;
     const service = serviceOf(row);
     services.add(service);
-    // Only a listed server's row expands: no service here has a bot to show.
-    const listedServer = row.querySelector("button[aria-expanded]") !== null;
-    const buttons = buttonsIn(row);
     const heading = headingOver(row);
-    const rules = rulesBrokenBy(heading, buttons);
-    if (rules.length === 0) continue;
-    broken.push({
-      line: `${rules.join(" + ")}: ${service} under ${heading}: [${buttons.join(", ")}] when ${stateOf(service)}`,
-      service,
-      rules,
-      listedServer,
-      underConnected: heading.startsWith("Connected"),
-      buttons,
-    });
+    const units = unitsOf(row, service);
+    // Every group but the first, which is the row's top, is an account's line.
+    accountLines += units.length - 1;
+    for (const buttons of units) {
+      const rules = rulesBrokenBy(heading, buttons);
+      if (rules.length === 0) continue;
+      broken.push(
+        `${rules.join(" + ")}: ${service} under ${heading}: [${buttons.join(", ")}] when ${stateOf(service)}`,
+      );
+    }
   }
-  return { services, broken };
-}
-
-/** What the services read says about the service behind a row. */
-interface ServiceRead {
-  /** It names the listed server as the service's tools server. */
-  readonly named: boolean;
-  /** The service holds something to disconnect and misses a part. */
-  readonly partly: boolean;
-}
-
-const NO_READ: ServiceRead = { named: false, partly: false };
-
-/** The rows that break a rule and are left as they are, each with its count. */
-export interface Excepted {
-  readonly unnamed: number;
-  readonly handNamed: number;
-}
-
-const EXCEPTIONS: readonly {
-  readonly counted: keyof Excepted;
-  readonly rules: readonly Rule[];
-  readonly covers: (
-    row: BrokenRow,
-    server: ServerState,
-    read: ServiceRead,
-  ) => boolean;
-}[] = [
-  // A listed server with no service behind it, holding a sign-in it can't use:
-  // Connect beside a Disconnect that clears the sign-in. A read that fails
-  // names no server at all.
-  {
-    counted: "unnamed",
-    rules: ["Disconnect under Available", "Connect beside Disconnect"],
-    covers: (_row, server, read) =>
-      (server.signIn?.unusable ?? false) && !read.named,
-  },
-  // The ordinary case: a server added under the person's own name, signed in,
-  // with the service's bot not connected. While the read names such a server and
-  // its service is partly connected, the row offers Reconnect and Remove,
-  // without Disconnect. A later change gives the row Disconnect.
-  {
-    counted: "handNamed",
-    rules: ["Reconnect outside Connected, or without Disconnect"],
-    covers: (row, server, read) =>
-      server.handNamed &&
-      read.named &&
-      read.partly &&
-      isReconnectAndRemove(row),
-  },
-];
-
-/**
- * Under Connected with exactly Reconnect and Remove. The server's on/off switch,
- * named for the server, is read with a row's buttons and is no action.
- */
-function isReconnectAndRemove(row: BrokenRow): boolean {
-  const [first, serverSwitch, last] = row.buttons;
-  return (
-    row.underConnected &&
-    row.buttons.length === 3 &&
-    first === "Reconnect" &&
-    serverSwitch.startsWith("work-") &&
-    last === `Remove ${serverSwitch}`
-  );
-}
-
-/** Whether the page holds the service as partly connected. */
-function isPartly(
-  summary: EnvironmentConnectorSummary,
-  server: ServerState,
-): boolean {
-  const connection = connectorServiceConnection(summary);
-  if (connection !== "not_connected") return connection === "partly_connected";
-  // A sign-in the server list holds and the read doesn't show yet.
-  return server.item && (server.signIn?.signedIn ?? false);
-}
-
-export function serviceRead(
-  summary: EnvironmentConnectorSummary | null,
-  server: ServerState,
-): ServiceRead {
-  if (summary === null) return NO_READ;
-  return {
-    named: (summary.tools?.serverId ?? null) !== null,
-    partly: isPartly(summary, server),
-  };
-}
-
-/** Sorts a page's broken rows into the excepted ones and the rest. */
-export function judge(
-  reading: Reading,
-  server: ServerState,
-  readOf: (service: string) => ServiceRead,
-  excepted: { unnamed: number; handNamed: number },
-): string[] {
-  const broken: string[] = [];
-  for (const row of reading.broken) {
-    const exception = EXCEPTIONS.find(
-      (candidate) =>
-        row.listedServer &&
-        row.rules.every((rule) => candidate.rules.includes(rule)) &&
-        candidate.covers(row, server, readOf(row.service)),
-    );
-    if (exception === undefined) broken.push(row.line);
-    else excepted[exception.counted] += 1;
-  }
-  return broken;
+  return { services, broken, accountLines };
 }
 
 export function mountSweep(
@@ -568,11 +526,11 @@ export function renderWithReadFailed(server: ServerState): TeamPageHarness {
   return harness;
 }
 
-/** Holds the drawn page to the rules, and counts its excepted rows. */
-export async function judgeWithReadFailed(
+/** Holds the drawn page to the rules. */
+export async function expectRulesWithReadFailed(
   harness: TeamPageHarness,
   server: ServerState,
-): Promise<Excepted> {
+): Promise<void> {
   await settled(harness);
   const state = `services read failed; ${server.name}`;
   const reading = readRows(() => state);
@@ -580,7 +538,5 @@ export async function judgeWithReadFailed(
   expect(reading.services.size, state).toBe(
     server.signIn === null ? 0 : CATALOGUE.length,
   );
-  const excepted = { unnamed: 0, handNamed: 0 };
-  expectNoBrokenRows(judge(reading, server, () => NO_READ, excepted));
-  return excepted;
+  expectNoBrokenRows(reading.broken);
 }

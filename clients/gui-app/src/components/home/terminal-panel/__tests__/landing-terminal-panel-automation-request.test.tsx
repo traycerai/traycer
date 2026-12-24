@@ -10,7 +10,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { LandingTerminalPanel } from "@/components/home/terminal-panel/landing-terminal-panel";
 import { LandingTerminalGestureProvider } from "@/components/home/terminal-panel/landing-terminal-gesture-provider";
-import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   landingTerminalTabs,
@@ -422,7 +422,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
       >
         <TooltipProvider>
           <LandingTerminalGestureProvider draftId={LANDING_PAGE_ID}>
-            <SandboxRowActions
+            <DrawnSandboxRowActions
               pod={null}
               summary={automationsRow()}
               configuration={{ kind: "personal" }}
@@ -432,7 +432,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
               now={Date.now()}
               settingsFailed={false}
             />
-            <SandboxRowActions
+            <DrawnSandboxRowActions
               pod={null}
               summary={sandboxSummaryFixture({
                 id: "sbx-build",

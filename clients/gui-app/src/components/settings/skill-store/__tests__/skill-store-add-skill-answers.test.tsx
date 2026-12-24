@@ -14,6 +14,7 @@ import {
   mountSkillsPageInApp,
   noticeIsShown,
   unmountSkillsPage,
+  type RepositoryRow,
 } from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
@@ -244,6 +245,53 @@ describe("Add skill while new skills become pull requests", () => {
     },
   );
 
+  it.each<{
+    readonly where: string;
+    readonly goesTo: Partial<RepositoryRow>;
+    readonly other: RepositoryRow;
+    readonly line: string;
+  }>([
+    {
+      where: "another branch of it is followed too",
+      goesTo: { ref: "dev" },
+      other: { sourceId: "source-2", ref: "main", follow: {}, skills: [] },
+      line: "Becomes a pull request in acme/skills · dev.",
+    },
+    {
+      where: "another folder of it is followed too",
+      goesTo: { subpath: "docs" },
+      other: {
+        sourceId: "source-2",
+        ref: "next",
+        subpath: "tools",
+        follow: {},
+        skills: [],
+      },
+      line: "Becomes a pull request in acme/skills/docs.",
+    },
+    {
+      where: "another branch of it was only imported from",
+      goesTo: {},
+      other: { sourceId: "source-2", ref: "next", follow: null, skills: [] },
+      line: "Becomes a pull request in acme/skills.",
+    },
+  ])(
+    "names the repository so it is told apart, where $where",
+    async ({ goesTo, other, line }) => {
+      const shell = shellRaisingNewSkills();
+      shell.repositories = [
+        { ...goesTo, follow: {}, mayPropose: true, skills: [] },
+        other,
+      ];
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const dialog = await giveDeployNotes(user);
+
+      expect(await within(dialog).findByText(line)).toBeTruthy();
+    },
+  );
+
   it("says on opening it that the pull request is in a public repository", async () => {
     const shell = shellRaisingNewSkills();
     shell.onWrite = () =>
@@ -404,6 +452,30 @@ describe("Add skill, whatever the store answers to Add", () => {
     release();
 
     expect(await findNotice("Couldn't add deploy-notes.")).toBeTruthy();
+  });
+
+  it("leaves the keyboard on Add after a refusal", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () => ({ status: 409, body: { code: "skill_name_held" } });
+    const release = shell.hold("write");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+    const add = within(dialog).getByRole("button", { name: "Add" });
+    await waitFor(() => {
+      expect(add.hasAttribute("disabled")).toBe(false);
+    });
+    add.focus();
+    await user.keyboard("{Enter}");
+    // A browser takes the keyboard off a button that is turned off; jsdom does not.
+    act(() => dialog.focus());
+
+    release();
+
+    await within(dialog).findByRole("alert");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(add);
+    });
   });
 
   it("says the repository cannot be read, and leaves Open pull request off", async () => {

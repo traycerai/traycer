@@ -768,6 +768,7 @@ function LiveCard(
       connected={presentation.connected}
       dismissed={false}
       showConnect={view.kind === "connect"}
+      reconnect={view.kind === "connect" ? view.reconnect : false}
       connectDisabled={connectDisabled}
       dismissDisabled={dismissDisabled}
       onConnect={onConnect}

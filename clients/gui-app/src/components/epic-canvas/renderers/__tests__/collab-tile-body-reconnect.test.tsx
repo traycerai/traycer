@@ -1067,7 +1067,9 @@ function handoverClient(
       handlers: {
         "epic.createCommentThread": (request) => {
           onCreate?.(request);
-          return reply ?? { threadId: "thread-handover" };
+          return (
+            reply ?? { threadId: "thread-handover", commentId: "comment-1" }
+          );
         },
         "epic.fetchArtifactAttachment": () =>
           attachmentOnServers.held
@@ -1934,7 +1936,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       rig.readBodyAfterOutboundWrites(NODE_A.id, writesAfterPrefixAck),
     ).toMatchObject({ text: `${insertedPrefix}${currentText}`, anchors: [] });
 
-    answer.resolve({ threadId: "thread-held-remap" });
+    answer.resolve({ threadId: "thread-held-remap", commentId: "comment-1" });
     await waitFor(() => {
       expect(
         editor.state.doc.rangeHasMark(

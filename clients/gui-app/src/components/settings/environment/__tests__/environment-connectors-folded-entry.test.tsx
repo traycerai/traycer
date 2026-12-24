@@ -266,6 +266,26 @@ function sentSince(
   };
 }
 
+// Not `findBy`: it gives up after 1 s of real time, which a cold first draw of
+// this page can pass on a slow machine. The case's own limit still ends the wait.
+function searchDrawn(harness: TeamPageHarness): Promise<void> {
+  return new Promise((resolve) => {
+    const look = (): void => {
+      const box = document.body.querySelector(
+        '[aria-label="Search connectors"]',
+      );
+      if (box === null || harness.queryClient.isFetching() !== 0) return;
+      observer.disconnect();
+      unsubscribe();
+      resolve();
+    };
+    const observer = new MutationObserver(look);
+    const unsubscribe = harness.queryClient.getQueryCache().subscribe(look);
+    observer.observe(document.body, { childList: true, subtree: true });
+    look();
+  });
+}
+
 describe("the empty tools entry a cancelled sign-in leaves", () => {
   it.each([
     {
@@ -299,7 +319,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       });
       const open = async () => {
         render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-        await screen.findByRole("searchbox", { name: "Search connectors" });
+        await searchDrawn(harness);
         await settled(harness);
       };
 
@@ -413,11 +433,30 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
   });
 
   it("asks before its service's Disconnect, which ends the bot's connection", async () => {
-    const { harness } = await mountReconnect({});
+    // Named by hand: the row, and so its question, still say the service.
+    const { harness } = mountLinear({
+      name: "work-linear",
+      bot: "connected",
+      entry: true,
+      github: [],
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() =>
+      expect(rowActions(requireSingleItem("Linear"))).toEqual([
+        "Reconnect",
+        "Disconnect",
+      ]),
+    );
+    await settled(harness);
     const start = sentSoFar(harness);
 
     await press("Linear", "Disconnect");
-    await screen.findByRole("dialog", { name: "Disconnect Linear?" });
+    const question = within(
+      await screen.findByRole("dialog", { name: "Disconnect Linear?" }),
+    );
+    expect(
+      question.queryByText("Bots in Acme stop working with Linear."),
+    ).not.toBeNull();
     await settled(harness);
     expect(sentSince(harness, start)).toEqual({ cloud: [], host: [] });
     confirmDisconnect();

@@ -19,6 +19,7 @@ import { getBasename, getDirname } from "@/lib/path/cross-platform-path";
 import type {
   SnapshotDiffTileRef,
   SnapshotDiffTilePayload,
+  SnapshotTextDiffTilePayload,
 } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -96,11 +97,61 @@ interface SnapshotDiffTileBodyProps {
  * before/after live from the chat session by `chatId` (reference-not-copy),
  * synthesizes a unified patch, and renders it through the shared
  * `DiffContentPrimitive` with the same toolbar/view-state as a Git tile -
- * minus refresh (a snapshot is immutable).
+ * minus refresh (a snapshot is immutable). A `snapshot-text` tile carries its
+ * content, so it draws without the chat or its host.
  */
 export function SnapshotDiffTileBody(
   props: SnapshotDiffTileBodyProps,
 ): ReactNode {
+  const { node, viewTabId } = props;
+  if (node.diff.kind === "snapshot-text") {
+    return (
+      <SnapshotTextDiffTile
+        node={node}
+        diff={node.diff}
+        viewTabId={viewTabId}
+      />
+    );
+  }
+  return <StoredSnapshotDiffTile node={node} viewTabId={viewTabId} />;
+}
+
+function SnapshotTextDiffTile(
+  props: SnapshotDiffTileBodyProps & {
+    readonly diff: SnapshotTextDiffTilePayload;
+  },
+): ReactNode {
+  const { diff } = props;
+  const diffViewerPreferences = useDiffViewerPreferences();
+  const { ignoreWhitespace } = diffViewerPreferences;
+  const resolved = useMemo<ReadonlyArray<ResolvedSnapshotDiff>>(
+    () => [
+      {
+        filePath: diff.filePath,
+        beforeContent: diff.beforeContent,
+        afterContent: diff.afterContent,
+      },
+    ],
+    [diff],
+  );
+  const patch = useMemo(
+    () =>
+      buildSnapshotUnifiedPatchBundle({ entries: resolved, ignoreWhitespace }),
+    [ignoreWhitespace, resolved],
+  );
+  return (
+    <SnapshotDiffTileShell node={props.node} viewTabId={props.viewTabId}>
+      <SnapshotFileDiffContent
+        node={props.node}
+        patch={patch}
+        resolved={resolved}
+        diffViewerPreferences={diffViewerPreferences}
+      />
+    </SnapshotDiffTileShell>
+  );
+}
+
+function StoredSnapshotDiffTile(props: SnapshotDiffTileBodyProps): ReactNode {
   const { node, viewTabId } = props;
   const hostId = useTabHostId();
   // A chat set aside reads nothing: not its session, not its edits. Whether
@@ -712,19 +763,20 @@ function snapshotDiffFindTitle(
   diff: SnapshotDiffTilePayload,
   filePath: string,
 ): string {
-  if (
-    diff.kind === "snapshot-hash" &&
-    diff.title !== null &&
-    diff.title.length > 0
-  ) {
-    return diff.title;
-  }
-  return getBasename(filePath);
+  return snapshotDiffGivenTitle(diff) ?? getBasename(filePath);
+}
+
+/** The title the opener gave the diff, or `null` where its path names it. */
+function snapshotDiffGivenTitle(diff: SnapshotDiffTilePayload): string | null {
+  if (diff.kind === "snapshot-text") return diff.title;
+  if (diff.kind !== "snapshot-hash" || diff.title === "") return null;
+  return diff.title;
 }
 
 function snapshotDiffFindKindLabel(diff: SnapshotDiffTilePayload): string {
   if (diff.kind === "snapshot-hash") return "Artifact diff";
   if (diff.kind === "snapshot-segment") return "Edit";
+  if (diff.kind === "snapshot-text") return "Diff";
   if (diff.kind === "snapshot-cumulative") return "Changes";
   return "Cumulative agent changes";
 }
@@ -783,17 +835,13 @@ function snapshotDiffPrimaryTitle(diff: SnapshotDiffTilePayload): string {
   if (diff.kind === "snapshot-cumulative-bundle") {
     return `${diff.filePaths.length} ${diff.filePaths.length === 1 ? "file" : "files"} changed`;
   }
-  if (
-    diff.kind === "snapshot-hash" &&
-    diff.title !== null &&
-    diff.title.length > 0
-  ) {
-    return diff.title;
-  }
-  return getBasename(diff.filePath);
+  return snapshotDiffGivenTitle(diff) ?? getBasename(diff.filePath);
 }
 
-function snapshotDiffSecondaryLine(diff: SnapshotDiffTilePayload): ReactNode {
+function snapshotDiffSecondaryLine(
+  diff: SnapshotDiffTilePayload,
+): ReactNode | null {
+  if (diff.kind === "snapshot-text") return null;
   if (diff.kind === "snapshot-cumulative-bundle") {
     return "Cumulative agent changes";
   }

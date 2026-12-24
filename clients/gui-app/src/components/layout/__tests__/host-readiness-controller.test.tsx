@@ -47,6 +47,7 @@ import type {
   LocalHostSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
 import {
+  admitsAppBeforeHost,
   admitsStartPageBeforeHost,
   gateBlocksApp,
   HostReadinessControllerContext,
@@ -77,6 +78,7 @@ import {
   NO_LOCAL_HOST_RUN_HERE_LABEL,
 } from "@/lib/host/host-lifecycle-copy";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -225,6 +227,45 @@ describe("admitsStartPageBeforeHost", () => {
   });
 });
 
+describe("admitsAppBeforeHost", () => {
+  const admitted: Parameters<typeof admitsAppBeforeHost>[0] = {
+    shellAdmitted: true,
+    requestContextRestored: true,
+    authorityAttached: true,
+    removalPending: false,
+    awaitingDiscovery: false,
+    readiness: { kind: "loading-host" },
+  };
+
+  it("opens the app for every wait on a host", () => {
+    for (const kind of [
+      "loading-host",
+      "unavailable-host",
+      "provisioning-host",
+    ] as const) {
+      expect(admitsAppBeforeHost({ ...admitted, readiness: { kind } })).toBe(
+        true,
+      );
+    }
+  });
+
+  it("holds the app for each input that decides what to show", () => {
+    const held: readonly Parameters<typeof admitsAppBeforeHost>[0][] = [
+      { ...admitted, shellAdmitted: false },
+      { ...admitted, requestContextRestored: false },
+      { ...admitted, authorityAttached: false },
+      { ...admitted, removalPending: true },
+      { ...admitted, awaitingDiscovery: true },
+      { ...admitted, readiness: { kind: "provisioning-error" } },
+      { ...admitted, readiness: { kind: "removed-host" } },
+      { ...admitted, readiness: { kind: "mobile-no-host" } },
+    ];
+    for (const input of held) {
+      expect(admitsAppBeforeHost(input)).toBe(false);
+    }
+  });
+});
+
 describe("pool readiness", () => {
   it("lets a signed-in pool-served app mount instead of drawing a no-host card", () => {
     const readiness = resolveSurfaceReadiness({
@@ -237,7 +278,7 @@ describe("pool readiness", () => {
       hasLocalHost: false,
       hasMobileNoHost: true,
       poolBuild: true,
-      servedByPool: true,
+      servedElsewhere: true,
       hasReadySessionFor: () => false,
       leases: [],
       authorityAttached: true,
@@ -248,7 +289,7 @@ describe("pool readiness", () => {
       gateBlocksApp({
         readiness,
         hasBeenReady: false,
-        startPageAwaitingHost: false,
+        openedBeforeHost: false,
         signedIn: true,
         bypassed: false,
       }),
@@ -949,6 +990,8 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       | null;
   }) {
     const controller = useHostReadinessController();
+    const laneStage =
+      useRunnerHostControllerStatusQuery().data?.mutation?.progress?.stage;
     useLayoutEffect(() => {
       props.onCommit?.(
         controller.startPageAwaitingHost,
@@ -959,11 +1002,11 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       <div
         data-testid="pool-controller-probe"
         data-awaiting-host={String(controller.startPageAwaitingHost)}
-        data-restored-editor-wait={String(
-          controller.restoredEditorAwaitingHost === true,
-        )}
+        data-restored-editor-wait={String(controller.openedBeforeHost === true)}
         data-has-been-ready={String(controller.hasBeenDefaultHostReady)}
         data-stage={controller.defaultHostPresentation.stage}
+        data-lane-stage={laneStage}
+        data-readiness={controller.readinessFor("default-host", null).kind}
       />
     );
   }
@@ -971,6 +1014,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
   function createControllableManagement(deferRemoval: boolean) {
     let removedByUser = false;
     let lastEnsureFailure: HostEnsureFailure | null = null;
+    let mutation: HostControllerStatus["mutation"] = null;
     let resolveDeferredRemoval:
       | ((value: { readonly removedByUser: boolean }) => void)
       | null = null;
@@ -983,7 +1027,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       getHostControllerStatus: (): Promise<HostControllerStatus> =>
         Promise.resolve({
           download: null,
-          mutation: null,
+          mutation,
           installedVersion: "1.2.3",
           latestVersion: "1.2.3",
           stagedVersion: null,
@@ -1057,6 +1101,20 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       setRemoved: (value: boolean) => {
         removedByUser = value;
       },
+      setLaneStage: (stage: string) => {
+        mutation = {
+          kind: "ensure",
+          progress: {
+            stage,
+            percent: 10,
+            bytes: 10,
+            totalBytes: 100,
+            message: null,
+            workUnits: null,
+          },
+          startedAt: "2026-05-15T00:00:00Z",
+        };
+      },
       setEnsureFailure: (failure: HostEnsureFailure | null) => {
         lastEnsureFailure = failure;
       },
@@ -1085,6 +1143,8 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     readonly initialRestoredChatShown?: boolean;
     readonly deferRemoval: boolean;
     readonly withLandingComposer: boolean;
+    /** Leaves this machine's host start unanswered for the whole test. */
+    readonly localStartPending?: boolean;
     readonly onCommit:
       | ((awaitingHost: boolean, hasBeenReady: boolean) => void)
       | null;
@@ -1120,6 +1180,13 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       initialIdentityKey: "user-1",
       clock: createFakeAuthorityClock(0),
       poolConfigured: true,
+      ...(options.localStartPending === true
+        ? {
+            localHostEnsure: {
+              ensureReady: () => new Promise<never>(() => undefined),
+            },
+          }
+        : {}),
     });
     const authorityClient = createInProcessSelectionAuthorityClient(
       authority.engine,
@@ -1271,6 +1338,37 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
     }
 
+    function serveRemoteHost(): void {
+      const remoteHostId = "remote-serving-host";
+      authority.fleet.publish(
+        authority.identity.current().generation,
+        LOCAL_HOST_ID,
+        [
+          {
+            hostId: LOCAL_HOST_ID,
+            kind: "local",
+            teamOwned: false,
+            route: "relay",
+          },
+          {
+            hostId: remoteHostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+      );
+      authority.engine.ingestEvidence(reporterId, incarnationId, {
+        kind: "session",
+        hostId: remoteHostId,
+        sessionId: "remote-session",
+        transition: "established",
+        hostInstanceId: null,
+        transportKind: "remote-relay",
+        at: authority.clock.now(),
+      });
+    }
+
     function loseLocalHost(): void {
       runnerHost.setLocalHost(null);
       const at = authority.clock.now();
@@ -1306,6 +1404,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       connectPool,
       publishFleetTarget,
       serveLocalHost,
+      serveRemoteHost,
       loseLocalHost,
       setStartPageShown: (startPageShown: boolean) => {
         view.rerender(renderTree(startPageShown, false));
@@ -1364,6 +1463,32 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     expect(screen.getByRole("textbox", { name: "Restored draft" })).toBe(
       editor,
     );
+  });
+
+  it("keeps the app ready when another computer takes over from the pool while this machine's host starts", async () => {
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: false,
+      deferRemoval: false,
+      withLandingComposer: false,
+      localStartPending: true,
+      onCommit: null,
+    });
+    act(() => scenario.connectPool());
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-readiness")).toBe("ready");
+    });
+
+    act(() => scenario.serveRemoteHost());
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "remote-serving-host",
+      });
+    });
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      LOCAL_HOST_ID,
+    );
+    expect(scenario.probe().getAttribute("data-readiness")).toBe("ready");
   });
 
   it("Timing A: keeps startPageAwaitingHost armed when pool connects during local boot, clears when local host serves, and never re-arms on disconnect", async () => {
@@ -1757,6 +1882,44 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
     });
   });
+
+  it.each([
+    ["download", "false"],
+    ["service-start", "true"],
+  ])(
+    "while the pool serves and this machine's host is at %s, the Start page's wait is %s",
+    async (stage, awaiting) => {
+      const scenario = await mountPoolProbe({
+        initialStartPageShown: true,
+        deferRemoval: false,
+      });
+      act(() => {
+        scenario.connectPool();
+      });
+      await waitFor(() => {
+        expect(scenario.probe().getAttribute("data-awaiting-host")).toBe(
+          "true",
+        );
+      });
+
+      scenario.controllable.setLaneStage(stage);
+      await act(async () => {
+        await scenario.queryClient.invalidateQueries({
+          queryKey: runnerQueryKeys.hostControllerStatus(
+            scenario.controllable.management,
+          ),
+        });
+      });
+      await waitFor(() => {
+        expect(scenario.probe().getAttribute("data-lane-stage")).toBe(stage);
+      });
+
+      expect(scenario.probe().getAttribute("data-stage")).toBe("loading");
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe(
+        awaiting,
+      );
+    },
+  );
 
   it("recovers a closed pool session alongside local provisioning when managed-desktop retryProvisioning runs", async () => {
     const poolEntry = poolHostDirectoryEntry(POOL_URL);

@@ -169,7 +169,7 @@ describe("setup build answers with values a later server adds", () => {
       reason: "later-reason",
       failedStep: "later-step",
       failureKind: "script",
-      failureMessage: "a field this app does not read",
+      later: "a field this app does not read",
       payer: { kind: "later-payer", id: "payer-1" },
     });
     const result = await calls(
@@ -186,6 +186,44 @@ describe("setup build answers with values a later server adds", () => {
             failedStep: "later-step",
             payer: { kind: "later-payer", id: "payer-1" },
           },
+        ],
+      },
+    });
+  });
+
+  it("reads a build's stage and failure, as null from an older server and for a later stage", async () => {
+    const failed = {
+      state: "failed",
+      failedStep: "install",
+      failureKind: "script",
+    };
+    const result = await calls(
+      answering({
+        builds: [
+          build({
+            ...failed,
+            stage: "failed",
+            failedStage: "storing",
+            failureMessage: "disk full",
+          }),
+          build(failed),
+          build({ ...failed, stage: "cancelled", failedStage: "cancelled" }),
+        ],
+      }),
+    ).listSandboxSetupBuilds("bearer", environmentId);
+
+    const unknown = { stage: null, failedStage: null, failureMessage: null };
+    expect(result).toMatchObject({
+      kind: "ok",
+      value: {
+        builds: [
+          {
+            stage: "failed",
+            failedStage: "storing",
+            failureMessage: "disk full",
+          },
+          unknown,
+          unknown,
         ],
       },
     });

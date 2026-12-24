@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { followInsertedIds } from "@/lib/comments/board-file-order";
 import type {
   CanvasElement,
   CanvasTextSelection,
@@ -55,6 +56,8 @@ interface CanvasSelectionState {
   ) => void;
   readonly retire: (owner: symbol, boardPath: string | null) => void;
   readonly select: (selection: CanvasSelection) => void;
+  /** The same pick, on a newer revision. Does nothing once it has changed. */
+  readonly replace: (selection: CanvasSelection, next: CanvasSelection) => void;
   readonly clear: () => void;
   readonly setTextRange: (
     artifactId: string,
@@ -73,6 +76,8 @@ interface CanvasSelectionState {
     marker: number | null,
     tid: string,
   ) => void;
+  /** Takes an id the file never got off the selected element. */
+  readonly dropTid: (tid: string) => void;
 }
 
 /** Window-local selection, never written to the artifact or sent to an agent. */
@@ -132,6 +137,10 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
         generation: state.generation + 1,
         pendingPick: null,
       })),
+    replace: (selection, next) =>
+      set((state) =>
+        state.selection === selection ? { selection: next } : state,
+      ),
     clear: () =>
       set((state) => ({
         selection: null,
@@ -185,5 +194,25 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
           selection: { ...current, element: { ...current.element, tid } },
         };
       }),
+    dropTid: (tid) =>
+      set((state) => {
+        const current = state.selection;
+        if (current?.element.tid !== tid) return state;
+        return {
+          selection: { ...current, element: { ...current.element, tid: null } },
+        };
+      }),
   }),
 );
+
+/** Whether `target` is still what is selected, also where an id moved it. */
+export function isSelectedOnCanvas(target: CanvasSelection): boolean {
+  const { selection } = useCanvasSelectionStore.getState();
+  if (
+    selection?.artifactId !== target.artifactId ||
+    selection.boardPath !== target.boardPath
+  )
+    return false;
+  const moved = followInsertedIds(target, selection.servedSha256);
+  return moved !== null && sameCanvasElement(selection.element, moved.element);
+}

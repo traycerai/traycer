@@ -40,8 +40,8 @@ import { AdminOnly } from "./admin-only";
 import { NEW_FOLLOWED_SKILL_OPTIONS } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 import {
+  followedRepositoryName,
   repositoryName,
-  repositoryNameAmong,
   takesPullRequests,
 } from "./skill-repository";
 
@@ -145,25 +145,6 @@ function madeInTraycer(mode: NewSkillsMode, label: string): MadeHereOption {
   };
 }
 
-/**
- * What tells a repository apart from the others offered. The Folder line says
- * where in it, so its folder is named only where two of one repository are
- * offered, and its branch only where they have the same folder too.
- */
-function nameAmong(
-  offered: readonly SkillRepository[],
-  repository: SkillRepository,
-): string {
-  const shared = offered.some(
-    (other) =>
-      other.sourceId !== repository.sourceId &&
-      repositoryName(other) === repositoryName(repository),
-  );
-  return shared
-    ? repositoryNameAmong(offered, repository)
-    : repositoryName(repository);
-}
-
 function raisedIn(
   repository: SkillRepository,
   offered: readonly SkillRepository[],
@@ -171,7 +152,7 @@ function raisedIn(
   const { sourceId } = repository;
   return {
     value: sourceId,
-    label: `Pull request in ${nameAmong(offered, repository)}`,
+    label: `Pull request in ${followedRepositoryName(offered, repository)}`,
     change: {
       mode: undefined,
       createdIn: { sourceId, folder: null },

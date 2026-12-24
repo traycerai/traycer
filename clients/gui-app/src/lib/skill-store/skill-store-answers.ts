@@ -752,6 +752,21 @@ export function isNewSkill(skill: ListedSkill): boolean {
   return skill.shared === null && skill.inUse === null;
 }
 
+/**
+ * A waiting change that brings a removed skill back. The list does not say
+ * that the shared version is a removal, but nothing is in use here then, and
+ * over a removal the server counts everything the change holds as changed.
+ */
+export function isRestore(skill: ListedSkill, change: WaitingChange): boolean {
+  return (
+    skill.shared !== null &&
+    skill.inUse === null &&
+    !change.gone &&
+    change.changes.text &&
+    change.changes.places
+  );
+}
+
 /** Why a repository could not be read, or what was left out of it, in the server's own words for the person. */
 const skillRepositoryFailureSchema = z.object({
   kind: z.string(),
@@ -825,6 +840,12 @@ export type ScannedRepositorySkill = z.infer<
   typeof scannedRepositorySkillSchema
 >;
 
+/** The skills a scan could not read, each with the sentence that says why. A server from before it was sent leaves it out. */
+const unreadableSkillsSchema = z
+  .array(z.object({ file: z.string(), message: z.string() }))
+  .default([]);
+export type UnreadableSkill = z.infer<typeof unreadableSkillsSchema>[number];
+
 export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("ok"),
@@ -835,6 +856,7 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
     mayPropose: z.boolean().default(false),
     /** Null while it is not known. */
     isPublic: z.boolean().nullable().default(null),
+    unreadable: unreadableSkillsSchema,
   }),
   z.object({
     outcome: z.literal("unreadable"),
@@ -847,6 +869,7 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("empty"),
     source: skillRepositorySourceSchema,
+    unreadable: unreadableSkillsSchema,
   }),
 ]);
 export type SkillRepositoryScanAnswer = z.infer<
@@ -875,6 +898,8 @@ export const skillRepositoryImportAnswerSchema = z.object({
     }),
   ),
   skipped: z.array(z.string()),
+  /** The chosen skills that did not come for their size. A server from before it was sent leaves it out. */
+  tooLarge: z.array(z.string()).default([]),
 });
 export type SkillRepositoryImportAnswer = z.infer<
   typeof skillRepositoryImportAnswerSchema

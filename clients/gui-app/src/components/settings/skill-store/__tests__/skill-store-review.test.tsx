@@ -216,6 +216,7 @@ describe("the review of a change", () => {
 
     const review = await openReview(user);
 
+    expect(within(review).getByText("Removal from Scribe")).toBeTruthy();
     expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
     await waitFor(() => {
       expect(diffLines().removed).toContain("old line");
