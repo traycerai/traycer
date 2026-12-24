@@ -111,6 +111,9 @@ const state = vi.hoisted(() => ({
   heldSettingsResolvers: [] as Array<
     (reply: { readonly status: number; readonly text: string }) => void
   >,
+  heldVersionResolvers: [] as Array<
+    (reply: { readonly status: number; readonly text: string }) => void
+  >,
   heldActionResolvers: [] as Array<
     (reply: { readonly status: number; readonly text: string }) => void
   >,
@@ -283,9 +286,12 @@ function makeCloud(): EnvironmentCloud {
       if (state.offline)
         return Promise.reject(new Error("network disconnected"));
       if (state.heldOperations.has(operation)) {
-        if (operation !== "settings") return new Promise(() => {});
+        if (operation !== "settings" && operation !== "version")
+          return new Promise(() => {});
         return new Promise((resolve) => {
-          state.heldSettingsResolvers.push(resolve);
+          if (operation === "settings")
+            state.heldSettingsResolvers.push(resolve);
+          else state.heldVersionResolvers.push(resolve);
         });
       }
       if (["approve", "send", "discard"].includes(operation)) {
@@ -864,6 +870,7 @@ beforeEach(() => {
   state.chatSandboxReads.length = 0;
   state.actionReplies.length = 0;
   state.heldSettingsResolvers.length = 0;
+  state.heldVersionResolvers.length = 0;
   state.heldActionResolvers.length = 0;
   state.onFirstActionStarted = null;
   state.callListeners.clear();
@@ -1491,6 +1498,63 @@ describe("sandbox setup Settings boundary", () => {
     expect(screen.queryByText("The setup changed")).toBeNull();
   });
 
+  it("keeps Save disabled until the version read says whether the script needs secrets", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...approvedSettings, approved: approvedScript },
+    });
+    state.heldOperations.add("version");
+    const requested = callsReach(() =>
+      state.accountCalls.some(({ operation }) => operation === "version"),
+    );
+    renderSettings(queryClient());
+    await screen.findByRole("region", { name: "Setup" });
+    await requested;
+
+    typeScript(scriptEditor("Linux"), editedScript);
+    expect(saveButton().disabled).toBe(true);
+
+    for (const resolve of state.heldVersionResolvers)
+      resolve({
+        status: 200,
+        text: JSON.stringify(
+          versionReadNeedingSecrets(versionId, currentScript),
+        ),
+      });
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+  });
+
+  it("shows a failed version read beside the script, and offers Save for the typed edit after Retry", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...approvedSettings, approved: approvedScript },
+    });
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    renderSettings(queryClient());
+    const box = within(
+      await screen.findByRole("region", { name: "Setup script" }),
+    );
+    typeScript(scriptEditor("Linux"), editedScript);
+
+    expect((await box.findByRole("alert")).textContent).toBe(
+      "Could not load setup.",
+    );
+    expect(saveButton().disabled).toBe(true);
+
+    state.accountResponses.set("version", {
+      status: 200,
+      body: versionReadNeedingSecrets(versionId, currentScript),
+    });
+    fireEvent.click(box.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    expect(box.queryByRole("alert")).toBeNull();
+    expect(scriptText(scriptEditor("Linux"))).toBe(editedScript);
+  });
+
   it("keeps a draft across OS tabs and a hidden section, until the page that holds it goes", async () => {
     const editable = { ...approvedSettings, approved: approvedScript };
     state.accountResponses.set("settings", { status: 200, body: editable });
@@ -1566,10 +1630,14 @@ describe("sandbox setup Settings boundary", () => {
     ]);
   });
 
-  it("tells a viewer who is given no script that only editors can see it", async () => {
+  it("marks only the system with an approved setup, and tells a viewer given no script that only editors can see it", async () => {
     state.accountResponses.set("settings", {
       status: 200,
       body: { ...approvedSettings, canEdit: false },
+    });
+    state.accountResponses.set("windows-settings", {
+      status: 200,
+      body: { ...approvedSettings, canEdit: false, approved: null },
     });
     renderSettings(queryClient());
 
@@ -1577,6 +1645,10 @@ describe("sandbox setup Settings boundary", () => {
       await screen.findByText("Only editors can see the script."),
     ).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
+    const windowsTab = await screen.findByRole("tab", { name: "Windows" });
+    const linuxTab = screen.getByRole("tab", { name: "Linux" });
+    expect(linuxTab.querySelector("[aria-hidden]")).not.toBeNull();
+    expect(windowsTab.querySelector("[aria-hidden]")).toBeNull();
   });
 
   describe("setup offer across turn-on generations", () => {

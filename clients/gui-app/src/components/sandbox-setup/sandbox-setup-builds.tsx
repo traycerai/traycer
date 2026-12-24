@@ -163,13 +163,12 @@ function BuildRow(props: BuildRowProps) {
   const { tone, tag } = outcomes[outcome];
   const os = platformName(build.os);
   const at = build.endedAt ?? build.startedAt;
+  const time = at === null ? null : formatRelativeTimestamp(at, now);
   const queued = outcome === "queued";
-  const time =
-    queued || at === null ? "Queued" : formatRelativeTimestamp(at, now);
   const menu = {
     label:
-      queued || at === null
-        ? `Actions for the queued ${os} build`
+      at === null
+        ? `Actions for the ${os} build`
         : `Actions for the ${os} build from ${relativeTimeInSentence(at, now)}`,
     onUse: props.onUse,
     pendingUseId: props.pendingUseId,
@@ -181,7 +180,9 @@ function BuildRow(props: BuildRowProps) {
       <span className="flex justify-self-center">
         <SandboxSetupDot tone={tone} />
       </span>
-      <span className="truncate font-medium">{time}</span>
+      <span className="truncate font-medium">
+        {time ?? (queued ? "Queued" : null)}
+      </span>
       <span className="col-start-2 row-start-2 truncate text-ui-xs text-muted-foreground @min-[40rem]/setup:col-start-3 @min-[40rem]/setup:row-start-1 @min-[40rem]/setup:text-ui-sm">
         {os}
         {props.approver === null ? null : ` · by ${props.approver}`}
