@@ -2435,15 +2435,36 @@ export async function runHostStart(
       recordedEnding = value;
       onRecordedEnding?.();
     };
-    // The stderr pipe is its own emitter with the same once-only, throw-when-
-    // unhandled `error` semantics — the tee below marks its listener
-    // MANDATORY for exactly that reason, and attaching it only after
-    // admission left the same await window open for an early EIO. Recorded
-    // rather than merely swallowed: an `error`-then-`close` that both fired
-    // before the tee's listeners exist would leave its end-wait to the
-    // fallback timeout, and the recorded state lets the tee settle it
-    // immediately for a stream that is already dead.
-    let stderrErroredEarly = false;
+    // The host's error output, collected from that same instant: when a child
+    // exits, Node reads out and DISCARDS every pipe nobody listens to, so a
+    // listener attached after admission's awaits would miss everything a host
+    // said that died during them.
+    //
+    // A bounded path-addressed mirror into host.log plus the head+tail capture
+    // for the crash marker. Failures are swallowed - a diagnostics write must
+    // never take the supervisor down.
+    const stderrTee = deps.createStderrTee(opts.environment);
+    // Resolves when the stderr stream ends (or errors). `exit` fires when the
+    // process dies, NOT when its pipes have drained, so the finalize path waits
+    // on THIS (bounded) before writing the marker - otherwise the fatal text can
+    // still be unread in the pipe and the capture comes out empty in exactly the
+    // abnormal-death case this feature exists for.
+    //
+    // How it settled is kept in `stderrSettle`, first settle wins: `true` when
+    // the pipe ended or closed, `false` when it errored first (a dead pipe may
+    // have lost bytes, so the capture is not known to be whole). The crash
+    // event's `incomplete` kind reads it when it classifies, NOT when the
+    // bounded wait returns: the capture is fed until `disposeAttemptStderr`,
+    // so a pipe released after the deadline still completes it.
+    const stderrSettle: StderrSettle = { drained: null };
+    let resolveStderrEnded: () => void = () => undefined;
+    const stderrEnded = new Promise<void>((resolve) => {
+      resolveStderrEnded = resolve;
+    });
+    const settleStderr = (drained: boolean): void => {
+      stderrSettle.drained ??= drained;
+      resolveStderrEnded();
+    };
     // Fresh per admission: the grant this admission rode, or `null`. Set only
     // by `onGranted`, so an admission that consumed a grant and then failed
     // cannot leave a later, unattended attempt described as granted. A holder
@@ -2553,9 +2574,25 @@ export async function runHostStart(
           // For the lifecycle teardown, from this instant rather than from
           // `currentChild` (see `ownedChild`).
           ownedChild = trackOwnedHostChild(spawnedWhileAdmitting.child);
-          spawnedWhileAdmitting.child.stderr?.on("error", () => {
-            stderrErroredEarly = true;
-          });
+          // Absent on injected test doubles as well as on a null pipe.
+          const stderr = spawnedWhileAdmitting.child.stderr ?? null;
+          if (stderr === null) {
+            settleStderr(true);
+          } else {
+            stderr.on("data", (chunk: Buffer) => {
+              stderrTee.append(chunk);
+            });
+            // MANDATORY, not defensive: the stream is a live `Readable` this
+            // process owns, and Node rethrows an unhandled stream `error` as an
+            // uncaught exception. A read error on this pipe (EIO, or EPIPE after
+            // an abnormal child death - i.e. precisely the crash case) would
+            // kill the supervisor BEFORE it writes the terminal marker Desktop
+            // reads. Swallow it and settle the wait: whatever bytes arrived are
+            // still worth recording, and `error` may arrive instead of `end`.
+            stderr.on("error", () => settleStderr(false));
+            stderr.on("end", () => settleStderr(true));
+            stderr.on("close", () => settleStderr(true));
+          }
           // The Layer 0 status pipe (fd 3) is one more separate emitter with
           // the same unhandled-`error`-is-a-crash semantics. Inert rather than
           // recorded: an errored pipe simply never yields a frame, and the
@@ -2937,60 +2974,6 @@ export async function runHostStart(
           return exitSupervisor(RESTART_OWED_EXIT_CODE);
       }
       return exitSupervisor(66);
-    }
-
-    // Stderr tee (see the stdio comment above): bounded path-addressed mirror
-    // into host.log plus the head+tail capture for the crash marker. Failures
-    // are swallowed - a diagnostics write must never take the supervisor down.
-    const stderrTee = deps.createStderrTee(opts.environment);
-    // Resolves when the stderr stream ends (or errors). `exit` fires when the
-    // process dies, NOT when its pipes have drained, so the finalize path waits
-    // on THIS (bounded) before writing the marker - otherwise the fatal text can
-    // still be unread in the pipe and the capture comes out empty in exactly the
-    // abnormal-death case this feature exists for.
-    //
-    // How it settled is kept in `stderrSettle`, first settle wins: `true` when
-    // the pipe ended or closed, `false` when it errored first (a dead pipe may
-    // have lost bytes, so the capture is not known to be whole). The crash
-    // event's `incomplete` kind reads it when it classifies, NOT when the
-    // bounded wait returns: the capture is fed until `disposeAttemptStderr`,
-    // so a pipe released after the deadline still completes it.
-    const stderrSettle: StderrSettle = { drained: null };
-    let resolveStderrEnded: () => void = () => undefined;
-    const stderrEnded = new Promise<void>((resolve) => {
-      resolveStderrEnded = resolve;
-    });
-    const settleStderr = (drained: boolean): void => {
-      stderrSettle.drained ??= drained;
-      resolveStderrEnded();
-    };
-    if (child.stderr === null || child.stderr === undefined) {
-      settleStderr(true);
-    } else {
-      const stderr = child.stderr;
-      stderr.on("data", (chunk: Buffer) => {
-        stderrTee.append(chunk);
-      });
-      // MANDATORY, not defensive: the stream is a live `Readable` this process
-      // owns, and Node rethrows an unhandled stream `error` as an uncaught
-      // exception. A read error on this pipe (EIO, or EPIPE after an abnormal
-      // child death - i.e. precisely the crash case) would kill the supervisor
-      // BEFORE it writes the terminal marker Desktop reads. Swallow it and
-      // settle the wait: whatever bytes arrived are still worth recording, and
-      // `error` may arrive instead of `end`.
-      stderr.on("error", () => {
-        settleStderr(false);
-      });
-      stderr.on("end", () => {
-        settleStderr(true);
-      });
-      stderr.on("close", () => {
-        settleStderr(true);
-      });
-      // The spawn-site recorder may have observed the stream's one `error`
-      // before any of the listeners above existed; a dead stream emits
-      // nothing further, so settle the wait from the recorded state.
-      if (stderrErroredEarly) settleStderr(false);
     }
 
     const probeObservation =
