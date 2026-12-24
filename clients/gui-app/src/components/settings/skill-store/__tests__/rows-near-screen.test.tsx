@@ -1,10 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { RowsNearScreen } from "../rows-near-screen";
 
-/** What the observer of one block of rows tells it: whether it is near, and its size. */
-type Tell = (near: boolean, width: number, height: number) => void;
+/** What the observer of one block of rows tells it: whether it is near, and how wide it is. */
+type Tell = (near: boolean, width: number) => void;
 
 let blocks: Tell[] = [];
 
@@ -17,12 +18,12 @@ class ObserverStandIn implements IntersectionObserver {
   constructor(private readonly callback: IntersectionObserverCallback) {}
 
   observe(): void {
-    blocks.push((near, width, height) => {
+    blocks.push((near, width) => {
       this.callback(
         [
           {
             isIntersecting: near,
-            boundingClientRect: new DOMRect(0, 0, width, height),
+            boundingClientRect: new DOMRect(0, 0, width),
           } as IntersectionObserverEntry,
         ],
         this,
@@ -40,6 +41,7 @@ class ObserverStandIn implements IntersectionObserver {
 beforeEach(() => {
   blocks = [];
   vi.stubGlobal("IntersectionObserver", ObserverStandIn);
+  vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
 });
 
 afterEach(() => {
@@ -62,16 +64,28 @@ function drawn(): readonly HTMLElement[] {
   return screen.queryAllByRole("button");
 }
 
+/** A block's box gets a size of the browser's. */
+function resize(box: Element, width: number, height: number): void {
+  vi.spyOn(box, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, width, height),
+  );
+  act(() => DeliverableResizeObserver.deliver());
+}
+
+function boxOf(container: HTMLElement, block: number): HTMLElement {
+  const box = container.children[block];
+  if (!(box instanceof HTMLElement)) throw new Error(`no block ${block}`);
+  return box;
+}
+
 /** The table's second block of rows: its box, the names in it, and how to tell it where it is. */
 function secondBlock(container: HTMLElement) {
-  const box = container.children[1];
-  if (!(box instanceof HTMLElement)) throw new Error("no second block");
+  const box = boxOf(container, 1);
   const names = [...box.children].map((row) => row.textContent);
   return {
     box,
     names,
-    tell: (near: boolean, width: number, height: number) =>
-      act(() => blocks[1](near, width, height)),
+    tell: (near: boolean, width: number) => act(() => blocks[1](near, width)),
   };
 }
 
@@ -83,14 +97,15 @@ describe("a long table's rows", () => {
     expect(drawn()).toHaveLength(SKILLS.length);
     const { box, names, tell } = secondBlock(container);
 
-    tell(false, 800, 2500);
+    resize(box, 800, 2500);
+    tell(false, 800);
 
     expect(drawn().map((row) => row.textContent)).toEqual(
       SKILLS.filter((name) => !names.includes(name)),
     );
     expect(box.style.height).toBe("2500px");
 
-    tell(true, 800, 2500);
+    tell(true, 800);
 
     expect(drawn()).toHaveLength(SKILLS.length);
     expect(box.style.height).toBe("");
@@ -114,7 +129,7 @@ describe("a long table's rows", () => {
     expect(document.activeElement).toBe(before[60]);
   });
 
-  it("take the height of the rows drawn first at the list's width, where they were never drawn", () => {
+  it("take the height the drawn rows have at the list's width, where they were never drawn", () => {
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
       function (this: Element) {
         // Only the first block is near when the list opens.
@@ -124,15 +139,16 @@ describe("a long table's rows", () => {
     const { container } = render(
       <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
     );
-    const first = container.children[0].childElementCount;
-    const second = container.children[1];
-    if (!(second instanceof HTMLElement)) throw new Error("no second block");
-    const before = parseFloat(second.style.height);
+    const drawnFirst = boxOf(container, 0);
+    const rowsDrawn = drawnFirst.childElementCount;
+    const neverDrawn = boxOf(container, 1);
 
-    act(() => blocks[0](true, 400, first * 65));
+    resize(drawnFirst, 800, rowsDrawn * 50);
+    expect(neverDrawn.style.height).toBe(`${25 * 50}px`);
 
-    // 46 px is what a row is taken to measure until one was drawn.
-    expect(parseFloat(second.style.height)).toBe((before / 46) * 65);
+    // Narrower, with nothing scrolled.
+    resize(drawnFirst, 400, rowsDrawn * 65);
+    expect(neverDrawn.style.height).toBe(`${25 * 65}px`);
   });
 
   it("stay while their tab is not in front, when a block has no size to be far away with", () => {
@@ -140,7 +156,7 @@ describe("a long table's rows", () => {
       <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
     );
 
-    secondBlock(container).tell(false, 0, 0);
+    secondBlock(container).tell(false, 0);
 
     expect(drawn()).toHaveLength(SKILLS.length);
   });
@@ -153,11 +169,11 @@ describe("a long table's rows", () => {
     const focused = screen.getByRole("button", { name: names[3] ?? "" });
     act(() => focused.focus());
 
-    tell(false, 800, 1300);
+    tell(false, 800);
     expect(drawn()).toHaveLength(SKILLS.length);
 
     act(() => focused.blur());
-    tell(false, 800, 1300);
+    tell(false, 800);
     expect(drawn()).toHaveLength(SKILLS.length - names.length);
   });
 
@@ -173,7 +189,7 @@ describe("a long table's rows", () => {
       />,
     );
 
-    tell(false, 800, 1300);
+    tell(false, 800);
 
     expect(drawn()).toHaveLength(SKILLS.length);
   });

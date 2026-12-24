@@ -69,21 +69,13 @@ function RowBlock(props: {
     if (block === null) return;
     // The observer answers after the first paint, which would show no rows.
     if (block.getBoundingClientRect().top <= window.innerHeight) setNear(true);
-    const observer = new IntersectionObserver(
+    const nearness = new IntersectionObserver(
       (entries) => {
         const { isIntersecting, boundingClientRect } =
           entries[entries.length - 1];
-        const { width, height } = boundingClientRect;
         // While another tab of the app is in front this one has no layout,
         // which is not being far away.
-        if (width === 0) return;
-        if (block.childElementCount > 0) {
-          const measured = { px: height / block.childElementCount, width };
-          setOwnHeight(measured);
-          // The first block drawn at a width speaks for the others, so the
-          // scroll bar does not change under the hand with every block.
-          onListHeight((known) => (known.width === width ? known : measured));
-        }
+        if (boundingClientRect.width === 0) return;
         // A focused row stays: without it the keyboard would no longer scroll.
         setNear(isIntersecting || block.contains(document.activeElement));
       },
@@ -92,8 +84,21 @@ function RowBlock(props: {
         rootMargin: "100% 0px",
       },
     );
-    observer.observe(block);
-    return () => observer.disconnect();
+    const size = new ResizeObserver((entries) => {
+      const { width, height } = entries[entries.length - 1].contentRect;
+      if (width === 0 || block.childElementCount === 0) return;
+      const measured = { px: height / block.childElementCount, width };
+      setOwnHeight(measured);
+      // The first block drawn at a width speaks for the others, so the scroll
+      // bar does not change under the hand with every block.
+      onListHeight((known) => (known.width === width ? known : measured));
+    });
+    nearness.observe(block);
+    size.observe(block);
+    return () => {
+      nearness.disconnect();
+      size.disconnect();
+    };
   }, [onListHeight]);
   const drawn = props.always || near;
   const { px } = ownHeight.width === listHeight.width ? ownHeight : listHeight;
