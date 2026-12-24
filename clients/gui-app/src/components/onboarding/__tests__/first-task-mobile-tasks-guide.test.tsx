@@ -474,7 +474,7 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
   it("takes the folder flow, not the hamburger, where the strip stands in for the drawer", async () => {
     mountTrigger();
     render(
-      <MobileStripFormContext.Provider value="rail">
+      <MobileStripFormContext.Provider value="hidden">
         <Harness />
       </MobileStripFormContext.Provider>,
     );

@@ -1425,6 +1425,7 @@ import {
   type ChatTranscriptJumpRequest,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
+import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -18344,6 +18345,148 @@ describe("<ChatTile />", () => {
         chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
       ],
     ).toBeUndefined();
+  });
+
+  it("lands a request jump on the card of the open request it names", async () => {
+    useToolOpenStore.getState().reset(CHAT_ARTIFACT.instanceId);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+
+    act(() => {
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+          kind: "request",
+          requestId: "request-1",
+        });
+    });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The card's row is here, but nothing says yet that it is the request's.
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+    ).not.toBeUndefined();
+
+    act(() => {
+      chatHarness.callbacks().onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        request: {
+          kind: "secret",
+          id: "request-1",
+          blockId: "next-steps-block",
+          responders: "owner",
+          settlement: null,
+          payload: { name: "API_TOKEN" },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        useToolOpenStore
+          .getState()
+          .openIds.has(
+            scopedChatOpenId(CHAT_ARTIFACT.instanceId, "next-steps-block"),
+          ),
+      ).toBe(true);
+    });
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+    ).toBeUndefined();
+  });
+
+  it("opens the closed subagents around a request it lands on", async () => {
+    useSubagentOpenStore.getState().reset(CHAT_ARTIFACT.instanceId);
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const base = subagentAssistantMessage();
+    if (base.role !== "assistant") throw new Error("expected an assistant row");
+    const card = base.blocks[0];
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [
+          hostUserMessage(),
+          {
+            ...base,
+            blocks: [
+              card,
+              {
+                ...card,
+                blockId: "nested-subagent",
+                parentBlockId: SUBAGENT_BLOCK_ID,
+              },
+              toolCallBlockSchema.parse({
+                type: "tool_call",
+                blockId: "nested-request-block",
+                parentBlockId: "nested-subagent",
+                status: "completed",
+                timestamp: 3,
+                startedAt: 3,
+                toolName: "Bash",
+                error: null,
+                agentMessageSend: null,
+                agentMessageReceipt: null,
+              }),
+            ],
+          },
+        ],
+        activeTurn: null,
+      });
+    });
+    await settleLegendList();
+    const requestCard = () =>
+      document.querySelector('[data-block-id="nested-request-block"]');
+    expect(
+      document.querySelector("[data-subagent-open-as-chat]"),
+    ).not.toBeNull();
+    expect(requestCard()).toBeNull();
+
+    act(() => {
+      chatHarness.callbacks().onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        request: {
+          kind: "secret",
+          id: "request-1",
+          blockId: "nested-request-block",
+          responders: "owner",
+          settlement: null,
+          payload: { name: "API_TOKEN" },
+        },
+      });
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+          kind: "request",
+          requestId: "request-1",
+        });
+    });
+
+    await waitFor(() => {
+      expect(requestCard()).not.toBeNull();
+    });
   });
 
   it("routes a cold block jump through the pool and scrolls when its row arrives", async () => {

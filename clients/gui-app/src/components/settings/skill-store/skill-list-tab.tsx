@@ -21,7 +21,13 @@ import {
 } from "./skill-list-view";
 import type { OpenOverList } from "./skill-open-selection";
 import { SkillTable } from "./skill-table";
-import { tableContents, ticksInTable } from "./skill-table-model";
+import {
+  markedForBot,
+  matchingRows,
+  placeValue,
+  tableContents,
+  ticksInTable,
+} from "./skill-table-model";
 
 interface SkillListTabProps {
   readonly environment: SkillsPickEnvironment;
@@ -53,8 +59,17 @@ function SkillList(
   props: SkillListTabProps & { readonly rows: readonly ListRow[] },
 ): ReactNode {
   const { environment, onView } = props;
-  const table = tableContents(environment, props.rows, props.view.offered);
+  const { openedFor } = props.view;
+  // Any change to "Who gets it" makes a new set, and the list is no longer
+  // about that bot.
+  const bot = openedFor?.who === props.view.ticks.who ? openedFor.bot : null;
+  const table = tableContents(
+    environment,
+    bot === null ? props.rows : markedForBot(bot, props.rows),
+    props.view.offered,
+  );
   const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
+  const matching = matchingRows(table, view.search, view.ticks, null);
   const searchField = useRef<HTMLInputElement>(null);
   // "Clear" goes with what it cleared, so the keyboard goes on from the
   // search. On a touch screen that would open the keyboard over the list.
@@ -96,9 +111,18 @@ function SkillList(
             }
           />
         ) : null}
+        <span className="ms-auto shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
+          {countWords(matching.length, table.rows.length)}
+        </span>
       </div>
+      {bot === null ? null : (
+        <p className="text-ui-sm wrap-anywhere text-muted-foreground">
+          Everything that reaches {placeValue(environment, bot).label}.
+        </p>
+      )}
       <SkillTable
         table={table}
+        matching={matching}
         view={view}
         onView={onView}
         onClear={() =>
@@ -109,6 +133,13 @@ function SkillList(
       />
     </>
   );
+}
+
+/** "168 skills", or "3 of 168" while a search or a tick leaves some out. */
+function countWords(shown: number, all: number): string {
+  if (shown < all)
+    return `${shown.toLocaleString()} of ${all.toLocaleString()}`;
+  return all === 1 ? "1 skill" : `${all.toLocaleString()} skills`;
 }
 
 function SkillSearch(props: {

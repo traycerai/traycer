@@ -54,10 +54,7 @@ import {
   warmEpic,
   warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  MobileExpandedStripFitsContext,
-  MobileStripFormContext,
-} from "@/components/layout/tabs/mobile-strip-form-context";
+import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
@@ -654,7 +651,7 @@ interface StripOptions {
    * expanded form always has room for the expanded strip; a rail has it only
    * where the person collapsed a strip that fits, and then offers the toggle.
    */
-  readonly phoneForm: "expanded" | "rail" | "rail-with-room" | null;
+  readonly phoneForm: "expanded" | "hidden" | null;
 }
 
 const LEFT_STRIP: StripOptions = {
@@ -669,9 +666,6 @@ const PHONE_EXPANDED_STRIP: StripOptions = {
   ...LEFT_STRIP,
   phoneForm: "expanded",
 };
-
-/** The phone shell's rail, where the expanded strip has no room. */
-const PHONE_RAIL_STRIP: StripOptions = { ...LEFT_STRIP, phoneForm: "rail" };
 
 /** Test-only drawer form of the task list; production uses a separate phone drawer. */
 const drawer = { value: false };
@@ -702,10 +696,6 @@ function buildRouter(
   strip: StripOptions,
   history: RouterHistory | undefined,
 ) {
-  const phoneForm =
-    strip.phoneForm === "rail-with-room" ? "rail" : strip.phoneForm;
-  const expandedFits =
-    strip.phoneForm === "expanded" || strip.phoneForm === "rail-with-room";
   const rootRoute = createRootRoute({
     component: () => (
       <QueryClientProvider client={queryClient}>
@@ -716,15 +706,13 @@ function buildRouter(
               value={{ bridge: null, hasHydrated: strip.hydrated }}
             >
               <SheetJoinScope>
-                <MobileStripFormContext.Provider value={phoneForm}>
-                  <MobileExpandedStripFitsContext.Provider value={expandedFits}>
-                    <TaskListInDrawerContext.Provider value={drawer.value}>
-                      <SideTabStrip
-                        edge={strip.edge}
-                        ownsTitleBar={strip.ownsTitleBar}
-                      />
-                    </TaskListInDrawerContext.Provider>
-                  </MobileExpandedStripFitsContext.Provider>
+                <MobileStripFormContext.Provider value={strip.phoneForm}>
+                  <TaskListInDrawerContext.Provider value={drawer.value}>
+                    <SideTabStrip
+                      edge={strip.edge}
+                      ownsTitleBar={strip.ownsTitleBar}
+                    />
+                  </TaskListInDrawerContext.Provider>
                 </MobileStripFormContext.Provider>
               </SheetJoinScope>
             </WindowsBridgeContext.Provider>
@@ -2282,16 +2270,17 @@ describe("<SideTabStrip />", () => {
       expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
     });
 
-    it.each([
-      { label: "expanded", strip: PHONE_EXPANDED_STRIP, collapsed: false },
-      { label: "rail", strip: PHONE_RAIL_STRIP, collapsed: true },
-    ])(
-      "draws Home once in the phone's $label strip",
-      async ({ strip, collapsed }) => {
+    // A collapse kept from a wide desktop window draws no rail on a phone.
+    it.each([false, true])(
+      "draws Home once in the phone's strip with the collapse stored as %s",
+      async (collapsed) => {
         useSideTabStripStore.setState({ collapsed });
-        await renderStrip("/", strip);
+        await renderStrip("/", PHONE_EXPANDED_STRIP);
 
         expect(screen.getAllByTestId("tab-home")).toHaveLength(1);
+        expect(
+          screen.getByTestId("side-tab-strip").getAttribute("data-collapsed"),
+        ).toBe("false");
       },
     );
   });
@@ -4459,7 +4448,7 @@ describe("<SideTabStrip />", () => {
         ]);
       });
 
-      it("draws the same needs-you and failed counts on collapsed phone tiles", async () => {
+      it("draws needs-you and failed counts on the phone's rows", async () => {
         openEpicTabs(["Alpha", "Beta", "Gamma", "Delta"]);
         useCloudNotificationsStore.getState().reset();
         const rows = [
@@ -4520,27 +4509,6 @@ describe("<SideTabStrip />", () => {
           failed: ["1", "Failed"],
         });
         expect(pills("e-delta")).toEqual({ needs: null, failed: null });
-
-        cleanup();
-        await renderCloudPhoneStrip(PHONE_RAIL_STRIP);
-        const gammaTile = screen.getByTestId("tab-epic-e-gamma");
-        expect(
-          within(gammaTile).getByTestId("side-tab-tile-needs-you-ping").dataset[
-            "pingCount"
-          ],
-        ).toBe("1");
-        expect(
-          within(gammaTile).getByTestId("side-tab-tile-failed-ping").dataset[
-            "pingCount"
-          ],
-        ).toBe("1");
-        const deltaTile = screen.getByTestId("tab-epic-e-delta");
-        expect(
-          within(deltaTile).queryByTestId("side-tab-tile-needs-you-ping"),
-        ).toBeNull();
-        expect(
-          within(deltaTile).queryByTestId("side-tab-tile-failed-ping"),
-        ).toBeNull();
       });
 
       it("leaves a late waiting bit out of a phone row's glyph and meter", async () => {
@@ -5152,36 +5120,6 @@ describe("<SideTabStrip />", () => {
     describe("the collapsed rail", () => {
       beforeEach(() => {
         useSideTabStripStore.setState({ collapsed: true });
-      });
-
-      // The sections are off on the phone for now, see useSectionedStrip.
-      describe.skip("in the phone shell's rail", () => {
-        it("runs the tiles in the sections, a hairline before each run and Needs you's beaded", async () => {
-          openSectionedTasks();
-          await renderStrip("/elsewhere", PHONE_RAIL_STRIP);
-
-          expect(listed()).toEqual([
-            "side-strip-rail-section-separator",
-            "tab-epic-e-gamma",
-            "side-strip-rail-section-separator",
-            "tab-epic-e-delta",
-            "tab-epic-e-epsilon",
-            "side-strip-rail-section-separator",
-            "tab-epic-e-beta",
-            "side-strip-rail-section-separator",
-            "tab-epic-e-alpha",
-            "tab-epic-e-zeta",
-          ]);
-          // Needs you's mark sits on its own run's hairline, as every run's
-          // does; that first hairline divides the tiles from New Task.
-          const [first] = screen.getAllByTestId(
-            "side-strip-rail-section-separator",
-          );
-          expect(
-            within(first).getByTestId("side-strip-rail-needs-you-dot"),
-          ).toBeTruthy();
-          expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
-        });
       });
 
       describe("on desktop with the collapsed rail", () => {
@@ -6280,7 +6218,7 @@ describe("<SideTabStrip />", () => {
     }
 
     it.each(["host-a", "host-b"] as const)(
-      "updates desktop and phone rail counts when tab host is %s and chats are on host-a",
+      "updates desktop rail counts when tab host is %s and chats are on host-a",
       async (tabHostId) => {
         useSideTabStripStore.setState({ collapsed: true });
         openEpicTabs(["Alpha"]);
@@ -6318,38 +6256,6 @@ describe("<SideTabStrip />", () => {
         settleChats("e-alpha", []);
         await waitFor(() => {
           expectTilePingReadings(desktopTile, null, null);
-        });
-
-        cleanup();
-        hostsAnswered.state.pending.add("host-a");
-        hostsAnswered.state.answers.delete("host-a");
-        hostsAnswered.changed();
-        await renderStrip("/elsewhere", PHONE_RAIL_STRIP);
-        const phoneTile = screen.getByTestId("tab-epic-e-alpha");
-        await waitFor(() => {
-          expectTilePingReadings(
-            phoneTile,
-            { count: 1, words: "Needs you" },
-            { count: 1, words: "Failed" },
-          );
-        });
-
-        settleChats("e-alpha", [BOT.id, OTHER_BOT.id]);
-        await waitFor(() => {
-          expectTilePingReadings(
-            phoneTile,
-            { count: 1, words: "Needs you" },
-            { count: 2, words: "2 failed" },
-          );
-        });
-
-        settleChats("e-alpha", []);
-        await waitFor(() => {
-          expectTilePingReadings(
-            phoneTile,
-            { count: 1, words: "Needs you" },
-            null,
-          );
         });
       },
     );
@@ -6586,68 +6492,6 @@ describe("<SideTabStrip />", () => {
   });
 
   describe("New Task and the collapsed rail (F1, F7)", () => {
-    const precedes = (a: HTMLElement, b: HTMLElement): boolean =>
-      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-
-    describe("in the phone shell's rail", () => {
-      it("orders the rail: toggle, inbox, all tasks, new task, divider, home", async () => {
-        setHomeTabEnabled(true);
-        useSideTabStripStore.setState({ collapsed: true });
-        // Collapsed where the expanded strip fits: the rail offers the
-        // toggle back.
-        await renderStrip("/", { ...LEFT_STRIP, phoneForm: "rail-with-room" });
-
-        const toggle = screen.getByTestId("side-tab-strip-collapse");
-        const inbox = screen.getByTestId("side-strip-inbox");
-        const allTasks = screen.getByTestId("side-strip-all-tasks");
-        const newTask = screen.getByTestId("side-strip-new-task");
-        const divider = screen.getByTestId("side-strip-rail-divider");
-        const home = screen.getByTestId("tab-home");
-
-        expect(precedes(toggle, inbox)).toBe(true);
-        expect(precedes(inbox, allTasks)).toBe(true);
-        expect(precedes(allTasks, newTask)).toBe(true);
-        expect(precedes(newTask, divider)).toBe(true);
-        expect(precedes(divider, home)).toBe(true);
-      });
-
-      it("shows the rail divider even when Home is not drawn", async () => {
-        setHomeTabEnabled(false);
-        useSideTabStripStore.setState({ collapsed: true });
-        await renderStrip("/", PHONE_RAIL_STRIP);
-
-        expect(screen.getByTestId("side-strip-rail-divider")).toBeDefined();
-        expect(screen.queryByTestId("tab-home")).toBeNull();
-      });
-
-      it('gives the collapsed New Task tile an aria-label of "New Task"', async () => {
-        useSideTabStripStore.setState({ collapsed: true });
-        await renderStrip("/", PHONE_RAIL_STRIP);
-
-        expect(
-          screen.getByTestId("side-strip-new-task").getAttribute("aria-label"),
-        ).toBe("New Task");
-      });
-    });
-
-    describe("in the phone shell's expanded strip", () => {
-      it("orders the expanded rows: all tasks, home, new task, tasks label - never inside the title row", async () => {
-        setHomeTabEnabled(true);
-        await renderStrip("/", { ...PHONE_EXPANDED_STRIP, ownsTitleBar: true });
-
-        const allTasks = screen.getByTestId("side-strip-all-tasks");
-        const home = screen.getByTestId("tab-home");
-        const newTask = screen.getByTestId("side-strip-new-task");
-        const tasksLabel = screen.getByTestId("side-strip-tasks-label");
-        const titleRow = screen.getByTestId("side-strip-title-row");
-
-        expect(precedes(allTasks, home)).toBe(true);
-        expect(precedes(home, newTask)).toBe(true);
-        expect(precedes(newTask, tasksLabel)).toBe(true);
-        expect(titleRow.contains(newTask)).toBe(false);
-      });
-    });
-
     describe("the task list's drawer form (not mounted in production): environment headings", () => {
       const EMPTY_COMPUTER_LIST = "empty-computer-list";
 
@@ -6986,24 +6830,14 @@ describe("<SideTabStrip />", () => {
       expect(screen.getByTestId("history-nav-back")).toBeDefined();
     });
 
-    describe("in the phone shell's expanded strip and its rail", () => {
-      it.each([
-        { collapsed: false, label: "expanded", strip: PHONE_EXPANDED_STRIP },
-        { collapsed: true, label: "collapsed", strip: PHONE_RAIL_STRIP },
-      ])(
-        "$label: clicking New Task opens a new draft tab",
-        async ({ collapsed, strip }) => {
-          useSideTabStripStore.setState({ collapsed });
-          const router = buildRouter("/", strip, undefined);
-          render(<RouterProvider router={router} />);
-          await screen.findByTestId("side-strip-new-task");
+    it("opens a new draft tab from the phone shell's New Task", async () => {
+      const router = buildRouter("/", PHONE_EXPANDED_STRIP, undefined);
+      render(<RouterProvider router={router} />);
 
-          fireEvent.click(screen.getByTestId("side-strip-new-task"));
-          await flushNav();
+      fireEvent.click(await screen.findByTestId("side-strip-new-task"));
+      await flushNav();
 
-          expect(router.state.location.pathname).toMatch(/^\/draft\//);
-        },
-      );
+      expect(router.state.location.pathname).toMatch(/^\/draft\//);
     });
   });
 

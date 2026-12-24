@@ -6192,7 +6192,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   ledger.
 
   - **Frame.** The header, notices, settings source, tab bar and active body
-    share one surface. On desktop only the active tab body scrolls; no wrapper
+    share one surface. On desktop only the active tab body scrolls, and it is
+    as tall as its content up to the pane; Worktrees fills the pane, so its
+    list uses the height the header and toolbar leave. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
     select follows the header. Visited tabs retain their drafts until the host
     changes or the page closes; unvisited bodies do not mount.
