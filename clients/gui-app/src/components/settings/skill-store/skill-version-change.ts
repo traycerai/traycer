@@ -48,8 +48,6 @@ export type ComparedChange =
  * The comparison of two versions of one skill, each read by itself so the
  * review knows when the change is on screen. `beforeVersion` is null where
  * there is nothing before (the first version, or a new skill's empty Now).
- * `againstRemovedText`: a `beforeVersion` that removed the skill is compared by
- * the files it removed, as History does for a restore; otherwise it is empty.
  */
 export function useComparedChange(input: {
   readonly environmentId: string;
@@ -57,7 +55,6 @@ export function useComparedChange(input: {
   readonly beforeVersion: string | null;
   readonly afterVersion: string;
   readonly keepPlaces: boolean;
-  readonly againstRemovedText: boolean;
 }): ComparedChange {
   const before = useSkillVersionQuery(
     input.environmentId,
@@ -84,38 +81,34 @@ export function useComparedChange(input: {
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(before.data ?? null, after.data, input),
+    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
   };
 }
 
 function changeBetween(
   before: SkillVersion | null,
   after: SkillVersion,
-  input: {
-    readonly keepPlaces: boolean;
-    readonly againstRemovedText: boolean;
-  },
+  keepPlaces: boolean,
 ): VersionChange {
   const live = before === null || before.gone ? null : before;
-  const textBefore = input.againstRemovedText ? before : live;
   const liveAfter = after.gone ? null : after;
   const kept =
     live !== null && liveAfter !== null ? { from: live, to: liveAfter } : null;
   return {
-    files: changedSkillFiles(textBefore, liveAfter),
+    files: changedSkillFiles(before, after),
     entryFile:
       liveAfter === null
         ? null
         : {
             path: SKILL_ENTRY_FILE,
-            before: entryFileSide(textBefore),
+            before: entryFileSide(before),
             after: entryFileSide(liveAfter),
           },
     gone: liveAfter === null,
     removes: live !== null && liveAfter === null,
     renamedTo:
       kept !== null && kept.from.name !== kept.to.name ? kept.to.name : null,
-    moved: placesMoved(kept, input.keepPlaces),
+    moved: placesMoved(kept, keepPlaces),
     restores: before !== null && before.gone && liveAfter !== null,
   };
 }
@@ -133,7 +126,7 @@ function placesMoved(
 }
 
 function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
-  if (version === null) return null;
+  if (version === null || version.gone) return null;
   const file = version.files.find((each) => each.path === SKILL_ENTRY_FILE);
   return file === undefined
     ? null

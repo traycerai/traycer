@@ -371,7 +371,7 @@ export function removedLine(who: string, age: string): string {
 
 /**
  * A removal and a restore, each an entry of History's own: the word its line
- * begins with, and what History says of it above the skill's text.
+ * begins with, and what History says of it on top of the comparison.
  */
 export const HISTORY_EVENTS = {
   removed: {

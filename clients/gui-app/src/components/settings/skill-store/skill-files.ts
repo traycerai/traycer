@@ -17,15 +17,6 @@ function compareSkillPaths(left: string, right: string): number {
   return left.localeCompare(right);
 }
 
-/** A version's files as a row offers them: `SKILL.md` first, the rest by path. */
-export function skillFilesInOrder<T extends { readonly path: string }>(
-  files: readonly T[],
-): T[] {
-  return files.toSorted((left, right) =>
-    compareSkillPaths(left.path, right.path),
-  );
-}
-
 /**
  * What one folder of a skill holds, listed as a file system lists it: its
  * files, then its folders, each by name, with `SKILL.md` first in the skill's
@@ -104,9 +95,9 @@ function listed<T extends { readonly path: string }>(
 
 /**
  * The files that differ between two versions, decided by fingerprint so no
- * file is read to learn it. A file that did not change is not listed. A side
- * is null where there is nothing: before a creation, or for a removed skill
- * the caller counts as empty.
+ * file is read to learn it. A file that did not change is not listed. A
+ * version that removes the skill has no files; a side is null where there is
+ * nothing: before a creation, or now for a skill no longer in use here.
  */
 export function changedSkillFiles(
   before: SkillVersion | null,
@@ -125,7 +116,7 @@ export function changedSkillFiles(
 }
 
 function sidesByPath(version: SkillVersion | null): Map<string, SkillFileRef> {
-  if (version === null) return new Map();
+  if (version === null || version.gone) return new Map();
   return new Map(
     version.files.map((file) => [
       file.path,

@@ -133,7 +133,6 @@ function ChangeComparison(props: {
     beforeVersion: props.before,
     afterVersion: props.after,
     keepPlaces: false,
-    againstRemovedText: false,
   });
   return (
     <SkillVersionComparison

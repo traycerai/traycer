@@ -528,7 +528,6 @@ function CompetingDiffReview(props: {
     beforeVersion: props.skill.shared,
     afterVersion: props.change.version,
     keepPlaces: sourceUpdateName(props.change) !== null,
-    againstRemovedText: false,
   });
   const activeVersion = props.change.version;
   const pair = `${props.skill.shared ?? ""}:${activeVersion}`;
@@ -841,7 +840,6 @@ function ChangeReview(props: {
     beforeVersion,
     afterVersion: props.change.version,
     keepPlaces: source !== null,
-    againstRemovedText: false,
   });
   const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(effectiveSourceChanges)}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);

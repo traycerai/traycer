@@ -1,9 +1,12 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
+import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
 import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { statusBadgeStyle } from "@/lib/git/status-icon";
 import type {
   SkillOwner,
   SkillPlace,
@@ -15,7 +18,6 @@ import {
   NO_PREVIEW,
   type DiffHeadings,
 } from "./skill-dialog-words";
-import { SkillFileSwitcher, type SkillFileMark } from "./skill-file-switcher";
 import type { ChangedSkillFile } from "./skill-files";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillTextDiff } from "./skill-text-diff";
@@ -37,14 +39,15 @@ interface ComparedSkill {
  * Two versions of one skill side by side, as History, the review of a change
  * and Activity's View show them: what the later one does besides its files,
  * and the files that differ, one at a time. A move to other places is said in
- * a sentence, or `movedAs: "chips"` draws the old and new place chips.
+ * a sentence, or `movedAs: "chips"` draws the old and new place chips. Null
+ * says nothing besides the files: History says it on top of the comparison.
  */
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
   readonly skill: ComparedSkill;
   readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
-  readonly movedAs: "sentence" | "chips";
+  readonly movedAs: "sentence" | "chips" | null;
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
@@ -99,7 +102,7 @@ function ReadComparison(props: {
   readonly skill: ComparedSkill;
   readonly change: VersionChange;
   readonly headings: DiffHeadings;
-  readonly movedAs: "sentence" | "chips";
+  readonly movedAs: "sentence" | "chips" | null;
   readonly readFailed: string;
   readonly action: ReactNode;
   readonly entryFileWhole: boolean;
@@ -122,11 +125,8 @@ function ReadComparison(props: {
           <div className="min-w-0 flex-1">
             {chosen === undefined ? null : (
               <SkillFileSwitcher
-                files={offered.map((file) => ({
-                  path: file.path,
-                  // Only where not every file offered changed.
-                  mark: props.entryFileWhole ? fileMark(file) : null,
-                }))}
+                files={offered}
+                marksChanged={props.entryFileWhole}
                 chosen={chosen.path}
                 onChoose={setChosenPath}
               />
@@ -135,11 +135,13 @@ function ReadComparison(props: {
           {props.action}
         </div>
       )}
-      <BesidesFiles
-        change={props.change}
-        movedAs={props.movedAs}
-        owner={props.skill.owner}
-      />
+      {props.movedAs === null ? null : (
+        <BesidesFiles
+          change={props.change}
+          movedAs={props.movedAs}
+          owner={props.skill.owner}
+        />
+      )}
       {chosen === undefined ? null : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <ChangedFileDiff
@@ -238,11 +240,54 @@ export function MovedChips(props: {
   );
 }
 
-/** Git's word for what happened to the file; null for one that is the same on both sides. */
-function fileMark({ before, after }: ChangedSkillFile): SkillFileMark | null {
+/** One changed file shown alone; several, as a row of choices that wraps and scrolls on its own. */
+function SkillFileSwitcher(props: {
+  readonly files: readonly ChangedSkillFile[];
+  /** Not every file offered changed, so those that did say so. */
+  readonly marksChanged: boolean;
+  readonly chosen: string;
+  readonly onChoose: (path: string) => void;
+}): ReactNode {
+  if (props.files.length === 1) {
+    return (
+      <p className="truncate py-1 font-mono text-ui-xs text-muted-foreground">
+        {props.chosen}
+      </p>
+    );
+  }
+  return (
+    <div className="flex max-h-[20dvh] flex-wrap gap-1 overflow-y-auto">
+      {props.files.map((file) => (
+        <Button
+          key={file.path}
+          type="button"
+          variant="outline"
+          size="xs"
+          className="max-w-full"
+          aria-pressed={file.path === props.chosen}
+          onClick={() => props.onChoose(file.path)}
+        >
+          {props.marksChanged ? <ChangedFileMark file={file} /> : null}
+          <span className="min-w-0 truncate font-mono">{file.path}</span>
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+/** Git's own mark of what happened to the file; none for one that is the same on both sides. */
+function ChangedFileMark(props: {
+  readonly file: ChangedSkillFile;
+}): ReactNode {
+  const { before, after } = props.file;
   if (before?.sha256 === after?.sha256) return null;
-  if (before === null) return "added";
-  return after === null ? "deleted" : "modified";
+  const changed = after === null ? "deleted" : "modified";
+  return (
+    <GitStatusBadge
+      {...statusBadgeStyle(before === null ? "added" : changed)}
+      withTooltip={false}
+    />
+  );
 }
 
 /** A file's two sides, each read by its fingerprint; a side the file does not exist on is empty. */
