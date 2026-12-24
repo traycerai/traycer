@@ -59,7 +59,10 @@ export function sandboxSetupRunningChanges(
   );
   if (replaced.length > 0) return { kind: "replaces", tools: replaced };
   const removes = (inUse?.installed ?? []).some(
-    ({ tool }) => !proposed.installed.some((next) => next.tool === tool),
+    ({ tool, version }) =>
+      !proposed.installed.some(
+        (next) => next.tool === tool && next.version === version,
+      ),
   );
   if (removes || before.some(({ from }) => from === undefined))
     return { kind: "unknown" };

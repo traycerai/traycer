@@ -72,9 +72,14 @@ export function sandboxSetupSaveCost(facts: SandboxSetupSaveFacts): string {
       ? "Builds an image."
       : `Builds an image: ${sandboxSetupUsualWords(facts.usual)}.`;
   if (facts.running === 0) return image;
-  if (facts.changes.kind !== "adds")
-    return `${image} Running sandboxes then switch tools.`;
-  return facts.changes.count === 0
-    ? image
-    : `${image} Running sandboxes then get more tools.`;
+  switch (facts.changes.kind) {
+    case "replaces":
+      return `${image} Running sandboxes then switch tools.`;
+    case "adds":
+      return facts.changes.count === 0
+        ? image
+        : `${image} Running sandboxes then get more tools.`;
+    case "unknown":
+      return `${image} Running sandboxes then use this setup's tools.`;
+  }
 }

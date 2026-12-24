@@ -1,9 +1,7 @@
-import { useState } from "react";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Button } from "@/components/ui/button";
 import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { SandboxSetupError } from "./sandbox-setup-cards";
-import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 
 export function SandboxSetupBuildControls(props: {
@@ -11,26 +9,19 @@ export function SandboxSetupBuildControls(props: {
   readonly build: SandboxSetupBuild;
   readonly canFix: boolean;
   readonly beforeFixOpen: (() => void) | null;
+  readonly onOpenLog: (buildId: string) => void;
 }) {
-  const [logBuildId, setLogBuildId] = useState<string | null>(null);
   return (
     <>
       <Button
         type="button"
         size="sm"
         variant="outline"
-        onClick={() => setLogBuildId(props.build.buildId)}
+        onClick={() => props.onOpenLog(props.build.buildId)}
       >
         Open log
       </Button>
       {props.canFix ? <FixSandboxSetup {...props} /> : null}
-      {logBuildId !== null ? (
-        <SandboxSetupLogDialog
-          environmentId={props.environmentId}
-          buildId={logBuildId}
-          onClose={() => setLogBuildId(null)}
-        />
-      ) : null}
     </>
   );
 }

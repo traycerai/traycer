@@ -43,8 +43,6 @@ export function SandboxSetupSavedLine(props: {
     );
   return (
     <OutcomeLine
-      // The line reads `initiallyOpen` once, so a failure starts it afresh.
-      key={failed ? "failed" : "saved"}
       icon={failed ? TriangleAlert : Check}
       tone={failed ? "destructive" : "success"}
       verdict={savedBy === null ? "Setup saved" : `Setup saved by ${savedBy}`}

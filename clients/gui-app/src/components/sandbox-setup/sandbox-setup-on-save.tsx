@@ -40,15 +40,21 @@ function Lead(props: { readonly children: ReactNode }) {
 }
 
 function runningEffect({ changes, here }: SandboxSetupSaveFacts): string {
-  if (changes.kind === "adds")
-    return changes.count === 0
-      ? "keep the tools they have."
-      : `get ${plural(changes.count, "more tool", "more tools")} when it is ready. Nothing already on them changes.`;
-  const from =
-    here && changes.kind === "replaces"
-      ? `, this one from ${listWords(changes.tools.map(({ tool, from, to }) => `${tool} ${from} to ${to}`))}`
-      : "";
-  return `switch tools when it is ready${from}. Commands already running keep their versions.`;
+  switch (changes.kind) {
+    case "adds":
+      return changes.count === 0
+        ? "keep the tools they have."
+        : `get ${plural(changes.count, "more tool", "more tools")} when it is ready. Nothing already on them changes.`;
+    case "replaces": {
+      const from = here
+        ? `, this one from ${listWords(changes.tools.map(({ tool, from, to }) => `${tool} ${from} to ${to}`))}`
+        : "";
+      return `switch tools when it is ready${from}. Commands already running keep their versions.`;
+    }
+    // Says no more than is known: they may have these very tools.
+    case "unknown":
+      return "use this setup's tools when it is ready.";
+  }
 }
 
 /** The sandbox a proposal was written on got its OS packages while it was. */

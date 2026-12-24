@@ -2009,17 +2009,18 @@ describe("a saved setup's line in the chat", () => {
     },
   );
 
-  it("opens by itself when its image fails, and shuts again when it is retried", async () => {
+  it("opens by itself when its image fails, and stays open with its log through the retry", async () => {
     const failure = failedBuild({
       failedStage: "installing-tools",
       failureMessage: "npm ci exited 1",
     });
+    state.logPages.set(null, { text: "npm ci\n", before: null, detail: null });
     save(editor, [savedBuild({ state: "running", startedAt: NOW })]);
-    const building = await renderSaved();
-    expect(building.getAttribute("aria-expanded")).toBe("false");
+    const line = await renderSaved();
+    expect(line.getAttribute("aria-expanded")).toBe("false");
 
     await poll([failure]);
-    const line = screen.getByRole("button", { name: /^Setup saved/ });
+    expect(screen.getByRole("button", { name: /^Setup saved/ })).toBe(line);
     expect(line.textContent).toBe(
       "Setup saved by EditorImage failed while installing tools",
     );
@@ -2028,13 +2029,45 @@ describe("a saved setup's line in the chat", () => {
     expect(shown.getByText("Image did not build")).toBeTruthy();
     expect(shown.getByText("Failed while installing tools")).toBeTruthy();
     expect(shown.getByText("npm ci exited 1")).toBeTruthy();
-    expect(shown.getByRole("button", { name: "Open log" })).toBeTruthy();
+
+    fireEvent.click(shown.getByRole("button", { name: "Open log" }));
+    await advance(10);
+    const log = screen.getByRole("dialog", { name: "Open log" });
+    expect(within(log).getByText("npm ci")).toBeTruthy();
 
     await poll([savedBuild({ buildId: "retry" }), failure]);
-    const retried = screen.getByRole("button", { name: /^Setup saved/ });
-    expect(retried.getAttribute("aria-expanded")).toBe("false");
-    expect(retried.textContent).toBe("Setup saved by EditorImage: queued");
-    expect(card()).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Open log" })).toBe(log);
+    // The open log hides the chat behind it from role queries.
+    expect(
+      screen.getByRole("button", { name: /^Setup saved/, hidden: true }),
+    ).toBe(line);
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(line.textContent).toBe("Setup saved by EditorImage: queued");
+  });
+
+  it("keeps an opened row, and the focus on it, through a failed image and its retry", async () => {
+    const failure = failedBuild({});
+    save(editor, [savedBuild({ state: "running", startedAt: NOW })]);
+    const line = await renderSaved();
+    fireEvent.click(line);
+    const installs = screen.getByRole("button", { name: /^Installs/ });
+    fireEvent.click(installs);
+    act(() => installs.focus());
+    const kept = () => {
+      expect(screen.getByRole("button", { name: /^Setup saved/ })).toBe(line);
+      expect(line.getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByRole("button", { name: /^Installs/ })).toBe(installs);
+      expect(installs.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(installs);
+    };
+
+    await poll([failure]);
+    kept();
+    expect(line.textContent).toBe("Setup saved by EditorImage did not build");
+
+    await poll([savedBuild({ buildId: "retry" }), failure]);
+    kept();
+    expect(line.textContent).toBe("Setup saved by EditorImage: queued");
   });
 
   it("draws a shut line's card only once opened, and keeps its rows from then", async () => {

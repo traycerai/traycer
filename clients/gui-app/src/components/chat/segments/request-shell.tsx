@@ -407,7 +407,10 @@ export function OutcomeLine(props: {
    */
   readonly detailsMount: "with-line" | "when-opened";
   readonly notice: ReactNode;
-  /** Opened at mount: a row a reader asked to see in an activity group. */
+  /**
+   * Open at mount: a row a reader asked to see in an activity group. Turning
+   * true later opens the line; turning false leaves it as the reader has it.
+   */
   readonly initiallyOpen: boolean;
   /**
    * The row's find unit, for a line find indexes (its verdict and subject);
@@ -415,7 +418,7 @@ export function OutcomeLine(props: {
    */
   readonly findUnitId: string | null;
 }): ReactNode {
-  const [open, setOpen] = useState(props.initiallyOpen);
+  const [open, setOpen] = useLineOpen(props.initiallyOpen);
   // In an activity group's bounded live window the line does not open where
   // it stands: the click opens the group with this line opened in it.
   const promote = useLiveActivityPromote();
@@ -524,6 +527,16 @@ export function OutcomeLine(props: {
       ) : null}
     </div>
   );
+}
+
+function useLineOpen(initiallyOpen: boolean) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const [asked, setAsked] = useState(initiallyOpen);
+  if (initiallyOpen !== asked) {
+    setAsked(initiallyOpen);
+    if (initiallyOpen) setOpen(true);
+  }
+  return [open, setOpen] as const;
 }
 
 function LineDetails(props: {
