@@ -162,7 +162,10 @@ function createCountingStatusFactory(): CountingStatusFactory {
       artifactPair: "state1" | "state2Index1",
     ): void {
       if (live === null) throw new Error("no status client was constructed");
-      live.onSnapshot(statusSnapshotFrameV14(authorityEpoch, artifactPair), true);
+      live.onSnapshot(
+        statusSnapshotFrameV14(authorityEpoch, artifactPair),
+        true,
+      );
     },
     deliverClosed(reason: StreamCloseReason | null): void {
       if (live === null) throw new Error("no status client was constructed");
@@ -634,7 +637,6 @@ describe("rebuildBodiesAfterReset", () => {
     expect(rig.artifacts.openCount()).toBe(1);
   });
 });
-
 
 // ── A refused records frame while status is dropped reopens once status returns
 
