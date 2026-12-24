@@ -355,7 +355,8 @@ vi.mock(
   }),
 );
 
-vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useSystemTabModalActions: () => ({
     openSettings: () => testState.openSettings(),
     openHistory: rowSpies.openHistory,
@@ -387,6 +388,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "../../../../__tests__/with-test-router";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import {
   findFactoryBadge,
@@ -394,10 +396,6 @@ import {
 } from "@/components/task-bots/__tests__/factory-badge-probe";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
-import {
-  resetSkillBell,
-  seedSkillBell,
-} from "@/components/notifications/__tests__/skill-bell-fixtures";
 import {
   MobileDrawerHistoryGateProvider,
   MobileDrawerVisibleTilePaintReporter,
@@ -407,8 +405,6 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import { setMobileApp } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
-import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -516,7 +512,9 @@ function renderDrawerWithFeedMode(feedMode: "local" | "cloud"): HTMLElement {
         <MobileDrawerHistoryGateProvider>
           <LazyMotion features={domMax}>
             <TestRouterProvider>
-              <MobileNavDrawer />
+              <TooltipProvider>
+                <MobileNavDrawer />
+              </TooltipProvider>
               <SignOutConfirmDialog />
             </TestRouterProvider>
           </LazyMotion>
@@ -557,7 +555,9 @@ function drawerWithVisibleTileReporter(props: {
                     ready={props.selectedContentReady}
                   />
                 ) : null}
-                <MobileNavDrawer />
+                <TooltipProvider>
+                  <MobileNavDrawer />
+                </TooltipProvider>
               </PaneVisibilityContext.Provider>
             </TabBodySelectedContext.Provider>
           </TestRouterProvider>
@@ -643,12 +643,13 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
 
-    it("lists Notifications, All tasks, Home, New task, then the task list", async () => {
+    it("starts with the header's three buttons, then Home, New task and the task list", async () => {
       renderDrawer();
 
       const rows = [
-        await screen.findByTestId("mobile-nav-notifications"),
-        screen.getByTestId("mobile-nav-all-tasks"),
+        await screen.findByTestId("mobile-nav-close"),
+        screen.getByTestId("mobile-notifications-button"),
+        screen.getByTestId("history-button"),
         screen.getByTestId("mobile-nav-home"),
         screen.getByTestId("mobile-nav-new-task"),
         await screen.findByTestId("mobile-nav-task-list"),
@@ -668,153 +669,17 @@ describe("MobileNavDrawer", () => {
         mountTestSelectionAuthority({ hosts: [] });
       });
 
-      expect(screen.getByTestId("mobile-nav-all-tasks")).toBeTruthy();
+      expect(screen.getByTestId("mobile-nav-home")).toBeTruthy();
       expect(screen.queryByText(POOL_HOST_LABEL, { exact: true })).toBeNull();
     });
 
-    it("opens the notification center from the Notifications row and closes the drawer", async () => {
+    it("opens the notification center from the bell and closes the drawer", async () => {
       renderDrawer();
 
-      fireEvent.click(await screen.findByTestId("mobile-nav-notifications"));
+      fireEvent.click(await screen.findByTestId("mobile-notifications-button"));
 
       expect(rowSpies.openNotifications).toHaveBeenCalledTimes(1);
       expect(useMobileNavStore.getState().open).toBe(false);
-    });
-
-    it("counts what needs attention on the Notifications row, as the bell does", async () => {
-      testState.bellState = { kind: "attention", count: 3 };
-      renderDrawer();
-
-      const row = await screen.findByRole("button", {
-        name: "Notifications, 3 notifications need attention",
-      });
-      const count = within(row).getByTestId(
-        "mobile-nav-notifications-attention-count",
-      );
-      expect(count.textContent).toBe("3");
-      // Neutral, as the strip's row draws its count: not an error's red.
-      expect(count.getAttribute("data-variant")).toBe("muted");
-      expect(
-        within(row).queryByTestId("mobile-nav-notifications-quiet-dot"),
-      ).toBeNull();
-    });
-
-    it("draws a dot and no count on the Notifications row for unread activity alone", async () => {
-      testState.bellState = { kind: "quietDot" };
-      renderDrawer();
-
-      const row = await screen.findByRole("button", {
-        name: "Notifications, unread activity",
-      });
-      expect(
-        within(row).getByTestId("mobile-nav-notifications-quiet-dot"),
-      ).toBeTruthy();
-      expect(
-        within(row).queryByTestId("mobile-nav-notifications-attention-count"),
-      ).toBeNull();
-    });
-
-    it("draws no mark on the Notifications row while the status is unavailable, as the phone's bell draws none", async () => {
-      testState.bellState = { kind: "unknown" };
-      renderDrawer();
-
-      const row = await screen.findByRole("button", {
-        name: "Notifications, status unavailable",
-      });
-      expect(row.textContent).toBe("Notifications");
-      expect(row.querySelectorAll("[aria-hidden]:not(svg)")).toHaveLength(0);
-    });
-
-    describe("over waiting skill rows and changed-without-approval lines", () => {
-      beforeEach(() => {
-        useSettingsStore.setState({
-          notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
-        });
-        useAuthStore.setState({
-          contextMetadata: { userId: "u1", username: "devansh" },
-        });
-      });
-      afterEach(() => {
-        useSettingsStore.setState({
-          notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
-        });
-        resetSkillBell();
-        useAuthStore.setState({ contextMetadata: null });
-      });
-
-      it.each([
-        {
-          mix: "waiting rows only",
-          decisions: 1,
-          notices: 0,
-          failures: 0,
-          label: "Notifications, unread activity",
-          red: null,
-          quietDot: true,
-        },
-        {
-          mix: "waiting rows and failures",
-          decisions: 1,
-          notices: 0,
-          failures: 2,
-          label: "Notifications, 2 notifications need attention",
-          red: "2",
-          quietDot: false,
-        },
-        {
-          mix: "lines only",
-          decisions: 0,
-          notices: 2,
-          failures: 0,
-          label: "Notifications, unread activity",
-          red: null,
-          quietDot: true,
-        },
-        {
-          mix: "waiting rows, lines and a failure",
-          decisions: 1,
-          notices: 2,
-          failures: 1,
-          label: "Notifications, 1 notification needs attention",
-          red: "1",
-          quietDot: false,
-        },
-        {
-          mix: "none",
-          decisions: 0,
-          notices: 0,
-          failures: 0,
-          label: "Notifications",
-          red: null,
-          quietDot: false,
-        },
-      ])(
-        "$mix: says $label, no amber, red $red and a quiet dot $quietDot",
-        async ({ decisions, notices, failures, label, red, quietDot }) => {
-          seedSkillBell("u1", { decisions, notices });
-          testState.bellState =
-            failures === 0
-              ? { kind: "clear" }
-              : { kind: "attention", count: failures };
-          renderDrawer();
-
-          const row = await screen.findByRole("button", { name: label });
-          // The phone counts no tasks, and no line makes a number.
-          expect(
-            within(row).queryByTestId(
-              "mobile-nav-notifications-needs-you-count",
-            ),
-          ).toBeNull();
-          const redCount = within(row).queryByTestId(
-            "mobile-nav-notifications-attention-count",
-          );
-          expect(redCount?.textContent ?? null).toBe(red);
-          expect(
-            within(row).queryByTestId("mobile-nav-notifications-quiet-dot") !==
-              null,
-          ).toBe(quietDot);
-        },
-      );
     });
 
     it("starts a new task from the New task row, as every New task control does, and closes the drawer", async () => {
@@ -831,21 +696,21 @@ describe("MobileNavDrawer", () => {
       expect(useMobileNavStore.getState().open).toBe(false);
     });
 
-    it("opens History from the All tasks row and closes the drawer", async () => {
+    it("opens History and closes the drawer", async () => {
       renderDrawer();
 
-      fireEvent.click(await screen.findByTestId("mobile-nav-all-tasks"));
+      fireEvent.click(await screen.findByTestId("history-button"));
 
       expect(rowSpies.openHistory).toHaveBeenCalledTimes(1);
       expect(useMobileNavStore.getState().open).toBe(false);
     });
 
-    it("draws no Notifications row while signed out", async () => {
-      useAuthStore.setState({ status: "signed-out" });
+    it("closes from the button that stands where the menu button does", async () => {
       renderDrawer();
 
-      await screen.findByTestId("mobile-nav-all-tasks");
-      expect(screen.queryByTestId("mobile-nav-notifications")).toBeNull();
+      fireEvent.click(await screen.findByTestId("mobile-nav-close"));
+
+      expect(useMobileNavStore.getState().open).toBe(false);
     });
   });
 
@@ -1524,7 +1389,9 @@ describe("MobileNavDrawer", () => {
           <MobileDrawerHistoryGateProvider>
             <LazyMotion features={domMax}>
               <TestRouterProvider>
-                <MobileNavDrawer />
+                <TooltipProvider>
+                  <MobileNavDrawer />
+                </TooltipProvider>
               </TestRouterProvider>
             </LazyMotion>
           </MobileDrawerHistoryGateProvider>

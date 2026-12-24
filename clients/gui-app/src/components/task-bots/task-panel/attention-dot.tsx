@@ -5,11 +5,14 @@ import { AttentionContext, ChooserAttentionItems } from "./task-attention";
 /**
  * Kept apart from the scope that works its items out: the website's demo draws
  * the phone's category tabs, and with them this dot, without the app's stores.
+ *
+ * Items come ordered by tone, so the first one in any of the panels is the most
+ * pressing.
  */
-export function AttentionDot({ panelId }: { panelId: string }) {
+export function AttentionDot({ panelIds }: { panelIds: readonly string[] }) {
   const items = use(ChooserAttentionItems) ?? use(AttentionContext).items;
   const panels = { chat: "bots", artifact: "artifacts", terminal: "terminals" };
-  const item = items.find((entry) => panels[entry.kind] === panelId);
+  const item = items.find((entry) => panelIds.includes(panels[entry.kind]));
   if (!item) return null;
   return (
     <span

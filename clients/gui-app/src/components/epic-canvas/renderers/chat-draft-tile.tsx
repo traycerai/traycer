@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useStore } from "zustand";
@@ -19,6 +20,12 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { CHAT_FORK_NEEDS_UPDATE_WORD } from "@/components/chat/chat-fork-target";
+import {
+  appendBlocks,
+  buildQuoteBlockquote,
+  type QuoteTextSnapshot,
+} from "@/components/chat/quote/append-quote-to-draft";
+import { CourierThreadDraftMessage } from "@/components/courier/courier-thread-draft-message";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -87,7 +94,10 @@ import {
   sendChatDraft,
   type PendingLocalDraftEdit,
 } from "@/lib/bots-in-tasks/first-send";
-import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
+import {
+  useNeedsUpdateToStartNotice,
+  useOlderTraycerHostIds,
+} from "@/lib/bots-in-tasks/older-computer";
 import { placesThreads } from "@/lib/bots-in-tasks/start-thread";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
@@ -1280,6 +1290,7 @@ function useDraftWorkspace(input: {
       canChoosePlace && !place.away ? (draft.thread?.botChatId ?? null) : null,
     enabled: canChoosePlace,
   });
+  const needsUpdateNotice = useNeedsUpdateToStartNotice(activeHostId);
   const refusesFolders = useRefusesThreadFolders(
     draft.thread !== null && ownsWorkspace ? activeHostId : null,
   );
@@ -1310,10 +1321,13 @@ function useDraftWorkspace(input: {
     seedIntent,
     retryBotFolders,
     ownsWorkspace,
-    workspaceCanStart: workspaceCanStart && !refusesFolders,
-    workspaceDisabledHint: refusesFolders
-      ? THREAD_FOLDERS_NEED_UPDATE_HINT
-      : workspaceDisabledHint,
+    workspaceCanStart:
+      workspaceCanStart && !refusesFolders && needsUpdateNotice === null,
+    workspaceDisabledHint:
+      needsUpdateNotice ??
+      (refusesFolders
+        ? THREAD_FOLDERS_NEED_UPDATE_HINT
+        : workspaceDisabledHint),
     flushWorkspaceEdit,
     retryWorkspaceEdit,
   };
@@ -1831,6 +1845,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const [initial] = useState(draft);
   const [problem, setProblem] = useState<string | null>(null);
+  const [editorReady, setEditorReady] = useState(false);
+  const onEditorReady = useCallback(() => setEditorReady(true), []);
   const saveFailed = useCallback(
     () => setProblem("Couldn't save this draft on this device."),
     [],
@@ -2108,6 +2124,13 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
+      <DraftStartMessage
+        draft={draft}
+        editorRef={editorRef}
+        active={active}
+        editorReady={editorReady}
+        sending={pending}
+      />
       <ComposerBody
         pickerStore={pickerStore}
         editorRef={editorRef}
@@ -2130,6 +2153,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         }
         topBanner={
           <>
+            <NeedsUpdateNotice draft={draft} hostId={activeHostId} />
             {settingsPending && bot.isError && !draft.submission ? (
               <div>
                 Bot settings are unavailable.{" "}
@@ -2157,7 +2181,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         paste={paste}
         hasPastedImageBytes={null}
         ingestPastedComposerImages={images.ingestPastedComposerImages}
-        onEditorReady={null}
+        onEditorReady={onEditorReady}
         hostId={activeHostId}
         terminalLoginSurface={null}
         onSubmit={() => {
@@ -2167,6 +2191,54 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         onSelectionChange={local.onSelectionChange}
       />
     </div>
+  );
+}
+
+/** Says that the computer an unsent draft starts on needs an update. */
+function NeedsUpdateNotice(props: {
+  readonly draft: ChatDraft;
+  readonly hostId: string;
+}) {
+  const notice = useNeedsUpdateToStartNotice(props.hostId);
+  if (notice === null || props.draft.submission !== null) return null;
+  return <div role="status">{notice}</div>;
+}
+
+/** The message a thread draft was started on, whose quotes go in its box. */
+function DraftStartMessage(props: {
+  readonly draft: ChatDraft;
+  readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
+  readonly active: boolean;
+  /** Whether the box has shown its editor, which a quote goes into. */
+  readonly editorReady: boolean;
+  readonly sending: boolean;
+}) {
+  const { draft, editorRef, active, editorReady, sending } = props;
+  const canQuote = active && editorReady && !sending;
+  const quoteIntoBox = useCallback(
+    (quote: QuoteTextSnapshot): boolean => {
+      const editor = editorRef.current;
+      if (editor === null || !editor.isReady()) return false;
+      editor.setContent(
+        appendBlocks(editor.getJSON(), [
+          buildQuoteBlockquote(quote),
+          { type: "paragraph" },
+        ]),
+        null,
+      );
+      return true;
+    },
+    [editorRef],
+  );
+  if (!draft.startMessage) return null;
+  return (
+    <CourierThreadDraftMessage
+      epicId={draft.epicId}
+      draftId={draft.id}
+      message={draft.startMessage}
+      active={canQuote}
+      onQuote={quoteIntoBox}
+    />
   );
 }
 

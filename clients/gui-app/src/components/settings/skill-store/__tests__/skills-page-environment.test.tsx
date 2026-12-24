@@ -1,0 +1,204 @@
+import "../../../../../__tests__/test-browser-apis";
+import { act, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { openSkill } from "@/components/settings/skill-store/open-skills-page";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
+import {
+  ACME_PLACE,
+  ENVIRONMENT_ID,
+  PERSONAL_ENVIRONMENT_ID,
+  SkillStoreShell,
+  byBot,
+  findListRow,
+  listedSkill,
+  mountSkillsPageInApp,
+  openPageTab,
+  unmountSkillsPage,
+  waitingChange,
+} from "./skill-store-test-support";
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+afterEach(() => {
+  unmountSkillsPage();
+  resetSettingsOpenIntentForTests();
+  window.localStorage.clear();
+});
+
+/** Personal and Acme each have a skill of their own, so the page shows which environment it reads. */
+function shellOfTwoEnvironments(): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+    listedSkill({ skillId: "own-notes" }),
+  ]);
+  shell.skillsIn.set(ENVIRONMENT_ID, [listedSkill({ skillId: "acme-notes" })]);
+  return shell;
+}
+
+describe("where the Skills page opens", () => {
+  it("opens on Personal the first time", async () => {
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+
+    expect(await findListRow("own-notes")).toBeTruthy();
+    expect(screen.queryByText("acme-notes")).toBeNull();
+  });
+});
+
+describe("the page and the sidebar's active Environment", () => {
+  it("moves the page to the environment the sidebar's active pick is changed to", async () => {
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+    await findListRow("own-notes");
+
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+
+    expect(await findListRow("acme-notes")).toBeTruthy();
+    expect(screen.queryByText("own-notes")).toBeNull();
+  });
+
+  it("renders local provider skills instead of Personal's cloud Skill Store on a Local pick, without changing the sidebar pick", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+    await findListRow("acme-notes");
+    const computer = {
+      kind: "local",
+      hostId: "host-old",
+      hostName: "Old laptop",
+    } as const;
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick(computer);
+    });
+
+    expect(screen.queryByText("own-notes")).toBeNull();
+    expect(screen.queryByText("acme-notes")).toBeNull();
+    expect(screen.queryByRole("table", { name: "Skills" })).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(computer);
+  });
+
+  it("keeps the sidebar on the Local computer when Skills opens while on a Local pick", () => {
+    const computer = {
+      kind: "local",
+      hostId: "host-old",
+      hostName: "Old laptop",
+    } as const;
+    useSettingsEnvironmentPickStore.setState({ pick: computer });
+
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+
+    expect(screen.queryByText("own-notes")).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(computer);
+  });
+
+  it("follows the new account's default Personal environment on account switch without cross-environment sidebar mutation", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+    await findListRow("acme-notes");
+
+    act(() => {
+      useAuthStore.setState({
+        profile: {
+          userId: "user-other",
+          userName: "Other",
+          email: "other@example.test",
+        },
+        contextMetadata: { userId: "user-other", username: "other" },
+      });
+      useSettingsEnvironmentPickStore.setState({ pick: null });
+    });
+
+    expect(await findListRow("own-notes")).toBeTruthy();
+  });
+
+  it("shows New skills only once the sidebar team is resolved", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-unnamed" },
+    });
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+
+    expect(
+      await screen.findByText("These settings are no longer available."),
+    ).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-unnamed",
+    });
+    expect(screen.queryByText(/New skills in/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
+
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+    await openPageTab("Settings");
+    expect(
+      await screen.findByRole("button", {
+        name: "New skills in Acme Self-evolving",
+      }),
+    ).toBeTruthy();
+  });
+});
+
+describe("a Review from the bell", () => {
+  it("opens the Skills page on the review's environment, with the review of that change open", async () => {
+    const shell = shellOfTwoEnvironments();
+    shell.skillsIn.set(ENVIRONMENT_ID, [
+      listedSkill({
+        skillId: "notes",
+        shared: "v1",
+        inUse: {
+          version: "v1",
+          name: "notes",
+          description: null,
+          places: [{ kind: "environment" }],
+          changedAt: 1_000,
+        },
+        waiting: [
+          waitingChange({
+            version: "w1",
+            name: "notes",
+            at: 1_000,
+            by: byBot("Scribe"),
+          }),
+        ],
+      }),
+    ]);
+    shell.addVersion("v1", { "SKILL.md": "old line\n" }, {});
+    shell.addVersion("w1", { "SKILL.md": "new line\n" }, { name: "notes" });
+    mountSkillsPageInApp(shell, "admin");
+    await findListRow("own-notes");
+
+    act(() => {
+      openSkill(ACME_PLACE, "notes", { kind: "review", version: "w1" });
+    });
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(
+      screen.getByRole("tab", {
+        name: /^Needs approval/,
+        selected: true,
+        hidden: true,
+      }),
+    ).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: ENVIRONMENT_ID,
+    });
+  });
+});

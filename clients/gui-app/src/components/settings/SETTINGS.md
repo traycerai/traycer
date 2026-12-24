@@ -1053,7 +1053,7 @@ Account; the rest is the app itself.
   (local `MCP` rail), Skills (local provider-folder skills badged `Local`),
   Permissions, Agents, Model routing, Variables & shells and Secrets. On
   Personal or a team, `Skills` is scoped to the active environment (its cloud
-  Skill Store plus tasks and bots in that environment) and `SkillsSidebarCount`
+  Skill Store) and `SkillsSidebarCount`
   counts waiting approvals for the active environment only. Browser agent access
   is the Browser tab of Permissions (a region below the policy on a team, whose
   page has no tabs). `agent-definitions`, `browser-agent-access` and
@@ -1086,9 +1086,10 @@ row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
 entries. The hooks' wire methods stay registered for released peers.
 
 Sandboxes (`sandboxes`) names the environment once in its header. Editors see
-the shape, idle and removal controls with **Save defaults** on arrival; viewers
-see read-only defaults. Viewers see the named editors and admins, with loading,
-failure and retry states, plus **Members**. The list heading is **Your
+the **Size**, **Suspend when idle for** and **Destroy when asleep for** rows
+with **Save defaults** on arrival; viewers see the same rows read-only. Viewers
+see the named editors and admins, with loading, failure and retry states, plus
+**Members**. The list heading is **Your
 sandboxes**, or **{team}'s sandboxes**. The line under it is the count and
 today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
@@ -1127,10 +1128,11 @@ Destroy shows only where that action is offered now, and its **Retry** asks
 for the confirmation again. The host card's confirmations close once it no
 longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults shape
-control is the operating system, the resources, that rate, and how waking
-behaves (**Suspend keeps memory**, or **Suspend keeps the disk; processes
-restart on resume**). The out-of-credits chat
+the suspended and stopped rates beside the selection. The defaults size
+control is the operating system, the resources and that rate. Each of its
+options has what the size grows to under it. **never** is a unit of **Destroy
+when asleep for**, here and in a row's **Idle settings…**; an empty number is
+refused. The out-of-credits chat
 footer keeps the lifecycle state beside **Out of credits**, then the list's
 whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
 credits**. Blocking lifecycle overlays on other tiles hide the underlying body
@@ -1213,9 +1215,31 @@ server is refused one. Remove asks first, naming where the server goes from,
 and says whether its secret stays on Secrets (picked) or is deleted with it
 (added with the server, `credential.owned`).
 
-The Skills page (`skill-store/skills-settings-page.tsx`) has two tabs, Skills
-and Deleted, both read from the team's skill store through the shell's
-`skillsRequest`, so neither needs a computer.
+The Skills page (`skill-store/skills-settings-page.tsx` picks the environment,
+`skill-store/skills-page.tsx` is the page) has five tabs: Skills, Needs
+approval, Activity, Deleted and Settings. All are read from the environment's
+skill store through the shell's `skillsRequest`, so none needs a computer. The
+Skills tab is one table of every skill, Traycer's included, one row each
+(`skill-table.tsx`, its rules in `skill-table-model.ts`). A click on a column's
+name sorts by it, the funnel beside "Who gets it" and "Source" ticks their
+values, and "Group by" puts the rows under headings of one of those two. The
+page holds what the person set on the list (`skill-list-view.ts`), so a visit
+to another tab keeps it, and what Add skill is open on. From elsewhere on the
+page, `showList` opens the list with given ticks, `openAddSkill` opens Add
+skill on a repository, and `moveToTab` shows another tab with the keyboard on
+its button. A bot's **Browse** (`task-bots/bot-skills-field.tsx`) opens the
+list of the bot's environment with "Who gets it" ticked to what reaches the
+bot. The page follows the environment picked in the sidebar and reads its lists
+again every three minutes while it is on screen, when the window gets the
+focus, and when a skill is opened.
+
+Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
+happened in the period, a change to a skill or a pull request raised, merged or
+closed, newest first by time only. A dot marks what is new to the person and
+moves nothing. Every row of a pull request names who proposed it, since nobody
+knows who merged or closed it. Needs approval
+(`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
+says both.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
@@ -6170,7 +6194,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   ledger.
 
   - **Frame.** The header, notices, settings source, tab bar and active body
-    share one surface. On desktop only the active tab body scrolls; no wrapper
+    share one surface. On desktop only the active tab body scrolls, and it is
+    as tall as its content up to the pane; Worktrees fills the pane, so its
+    list uses the height the header and toolbar leave. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
     select follows the header. Visited tabs retain their drafts until the host
     changes or the page closes; unvisited bodies do not mount.

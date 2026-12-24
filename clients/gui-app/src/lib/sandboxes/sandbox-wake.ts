@@ -18,6 +18,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type {
+  SandboxListResponse,
   SandboxSummary,
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
@@ -32,8 +33,16 @@ import {
 import type { HostDirectoryService } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
-import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
-import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  authQueryKeys,
+  sandboxMutationKeys,
+  sandboxQueryKeys,
+} from "@/lib/query-keys";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import {
+  recordSandboxRowAnswer,
+  sandboxListQueryOptions,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
@@ -49,6 +58,17 @@ const WAKE_POLL_INTERVAL_MS = 2_000;
  * The minimum wait, also used for a server that predates row wake budgets.
  */
 export const WAKE_TIMEOUT_MS = 120_000;
+
+/**
+ * authn's copy of a sandbox's state follows the server's own row by about a
+ * second, and after a wake nothing else reads the host lists again for up to
+ * a minute. They are read again after each of these pauses until the
+ * directory has the sandbox awake and reachable.
+ */
+const HOST_LIST_CATCH_UP_PAUSES_MS = [500, 1_000, 2_000, 4_000];
+
+/** The newest catch-up per account and host; it ends the one before it. */
+const hostListCatchUps = new Map<string, object>();
 
 /**
  * One wake per host at a time, across every caller: two tabs opened together
@@ -225,6 +245,16 @@ async function wakeSandboxHost(
       }
     },
     initial,
+    onAnsweredAwake: async (row) => {
+      assertStillSignedIn(origin.current);
+      await recordSandboxRowAnswer(
+        origin.client,
+        sandboxQueryKeys.list(auth, origin.userId),
+        row,
+        origin.current,
+      );
+      assertStillSignedIn(origin.current);
+    },
     wake: (_sandboxId, verb, timeoutMs, waitForCapacity) => {
       assertStillSignedIn(origin.current);
       return requestSandboxWake({
@@ -487,6 +517,80 @@ export function toastWakeFailed(): void {
   });
 }
 
+/** Both lists a tile and a host picker read a sandbox host's state from. */
+async function refreshHostLists(
+  client: QueryClient,
+  directory: HostDirectoryService,
+): Promise<void> {
+  const read = directory.refresh();
+  void client.invalidateQueries({
+    queryKey: authQueryKeys.registeredHostsAll(),
+  });
+  await read;
+}
+
+/** Judged by the entry: a refresh can join a read sent before the wake landed. */
+function hostListsCaughtUp(
+  directory: HostDirectoryService,
+  hostId: string,
+): boolean {
+  const entry = directory.findById(hostId);
+  if (entry === null || !isRemoteHostDirectoryEntry(entry)) return true;
+  if (entry.sandbox === null) return true;
+  return (
+    entry.sandbox.state === "awake" && dialableHostEndpoint(entry) !== null
+  );
+}
+
+/**
+ * Reads the host lists until they show the sandbox that just woke, under a
+ * mutation key of its own: while it is pending the sandbox's own row is newer
+ * than authn's copy, and a tile goes by it.
+ */
+function catchUpHostLists(input: {
+  readonly client: QueryClient;
+  readonly binding: SandboxWakeBinding;
+  readonly hostId: string;
+  readonly userId: string | null;
+  readonly current: () => boolean;
+}): void {
+  const { client, hostId, userId, current } = input;
+  const { auth, directory } = input.binding;
+  const key = wakeKey(userId, hostId);
+  const owner = {};
+  hostListCatchUps.set(key, owner);
+  let seenAwake = false;
+  const ended = (): boolean => {
+    if (hostListCatchUps.get(key) !== owner || !current()) return true;
+    const row = client
+      .getQueryData<SandboxListResponse | null>(
+        sandboxQueryKeys.list(auth, userId),
+      )
+      ?.sandboxes.find((item) => item.hostId === hostId);
+    seenAwake ||= row?.state === "awake";
+    return seenAwake && row?.state !== "awake";
+  };
+  const observer = new QueryMutationObserver<void>(client, {
+    mutationKey: sandboxMutationKeys.wakeCatchUp(hostId),
+    mutationFn: async () => {
+      for (const pauseMs of HOST_LIST_CATCH_UP_PAUSES_MS) {
+        void refreshHostLists(client, directory);
+        await sleep(pauseMs);
+        if (ended() || hostListsCaughtUp(directory, hostId)) return;
+      }
+      await refreshHostLists(client, directory);
+    },
+    onSettled: () => {
+      if (hostListCatchUps.get(key) === owner) hostListCatchUps.delete(key);
+    },
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  void observer
+    .mutate()
+    .catch(() => undefined)
+    .finally(unsubscribe);
+}
+
 /** What a wake reads from the host runtime binding. */
 interface SandboxWakeBinding {
   readonly automaticTileOpen?: true;
@@ -537,10 +641,10 @@ function pickerWakeCheck(
  * so a tile on that host shows "Resuming" while it runs, joins a wake already
  * in flight for the host rather than resuming it twice, and reports the
  * outcome once, from the call that started it. On any answer the directory
- * and the host list are refreshed, so a woken host dials the moment it is
- * listed `awake`. The wake's payer is said before it, where the action that
- * wakes it is offered (the consequences block's payer clause), so it asks
- * nothing here.
+ * and the host list are refreshed, after a wake until they show it, so a
+ * woken host dials the moment it is listed `awake`. The wake's payer is said
+ * before it, where the action that wakes it is offered (the consequences
+ * block's payer clause), so it asks nothing here.
  *
  * Imperative (a `MutationObserver` per call) because a picker learns the host
  * at pick time, while a hook's mutation key is fixed when it mounts. The
@@ -648,13 +752,18 @@ function runSandboxWake(input: {
       }),
     onSuccess: (run) => {
       if (!run.reports || !current()) return;
-      void directory.refresh();
-      void client.invalidateQueries({
-        queryKey: authQueryKeys.registeredHostsAll(),
-      });
-      if (run.outcome.kind !== "awake") {
-        report(() => toastWakeOutcome(run.outcome, configuration));
+      if (run.outcome.kind === "awake") {
+        catchUpHostLists({
+          client,
+          binding,
+          hostId,
+          userId: startedBy,
+          current,
+        });
+        return;
       }
+      void refreshHostLists(client, directory);
+      report(() => toastWakeOutcome(run.outcome, configuration));
     },
     onError: () => {
       if (!current()) return;

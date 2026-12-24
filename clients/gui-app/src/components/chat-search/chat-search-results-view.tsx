@@ -29,11 +29,13 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   chatSearchGroupKey,
+  chatSearchLineageLabel,
   chatSearchRoleLabels,
   chatSearchSnippetWindow,
   formatMatchCount,
   highlightSegments,
   type ChatSearchMergedResults,
+  type ChatSearchTask,
 } from "@/lib/chat-search/chat-search-results";
 import type {
   ChatSearchLoadMoreError,
@@ -44,7 +46,9 @@ import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyboard-nav";
 import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
-import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { ChatSearchLineageMark } from "@/components/chat-search/chat-search-lineage-mark";
+import { taskBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { displayTitle } from "@/lib/display-title";
 
@@ -85,11 +89,11 @@ export interface ChatSearchResultsViewProps {
   readonly onShowMoreMessages: (cursor: string) => void;
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
   /**
-   * Task names by epic id from a source that covers tasks this window has not
+   * Tasks by epic id from a source that covers tasks this window has not
    * opened (the account's task list). A task open in this window uses its live
    * registered title instead.
    */
-  readonly taskTitles: ReadonlyMap<string, string>;
+  readonly tasks: ReadonlyMap<string, ChatSearchTask>;
 }
 
 export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
@@ -103,7 +107,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
     onShowMoreMessages,
     renderExpansion,
     results,
-    taskTitles,
+    tasks,
   } = props;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -160,7 +164,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
                   onOpen={onOpen}
                   onToggleExpanded={() => toggleExpanded(key)}
                   renderExpansion={renderExpansion}
-                  taskTitle={taskTitles.get(match.epicId) ?? null}
+                  task={tasks.get(match.epicId) ?? null}
                 />
               );
             })}
@@ -195,7 +199,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
                   onOpen={onOpen}
                   onToggleExpanded={() => toggleExpanded(key)}
                   renderExpansion={renderExpansion}
-                  taskTitle={taskTitles.get(match.epicId) ?? null}
+                  task={tasks.get(match.epicId) ?? null}
                   variant="full"
                 />
               );
@@ -237,20 +241,14 @@ interface RowProps<Match> {
   readonly onOpen: (target: ChatSearchOpenTarget) => void;
   readonly onToggleExpanded: () => void;
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
-  /** The task list's name for this result's task, when it has one. */
-  readonly taskTitle: string | null;
+  /** The task list's row for this result's task, when it has one. */
+  readonly task: ChatSearchTask | null;
 }
 
 function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
   const navProps = useChatSearchNavProps();
-  const {
-    expanded,
-    match,
-    onOpen,
-    onToggleExpanded,
-    renderExpansion,
-    taskTitle,
-  } = props;
+  const { expanded, match, onOpen, onToggleExpanded, renderExpansion, task } =
+    props;
   const title = displayChatTitle(match.title, match.epicId, match.chatId);
   const expansionId = useId();
   const onKeyDown = useDisclosureKeys(
@@ -275,18 +273,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
           }
         >
           <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
-            <OpenTaskChatMark
-              epicId={match.epicId}
-              chat={{
-                chatId: match.chatId,
-                ownerUserId:
-                  match.ownerUserId.length > 0 ? match.ownerUserId : null,
-                hostId: null,
-              }}
-              className="size-3.5"
-              mascotSize={14}
-              fallback={null}
-            />
+            <ChatSearchLineageMark match={match} />
             <span className="min-w-0 truncate font-medium">
               <ChatSearchHighlightedText
                 text={title}
@@ -295,7 +282,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
             </span>
           </span>
           <RowMeta>
-            <TaskLabel epicId={match.epicId} listedTitle={taskTitle} />
+            <TaskLabel epicId={match.epicId} listed={task} />
             <ChatSearchResultTime at={match.updatedAt} />
             {match.lifecycleState === "archived" ? <span>archived</span> : null}
           </RowMeta>
@@ -344,8 +331,8 @@ export interface ChatSearchMessageMatchRowProps {
   readonly onOpen: (target: ChatSearchOpenTarget) => void;
   readonly onToggleExpanded: () => void;
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
-  /** The task list's name for this result's task, when it has one. */
-  readonly taskTitle: string | null;
+  /** The task list's row for this result's task, when it has one. */
+  readonly task: ChatSearchTask | null;
   readonly variant: ChatSearchRowVariant;
 }
 
@@ -357,7 +344,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
     onOpen,
     onToggleExpanded,
     renderExpansion,
-    taskTitle,
+    task,
     variant,
   } = props;
   const expansionId = useId();
@@ -366,6 +353,8 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
     onToggleExpanded,
     match.matchCount > 1,
   );
+  const opens = `Open agent ${displayChatTitle(match.title, match.epicId, match.chatId)} at its best match`;
+  const lineage = chatSearchLineageLabel(match.mark);
   return (
     <li
       className={cn(
@@ -381,7 +370,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           {...navProps}
           onKeyDown={onKeyDown}
           className={ROW_BUTTON_CLASS}
-          aria-label={`Open agent ${displayChatTitle(match.title, match.epicId, match.chatId)} at its best match`}
+          aria-label={lineage === null ? opens : `${opens}. ${lineage}`}
           onClick={() =>
             onOpen({
               epicId: match.epicId,
@@ -391,18 +380,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           }
         >
           <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
-            <OpenTaskChatMark
-              epicId={match.epicId}
-              chat={{
-                chatId: match.chatId,
-                ownerUserId:
-                  match.ownerUserId.length > 0 ? match.ownerUserId : null,
-                hostId: null,
-              }}
-              className="size-3.5"
-              mascotSize={14}
-              fallback={null}
-            />
+            <ChatSearchLineageMark match={match} />
             <span
               className={cn(
                 "min-w-0 truncate",
@@ -414,7 +392,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           </span>
           {variant === "full" ? (
             <RowMeta>
-              <TaskLabel epicId={match.epicId} listedTitle={taskTitle} />
+              <TaskLabel epicId={match.epicId} listed={task} />
             </RowMeta>
           ) : null}
         </button>
@@ -766,16 +744,29 @@ export function ChatSearchResultTime(props: { readonly at: number }) {
 
 /**
  * A result's task name: the live registered title while the task is open in
- * this window, else the account task list's title, else nothing.
+ * this window, else the account task list's title, else nothing. A factory
+ * wears its tile before it.
  */
 function TaskLabel(props: {
   readonly epicId: string;
-  readonly listedTitle: string | null;
+  readonly listed: ChatSearchTask | null;
 }) {
+  const { listed } = props;
   const registered = useRegisteredEpicTitle(props.epicId);
-  const title = registered ?? props.listedTitle;
+  const title = registered ?? listed?.title ?? null;
   if (title === null || title.length === 0) return null;
-  return <span className="max-w-full truncate">{title}</span>;
+  if (listed?.kind !== "factory") {
+    return <span className="max-w-full truncate">{title}</span>;
+  }
+  return (
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1">
+      <FactoryBadge
+        color={taskBadgeColor(listed.appearance)}
+        className="size-3.5"
+      />
+      <span className="min-w-0 truncate">{title}</span>
+    </span>
+  );
 }
 
 export function ChatSearchHighlightedText(props: {

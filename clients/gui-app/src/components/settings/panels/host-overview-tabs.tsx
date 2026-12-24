@@ -10,6 +10,7 @@ import {
   DEFAULT_HOST_OVERVIEW_TAB,
   HOST_OVERVIEW_TABS,
   HOST_OVERVIEW_TAB_GROUPS,
+  hostOverviewTabFillsPane,
   isHostOverviewTab,
   type HostOverviewTab,
 } from "@/components/settings/panels/host-overview.definitions";
@@ -48,8 +49,9 @@ import { cn } from "@/lib/utils";
  * changes while the selected tab itself carries over.
  *
  * On desktop only the active body scrolls: the header and the bar are pinned,
- * and the body is as tall as its content up to the pane. The `md:` classes
- * are that whole model; below `md` nothing here is a scroll container and the
+ * and the body is as tall as its content up to the pane. A tab with its own
+ * scrolling list (`hostOverviewTabFillsPane`) takes the whole pane instead.
+ * The `md:` classes are that whole model; below `md` nothing here is a scroll container and the
  * page scrolls as one, header included.
  */
 export function HostOverviewTabs(props: {
@@ -73,6 +75,7 @@ export function HostOverviewTabs(props: {
     (value) => value !== "providers" && value !== "variables",
   );
   const editor = tab === "providers" || tab === "variables";
+  const fillsPane = hostOverviewTabFillsPane(tab);
   const [visited, setVisited] = useState<ReadonlySet<HostOverviewTab>>(
     () => new Set([tab]),
   );
@@ -94,7 +97,7 @@ export function HostOverviewTabs(props: {
       onValueChange={(next) => {
         if (isHostOverviewTab(next)) props.onSelectTab(next);
       }}
-      className="gap-0 md:min-h-0"
+      className={cn("gap-0 md:min-h-0", fillsPane && "md:flex-1")}
     >
       <div className="shrink-0 px-5">
         {showSelect && editor ? (
@@ -153,7 +156,10 @@ export function HostOverviewTabs(props: {
         )}
       </div>
       <div
-        className="md:min-h-0 md:overflow-y-auto"
+        className={cn(
+          "md:min-h-0 md:overflow-y-auto",
+          fillsPane && "md:flex md:flex-1 md:flex-col",
+        )}
         data-testid="host-overview-tab-body"
       >
         {tabs.map((value) => (
@@ -162,7 +168,11 @@ export function HostOverviewTabs(props: {
             value={value}
             // Radix leaves a force-mounted pane visible, hence the class.
             forceMount={visited.has(value) ? true : undefined}
-            className="data-[state=inactive]:hidden"
+            className={cn(
+              "data-[state=inactive]:hidden",
+              hostOverviewTabFillsPane(value) &&
+                "md:data-[state=active]:flex md:data-[state=active]:flex-col",
+            )}
             data-testid={`host-overview-tab-panel-${value}`}
             {...contentLabel(value)}
           >
@@ -202,6 +212,11 @@ export function HostOverviewTabs(props: {
  * card's edges at the page's density.
  */
 export function HostOverviewTabSections(props: {
+  /**
+   * Take the pane's full height on desktop. No `min-h-0`: in a short window
+   * the column keeps its content's height and the tab body scrolls.
+   */
+  readonly fillsPane?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const compact = useSettingsDensity() === "compact";
@@ -210,6 +225,7 @@ export function HostOverviewTabSections(props: {
       className={cn(
         "flex flex-col",
         compact ? "gap-3.5 px-5 py-4" : "gap-5 p-5",
+        props.fillsPane === true && "md:flex-1",
       )}
     >
       {props.children}

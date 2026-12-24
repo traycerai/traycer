@@ -774,9 +774,11 @@ import { chatFindV10 } from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
   chatSearchUpgradeV11ToV12,
+  chatSearchUpgradeV12ToV13,
   chatSearchV10,
   chatSearchV11,
   chatSearchV12,
+  chatSearchV13,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   a2aReviewDecideV10,
@@ -830,10 +832,12 @@ import {
   hostUsageSummaryUpgradeV10ToV20,
   hostUsageSummaryUpgradeV20ToV30,
   hostUsageSummaryUpgradeV30ToV40,
-  hostUsageSummaryDowngradeV40ToV10,
-  hostUsageSummaryDowngradeV40ToV20,
-  hostUsageSummaryDowngradeV40ToV30,
+  hostUsageSummaryUpgradeV40ToV41,
+  hostUsageSummaryDowngradeV41ToV10,
+  hostUsageSummaryDowngradeV41ToV20,
+  hostUsageSummaryDowngradeV41ToV30,
   hostUsageSummaryV40,
+  hostUsageSummaryV41,
   hostUsageSummaryV10,
   hostUsageSummaryV20,
   hostUsageSummaryV30,
@@ -8680,17 +8684,21 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
     },
     4: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostUsageSummaryV40,
           upgradeFromPreviousVersion: hostUsageSummaryUpgradeV30ToV40,
         },
+        1: {
+          contract: hostUsageSummaryV41,
+          upgradeFromPreviousVersion: hostUsageSummaryUpgradeV40ToV41,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostUsageSummaryDowngradeV40ToV10,
-        2: hostUsageSummaryDowngradeV40ToV20,
-        3: hostUsageSummaryDowngradeV40ToV30,
+        1: hostUsageSummaryDowngradeV41ToV10,
+        2: hostUsageSummaryDowngradeV41ToV20,
+        3: hostUsageSummaryDowngradeV41ToV30,
       },
     },
   },
@@ -9104,7 +9112,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
         // The `reply` tier and the `person` role filter. Response growth is
@@ -9119,6 +9127,11 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         2: {
           contract: chatSearchV12,
           upgradeFromPreviousVersion: chatSearchUpgradeV11ToV12,
+        },
+        // Each match says what kind of chat it is in, and of which bot.
+        3: {
+          contract: chatSearchV13,
+          upgradeFromPreviousVersion: chatSearchUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},

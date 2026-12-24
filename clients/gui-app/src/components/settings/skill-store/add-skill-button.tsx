@@ -3,9 +3,8 @@ import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 /**
- * The Skills page's "Add skill": a skill added here goes into the pick's
- * environment and starts out applying to the pick. Off while the
- * environment's frame cannot open the dialog.
+ * The Skills page's "Add skill". Off while the person is not yet known to have
+ * the environment.
  */
 export function AddSkillButton(props: {
   readonly onAdd: (() => void) | null;

@@ -10,6 +10,7 @@ import {
   planSegmentIdForApproval,
   receiptAnchorBlockId,
   resolveApprovalJumpLanding,
+  resolveRequestJumpTarget,
   sentMessageAnchorId,
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import type {
@@ -527,6 +528,53 @@ describe("receiptAnchorBlockId", () => {
     ];
 
     expect(receiptAnchorBlockId(messages, "m-received")).toBeNull();
+  });
+});
+
+describe("resolveRequestJumpTarget", () => {
+  const target = { kind: "request", requestId: "request-1" } as const;
+  const stamp = {
+    requestId: "request-1",
+    input: null,
+    secret: null,
+    settlement: null,
+  };
+
+  it("finds an answered request by the stamp on its card, nested or not", () => {
+    const card = {
+      ...toolSegment({ id: "card-block", agentMessageReceipt: null }),
+      request: stamp,
+    };
+    const block = { kind: "block", blockId: "card-block" };
+    expect(
+      resolveRequestJumpTarget(
+        [messageWithSegments("row-1", [card])],
+        target,
+        null,
+      ),
+    ).toEqual(block);
+    expect(
+      resolveRequestJumpTarget(
+        [
+          messageWithSegments("row-1", [
+            subagentSegment({ id: "subagent-1", children: [card] }),
+          ]),
+        ],
+        target,
+        null,
+      ),
+    ).toEqual(block);
+  });
+
+  it("takes the open request's block while its row is cold", () => {
+    expect(resolveRequestJumpTarget([], target, "cold-block")).toEqual({
+      kind: "block",
+      blockId: "cold-block",
+    });
+  });
+
+  it("keeps waiting while nothing names the request's block", () => {
+    expect(resolveRequestJumpTarget([], target, null)).toBe(target);
   });
 });
 

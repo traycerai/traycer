@@ -122,10 +122,7 @@ import {
   sandboxRowActions,
   type SandboxPageConfiguration,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import {
-  KEPT_UNTIL_YOU_DESTROY_IT,
-  SANDBOXES_CANT_BE_CREATED,
-} from "@/lib/sandboxes/sandbox-strings";
+import { SANDBOXES_CANT_BE_CREATED } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 
@@ -819,18 +816,13 @@ describe("<SandboxesSettingsPanel />", () => {
     });
   });
 
-  it("shows Shape, Idle and Destruction as ellipses while the catalogue has not answered", () => {
+  it("shows each default as an ellipsis while the catalogue has not answered", () => {
     renderPanel([]);
-    expect(screen.getByTestId("sandboxes-defaults-shape").textContent).toBe(
-      "Shape · …",
-    );
-    expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe(
-      "Idle · …",
-    );
+    expect(screen.getByTestId("sandboxes-defaults-size").textContent).toBe("…");
+    expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe("…");
     expect(screen.getByTestId("sandboxes-defaults-resting").textContent).toBe(
-      "Destruction · …",
+      "…",
     );
-    expect(screen.queryByText("Loading defaults…")).toBeNull();
     expect(
       screen.getByText(
         "Every sandbox running on your settings and what each one costs. Start one from a task's host picker.",
@@ -846,15 +838,13 @@ describe("<SandboxesSettingsPanel />", () => {
     host.environments = [descriptor(PERSONAL_ENV, "user", "u1", "viewer")];
     renderPanel([]);
     await waitFor(() => {
-      expect(screen.getByTestId("sandboxes-defaults-shape").textContent).toBe(
-        `Shape · ${SANDBOXES_CANT_BE_CREATED}`,
+      expect(screen.getByTestId("sandboxes-defaults-size").textContent).toBe(
+        SANDBOXES_CANT_BE_CREATED,
       );
     });
-    expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe(
-      "Idle · …",
-    );
+    expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe("…");
     expect(screen.getByTestId("sandboxes-defaults-resting").textContent).toBe(
-      "Destruction · …",
+      "…",
     );
   });
 
@@ -911,11 +901,9 @@ describe("<SandboxesSettingsPanel />", () => {
       }
 
       expect(seen[0]).toBe(seen[1]);
-      expect(seen[0]).toContain(
-        "Shape · Linux · 4 vCPU · 8 GB · from $0.12/h · Suspend keeps memory",
-      );
-      expect(seen[0]).toContain("Idle · 45 minutes");
-      expect(seen[0]).toContain(`Destruction · ${KEPT_UNTIL_YOU_DESTROY_IT}`);
+      expect(seen[0]).toContain("Linux · 4 vCPU · 8 GBfrom $0.12/h");
+      expect(seen[0]).toContain("Suspend when idle for45 minutes");
+      expect(seen[0]).toContain("Destroy when asleep fornever");
     });
 
     it("shows the spec's defaults when the configuration has no item", async () => {
@@ -937,14 +925,14 @@ describe("<SandboxesSettingsPanel />", () => {
           screen.getByTestId("sandboxes-defaults-summary").textContent,
         ).toContain("Linux · 2 vCPU · 4 GB");
       });
-      expect(screen.getByTestId("sandboxes-defaults-shape").textContent).toBe(
-        "Shape · Linux · 2 vCPU · 4 GB · from $0.12/h · Suspend keeps memory",
+      expect(screen.getByTestId("sandboxes-defaults-size").textContent).toBe(
+        "Linux · 2 vCPU · 4 GBfrom $0.12/h",
       );
       expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe(
-        "Idle · 10 minutes",
+        "10 minutes",
       );
       expect(screen.getByTestId("sandboxes-defaults-resting").textContent).toBe(
-        "Destruction · removed after 7 days suspended or stopped",
+        "7 days",
       );
     });
 
@@ -961,37 +949,27 @@ describe("<SandboxesSettingsPanel />", () => {
         screen.getByRole("button", { name: "Save defaults" }),
       ).toBeTruthy();
       expect(
-        screen.getByText(
-          "Destroy after suspended or stopped for (empty: never)",
-        ),
-      ).toBeTruthy();
-      expect(
-        screen.getByTestId("sandboxes-defaults-idle-input"),
+        screen.getByRole("textbox", { name: "Suspend when idle for" }),
       ).toHaveProperty("value", "10");
-      const shape = screen.getByRole("combobox", { name: "Shape" });
-      const shapeLine =
-        "Linux · 2 vCPU · 4 GB · from $0.12/h · Suspend keeps memory";
-      expect(shape.textContent).toContain(shapeLine);
       expect(
-        screen
-          .getByTestId("sandboxes-defaults-form")
-          .querySelector("[id$='shape-consequence']"),
-      ).toBeNull();
+        screen.getByRole("textbox", { name: "Destroy when asleep for" }),
+      ).toHaveProperty("value", "7");
+      const size = screen.getByRole("combobox", { name: "Size" });
+      expect(size.textContent).toBe("Linux · 2 vCPU · 4 GBfrom $0.12/h");
       expect(screen.queryByTestId("sandboxes-defaults-editors")).toBeNull();
       expect(
-        screen.getByText(
-          "New Personal sandboxes use these defaults. Existing sandboxes keep their Idle settings.",
-        ),
+        screen.getByText("Used when a new Personal sandbox starts."),
       ).toBeTruthy();
       expect(
-        screen.queryByText("Each new sandbox starts with these"),
-      ).toBeNull();
-      expect(screen.queryByText("aren't destroyed when idle")).toBeNull();
-      expect(screen.queryByText("not a spending limit")).toBeNull();
-      fireEvent.click(shape);
+        screen.getByText("Existing sandboxes keep their own settings."),
+      ).toBeTruthy();
+      fireEvent.click(size);
       expect(
-        screen.getByRole("option", { name: /2 vCPU · 4 GB/ }).textContent,
-      ).toContain(shapeLine);
+        within(screen.getByRole("group", { name: "Linux" })).getByRole(
+          "option",
+          { name: /2 vCPU · 4 GB/ },
+        ).textContent,
+      ).toBe("2 vCPU · 4 GBfrom $0.12/h");
     });
 
     it("shows a team's default form without repeating the environment", async () => {
@@ -1008,27 +986,17 @@ describe("<SandboxesSettingsPanel />", () => {
         screen.getByTestId("sandboxes-defaults-form").textContent,
       ).not.toContain("Acme");
       expect(
-        screen.getByText(
-          "New Acme sandboxes use these defaults. Shared by Acme, not a spending limit. Existing sandboxes keep their Idle settings.",
-        ),
+        screen.getByText("Used when a new Acme sandbox starts."),
       ).toBeTruthy();
-      expect(
-        screen.queryByText("Each new sandbox starts with these"),
-      ).toBeNull();
-      expect(screen.queryByText("aren't destroyed when idle")).toBeNull();
-      const shape = screen.getByRole("combobox", { name: "Shape" });
-      expect(shape.textContent).toContain(
-        "Linux · 4 vCPU · 8 GB · from $0.12/h · Suspend keeps memory",
-      );
-      fireEvent.click(shape);
+      const size = screen.getByRole("combobox", { name: "Size" });
+      expect(size.textContent).toBe("Linux · 4 vCPU · 8 GBfrom $0.12/h");
+      fireEvent.click(size);
       expect(
         screen.getByRole("option", { name: /2 vCPU · 4 GB/ }).textContent,
-      ).toContain("Linux · 2 vCPU · 4 GB · $0.12/h · Suspend keeps memory");
+      ).toBe("2 vCPU · 4 GB$0.12/h");
       expect(
         screen.getByRole("option", { name: /4 vCPU · 8 GB/ }).textContent,
-      ).toContain(
-        "Linux · 4 vCPU · 8 GB · from $0.12/h · Suspend keeps memory",
-      );
+      ).toBe("4 vCPU · 8 GBfrom $0.12/h");
     });
 
     it("gives a viewer the item read-only, naming who can change it", async () => {
@@ -1078,16 +1046,11 @@ describe("<SandboxesSettingsPanel />", () => {
 
       const idle = await screen.findByTestId("sandboxes-defaults-idle-input");
       expect(
-        screen.queryByText(
-          "New sandboxes take these; sandboxes you already have keep theirs.",
-        ),
-      ).toBeNull();
-      expect(
         screen.getByRole("button", { name: "Save defaults" }),
       ).toBeDefined();
       expect(idle).toHaveProperty("value", "45");
       expect(
-        screen.getByRole("combobox", { name: "Shape" }).textContent,
+        screen.getByRole("combobox", { name: "Size" }).textContent,
       ).toContain("4 vCPU");
       fireEvent.change(idle, { target: { value: "2" } });
       fireEvent.click(screen.getByRole("button", { name: "Save defaults" }));
@@ -1145,26 +1108,63 @@ describe("<SandboxesSettingsPanel />", () => {
       const idle = await screen.findByTestId("sandboxes-defaults-idle-input");
       fireEvent.change(idle, { target: { value: "1" } });
 
+      expect(screen.getByRole("alert").textContent).toBe("At least 2 minutes.");
       expect(
-        screen.getByTestId("sandboxes-defaults-problem").textContent,
-      ).toContain("at least 2 minutes");
-      expect(
-        screen.getByRole("button", { name: "Save defaults" }),
-      ).toHaveProperty("disabled", true);
+        screen.getByRole("textbox", {
+          name: "Suspend when idle for",
+          description: "At least 2 minutes.",
+        }),
+      ).toBe(idle);
+      expect(idle.getAttribute("aria-invalid")).toBe("true");
+      const save = screen.getByRole("button", { name: "Save defaults" });
+      expect(save).toHaveProperty("disabled", true);
+
+      // A refused submit, then an accepted one: only the second is written.
+      fireEvent.submit(screen.getByTestId("sandboxes-defaults-form"));
+      fireEvent.change(idle, { target: { value: "3" } });
+      fireEvent.click(save);
+      await waitFor(() => {
+        expect(
+          harness?.paramsOf("environment.configuration.items.put"),
+        ).toMatchObject([{ value: { idleMinutes: 3 } }]);
+      });
     });
 
-    it("names the suspended or stopped clock in a validation problem", async () => {
+    it("refuses an empty or unwhole resting number at its field, then saves the typed one", async () => {
       viewTeamAs("editor", { cpus: 8, memoryMb: 16_384, idleMinutes: 90 });
       renderPanel([]);
 
       const resting = await screen.findByTestId(
         "sandboxes-defaults-resting-input",
       );
+      fireEvent.click(
+        screen.getByRole("combobox", { name: "Destroy when asleep for unit" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "days" }));
+
+      const refusal = "Enter a whole number.";
+      const save = screen.getByRole("button", { name: "Save defaults" });
+      expect(resting).toHaveProperty("value", "");
+      expect(screen.getByRole("alert").textContent).toBe(refusal);
+      expect(save).toHaveProperty("disabled", true);
       fireEvent.change(resting, { target: { value: "1.5" } });
 
-      expect(screen.getByTestId("sandboxes-defaults-problem").textContent).toBe(
-        '"Destroy after suspended or stopped for" must be a whole number, or empty.',
-      );
+      expect(
+        screen.getByRole("textbox", {
+          name: "Destroy when asleep for",
+          description: refusal,
+        }),
+      ).toBe(resting);
+      expect(resting.getAttribute("aria-invalid")).toBe("true");
+      expect(save).toHaveProperty("disabled", true);
+
+      fireEvent.change(resting, { target: { value: "3" } });
+      fireEvent.click(save);
+      await waitFor(() => {
+        expect(
+          harness?.paramsOf("environment.configuration.items.put"),
+        ).toMatchObject([{ value: { restingMinutes: 4_320 } }]);
+      });
     });
 
     it("says another member changed the defaults when the save conflicts, after the reread", async () => {

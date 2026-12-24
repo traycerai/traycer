@@ -1,12 +1,10 @@
-import { useMemo, type ReactNode } from "react";
-import { queryOptions, useQuery } from "@tanstack/react-query";
-import { pickListing } from "@/components/settings/skill-store/skill-list-model";
-import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
+import type { ReactNode } from "react";
+import { NeedsApproval } from "@/components/settings/skill-store/needs-approval";
+import { waitingRows } from "@/components/settings/skill-store/skill-list-model";
 import {
   skillListSchema,
   type SkillList,
 } from "@/lib/skill-store/skill-store-answers";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { TestRouterProvider } from "../with-test-router";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -19,13 +17,13 @@ import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
- * THE SKILLS LIST AT A NARROW WIDTH, in real Chrome.
+ * NEEDS APPROVAL AT A NARROW WIDTH, in real Chrome.
  *
- * The real `SkillListTab`, laid out by the real list model, over one skill
- * whose last change was made by a bot with a very long name: the row's grid
- * under the `@container/skills` 28rem breakpoint is the claim, and jsdom lays
- * out no grid. `?width=<px>` is the list's width; the settings pane gives it
- * about that much beside the sidebar in a narrow window.
+ * The real `NeedsApproval` panel over three waiting skills, two of them changed
+ * by a bot with a very long name: the rows' grid below the container
+ * breakpoints is the claim, and jsdom lays out no grid. `?width=<px>` is the
+ * panel's width; the settings pane gives it about that much beside the sidebar
+ * in a narrow window.
  */
 
 const NOW = Date.now();
@@ -34,44 +32,20 @@ const HOUR = 60 * MINUTE;
 const LONG_BOT_NAME =
   "Quarterly release notes and compliance documentation coordinator";
 const ENVIRONMENT = {
-  environmentId: "env-skill-list-narrow",
+  environmentId: "env-skill-needs-approval-narrow",
   name: "Acme",
   personal: false,
 } as const;
-const PICK = environmentPick(ENVIRONMENT);
 
 const WIDTH_PX = Number(
   new URLSearchParams(window.location.search).get("width"),
 );
 
-/** The answer the list reads, as the server sends it. */
+/** The environment's skills, as the server sends them. */
 const SKILLS: SkillList = skillListSchema.parse({
   reviewer: true,
   newSkillsMode: "supervised",
   skills: [
-    {
-      skillId: "triage",
-      owner: { kind: "team", name: "Acme", environmentId: null },
-      mode: "self_evolving",
-      reviewer: true,
-      shared: "triage-v1",
-      inUse: {
-        version: "triage-v1",
-        name: "triage",
-        description: "Sort the incoming reports.",
-        places: [{ kind: "environment" }],
-        changedAt: NOW - HOUR,
-        by: {
-          person: null,
-          bot: {
-            chatId: null,
-            name: LONG_BOT_NAME,
-            appearance: null,
-          },
-        },
-      },
-      waiting: [],
-    },
     {
       skillId: "release-gate",
       owner: { kind: "team", name: "Acme", environmentId: null },
@@ -202,47 +176,16 @@ const SKILLS: SkillList = skillListSchema.parse({
   ],
 });
 
+const WAITING = waitingRows(ENVIRONMENT, SKILLS.skills);
+
 function noop(): void {
-  // The list is only looked at.
-}
-
-const SKILL_LIST_QUERY = queryOptions({
-  queryKey: ["skill-list-narrow"],
-  queryFn: () => Promise.resolve<SkillList | null>(SKILLS),
-  staleTime: Infinity,
-});
-
-export function SkillListPage(): ReactNode {
-  const list = useQuery(SKILL_LIST_QUERY);
-  const listing = useMemo(
-    () =>
-      list.data === undefined || list.data === null
-        ? undefined
-        : pickListing(PICK, list.data),
-    [list.data],
-  );
-  return (
-    <div style={{ width: WIDTH_PX }} className="bg-background text-foreground">
-      <SkillListTab
-        pick={PICK}
-        list={list}
-        listing={listing}
-        failed={false}
-        onRetry={noop}
-        search=""
-        onSearch={noop}
-        onPick={noop}
-        onChangeNewSkills={noop}
-        onOpen={noop}
-      />
-    </div>
-  );
+  // The panel is only looked at.
 }
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
-  requestIdPrefix: "skill-list-narrow",
+  requestIdPrefix: "skill-needs-approval-narrow",
   extra: {},
 });
 
@@ -254,7 +197,19 @@ export function Page(): ReactNode {
         runnerHost={runnerHost}
         messengerFactory={messengerFactory}
       >
-        <SkillListPage />
+        <div
+          style={{ width: WIDTH_PX }}
+          className="bg-background text-foreground"
+        >
+          <NeedsApproval
+            environment={ENVIRONMENT}
+            rows={WAITING}
+            newSkillsMode={SKILLS.newSkillsMode}
+            newSkillsIn={SKILLS.newSkillsIn}
+            onChangeNewSkills={noop}
+            onOpenReview={noop}
+          />
+        </div>
       </FixtureProviders>
     </TestRouterProvider>
   );

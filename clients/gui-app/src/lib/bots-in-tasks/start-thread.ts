@@ -57,7 +57,10 @@ import {
   openThread,
   taskChatTileRef,
 } from "./open-task-pane";
-import { olderComputerCreateRefusal } from "./older-computer";
+import {
+  hostNeedsUpdateToStart,
+  olderComputerCreateRefusal,
+} from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
@@ -77,6 +80,14 @@ export interface BotThreadAnchor {
   /** When the bubble was sent, in ms, or `null` when the transcript does not say. */
   readonly at: number | null;
   /** The displayed text, used for replies and to name a thread from it. */
+  readonly text: string;
+  readonly from: ThreadStartMessage["from"];
+}
+
+/** The message a new thread is started on, as its draft shows it. */
+export interface ThreadStartMessage {
+  /** Whether the bot wrote it, in markdown, or a person, in plain text. */
+  readonly from: "bot" | "person";
   readonly text: string;
 }
 
@@ -136,10 +147,11 @@ function openDraft(
     readonly fork: ThreadFork | null;
     readonly anchorTitle: string | null;
     readonly anchorText: string | null;
+    readonly startMessage: ThreadStartMessage | null;
   },
   quote: JsonContent | null,
 ): void {
-  const { thread, fork, anchorTitle, anchorText } = target;
+  const { thread, fork, anchorTitle, anchorText, startMessage } = target;
   const handle = getOpenEpicRegistry().peek(epicId);
   const userId = useAuthStore.getState().profile?.userId;
   const initialCanvas = useEpicCanvasStore.getState();
@@ -169,7 +181,16 @@ function openDraft(
   };
   const createAndOpen = () =>
     createChatDraft(
-      { epicId, userId, hostId, thread, fork, anchorTitle, anchorText },
+      {
+        epicId,
+        userId,
+        hostId,
+        thread,
+        fork,
+        anchorTitle,
+        anchorText,
+        startMessage,
+      },
       quote,
     ).then((draft) => {
       if (!stillOpen()) return closeChatDraft(userId, draft.id);
@@ -235,7 +256,8 @@ const openingDrafts = new Set<string>();
 /**
  * The computer a new draft starts on: for a top-level bot, this task's
  * placement memory, else its sole existing bot host, else the task's session
- * host / effective computer; for a thread, its bot's computer.
+ * host / effective computer, passing over one that needs an update while
+ * another of them does not; for a thread, its bot's computer.
  * `null`, having said why, when the bot cannot take a thread.
  */
 function draftHostOf(
@@ -313,16 +335,16 @@ function newBotDefaultHostOf(handle: OpenEpicStoreHandle): string {
     soleAnyHostId,
     handle.hostId,
     effectiveHostId,
-  ];
-  for (const candidate of candidates) {
-    if (
+  ].filter(
+    (candidate): candidate is string =>
       candidate !== null &&
       candidate !== POOL_HOST_ID &&
-      !isSurfacePinDeposed(candidate, fleet)
-    ) {
-      return candidate;
-    }
-  }
+      !isSurfacePinDeposed(candidate, fleet),
+  );
+  const chosen =
+    candidates.find((candidate) => !hostNeedsUpdateToStart(candidate)) ??
+    candidates.at(0);
+  if (chosen !== undefined) return chosen;
   if (handle.hostId !== POOL_HOST_ID) return handle.hostId;
   return effectiveHostId ?? handle.hostId;
 }
@@ -388,7 +410,13 @@ function unusedDraftFor(
 export function createTaskBot(taskId: string): void {
   openDraft(
     taskId,
-    { thread: null, fork: null, anchorTitle: null, anchorText: null },
+    {
+      thread: null,
+      fork: null,
+      anchorTitle: null,
+      anchorText: null,
+      startMessage: null,
+    },
     null,
   );
 }
@@ -403,7 +431,11 @@ export function createBotThread(
   anchor: BotThreadAnchor | null,
   fork: ThreadFork | null,
 ): void {
-  createBotThreadWithDraft(taskId, botChatId, anchor, { draft: null, fork });
+  createBotThreadWithDraft(taskId, botChatId, anchor, {
+    draft: null,
+    fork,
+    startMessage: anchor,
+  });
 }
 
 type ThreadsByAnchor = Map<string, ChatProjection[]>;
@@ -488,6 +520,8 @@ export function createBotThreadWithDraft(
   start: {
     readonly draft: JsonContent | null;
     readonly fork: ThreadFork | null;
+    /** Shown over the draft's box, unless it has no text; `null` for none. */
+    readonly startMessage: ThreadStartMessage | null;
   },
 ): void {
   if (anchor !== null && start.fork === null && start.draft === null) {
@@ -514,9 +548,17 @@ export function createBotThreadWithDraft(
       fork: start.fork,
       anchorTitle: anchorTitle(anchor),
       anchorText: anchor?.text ?? null,
+      startMessage: shownStartMessage(start.startMessage),
     },
     start.draft,
   );
+}
+
+function shownStartMessage(
+  message: ThreadStartMessage | null,
+): ThreadStartMessage | null {
+  if (message === null || message.text.trim().length === 0) return null;
+  return { from: message.from, text: message.text };
 }
 
 /** The name `anchor` gives a thread from it, or `null` when it gives none. */

@@ -28,6 +28,7 @@ import {
   waitingChange,
   type ListedSkill,
   type WaitingChange,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -212,7 +213,7 @@ async function openReview(
   user: UserEvent,
   skillId: string,
 ): Promise<HTMLElement> {
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButton(strip, skillId, false));
   return screen.findByRole("dialog");
 }
@@ -786,10 +787,7 @@ describe("declining a new skill that only waits", () => {
     await user.click(decline);
 
     await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull();
-      expect(screen.getByText("Nothing here yet.")).toBeTruthy();
+      expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
     releaseList();
   });

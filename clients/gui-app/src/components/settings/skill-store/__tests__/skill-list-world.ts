@@ -1,7 +1,7 @@
-import {
-  environmentPick,
-  type SkillsPick,
-  type SkillsPickEnvironment,
+import type {
+  BotPick,
+  SkillsPick,
+  SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
 import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -73,28 +73,34 @@ export const DOCS_BOT: Place = {
   chatId: "chat-docs",
   name: "Docs bot",
 };
-export const HOTFIX_BOT: Place = {
+export const HOTFIX_BOT: Extract<Place, { readonly kind: "bot" }> = {
   kind: "bot",
   taskId: HOTFIX_TASK_ID,
   chatId: "chat-hotfix",
   name: "Hotfix bot",
 };
 
-export const TEAM_PICK: SkillsPick = environmentPick(TEAM_ENVIRONMENT);
-export const PERSONAL_PICK: SkillsPick = environmentPick(PERSONAL_ENVIRONMENT);
+export const TEAM_PICK: SkillsPick = {
+  kind: "environment",
+  environment: TEAM_ENVIRONMENT,
+};
+export const PERSONAL_PICK: SkillsPick = {
+  kind: "environment",
+  environment: PERSONAL_ENVIRONMENT,
+};
 export const RELEASE_TASK_PICK: SkillsPick = {
   kind: "task",
   taskId: RELEASE_TASK_ID,
   name: "Release 2.1",
   environment: TEAM_ENVIRONMENT,
 };
-export const RELEASE_BOT_PICK: SkillsPick = {
+export const RELEASE_BOT_PICK: BotPick = {
   kind: "bot",
   taskId: RELEASE_TASK_ID,
   chatId: "chat-release",
   name: "Release bot",
   appearance: null,
-  taskName: null,
+  taskName: "Release 2.1",
   environment: TEAM_ENVIRONMENT,
 };
 

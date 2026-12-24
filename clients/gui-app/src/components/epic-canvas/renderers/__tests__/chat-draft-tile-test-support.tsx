@@ -337,6 +337,7 @@ export async function mountDraftTileRig(
       fork: null,
       anchorTitle: null,
       anchorText: null,
+      startMessage: null,
     },
     null,
   );

@@ -4,16 +4,21 @@ import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseSchema,
   connectorInstallProvidersResponseReaderSchema,
+  connectorInstallStatusSchema,
   connectorInstallSummarySchema,
+  connectorServiceConnection,
   environmentConnectorSummarySchema,
   environmentConnectorsResponseSchema,
   environmentConnectorsResponseReaderSchema,
   githubAccountActions,
   githubConnectorInstallStartBodySchema,
   githubConnectorInstallStartResponseSchema,
+  githubPersonLinkResponseReaderSchema,
   githubPersonLinkStartBodySchema,
   githubPersonUnlinkBodySchema,
   githubPersonUnlinkResponseReaderSchema,
+  githubUnlinkCost,
+  GITHUB_UNLINK_COST,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 
@@ -971,4 +976,136 @@ describe("the actions a GitHub account offers", () => {
       expect(githubAccountActions(status, statusReason)).toEqual(actions);
     },
   );
+});
+
+describe("how much of a service is connected", () => {
+  const toolsStatuses = environmentConnectorSummarySchema.options[0].shape.tools
+    .unwrap()
+    .options.map((option) => option.shape.status.value);
+  const table = [
+    { tools: null, events: "connected", expected: "connected" },
+    { tools: null, events: "awaiting_approval", expected: "partly_connected" },
+    { tools: null, events: "disconnected", expected: "not_connected" },
+    { tools: "connected", events: null, expected: "connected" },
+    { tools: "connected", events: "connected", expected: "connected" },
+    {
+      tools: "connected",
+      events: "awaiting_approval",
+      expected: "partly_connected",
+    },
+    {
+      tools: "connected",
+      events: "disconnected",
+      expected: "partly_connected",
+    },
+    { tools: "disconnected", events: null, expected: "not_connected" },
+    {
+      tools: "disconnected",
+      events: "connected",
+      expected: "partly_connected",
+    },
+    {
+      tools: "disconnected",
+      events: "awaiting_approval",
+      expected: "partly_connected",
+    },
+    {
+      tools: "disconnected",
+      events: "disconnected",
+      expected: "not_connected",
+    },
+  ] as const;
+
+  it("decides every pair of part statuses the schema allows", () => {
+    // A part that is not offered is null; a service offers at least one.
+    const pairs = [null, ...toolsStatuses].flatMap((tools) =>
+      [null, ...connectorInstallStatusSchema.options].flatMap((events) =>
+        tools === null && events === null ? [] : [`${tools}/${events}`],
+      ),
+    );
+    expect(table.map((row) => `${row.tools}/${row.events}`).sort()).toEqual(
+      pairs.sort(),
+    );
+  });
+
+  it.each(table)(
+    "reads tools $tools with events $events as $expected",
+    ({ tools, events, expected }) => {
+      const summary = environmentConnectorSummarySchema.parse({
+        catalogueId: "slack",
+        tools:
+          tools === null ? null : { status: tools, serverId: MCP_SERVER_ID },
+        events:
+          events === null
+            ? null
+            : {
+                status: events,
+                installs: [{ ...slackInstall, status: events }],
+              },
+        actionSnapshot: {
+          tools: toolsSnapshot,
+          install: events === null ? null : installSnapshot,
+        },
+      });
+      expect(connectorServiceConnection(summary)).toBe(expected);
+    },
+  );
+});
+
+describe("what the GitHub Unlink question says it ends", () => {
+  it.each([
+    [["Personal"], 1, "Bots and sandboxes in Personal lose access through it."],
+    [
+      ["Personal", "return-proof-1220"],
+      2,
+      "Bots and sandboxes in Personal and return-proof-1220 lose access through it.",
+    ],
+    [
+      ["Personal", "return-proof-1220", "acme"],
+      3,
+      "Bots and sandboxes in Personal, return-proof-1220 and acme lose access through it.",
+    ],
+    [
+      ["Personal", "return-proof-1220"],
+      5,
+      "Bots and sandboxes in Personal, return-proof-1220 and 3 more environments lose access through it.",
+    ],
+    [
+      ["Personal"],
+      2,
+      "Bots and sandboxes in Personal and 1 more environment lose access through it.",
+    ],
+    [[], 2, "Bots and sandboxes in 2 environments lose access through it."],
+    [[], 1, "Bots and sandboxes in 1 environment lose access through it."],
+  ])("words %j of %i", (names, count, sentence) => {
+    expect(githubUnlinkCost({ names, count })).toBe(sentence);
+  });
+
+  it("stays general without the field or without any environment", () => {
+    expect(githubUnlinkCost(undefined)).toBe(GITHUB_UNLINK_COST);
+    expect(githubUnlinkCost({ names: [], count: 0 })).toBe(GITHUB_UNLINK_COST);
+  });
+
+  const link = { login: "octo", version: SELECTION_VERSION };
+
+  it("keeps the environments when reading", () => {
+    const answer = {
+      link: { ...link, environments: { names: ["Personal"], count: 1 } },
+    };
+
+    expect(githubPersonLinkResponseReaderSchema.parse(answer)).toEqual(answer);
+  });
+
+  it.each([
+    ["no field", {}],
+    ["a number for the field", { environments: 2 }],
+    ["names that are no list", { environments: { names: "a", count: 1 } }],
+    ["a negative count", { environments: { names: [], count: -1 } }],
+  ])("reads an answer with %s as naming nothing", (_name, extra) => {
+    const read = githubPersonLinkResponseReaderSchema.parse({
+      link: { ...link, ...extra },
+    });
+
+    expect(read).toEqual({ link });
+  });
 });

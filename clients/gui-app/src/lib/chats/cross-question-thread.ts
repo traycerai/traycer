@@ -70,6 +70,7 @@ export function crossQuestionInThread(input: {
           messageId: input.interviewBlockId,
           at: block.timestamp,
           text: interviewAnchorText(askedQuestions(block)) ?? "",
+          from: "bot" as const,
         }
       : null;
   const fork: ThreadFork = {
@@ -92,6 +93,8 @@ export function crossQuestionInThread(input: {
     createBotThreadWithDraft(input.taskId, side.botChatId, anchor, {
       draft,
       fork,
+      // The draft already quotes the questions.
+      startMessage: null,
     });
   }
   return true;
