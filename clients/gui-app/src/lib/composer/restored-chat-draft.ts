@@ -55,6 +55,10 @@ export interface UnsentChatDraft {
   readonly hold: (content: JsonContent) => void;
   /** Keeps where the caret is in the document `hold` kept. */
   readonly holdSelection: (selection: DraftSelection) => void;
+  /** What the empty box says, or `null` for the chat's own words. */
+  readonly placeholder: string | null;
+  /** The box draws Send alone, without the pickers that wait for a chat. */
+  readonly sendOnly: boolean;
 }
 
 export interface BoundRestoredChatDraft extends RestoredChatDraft {

@@ -24,6 +24,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   isBlankTileRef,
+  isChatOpeningTileRef,
   isCommGraphTileRef,
   isAgentConversationTileRef,
   type EpicCanvasTileRef,
@@ -185,12 +186,14 @@ export function SupportContextRegistryBridge(
   // that hook has no provider (it throws), so the ref the provider is fed from
   // is read instead. Every tile kind carries one, except the ones that hold
   // only an inert placeholder because they have no host binding (the blank
-  // tab, the communication graph and a conversation between two chats).
+  // tab, the communication graph, a conversation between two chats and a chat
+  // that waits for its computer).
   const tabHostId =
     activeTileRef === null ||
     isBlankTileRef(activeTileRef) ||
     isCommGraphTileRef(activeTileRef) ||
-    isAgentConversationTileRef(activeTileRef)
+    isAgentConversationTileRef(activeTileRef) ||
+    isChatOpeningTileRef(activeTileRef)
       ? null
       : activeTileRef.hostId;
 

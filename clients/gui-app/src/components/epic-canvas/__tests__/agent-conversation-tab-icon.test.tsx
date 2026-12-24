@@ -58,6 +58,13 @@ describe("agent conversation tile icon", () => {
         name: "New bot",
         hostId: "host-a",
       },
+      "chat-opening": {
+        type: "chat-opening",
+        id: "chat-opening-1",
+        instanceId: "opening",
+        name: "Fix the build",
+        hostId: "host-a",
+      },
       blank: makeBlankTileRef(),
       "browser-session": makeBrowserSessionTileRef({
         hostId: "host-a",

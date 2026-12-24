@@ -164,6 +164,22 @@ describe("SupportContextRegistryBridge tab host", () => {
     });
   });
 
+  it("leaves the tab host unavailable for a chat that waits for its computer", () => {
+    openActiveTile({
+      id: "chat-1",
+      instanceId: "instance-opening",
+      type: "chat-opening",
+      name: "New chat",
+      hostId: "placeholder-host",
+    });
+
+    render(<SupportContextRegistryBridge router={ROUTER} />);
+
+    expect(getSupportContextSnapshot().tabHostId).toEqual({
+      status: "unavailable",
+    });
+  });
+
   it("leaves the tab host unavailable for an agent-conversation tab", () => {
     openActiveTile(
       makeAgentConversationTileRef({

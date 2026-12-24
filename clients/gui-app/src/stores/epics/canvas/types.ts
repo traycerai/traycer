@@ -26,6 +26,7 @@ import {
   TILE_KIND_DASHBOARD,
   TILE_KIND_DELETED_ARTIFACTS,
   TILE_KIND_AGENT_CONVERSATION,
+  TILE_KIND_CHAT_OPENING,
   TILE_KIND_GIT_DIFF,
   TILE_KIND_MANAGED_COMMAND_OUTPUT,
   TILE_KIND_PR_DETAIL,
@@ -725,6 +726,19 @@ export interface AgentConversationTileRef {
 }
 
 /**
+ * A task's first chat while its first message waits for a computer. `id` is
+ * the chat's own id, and `hostId` the inert placeholder: a chat's tile keeps
+ * its host for life, and this one has none yet.
+ */
+export interface ChatOpeningTileRef {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly type: typeof TILE_KIND_CHAT_OPENING;
+  readonly name: string;
+  readonly hostId: string;
+}
+
+/**
  * A blank tab. A real strip tab (titled "New tab", closable) whose body renders
  * the inline opener; picking content replaces it in place. `hostId` is a
  * placeholder - the opener binds the real default host at create time, and
@@ -835,6 +849,7 @@ export type EpicCanvasTileRef =
   | DeletedArtifactsTileRef
   | PublishedChatTileRef
   | AgentConversationTileRef
+  | ChatOpeningTileRef
   | PrDetailTileRef
   | PrDiffTileRef
   | SimulatorTileRef
@@ -865,6 +880,12 @@ export function isAgentConversationTileRef(
   value: EpicCanvasTileRef,
 ): value is AgentConversationTileRef {
   return value.type === TILE_KIND_AGENT_CONVERSATION;
+}
+
+export function isChatOpeningTileRef(
+  value: EpicCanvasTileRef,
+): value is ChatOpeningTileRef {
+  return value.type === TILE_KIND_CHAT_OPENING;
 }
 
 export function isBlankTileRef(

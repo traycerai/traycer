@@ -5277,7 +5277,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     });
     expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
     expect(
-      within(await screen.findByTestId("sandbox-setup-line")).getByText(
+      within(await screen.findByTestId("sandbox-setup-line-toggle")).getByText(
         NO_ROOM,
       ),
     ).toBeTruthy();
@@ -5307,7 +5307,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     });
     expect(readStagedSandbox(SURFACE)?.failure).toEqual(before);
     expect(
-      within(screen.getByTestId("sandbox-setup-line")).getByText(NO_ROOM),
+      within(screen.getByTestId("sandbox-setup-line-toggle")).getByText(
+        NO_ROOM,
+      ),
     ).toBeTruthy();
   });
 

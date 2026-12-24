@@ -65,6 +65,7 @@ import {
   selectShowsInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
 
 interface EpicShellProps {
   readonly epicId: string;
@@ -103,9 +104,10 @@ export function EpicShell(props: EpicShellProps) {
     selectShowsInitialChatHandoff(state, epicId, userId),
   );
   const firstChatId = useNewTaskHandoff(epicId)?.chatId ?? null;
+  const holdsOpening = useTabOpeningSendIds(tabId).length > 0;
   // A restored layout may also contain other tiles. Those readers need their session.
   const openingFirstChat = useEpicCanvasStore((state) => {
-    if (sessionReady || firstChatId === null) return false;
+    if (sessionReady || (firstChatId === null && !holdsOpening)) return false;
     const canvas = state.canvasByTabId[tabId];
     if (canvas === undefined || canvas.root === null) return true;
     const root = canvas.root;
@@ -116,6 +118,7 @@ export function EpicShell(props: EpicShellProps) {
     )
       return false;
     const tile = canvas.tilesByInstanceId[root.activeTabId];
+    if (tile?.type === "chat-opening") return holdsOpening;
     return tile?.type === "chat" && tile.id === firstChatId;
   });
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);

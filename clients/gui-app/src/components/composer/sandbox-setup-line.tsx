@@ -109,6 +109,29 @@ export function SandboxStartingLine(props: {
   );
 }
 
+/** The setup line of a start whose stage is not known: nothing to time or press. */
+export function SandboxStartUnknownLine(): ReactNode {
+  return (
+    <SandboxSetupLineFrame
+      expanded={false}
+      onToggle={null}
+      trailing={null}
+      head={
+        <>
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+          <span className="text-foreground/85">{STARTING_SANDBOX}</span>
+        </>
+      }
+    >
+      {null}
+    </SandboxSetupLineFrame>
+  );
+}
+
 function SandboxSetupLineFrame(props: {
   readonly expanded: boolean;
   readonly onToggle: (() => void) | null;
@@ -742,6 +765,11 @@ function SandboxProgressLine(props: {
     sandboxStoppable: props.facts.sandboxStoppable,
     terminalOnly: props.facts.terminalOnly,
   };
+  const title = progressTitle(
+    view,
+    name,
+    props.facts.sandboxWakeRefusalMessage,
+  );
   return (
     <SandboxSetupLineFrame
       expanded={expanded}
@@ -761,13 +789,17 @@ function SandboxProgressLine(props: {
       head={
         <ProgressHead
           view={view}
+          title={title}
           name={name}
           elapsedSeconds={elapsedSeconds}
           now={now}
-          sandboxWakeRefusalMessage={props.facts.sandboxWakeRefusalMessage}
         />
       }
     >
+      {/* Spoken as it changes. The line itself holds a clock and buttons. */}
+      <span role="status" className="sr-only">
+        {title}
+      </span>
       {expanded ? (
         <ProgressDetail
           view={view}
@@ -812,9 +844,15 @@ function stillWaiting(failure: StagedSandboxFailure | null): boolean {
   return failure === null || waitEnded(failure);
 }
 
-function progressTitle(view: ProgressView, name: string): string {
+function progressTitle(
+  view: ProgressView,
+  name: string,
+  wakeRefusalMessage: string | null,
+): string {
   const { failure, resuming } = view;
   if (failure?.kind === "failed") {
+    if (failure.code === "wake" && wakeRefusalMessage !== null)
+      return wakeRefusalMessage;
     if (resuming) return couldntResumeLine(name);
     return (
       sandboxCapacityFailureMessage(failure.code) ?? couldntStartLine(name)
@@ -835,10 +873,10 @@ function progressTitle(view: ProgressView, name: string): string {
 
 function ProgressHead(props: {
   readonly view: ProgressView;
+  readonly title: string;
   readonly name: string;
   readonly elapsedSeconds: number;
   readonly now: number;
-  readonly sandboxWakeRefusalMessage: string | null;
 }): ReactNode {
   const { failure } = props.view;
   const waiting = stillWaiting(failure);
@@ -861,11 +899,7 @@ function ProgressHead(props: {
           className="size-3.5 shrink-0 text-destructive"
         />
       )}
-      <span className="text-foreground/85">
-        {(failure?.kind === "failed" && failure.code === "wake"
-          ? props.sandboxWakeRefusalMessage
-          : null) ?? progressTitle(props.view, props.name)}
-      </span>
+      <span className="text-foreground/85">{props.title}</span>
       {namesSandbox ? <HeadPart text={props.name} /> : null}
       {reference === null ? null : <HeadPart text={reference} />}
       {props.view.queued &&
@@ -1398,6 +1432,19 @@ export function SandboxReadyLine(props: {
           <p className="m-0">{idleRuleLine(props.idleMinutes)}</p>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** The room `SandboxReadyLine` takes, kept free above a message until it is drawn. */
+export function SandboxReadyLineRoom(): ReactNode {
+  return (
+    <div
+      aria-hidden
+      className="shrink-0 py-2 text-ui-xs"
+      data-testid="sandbox-ready-line-room"
+    >
+      &nbsp;
     </div>
   );
 }
