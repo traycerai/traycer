@@ -6259,8 +6259,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
   included: the ones named to this viewer, three at first. It reads the page's
   own `host.status`. Then a sandbox's **Activity**: its last operation if that
   failed, with its support reference, and its history, newest first, four at
-  first. While the account's host list shows a sandbox offline, as it does once
-  suspended, its Overview reads only the cloud and sends its host nothing. The
+  first. On every host the environment, **Settings for {host}** and the rest
+  follow these; only this computer's upgrade card stays above them. While the
+  account's host list shows a sandbox offline, as it does once suspended, its
+  Overview reads only the cloud and sends its host nothing. The
   page asks no other host the account lists as offline for a previous account's
   settings either, so that notice waits until the list shows the host reachable.
   Neither holds for a host this app is connected to, expects back from a restart

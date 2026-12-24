@@ -244,7 +244,7 @@ function overview(
       shownFromRow
       hasPageContext
       canEdit
-      environmentId={null}
+      environmentId="env-personal"
       environmentName="Personal"
       isTeamEnvironment={false}
       isLocalSettingsHost={false}
@@ -704,6 +704,44 @@ describe("Running on the Overview", () => {
   ])("is absent with no named session (%o)", (sessions) => {
     renderWithProviders(overview(null, sessions));
     expect(screen.queryByTestId("host-overview-running")).toBeNull();
+  });
+});
+
+describe("order of the Overview", () => {
+  it.each([
+    [
+      "a sandbox",
+      () => sandboxOf({}),
+      [
+        "host-overview-sandbox-facts",
+        "host-overview-running",
+        "host-overview-sandbox-activity",
+        "host-overview-core-card",
+        "host-settings-link-providers",
+        "sandbox-card-cost",
+        "host-overview-installation-section",
+      ],
+    ],
+    [
+      "a computer",
+      () => null,
+      [
+        "host-overview-running",
+        "host-overview-core-card",
+        "host-settings-link-providers",
+        "host-overview-installation-section",
+      ],
+    ],
+  ])("puts what is on %s before its settings", async (_host, make, groups) => {
+    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(2) });
+    renderWithProviders(overview(make(), SESSIONS));
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId((id) => groups.includes(id))
+          .map((group) => group.dataset.testid),
+      ).toEqual(groups),
+    );
   });
 });
 
