@@ -163,7 +163,7 @@ export function SkillsPage(props: {
     tables.openBots(botPlaceOf(opens.skillsOf));
     showTab("skills");
   });
-  const page = useNeedsApprovalFromTop(pageOpen);
+  const page = usePageFromTop(pageOpen);
   /**
    * Shows a tab from inside another one. The pressed control goes with its own
    * tab, so the keyboard goes on from the button of the one shown.
@@ -546,16 +546,18 @@ function sourceOpens(
 }
 
 /**
- * Each press of the bell's row for several skills waiting brings the Settings
- * pane back to its top, where Needs approval starts: Settings open as a tab
- * may have been left scrolled down. The returned ref goes on the page, so the
- * pane found is the one around it.
+ * Each press of the bell's row for several skills waiting, and each opening of
+ * a bot's skills, brings the Settings pane back to its top, where Needs
+ * approval and the table start: Settings open as a tab may have been left
+ * scrolled down. The returned ref goes on the page, so the pane found is the
+ * one around it.
  */
-function useNeedsApprovalFromTop(
+function usePageFromTop(
   pageOpen: SkillPageOpen | null,
 ): RefObject<HTMLDivElement | null> {
   const page = useRef<HTMLDivElement>(null);
-  const askedId = pageOpen?.opens === "needs approval" ? pageOpen.id : null;
+  const askedId =
+    pageOpen === null || pageOpen.opens === "activity" ? null : pageOpen.id;
   useEffect(() => {
     if (askedId === null) return;
     const pane = page.current?.closest(PANEL_PANE_SELECTOR);

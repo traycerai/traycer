@@ -88,9 +88,10 @@ function BotCrumb(props: {
         type="button"
         variant="plain-link"
         size="inline"
+        className="max-w-full min-w-0 shrink"
         onClick={props.onWholeList}
       >
-        Skills in {environment.name}
+        <span className="truncate">Skills in {environment.name}</span>
       </Button>
       <ChevronRight aria-hidden className="size-3.5 shrink-0" />
       <span className="flex min-w-0 items-center gap-1.5">
