@@ -36,6 +36,16 @@
    `lib/animation/status-animation-clock.ts` instead. Do not add
    `animation:` back to these rules. */
 
+/* The text on `bg-row-highlight`, for the row and what is inside it. */
+@utility row-ink {
+  --foreground: var(--row-ink);
+  --accent-foreground: var(--row-ink);
+  --popover-foreground: var(--row-ink);
+  --muted-foreground: var(--row-ink-muted);
+  --raised-muted-foreground: var(--row-ink-muted);
+  color: var(--row-ink);
+}
+
 /* The title viewport is fixed; only overflowing text moves within it. */
 @utility soundtrack-title {
   display: block;
@@ -1686,9 +1696,13 @@ html[data-chips-as-twins]
   --git-renamed-text: color-mix(in srgb, var(--primary) 55%, black);
 
   /* The row under the pointer or the keyboard in a menu, picker or command
-     list. A foreground alpha, because `--accent` is 1.05-1.4:1 against the
-     popover it sits on. Never a chosen row's fill: a check says chosen. */
-  --row-highlight: color-mix(in srgb, var(--foreground) 8%, transparent);
+     list: a fill and no edge, since an edge reads as the focus ring. Black
+     here and white in dark, because a share of a palette's own foreground
+     that shows in one palette hides in another. Never a chosen row's fill: a
+     check says chosen. `row-ink` is the text on it. */
+  --row-highlight: color-mix(in srgb, black 14%, transparent);
+  --row-ink: color-mix(in srgb, var(--foreground) 82%, black);
+  --row-ink-muted: color-mix(in srgb, var(--muted-foreground) 80%, black);
   --raised-surface: var(--popover);
   /* The edge that shows where a field is. `--input` is a fill token, about
      1.2:1 on its surface; this holds 3:1 in every palette
@@ -1698,14 +1712,11 @@ html[data-chips-as-twins]
     var(--muted-foreground) 85%,
     transparent
   );
-  /* The edge of a list's active or hovered row: a fill that shows at 3:1 on
-     its surface would hide the row's muted text. */
-  --row-cue: color-mix(in srgb, var(--foreground) 80%, transparent);
   /* Text that matches the query (`ui/search-match.ts`). Its own text colour,
      because plain foreground on the tint falls under 4.5:1 in the low-contrast
      palettes; its underline shows the match where the tint is faint. */
   --search-match: color-mix(in srgb, var(--primary) 18%, transparent);
-  --search-match-foreground: color-mix(in srgb, var(--foreground) 80%, black);
+  --search-match-foreground: color-mix(in srgb, var(--foreground) 76%, black);
 }
 
 /* A scope that re-declares the dark palette mixes these from it again: a mix is
@@ -1717,8 +1728,9 @@ html[data-chips-as-twins]
   --git-removed-text: color-mix(in srgb, var(--destructive) 20%, white);
   --git-renamed-text: color-mix(in srgb, var(--primary) 20%, white);
   --primary-text: oklch(from var(--primary) max(l, 0.72) c h);
-  --row-highlight: color-mix(in srgb, var(--foreground) 12%, transparent);
-  --raised-row-highlight: color-mix(in srgb, var(--foreground) 3%, transparent);
+  --row-highlight: color-mix(in srgb, white 14%, transparent);
+  --row-ink: color-mix(in srgb, var(--foreground) 50%, white);
+  --row-ink-muted: color-mix(in srgb, var(--muted-foreground) 32%, white);
   --raised-muted-foreground: color-mix(
     in srgb,
     var(--muted-foreground) 65%,
@@ -1729,10 +1741,9 @@ html[data-chips-as-twins]
     var(--muted-foreground) 82%,
     transparent
   );
-  --row-cue: color-mix(in srgb, var(--foreground) 68%, transparent);
   /* A solid mark: a tint of the accent that shows on every dark theme takes the
      text on it under 4.5:1. */
-  --search-match: color-mix(in srgb, var(--foreground) 80%, transparent);
+  --search-match: color-mix(in srgb, var(--foreground) 88%, transparent);
   --search-match-foreground: var(--background);
 }
 
@@ -1763,27 +1774,15 @@ html[data-chips-as-twins]
     /* What a list paints over its scrolling rows, a sticky heading, is on the
        lifted ground too. */
     --popover: var(--raised-surface);
-    --row-highlight: var(--raised-row-highlight);
     --muted-foreground: var(--raised-muted-foreground);
+    /* Neutral palettes' ring is a grey that the lifted ground hides. */
+    --ring: oklch(from var(--ring) max(l, 0.75) c h);
+    --control-border: color-mix(
+      in srgb,
+      var(--raised-muted-foreground) 82%,
+      transparent
+    );
   }
-}
-
-/* A menu's active row, edged as the lists' are (`--row-cue`), in a window of
-   any width. A phone's menus and a touch menu follow the finger, not the
-   keys. */
-:root:not(.traycer-phone-layout-only)
-  :is(
-    [data-slot="dropdown-menu-item"],
-    [data-slot="dropdown-menu-checkbox-item"],
-    [data-slot="dropdown-menu-radio-item"],
-    [data-slot="dropdown-menu-sub-trigger"],
-    [data-slot="context-menu-item"],
-    [data-slot="context-menu-checkbox-item"],
-    [data-slot="context-menu-radio-item"],
-    [data-slot="context-menu-sub-trigger"],
-    [data-slot="select-item"]
-  ):focus:not([data-appearance="touch-menu"] *) {
-  box-shadow: inset 0 0 0 1px var(--row-cue);
 }
 
 .theme-base-dark {
@@ -2061,7 +2060,6 @@ html[data-chips-as-twins]
   --color-control-border: var(--control-border);
   --color-row-highlight: var(--row-highlight);
   --color-raised-surface: var(--raised-surface);
-  --color-row-cue: var(--row-cue);
   --color-search-match: var(--search-match);
   --color-search-match-foreground: var(--search-match-foreground);
   --color-border: var(--border);

@@ -649,7 +649,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
                 className={cn(
                   "group/host-choice flex min-w-0 items-center rounded-md pe-0.5 hover:bg-foreground/5 focus-within:bg-foreground/5 has-[[aria-expanded=true]]:bg-foreground/5",
                   selected && "bg-primary/10",
-                  highlighted && "bg-foreground/8",
+                  highlighted && "bg-row-highlight row-ink",
                 )}
               >
                 <button

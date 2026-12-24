@@ -143,7 +143,7 @@ test("reveals hidden tile tabs and opens a new tab on desktop", async ({
     '[data-slot="command-item"][data-selected="true"]',
   );
   await expect(selectedRow).toHaveCSS("outline-style", "none");
-  await expect(selectedRow).not.toHaveCSS("box-shadow", "none");
+  await expect(selectedRow).toHaveCSS("background-color", /0\.14\)$/);
   await page.screenshot({
     path: test.info().outputPath("hidden-tile-tabs.png"),
   });

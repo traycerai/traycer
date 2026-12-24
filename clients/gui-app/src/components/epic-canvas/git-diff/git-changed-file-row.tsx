@@ -12,11 +12,9 @@ import {
   type HighlightRanges,
 } from "@/lib/git/path-highlight";
 import { cn } from "@/lib/utils";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { GitStatusBadge } from "./git-status-badge";
 import { HighlightedText } from "./highlighted-text";
 
-import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
@@ -103,24 +101,15 @@ function rangesForTextSlice(
   });
 }
 
-function MiddleTruncatedFileName(props: {
+/** A name too long for its row ends in an ellipsis and keeps its extension. */
+function TruncatedFileName(props: {
   readonly fileName: string;
   readonly ranges: HighlightRanges;
-  readonly className: string;
 }): ReactNode {
-  if (props.ranges.length === 0) {
-    return (
-      <MiddleTruncatedText
-        text={props.fileName}
-        className={props.className}
-        data-testid={undefined}
-      />
-    );
-  }
   const parts = splitFileNameExtension(props.fileName);
   if (parts.extension === null) {
     return (
-      <span className={cn("min-w-0 truncate font-normal", props.className)}>
+      <span className="min-w-0 truncate font-normal">
         <HighlightedText text={props.fileName} ranges={props.ranges} />
       </span>
     );
@@ -132,9 +121,7 @@ function MiddleTruncatedFileName(props: {
     props.fileName.length,
   );
   return (
-    <span
-      className={cn("flex min-w-0 items-baseline font-normal", props.className)}
-    >
+    <span className="flex min-w-0 items-baseline font-normal">
       <span className="min-w-0 truncate">
         <HighlightedText text={parts.stem} ranges={stemRanges} />
       </span>
@@ -153,7 +140,6 @@ function PanelRowContent(props: {
   readonly showStats: boolean;
 }): ReactNode {
   const { metadata } = props;
-  const mobile = useIsMobileViewport();
   const hasDirectory = metadata.directoryName.length > 0;
   const { fileNameRanges, directoryRanges } = splitPathMatchRanges(
     props.file.path,
@@ -170,32 +156,29 @@ function PanelRowContent(props: {
         withTooltip={false}
       />
       <WorkspaceFileIcon fileName={metadata.fileName} className="size-3.5" />
-      <MiddleTruncatedFileName
-        fileName={metadata.fileName}
-        ranges={fileNameRanges}
-        className={mobile ? "flex-1" : "flex-[1_1_auto]"}
-      />
-      {hasDirectory ? (
-        <span
-          className={cn(
-            "overflow-hidden text-ui-xs text-muted-foreground",
-            mobile
-              ? "min-w-[4ch] max-w-[30%] shrink"
-              : "min-w-0 max-w-[25%] flex-[0_999_5rem]",
-          )}
-        >
-          <StartTruncatedText className="block min-w-0">
-            <HighlightedText
-              text={metadata.directoryName}
-              ranges={directoryRanges}
-            />
-          </StartTruncatedText>
+      <TruncatedFileName fileName={metadata.fileName} ranges={fileNameRanges} />
+      {/* What the name leaves: the folder gives way first, then the totals. */}
+      <span className="flex min-w-0 flex-[1_1_0] items-center">
+        <span className="min-w-0 flex-[1_1_0] overflow-hidden text-ui-xs text-muted-foreground">
+          {hasDirectory ? (
+            <StartTruncatedText className="me-1.5 block min-w-0">
+              <HighlightedText
+                text={metadata.directoryName}
+                ranges={directoryRanges}
+              />
+            </StartTruncatedText>
+          ) : null}
         </span>
-      ) : null}
-      {props.trailing}
-      {props.showStats ? (
-        <GitChangedFileStats file={props.file} className="flex" />
-      ) : null}
+        {props.trailing}
+        {props.showStats ? (
+          // Whole or not at all: totals with too little room wrap to a second
+          // line, which this one-line box does not show.
+          <span className="flex h-[1lh] min-w-0 flex-wrap content-start justify-end overflow-hidden">
+            <span aria-hidden className="h-full" />
+            <GitChangedFileStats file={props.file} className="flex h-full" />
+          </span>
+        ) : null}
+      </span>
     </>
   );
 }

@@ -699,11 +699,10 @@ function historyRowCardClassName(args: {
   readonly isDeleting: boolean;
 }): string {
   return cn(
-    "group relative min-w-0 flex-1 rounded-md transition-colors hover:bg-accent/40 hover:inset-ring hover:inset-ring-row-cue data-[state=open]:bg-accent/40 data-[state=open]:inset-ring data-[state=open]:inset-ring-row-cue active:press-scrim pointer-coarse:touch-chrome",
+    "group relative min-w-0 flex-1 rounded-md transition-colors hover:bg-row-highlight hover:row-ink data-[state=open]:bg-row-highlight data-[state=open]:row-ink active:press-scrim pointer-coarse:touch-chrome",
     args.selectionDisabled && "opacity-50",
     args.selectedForDelete && "bg-accent/40 ring-1 ring-inset ring-primary/40",
-    args.isDeleting &&
-      "opacity-60 hover:bg-transparent hover:inset-ring-transparent",
+    args.isDeleting && "opacity-60 hover:bg-transparent",
   );
 }
 

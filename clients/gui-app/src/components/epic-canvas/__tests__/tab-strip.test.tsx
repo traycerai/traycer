@@ -1105,6 +1105,28 @@ describe("<TabStrip />", () => {
     });
   });
 
+  it("closes a tab's tooltip when the tab's menu opens, and leaves it closed after", () => {
+    renderTabStrip({
+      onClose: () => undefined,
+      onPromotePreview: () => undefined,
+      onOpenBlankTab: () => undefined,
+      onSplit: undefined,
+    });
+    const title = screen.getByTestId(`tab-title-${TAB.instanceId}`);
+    fireEvent.focus(title);
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+
+    fireEvent.contextMenu(screen.getByTestId(`tab-item-${TAB.instanceId}`));
+
+    expect(screen.queryByRole("menu")).not.toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("copies the absolute file path from a workspace-file tab context menu", () => {
     const writeText = vi.fn(() => Promise.resolve());
     vi.stubGlobal("navigator", {

@@ -199,7 +199,7 @@ describe("<CommandPalette />", () => {
     const firstRows = getVisibleCommandRows(document.body);
     expect(firstRows.length).toBeGreaterThan(1);
     expect(firstRows[0].className).toContain(
-      "data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))]",
+      "data-[selected=true]:bg-row-highlight",
     );
     await waitFor(() => {
       expect(firstRows[0].getAttribute("data-selected")).toBe("true");

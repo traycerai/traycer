@@ -495,7 +495,7 @@ function useDisclosureKeys(
 }
 
 const ROW_BUTTON_CLASS =
-  "group-not-focus-within/results:data-enter-target:bg-foreground/8 group-not-focus-within/results:data-enter-target:inset-ring group-not-focus-within/results:data-enter-target:inset-ring-row-cue hover:inset-ring hover:inset-ring-row-cue relative flex w-full min-w-0 flex-col items-start gap-1 rounded-md px-2.5 py-1.5 text-left text-ui-sm outline-none transition-colors duration-120 hover:bg-foreground/5 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+  "group-not-focus-within/results:data-enter-target:bg-row-highlight group-not-focus-within/results:data-enter-target:row-ink hover:row-ink relative flex w-full min-w-0 flex-col items-start gap-1 rounded-md px-2.5 py-1.5 text-left text-ui-sm outline-none transition-colors duration-120 hover:bg-row-highlight active:press-scrim focus-visible:bg-row-highlight focus-visible:row-ink focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 /**
  * One real message, shared by the collapsed best hit and fetched snippets. It
@@ -527,7 +527,7 @@ export function ChatSearchMessageRow(props: {
       disabled={disabled}
       aria-label={`${role.full}, ${date}${repeated}: ${hit.snippet.text}`}
       onClick={() => onOpenMessage(hit)}
-      className="group-not-focus-within/results:data-enter-target:bg-foreground/8 group-not-focus-within/results:data-enter-target:inset-ring group-not-focus-within/results:data-enter-target:inset-ring-row-cue hover:inset-ring hover:inset-ring-row-cue relative flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-left text-ui-xs outline-none transition-colors duration-120 hover:bg-foreground/6 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="group-not-focus-within/results:data-enter-target:bg-row-highlight group-not-focus-within/results:data-enter-target:row-ink hover:row-ink relative flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-left text-ui-xs outline-none transition-colors duration-120 hover:bg-row-highlight active:press-scrim focus-visible:bg-row-highlight focus-visible:row-ink focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <span className="shrink-0 text-muted-foreground">{role.short}</span>
       <ChatSearchCenteredSnippet hit={hit} />

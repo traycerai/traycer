@@ -1350,6 +1350,7 @@ function TabItemBody(
             displayTitle,
           ),
         };
+  const [menuOpen, setMenuOpen] = useState(false);
   const tooltipContent = tabTooltipContent(
     tab,
     displayTitle,
@@ -1362,7 +1363,7 @@ function TabItemBody(
     // inside the trigger (outside that scope), the scope pulls focus back, the
     // input blurs, and `useInlineRename` blur-commits and unmounts it before a
     // keystroke lands. Un-trapped, the input keeps the focus it takes on mount.
-    <ContextMenu modal={false}>
+    <ContextMenu modal={false} onOpenChange={setMenuOpen}>
       <TabItemMotionFrame
         isDragging={isDragging}
         tileItemId={tab.instanceId}
@@ -1425,6 +1426,7 @@ function TabItemBody(
               displayTitle={displayTitle}
               isArchived={isArchived}
               tooltipContent={tooltipContent}
+              menuOpen={menuOpen}
               inputProps={rename.inputProps}
               isActive={isActive}
               isEditing={rename.isEditing}
@@ -1498,6 +1500,7 @@ interface TabItemLabelSlotProps {
    * for a tab that holds none.
    */
   readonly stateDot: ReactNode | null;
+  readonly menuOpen: boolean;
 }
 
 /**
@@ -1527,8 +1530,12 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     tabInstanceId,
     tabIndex,
     stateDot,
+    menuOpen,
   } = props;
   const stateSlot = stateDot !== null;
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  // The tab's menu opens where its tooltip is.
+  if (menuOpen && tooltipOpen) setTooltipOpen(false);
 
   if (isEditing) {
     return (
@@ -1559,7 +1566,10 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
       <span
         className={cn("relative", stateSlotTitleClass(stateSlot, taskPane))}
       >
-        <Tooltip>
+        <Tooltip
+          open={tooltipOpen}
+          onOpenChange={(next) => setTooltipOpen(next && !menuOpen)}
+        >
           <TooltipTrigger asChild>
             <span
               data-testid={`tab-title-${tabInstanceId}`}
