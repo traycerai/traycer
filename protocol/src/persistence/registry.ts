@@ -207,7 +207,7 @@ const epicDowngradeV500ToV400 = defineRecordDowngradePath<
       error: {
         code: "DOWNGRADE_UNSUPPORTED" as const,
         message:
-          "Epic contains a ticket status the 4.0 record contract cannot represent",
+          "Epic contains a ticket status or revision metadata the 4.0 record contract cannot represent",
       },
     };
   },

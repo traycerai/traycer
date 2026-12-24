@@ -439,11 +439,7 @@ describe("epic.state.subscribe accepts a ticket or story row without an assignee
 
   it.each(cases)("$kind in a $frame frame", ({ kind, frame }) => {
     // No head: its scalars are pinned per minor too, with their own case below.
-    const { head: _head, ...assigned } = {
-      ...liveMarkdownEntry(kind),
-      assignee: "user-1",
-      status: 2,
-    };
+    const { head: _head, ...assigned } = liveMarkdownEntry(kind);
     const { assignee: _assignee, ...unassigned } = assigned;
     const framed = (row: object) =>
       frame === "snapshot" ? liveSnapshotFrame([row]) : liveDeltaFrame([row]);
@@ -465,17 +461,19 @@ describe("epic.state.subscribe accepts a ticket or story row without an assignee
   it.each(cases)(
     "$kind in a $frame frame whose head's scalars hold none",
     ({ kind, frame }) => {
-      const scalars = { kind, title: `Title ${kind}`, status: 2 };
-      const head = markdownHead(kind);
+      const entry = liveMarkdownEntry(kind);
       const row = {
-        ...liveMarkdownEntry(kind),
-        assignee: "user-1",
+        ...entry,
         head: {
-          ...head,
+          ...entry.head,
           files: {
             [MARKDOWN_REVISION_HEAD_PATH]: {
-              ...head.files[MARKDOWN_REVISION_HEAD_PATH],
-              [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: scalars,
+              ...entry.head.files[MARKDOWN_REVISION_HEAD_PATH],
+              [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: {
+                kind,
+                title: entry.title,
+                status: 2,
+              },
             },
           },
         },
