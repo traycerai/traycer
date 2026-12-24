@@ -12,7 +12,6 @@
   "browser-tests/artifact-pages-toolbar.spec.ts": 2.9,
   "browser-tests/artifact-tree-windowing.spec.ts": 73,
   "browser-tests/at-menu-task-chats.spec.ts": 2.9,
-  "browser-tests/boot-escape-hatch-press.spec.ts": 3,
   "browser-tests/bot-chat-approval-card.spec.ts": 11.9,
   "browser-tests/bot-row-states-shots.spec.ts": 192.3,
   "browser-tests/bot-settings-description-shots.spec.ts": 8.8,
