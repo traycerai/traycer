@@ -6,7 +6,7 @@ import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
  * and environment, and for its writes.
  */
 export const skillStoreQueryKeys = {
-  /** Every read a write can change: the list, Deleted and each skill's history. */
+  /** Every read a write can change: the list, Deleted, the repositories and each skill's history. */
   changing: (userId: string | null, environmentId: string | null) =>
     ["skillStore", userId, environmentId, "changing"] as const,
   list: (userId: string | null, environmentId: string | null) =>
@@ -15,6 +15,11 @@ export const skillStoreQueryKeys = {
     [
       ...skillStoreQueryKeys.changing(userId, environmentId),
       "deleted",
+    ] as const,
+  repositories: (userId: string | null, environmentId: string | null) =>
+    [
+      ...skillStoreQueryKeys.changing(userId, environmentId),
+      "repositories",
     ] as const,
   history: (userId: string | null, environmentId: string, skillId: string) =>
     [

@@ -15,6 +15,7 @@ import {
   listedSkill,
   minutesAgo,
   modeLabelOf,
+  modeSelectOf,
   mountSkillsPage,
   openModeSelect,
   SkillStoreShell,
@@ -238,7 +239,7 @@ describe("restoring an earlier version from History onto a skill that follows it
       }),
       historyVersion({
         version: "upstream-v2",
-        reason: "Switched to Follows acme/skills",
+        reason: "Set to Auto-update",
         at: minutesAgo(30),
       }),
     ]);
@@ -441,7 +442,7 @@ describe("restoring an earlier version from History onto a skill that follows it
 });
 
 describe("sourced repository skills", () => {
-  it("offers a skill brought over from a branch Follows <source>, Supervised, Self-evolving and Frozen, and asks before a changed one follows again", async () => {
+  it("offers a skill brought over from a branch Auto-update, Supervised, Self-evolving and Frozen, in that order, and asks before a changed one takes the repository's version again", async () => {
     const repoSkill = listedSkill({
       skillId: "repo-deploy",
       mode: "supervised",
@@ -498,21 +499,21 @@ describe("sourced repository skills", () => {
     expectModeOptions(listbox, [
       {
         mode: "auto_update",
-        label: "Follows acme/skills",
+        label: "Auto-update",
         description:
           "Always the repository's version. An agent's change waits for an admin.",
-      },
-      {
-        mode: "self_evolving",
-        label: "Self-evolving",
-        description:
-          "Agents change it at once. An update from acme/skills waits for an admin.",
       },
       {
         mode: "supervised",
         label: "Supervised",
         description:
           "Nothing changes until an admin accepts it, an update from acme/skills included.",
+      },
+      {
+        mode: "self_evolving",
+        label: "Self-evolving",
+        description:
+          "Agents change it at once. An update from acme/skills waits for an admin.",
       },
       {
         mode: "frozen",
@@ -525,7 +526,7 @@ describe("sourced repository skills", () => {
 
     chooseSkillMode(dialog, "auto_update");
     const confirm = await screen.findByRole("dialog", {
-      name: "Follow acme/skills again?",
+      name: "Take acme/skills's version again?",
     });
     expect(
       within(confirm).getByText(
@@ -533,21 +534,20 @@ describe("sourced repository skills", () => {
       ),
     ).toBeTruthy();
     await user.click(
-      within(confirm).getByRole("button", { name: "Follow acme/skills" }),
+      within(confirm).getByRole("button", { name: "Auto-update" }),
     );
 
-    await findNotice("Set to Follows acme/skills.");
+    await findNotice("Set to Auto-update.");
     expect(shell.writes()).toEqual([
       {
         kind: "set_mode",
         skillId: "repo-deploy",
         mode: "auto_update",
-        reason: "Switched to Follows acme/skills",
+        reason: "Set to Auto-update",
       },
     ]);
-    await waitFor(() =>
-      expect(modeLabelOf(dialog)).toBe("Follows acme/skills"),
-    );
+    await waitFor(() => expect(modeLabelOf(dialog)).toBe("Auto-update"));
+    expect(document.activeElement).toBe(modeSelectOf(dialog));
     expect(within(dialog).queryByText("Customized")).toBeNull();
     const rowAfter = await findListRow("repo-deploy");
     expect(within(rowAfter).queryByText("Customized")).toBeNull();
@@ -555,7 +555,7 @@ describe("sourced repository skills", () => {
   });
 
   it.each(["supervised", "frozen", "self_evolving"] as const)(
-    "shows From <source> without Customized on an untouched %s repo skill and switches to Follows <source> immediately with no confirmation dialog",
+    "shows From <source> without Customized on an untouched %s repo skill and switches to Auto-update immediately with no confirmation dialog",
     async (initialMode) => {
       const repoSkill = listedSkill({
         skillId: "repo-untouched",
@@ -603,20 +603,20 @@ describe("sourced repository skills", () => {
       chooseSkillMode(dialog, "auto_update");
 
       expect(
-        screen.queryByRole("dialog", { name: "Follow acme/skills again?" }),
+        screen.queryByRole("dialog", {
+          name: "Take acme/skills's version again?",
+        }),
       ).toBeNull();
-      await findNotice("Set to Follows acme/skills.");
+      await findNotice("Set to Auto-update.");
       expect(shell.writes()).toEqual([
         {
           kind: "set_mode",
           skillId: "repo-untouched",
           mode: "auto_update",
-          reason: "Switched to Follows acme/skills",
+          reason: "Set to Auto-update",
         },
       ]);
-      await waitFor(() =>
-        expect(modeLabelOf(dialog)).toBe("Follows acme/skills"),
-      );
+      await waitFor(() => expect(modeLabelOf(dialog)).toBe("Auto-update"));
     },
   );
 

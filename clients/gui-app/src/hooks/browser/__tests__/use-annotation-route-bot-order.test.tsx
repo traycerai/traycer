@@ -74,6 +74,7 @@ function draft(): ChatDraft {
     fork: null,
     anchorTitle: null,
     anchorText: null,
+    startMessage: null,
     content: { type: "doc", content: [{ type: "paragraph" }] },
     selection: null,
     browserAnnotations: [],

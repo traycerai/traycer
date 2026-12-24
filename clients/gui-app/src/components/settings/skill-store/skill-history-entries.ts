@@ -4,8 +4,7 @@ import type {
   SkillHistory,
   SkillHistoryVersion,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorIsAgent, authorName } from "@/lib/skill-store/skill-store-words";
-import { HISTORY_EVENTS } from "./skill-dialog-words";
+import { historyEventLine, type HISTORY_EVENTS } from "./skill-dialog-words";
 
 /** A removal, or the restore that brought the skill back after one. */
 type HistoryEvent = keyof typeof HISTORY_EVENTS;
@@ -15,15 +14,14 @@ type HistoryEvent = keyof typeof HISTORY_EVENTS;
  * admin accepted an agent's change. `chat` is the agent's chat at its save,
  * when the person may open it. `request` is the waiting change an accepted
  * entry took, which that change's chat card names. A removal or a restore is
- * an `event`, whose line says which in place of the reason.
+ * an `event`, which its line says before the reason.
  */
 export type HistoryEntry = {
   readonly version: string;
   readonly beforeVersion: string | null;
   readonly request: string | null;
   readonly event: HistoryEvent | null;
-  readonly who: string;
-  readonly byAgent: boolean;
+  readonly by: Author;
   readonly chat: SavedByAgent | null;
   readonly reason: string;
   readonly at: number;
@@ -104,16 +102,16 @@ function historyEntry(
 ): HistoryEntry {
   const event = eventOf(version, before);
   const accepted = version.settled?.took === "request" ? version.settled : null;
+  const by = accepted?.by ?? version.by;
+  const reason = accepted?.reason ?? version.reason;
   return {
     version: version.version,
     beforeVersion: before?.version ?? null,
     request: accepted?.request ?? null,
     event,
-    ...madeBy(accepted?.by ?? version.by),
-    reason:
-      event === null
-        ? (accepted?.reason ?? version.reason)
-        : HISTORY_EVENTS[event].reason,
+    by,
+    chat: chatOf(by),
+    reason: event === null ? reason : historyEventLine(event, reason),
     at: version.at,
     // The admin who decided, even when their agent carried the decision.
     approvedBy: accepted === null ? null : (version.by.person ?? "Someone"),
@@ -133,13 +131,6 @@ function eventOf(
  * An agent's chat is offered only with its name: the name does not arrive
  * when the person may not open that chat.
  */
-function madeBy(
-  author: Author,
-): Pick<HistoryEntry, "who" | "byAgent" | "chat"> {
-  const agent = author.agent;
-  return {
-    who: authorName(author),
-    byAgent: authorIsAgent(author),
-    chat: agent === null || agent.name === null ? null : agent,
-  };
+function chatOf({ agent }: Author): SavedByAgent | null {
+  return agent === null || agent.name === null ? null : agent;
 }

@@ -154,6 +154,7 @@ describe("cross question thread routing", () => {
         messageId: "block-1",
         at: 456,
         text: "Enable caching?\nEnable caching?",
+        from: "bot",
       },
       {
         draft: {
@@ -183,6 +184,7 @@ describe("cross question thread routing", () => {
           worktreeIntent: null,
           titlePrefix: "Cross Question",
         },
+        startMessage: null,
       },
     );
     expect(mocks.create).not.toHaveBeenCalled();

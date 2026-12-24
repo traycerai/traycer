@@ -20,7 +20,7 @@ import {
 export interface SandboxEgressEventCopy {
   readonly headline: string;
   readonly description: string;
-  /** False when the policy allowed the connection, so nothing went wrong. */
+  /** False when the connection was let through, so nothing went wrong. */
   readonly failed: boolean;
 }
 
@@ -71,6 +71,13 @@ const EVENT_KINDS: readonly EventKind[] = [
     describe: (destination) => `A connection to ${destination} was allowed.`,
     failed: false,
     codes: ["egress_unlisted"],
+  },
+  {
+    headline: "Key not filled in",
+    describe: (destination) =>
+      `A connection to ${destination} went out without your saved key.`,
+    failed: false,
+    codes: ["key_not_filled_in"],
   },
   {
     headline: "Secret could not be used",
@@ -125,12 +132,14 @@ const EVENT_KINDS: readonly EventKind[] = [
       "body_encoding_unsupported",
       "body_too_large",
       "channel_binding_unavailable",
+      "client_certificate_requested",
       "connector_version_unsupported",
       "datagram_backhaul_version_unsupported",
       "engine_revision_unsupported",
       "extended_connect_unsupported",
       "h2c_upgrade_unsupported",
       "h3_route_not_admitted",
+      "not_http",
       "pipeline_hold_exceeded",
       "protocol_mismatch",
       "quic_migration_refused",
