@@ -64,9 +64,9 @@ describe("an agent's own metric", () => {
     );
 
     const request = await screen.findByRole("textbox", {
-      name: "Requested changes",
+      name: "What should change",
     });
-    expect(request.textContent).toBe(`Report ${TITLE}.`);
+    expect(request).toHaveProperty("value", `Report ${TITLE}.`);
   });
 
   it("shows no figure under a label filter", async () => {

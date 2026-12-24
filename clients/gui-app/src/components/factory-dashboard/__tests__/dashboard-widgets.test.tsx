@@ -1,5 +1,12 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import type * as EChartsCharts from "echarts/charts";
+import type * as EChartsComponents from "echarts/components";
+import type * as ECharts from "echarts/core";
+import type { EChartsCoreOption } from "echarts/core";
+import type * as EChartsRenderers from "echarts/renderers";
+import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   HostRpcError,
   type RequestOfMethod,
@@ -9,8 +16,10 @@ import {
   DEFAULT_FACTORY_DASHBOARD_WIDGETS,
   type FactoryWidgetV2,
 } from "@traycer/protocol/host/factory-dashboard";
+import { getEChartsMockInstances } from "../../../../__tests__/test-browser-apis";
 import {
   metricsAnswer,
+  usageAnswer,
   windowOf,
   workItemsAnswer,
 } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
@@ -42,7 +51,7 @@ function defaultWidget(widgetId: string): FactoryWidgetV2 {
 
 function renderTab(
   widgets: readonly FactoryWidgetV2[],
-  overrides: Parameters<typeof renderTaskDashboard>[0]["overrides"],
+  overrides: MockHandlerMap<HostRpcRegistry>,
 ) {
   return renderTaskDashboard({
     ...DASHBOARD_DEFAULTS,
@@ -50,6 +59,55 @@ function renderTab(
     overrides,
     methods: [...DASHBOARD_METHODS, "host.factory.metrics.custom"],
   });
+}
+
+const RECENT_WORK: FactoryWidgetV2 = {
+  widgetId: "recentWork",
+  title: null,
+  source: "items",
+  query: {
+    kinds: null,
+    labels: null,
+    limit: 5,
+    columns: ["delivered"],
+    sortBy: "delivered",
+    state: null,
+  },
+  visualization: "table",
+  layout: { order: 0, span: 4, hidden: false },
+};
+
+/** The days the open chart draws a bar for, as the real chart draws it. */
+async function drawnBars(): Promise<number[]> {
+  const [core, charts, components, renderers] = await Promise.all([
+    vi.importActual<typeof ECharts>("echarts/core"),
+    vi.importActual<typeof EChartsCharts>("echarts/charts"),
+    vi.importActual<typeof EChartsComponents>("echarts/components"),
+    vi.importActual<typeof EChartsRenderers>("echarts/renderers"),
+  ]);
+  core.use([
+    charts.BarChart,
+    charts.CustomChart,
+    components.GridComponent,
+    renderers.SVGRenderer,
+  ]);
+  const chart = core.init(null, null, {
+    renderer: "svg",
+    ssr: true,
+    width: 700,
+    height: 168,
+  });
+  chart.setOption(
+    getEChartsMockInstances().at(-1)?.options.at(-1) as EChartsCoreOption,
+  );
+  const drawing = new DOMParser().parseFromString(
+    chart.renderToSVGString(),
+    "image/svg+xml",
+  );
+  chart.dispose();
+  return [...drawing.querySelectorAll("path[ecmeta_data_index]")].map((bar) =>
+    Number(bar.getAttribute("ecmeta_data_index")),
+  );
 }
 
 describe("a tab's work charts", () => {
@@ -123,24 +181,8 @@ describe("a tab's work charts", () => {
 });
 
 describe("recent work", () => {
-  const recentWork: FactoryWidgetV2 = {
-    widgetId: "recentWork",
-    title: null,
-    source: "items",
-    query: {
-      kinds: null,
-      labels: null,
-      limit: 5,
-      columns: ["delivered"],
-      sortBy: "delivered",
-      state: null,
-    },
-    visualization: "table",
-    layout: { order: 0, span: 4, hidden: false },
-  };
-
   it("opens an item's history from its row", async () => {
-    const { user } = await renderTab([recentWork], {});
+    const { user } = await renderTab([RECENT_WORK], {});
     const title = "Canvas comments stay fast as they build up";
 
     await user.click(await screen.findByRole("button", { name: title }));
@@ -160,7 +202,7 @@ describe("recent work", () => {
       kind: "pull_request",
       result: { type: "url", url },
     });
-    const { user } = await renderTab([recentWork], {
+    const { user } = await renderTab([RECENT_WORK], {
       "host.work.items.list": (request) => ({
         ...workItemsAnswer(request),
         items: [item],
@@ -325,6 +367,27 @@ describe("a custom metric chart", () => {
     expect(value("Dec 19")).toBe("No data");
   });
 
+  it.each([
+    { says: "in a period all below zero", values: [-3, -5, null, -2] },
+    { says: "beside a day above zero", values: [4, -5, null, 2] },
+  ])("draws a day below zero $says", async ({ values }) => {
+    await renderTab([SERIES], {
+      "host.factory.metrics.custom": (request) => ({
+        ...answer(0)(request),
+        definition: customDefinition({ kind: "gauge", target: null }),
+        points: values.map((value, dayIndex) => ({
+          dayIndex,
+          value,
+          samples: value === null ? 0 : 1,
+          denominator: null,
+        })),
+      }),
+    });
+    await screen.findByTestId("dashboard-chart-table");
+
+    expect(await drawnBars()).toEqual([0, 1, 3]);
+  });
+
   it("shows the definition it is pinned to under About", async () => {
     const { user } = await renderTab([STAT], {
       "host.factory.metrics.custom": answer(12.5),
@@ -379,11 +442,145 @@ describe("a custom metric chart", () => {
       tabs: [
         ownTab("charts", "Charts", [defaultWidget("headlineDeliveries"), STAT]),
       ],
+      methods: DASHBOARD_METHODS.filter(
+        (method) => method !== "host.factory.metrics.custom",
+      ),
       overrides: { "host.factory.metrics.custom": custom },
     });
 
     await screen.findByTestId("factory-stat-value");
     expect(screen.queryByTestId("factory-widget-ticketsStat")).toBeNull();
     expect(custom).not.toHaveBeenCalled();
+  });
+});
+
+describe("a label filter", () => {
+  type MetricsRequest = RequestOfMethod<
+    HostRpcRegistry,
+    "host.factory.metrics"
+  >;
+  const SANDBOXES = [{ key: "area", value: "sandboxes" }];
+
+  async function filterBySandboxes(user: UserEvent): Promise<void> {
+    await user.click(screen.getByTestId("dashboard-menu"));
+    await user.click(screen.getByRole("menuitem", { name: "Filter by label" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Filter work by label" }),
+      "area=sandboxes{Enter}",
+    );
+  }
+
+  /** The labels sent with each query of `metric`, in the order asked. */
+  const labelsSent = (
+    calls: readonly (readonly [MetricsRequest, ...unknown[]])[],
+    metric: string,
+  ) =>
+    calls.flatMap(([request]) =>
+      request.queries
+        .filter((query) => query.metric === metric)
+        .map((query) => query.filters.labels),
+    );
+
+  it("narrows deliveries and the work list, and leaves messages whole", async () => {
+    const metrics = vi.fn(metricsAnswer);
+    const items = vi.fn(workItemsAnswer);
+    const { user } = await renderTab(
+      [
+        defaultWidget("headlineDeliveries"),
+        defaultWidget("messages"),
+        RECENT_WORK,
+      ],
+      { "host.factory.metrics": metrics, "host.work.items.list": items },
+    );
+    await waitFor(() => expect(items).toHaveBeenCalled());
+    await screen.findByTestId("factory-stat-value");
+    // The count, and the kinds under it.
+    expect(labelsSent(metrics.mock.calls, "work.firstDeliveries")).toEqual([
+      null,
+      null,
+    ]);
+
+    await filterBySandboxes(user);
+
+    await waitFor(() =>
+      expect(
+        labelsSent(metrics.mock.calls, "work.firstDeliveries").at(-1),
+      ).toEqual(SANDBOXES),
+    );
+    await waitFor(() =>
+      expect(items.mock.lastCall?.[0]).toMatchObject({ labels: SANDBOXES }),
+    );
+    const messages = labelsSent(metrics.mock.calls, "messages.received");
+    expect(messages.length).toBeGreaterThan(0);
+    expect(messages.filter((labels) => labels !== null)).toEqual([]);
+  });
+
+  it("puts no cost per delivery beside it, and asks for none", async () => {
+    const metrics = vi.fn(metricsAnswer);
+    const usage = vi.fn(usageAnswer);
+    const { user } = await renderTab(
+      [defaultWidget("headlineDeliveries"), defaultWidget("costPerDelivery")],
+      { "host.factory.metrics": metrics, "host.usage.summary": usage },
+    );
+    const cost = screen.getByTestId("factory-widget-costPerDelivery");
+    await within(cost).findByTestId("factory-stat-value");
+    const asked = metrics.mock.calls.length;
+
+    await filterBySandboxes(user);
+
+    expect(
+      await within(cost).findByText("Not available by label"),
+    ).toBeDefined();
+    await waitFor(() => expect(metrics).toHaveBeenCalledTimes(asked + 1));
+    expect(
+      metrics.mock.lastCall?.[0].queries.map((query) => [
+        query.metric,
+        query.per,
+      ]),
+    ).toEqual([
+      ["work.firstDeliveries", null],
+      ["work.firstDeliveries", null],
+    ]);
+    expect(usage).not.toHaveBeenCalled();
+  });
+
+  it("does not reach a metric agents report, which says so", async () => {
+    const metrics = vi.fn(metricsAnswer);
+    const custom = vi.fn(
+      (
+        request: RequestOfMethod<
+          HostRpcRegistry,
+          "host.factory.metrics.custom"
+        >,
+      ): ResponseOfMethod<HostRpcRegistry, "host.factory.metrics.custom"> => ({
+        definition: customDefinition({}),
+        lastObservedAt: null,
+        lagging: false,
+        window: windowOf(request.windowDays),
+        points: [{ dayIndex: 0, value: 12.5, samples: 4, denominator: null }],
+      }),
+    );
+    const { user } = await renderTab(
+      [defaultWidget("headlineDeliveries"), customWidget({})],
+      {
+        "host.factory.metrics": metrics,
+        "host.factory.metrics.custom": custom,
+      },
+    );
+    const tickets = screen.getByTestId("factory-widget-ticketsStat");
+    await within(tickets).findByText("12.5 min");
+    const ignored =
+      /Work label filters don't apply to custom metrics|Not available by label/;
+    expect(within(tickets).queryByText(ignored)).toBeNull();
+
+    await filterBySandboxes(user);
+
+    expect(await within(tickets).findByText(ignored)).toBeDefined();
+    await waitFor(() =>
+      expect(
+        labelsSent(metrics.mock.calls, "work.firstDeliveries").at(-1),
+      ).toEqual(SANDBOXES),
+    );
+    expect(custom).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { usageAnswer } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import { response } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
 import {
@@ -10,6 +11,7 @@ import {
   formatUsageMetric,
   usageChartNotes,
   usageStat,
+  usageWindowDays,
 } from "@/lib/factory-dashboard/dashboard-usage";
 
 type Bucket = UsageSummaryResponse["summary"]["buckets"][number];
@@ -165,4 +167,58 @@ describe("a chart's notes", () => {
   it("keep only the scope where there is no usage", () => {
     expect(usageChartNotes(answer("local", 0), "usage.cost")).toEqual([LOCAL]);
   });
+});
+
+describe("usage by harness and by price", () => {
+  /** The last two days: Claude $28.26 and $9, Codex $31.50 and $29. */
+  const twoDays = usageAnswer({
+    window: undefined,
+    windowDays: 2,
+    epicId: "epic-dashboard",
+    timezone: "UTC",
+    owner: null,
+  });
+
+  it("splits each day by harness, the largest first, with each one's total", () => {
+    const bars = buildUsageBars({
+      buckets: twoDays.summary.buckets,
+      days: chartDays(usageWindowDays(twoDays.summary.window), false),
+      metric: "usage.cost",
+      groupBy: "harness",
+    });
+
+    expect(bars.scale.order.map(bars.scale.labelFor)).toEqual([
+      "Codex",
+      "Claude Code",
+    ]);
+    expect(bars.columns.map((column) => column.day)).toEqual([
+      "2026-12-20",
+      "2026-12-21",
+    ]);
+    expect(bars.columns[1].total).toBeCloseTo(59.76);
+    expect(bars.totals.get("codex")).toBeCloseTo(60.5);
+    expect(bars.totals.get("claude")).toBeCloseTo(37.26);
+  });
+
+  it.each([
+    { priced: 66, unpriced: 2, value: "$97.76*" },
+    { priced: 0, unpriced: 68, value: "—" },
+  ])(
+    "reads $value with $unpriced turns that have no price",
+    ({ priced, unpriced, value }) => {
+      const stat = usageStat(
+        {
+          ...twoDays,
+          coverage: {
+            ...twoDays.coverage,
+            pricedFactCount: priced,
+            unpricedFactCount: unpriced,
+          },
+        },
+        "usage.cost",
+      );
+
+      expect(stat.value).toBe(value);
+    },
+  );
 });
