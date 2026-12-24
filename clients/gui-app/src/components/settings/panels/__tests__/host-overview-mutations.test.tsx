@@ -99,6 +99,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   resetHostServiceWriteLatchesForTest,
   useHostServiceWriteLatchStore,
@@ -106,6 +107,7 @@ import {
 import {
   ConfigurationSourceContext,
   type ConfigurationRole,
+  type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -2134,5 +2136,97 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     });
     expect(toast.success).toHaveBeenCalledWith("Restarted with port freed");
     expect(freePortAndRestart).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("<HostSettingsPanel /> Personal read on a team's computer", () => {
+  const personalOnTeamComputer: ConfigurationSource = {
+    kind: "pool",
+    configuration: "personal",
+    environmentId: "env-personal",
+    roomId: "room-personal",
+    providerHandle: null,
+    effectiveRole: "owner",
+    transportReadOnly: true,
+  };
+
+  function mountOn(options: { readonly sandbox: boolean }): void {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+      customName: "Studio",
+      effectiveName: "Studio",
+    });
+    recordNegotiatedHostMethods("host-local", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    localHostIdMock.current = "host-local";
+    const summary = sandboxSummaryFixture({ hostId: "host-local" });
+    scopeOverrides.current = {
+      ...scopeFromWithLocality("host-local", fixture, true),
+      host: hostScopeOptionFixture({
+        hostId: "host-local",
+        isLocalMachine: true,
+        connectable: true,
+        sandbox: options.sandbox
+          ? {
+              state: summary.state,
+              registryState: summary.state,
+              frozen: false,
+              summary,
+              ownerKind: "user",
+              teamOwned: false,
+            }
+          : null,
+      }),
+    };
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false, gcTime: 0 } },
+          })
+        }
+      >
+        <RunnerHostProvider
+          runnerHost={makeRunnerHostWithManagement(buildOverviewManagement({}))}
+        >
+          <ConfigurationSourceContext.Provider value={personalOnTeamComputer}>
+            <HostSettingsPanel />
+          </ConfigurationSourceContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("lets the person rename and restart their own sandbox", async () => {
+    mountOn({ sandbox: true });
+    await screen.findByText("Studio");
+    expect(
+      screen
+        .getByRole<HTMLButtonElement>("button", { name: "Edit name" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    await openHostOverviewMenu();
+    expect(
+      (await screen.findByTestId("host-overview-restart")).getAttribute(
+        "aria-disabled",
+      ),
+    ).not.toBe("true");
+  });
+
+  it("keeps a computer there locked", async () => {
+    mountOn({ sandbox: false });
+    await screen.findByText("Studio");
+    expect(
+      screen
+        .getByRole<HTMLButtonElement>("button", { name: "Edit name" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    await openHostOverviewMenu();
+    expect(
+      (await screen.findByTestId("host-overview-restart")).getAttribute(
+        "aria-disabled",
+      ),
+    ).toBe("true");
   });
 });
