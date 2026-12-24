@@ -655,9 +655,10 @@ const MOCK_HOST_DIRECTORY = {
     return null;
   },
   knownHostIds: () =>
-    poolChatRoutingTestState.authority
-      ?.fleetComputers()
-      .map((host) => host.hostId) ?? [],
+    (
+      poolChatRoutingTestState.authority?.fleetComputers() ??
+      directoryListTestState.entries
+    )?.map((host) => host.hostId) ?? null,
   hasConcludedDiscovery: () =>
     poolChatRoutingTestState.directoryEnabled
       ? poolChatRoutingTestState.directoryConcluded
@@ -1508,6 +1509,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { parkServingRetainForTile } from "@/lib/chats/chat-serving-witness";
 import {
   beginChatLiveMove,
+  clearChatLiveMove,
+  completeChatLiveMoveRequest,
   failChatLiveMove,
   getChatLiveMove,
   resetChatLiveMovesForTests,
@@ -1619,6 +1622,9 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
+import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import {
   __resetChatOpenExpectationsForTests,
   installChatOpenExpectation,
@@ -3948,6 +3954,7 @@ function chatTileTestTreeWithOptions(
           tileId="pane-test"
           isActive
         />
+        <ChangeHostDialogMount tabId={CHAT_TILE_TAB_ID} />
       </>
     ) : null,
     options.tabHostId,
@@ -10477,9 +10484,7 @@ describe("<ChatTile />", () => {
           "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.",
         ),
       ).toHaveLength(1);
-      expect(
-        screen.getAllByRole("button", { name: "Continue on another host" }),
-      ).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Clone" })).toHaveLength(1);
       expect(screen.getAllByRole("button", { name: "Details" })).toHaveLength(
         1,
       );
@@ -22270,7 +22275,19 @@ describe("<ChatTile />", () => {
     afterEach(() => {
       resetChatLiveMovesForTests();
       __resetAppLocalNotificationsStoreForTests();
+      closeChangeHost();
+      useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
     });
+
+    /** The dialog draws only while the chat has a tab on the task's canvas. */
+    function openThisChatTab(): void {
+      openMovedChatTab({
+        tabId: CHAT_TILE_TAB_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        hostId: HOST_ID,
+      });
+    }
 
     function move(sourceHostId: string, targetHostId: string) {
       return {
@@ -22407,7 +22424,107 @@ describe("<ChatTile />", () => {
       },
     );
 
+    /** The destination closes this tile's chat: a move there ended without it. */
+    function closeForFailedMove(): void {
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "CHAT_MOVE_FAILED",
+              reason: "The move did not finish.",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+    }
+
+    it("moves the chat again from a failed move's Try again, waiting until the host takes it", async () => {
+      renderDestinationMidMove();
+      await screen.findByTestId("chat-live-move-status");
+      closeForFailedMove();
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.accepted).toBe(false);
+      const retry = vi.fn(() => {
+        beginChatLiveMove({
+          ...move("host-source", HOST_ID),
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry,
+        });
+      });
+      act(() => {
+        failChatLiveMove({
+          ...move("host-source", HOST_ID),
+          errorMessage: null,
+          retry,
+        });
+      });
+      const streams = chatHarness.streamCreations();
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(chatHarness.streamCreations()).toBe(streams);
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.phase).toBe("moving");
+
+      // Once the host has taken the move, that close is this move's failure.
+      act(() => {
+        completeChatLiveMoveRequest({
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          sourceHostId: "host-source",
+          ownerHostId: HOST_ID,
+          targetLabel: null,
+        });
+      });
+
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.phase).toBe("failed");
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.retry).toBe(retry);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
+    it.each([
+      { tracked: "no tracked move", targetHostId: null },
+      { tracked: "a move to another host", targetHostId: "host-other" },
+    ])(
+      "opens the chat again from a failed move's Try again with $tracked",
+      async ({ targetHostId }) => {
+        chatHarness.installDeferred();
+        renderChatTile();
+        await advanceLegendListTime(0);
+        closeForFailedMove();
+        const retry = vi.fn();
+        if (targetHostId !== null) {
+          act(() => {
+            failChatLiveMove({
+              ...move("host-source", targetHostId),
+              errorMessage: null,
+              retry,
+            });
+          });
+        }
+        expect(
+          screen.getByText("This bot couldn’t move to the host."),
+        ).toBeTruthy();
+        expect(screen.getByText("The move did not finish.")).toBeTruthy();
+        const streams = chatHarness.streamCreations();
+
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+        expect(retry).not.toHaveBeenCalled();
+        expect(chatHarness.streamCreations()).toBe(streams + 1);
+      },
+    );
+
     it("shows a failed move with Retry and Change host, leaving the composer usable", async () => {
+      openThisChatTab();
       renderChatTile();
       await waitForChatTileLoaded();
       const retry = vi.fn();
@@ -22428,7 +22545,38 @@ describe("<ChatTile />", () => {
       fireEvent.click(screen.getByTestId("chat-live-move-change-host"));
       expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
+    });
+
+    it("keeps the Change host dialog open while a new move starts and is refused", async () => {
+      openThisChatTab();
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        failChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          errorMessage: null,
+          retry: null,
+        });
+      });
+      fireEvent.click(screen.getByTestId("chat-live-move-change-host"));
+
+      act(() => {
+        beginChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry: null,
+        });
+      });
+      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+
+      // A refused move leaves no move behind.
+      act(() => {
+        clearChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id);
+      });
+      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
     });
 
     it("drops a failed move's banner on Dismiss", async () => {
