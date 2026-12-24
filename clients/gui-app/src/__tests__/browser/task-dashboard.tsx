@@ -761,7 +761,10 @@ function InTile(props: { readonly viewTabId: string }): ReactNode {
   );
   if (tile?.type !== "dashboard") return null;
   return (
-    <div className="h-dvh min-w-0 flex-1 bg-canvas" data-testid={viewTabId}>
+    <div
+      className="h-safe-dvh min-w-0 flex-1 bg-canvas"
+      data-testid={viewTabId}
+    >
       <TaskDashboardTile
         node={tile}
         epicId={DASHBOARD_EPIC_ID}

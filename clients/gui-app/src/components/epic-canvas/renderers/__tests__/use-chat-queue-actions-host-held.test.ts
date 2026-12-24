@@ -30,6 +30,7 @@ import {
 import { __resetComposerContentImageRootsForTests } from "@/lib/composer/composer-content-image-roots";
 import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
 import {
+  EMPTIED_DRAFT_SETTLE_MS,
   REMOVED_REQUEST_SETTLE_MS,
   watchRemovedRequests,
 } from "@/lib/factory-dashboard/drafted-requests";
@@ -238,6 +239,35 @@ describe("editQueuedItem seeds host-held custody", () => {
 
     expect(hostHeldImageHashes(NODE_ID, null).size).toBe(0);
   });
+});
+
+it("a draft a queue edit has set aside still holds its dashboard request, until the edit's tile is gone", () => {
+  vi.useFakeTimers();
+  const drafts = useComposerDraftStore.getState();
+  drafts.replaceDraft(
+    epic1Chat(NODE_ID),
+    contentWithRequests(["request-1"]),
+    null,
+  );
+  const removed = vi.fn();
+  const stop = watchRemovedRequests("epic-1", removed);
+  const { result, unmount } = renderHook(() =>
+    useChatQueueActions(
+      baseInput({ replaceDraftContent: drafts.replaceDraft }),
+    ),
+  );
+
+  result.current.editQueuedItem(
+    queuedPromptItem("next_turn", docWithImageHash(IMAGE_HASH)),
+  );
+  vi.advanceTimersByTime(EMPTIED_DRAFT_SETTLE_MS);
+  expect(removed).not.toHaveBeenCalled();
+
+  unmount();
+  vi.advanceTimersByTime(EMPTIED_DRAFT_SETTLE_MS);
+  expect(removed.mock.calls).toEqual([["request-1", "draft"]]);
+  stop();
+  vi.useRealTimers();
 });
 
 it("cancelling a queued message takes its dashboard request from the queue", () => {

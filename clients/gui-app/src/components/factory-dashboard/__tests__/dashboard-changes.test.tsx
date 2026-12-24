@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryDashboardRequestAbout } from "@traycer/protocol/host/factory-dashboard";
 import {
@@ -19,10 +19,15 @@ import {
   type RenderedTaskDashboard,
   type RenderTaskDashboardInput,
 } from "@/components/factory-dashboard/__tests__/render-task-dashboard";
+import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
+import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 afterEach(() => {
   resetTaskDashboard();
+  disposeAllChatSessions();
   useComposerDraftStore.setState({ drafts: {} });
   // The next sign-in would bring this person's drafts back.
   window.localStorage.clear();
@@ -162,6 +167,87 @@ it.each([
     expect(task.dashboard().requests.at(-1)?.about).toEqual(about);
   },
 );
+
+it("a request in the queue of an agent that does nothing reads as waiting until its message leaves", async () => {
+  const chat = holdChatSession({
+    epicId: DASHBOARD_EPIC_ID,
+    chatId: "agent-boot",
+    connectionStatus: "open",
+    pendingApprovals: [],
+  });
+  await openWork(DASHBOARD_METHODS, async (host) => {
+    const requestId = await sentRequest(host, { kind: "tab", tabId: "work" });
+    chat.store.setState((state) => ({
+      queue: {
+        ...state.queue,
+        items: [queuedMessage(contentWithRequests([requestId]))],
+      },
+    }));
+  });
+  expect(
+    await screen.findByText(/^Your request waits in the queue of/),
+  ).toBeDefined();
+
+  act(() =>
+    chat.store.setState((state) => ({ queue: { ...state.queue, items: [] } })),
+  );
+
+  expect(screen.queryByText(/^Your request waits in the queue of/)).toBeNull();
+  expect(screen.getByText(/is working on your change$/)).toBeDefined();
+});
+
+describe("what the form sends", () => {
+  it("starts from nothing, as it shows, once the tab to copy is removed", async () => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+    await page.user.click(screen.getByRole("button", { name: "New tab" }));
+    await page.user.click(screen.getByTestId("dashboard-start-from"));
+    await page.user.click(
+      await screen.findByRole("menuitemradio", { name: "Copy of Usage" }),
+    );
+    task.personEdits([{ op: "removeTab", tabId: "usage" }]);
+    await page.agentChanges((current) => current);
+    await waitFor(() =>
+      expect(screen.getByTestId("dashboard-start-from").textContent).toBe(
+        "Start from: Empty",
+      ),
+    );
+
+    await page.user.type(
+      screen.getByRole("textbox", { name: "What the new tab should show" }),
+      "Reviews",
+    );
+    await page.user.click(
+      screen.getByRole("button", { name: "Continue in chat" }),
+    );
+
+    await waitFor(() =>
+      expect(task.dashboard().requests.at(-1)?.about).toEqual({
+        kind: "newTab",
+        copyOf: null,
+      }),
+    );
+  });
+
+  it("takes no more words while the request is made, and keeps the focus", async () => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+    await page.user.click(
+      screen.getByRole("button", { name: "Change dashboard" }),
+    );
+    const field = screen.getByRole("textbox", { name: "What should change" });
+    await page.user.type(field, "Count reviews");
+    const release = task.holdWrites();
+    await page.user.keyboard("{Control>}{Enter}{/Control}");
+
+    await page.user.keyboard(" apart");
+
+    expect(field).toHaveProperty("value", "Count reviews");
+    expect(document.activeElement).toBe(field);
+    release();
+    await waitFor(() =>
+      expect(screen.queryByTestId("dashboard-change-form")).toBeNull(),
+    );
+  });
+});
 
 describe("a computer from before requests", () => {
   it("puts what should change about Work into the agent's chat as words", async () => {

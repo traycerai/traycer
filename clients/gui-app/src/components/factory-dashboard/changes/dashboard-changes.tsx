@@ -1,6 +1,9 @@
 import { useMemo, type ReactNode, type RefObject } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { FactoryDashboardRequestAbout } from "@traycer/protocol/host/factory-dashboard";
+import type {
+  FactoryDashboardRequestAbout,
+  FactoryDashboardTab,
+} from "@traycer/protocol/host/factory-dashboard";
 import {
   appendBlocksToChatDraft,
   appendBlocksToNewConversationDraft,
@@ -14,6 +17,7 @@ import {
   type ChangeSurface,
 } from "@/components/factory-dashboard/changes/use-change-surface";
 import {
+  copiedTab,
   pickedChart,
   replacedRequest,
   type DashboardFormStart,
@@ -148,7 +152,7 @@ function useContinueInChat(
       return;
     }
     const life = selection.life.current;
-    const about = requestAbout(form, open);
+    const about = requestAbout(form, open, dashboard.tabs);
     const request = await writes.create({ about, note, agentId });
     if (request === null) return;
     if (selection.life.current !== life) {
@@ -173,9 +177,14 @@ function useContinueInChat(
 function requestAbout(
   form: DashboardFormStart,
   open: DashboardRowTab,
+  tabs: readonly FactoryDashboardTab[],
 ): FactoryDashboardRequestAbout {
   const { about } = form;
-  if (about.kind === "newTab") return about;
+  if (about.kind === "newTab")
+    return {
+      kind: "newTab",
+      copyOf: copiedTab(tabs, about.copyOf)?.tabId ?? null,
+    };
   if (!open.saved) return { kind: "newTab", copyOf: null };
   const { tabId } = open.tab;
   const chart = pickedChart(about, tabId);

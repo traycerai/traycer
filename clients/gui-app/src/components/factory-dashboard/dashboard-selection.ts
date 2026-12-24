@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import type {
   FactoryDashboardRequest,
   FactoryDashboardRequestAbout,
+  FactoryDashboardTab,
 } from "@traycer/protocol/host/factory-dashboard";
 import type { DashboardRowTab } from "@/lib/factory-dashboard/dashboard-preview";
 
@@ -71,6 +72,14 @@ export function pickedChart(
   openTabId: string,
 ): Extract<DashboardFormAbout, { readonly kind: "widget" }> | null {
   return about.kind === "widget" && about.tabId === openTabId ? about : null;
+}
+
+/** The tab a new one starts from; `null` for none, or for one that is gone. */
+export function copiedTab(
+  tabs: readonly FactoryDashboardTab[],
+  copyOf: string | null,
+): FactoryDashboardTab | null {
+  return tabs.find((tab) => tab.tabId === copyOf) ?? null;
 }
 
 /**

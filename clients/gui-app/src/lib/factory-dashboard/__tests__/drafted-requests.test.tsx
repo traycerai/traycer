@@ -263,6 +263,18 @@ describe("cancelling a removed request", () => {
     expect(host.request(requestId).state).toBe("sent");
   });
 
+  it("keeps one its queue still holds after the host refused the edit without it", async () => {
+    watch();
+    host.send(requestId);
+    emptyDraft();
+    queueMessage(drafted);
+    takeRequestsFromQueue(DASHBOARD_EPIC_ID, drafted, TYPED);
+
+    await wait(REMOVED_REQUEST_SETTLE_MS);
+    await wait(100);
+    expect(host.request(requestId).state).toBe("sent");
+  });
+
   describe("in a queued message with two", () => {
     const both = contentWithRequests(["request-1", "request-2"]);
 

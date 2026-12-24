@@ -32,7 +32,11 @@ import {
 } from "@/lib/chats/decide-steer-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
-import { takeRequestsFromQueue } from "@/lib/factory-dashboard/drafted-requests";
+import {
+  endDraftAside,
+  setDraftAside,
+  takeRequestsFromQueue,
+} from "@/lib/factory-dashboard/drafted-requests";
 import {
   EMPTY_COMPOSER_DRAFT,
   recordComposerAuthoredEdit,
@@ -619,6 +623,7 @@ export function useChatQueueActions(
   useEffect(
     () => () => {
       releaseComposerContentImageRoots(savedDraftHolderId);
+      endDraftAside(savedDraftHolderId);
     },
     [savedDraftHolderId],
   );
@@ -638,6 +643,7 @@ export function useChatQueueActions(
       const snapshot = queuedEditRestoreDraftRef.current;
       queuedEditRestoreDraftRef.current = null;
       releaseComposerContentImageRoots(savedDraftHolderId);
+      endDraftAside(savedDraftHolderId);
       return snapshot;
     }, [savedDraftHolderId]);
 
@@ -732,6 +738,10 @@ export function useChatQueueActions(
         // Held from capture until restored or discarded. The row this content
         // came from is about to be overwritten by the queued prompt.
         holdComposerContentImageRoots(savedDraftHolderId, snapshot.content);
+        setDraftAside(savedDraftHolderId, {
+          address: draftAddress,
+          content: snapshot.content,
+        });
       } else {
         // Switching rows keeps the draft saved under the first edit.
         queuedEditRestoreDraftRef.current = { ...current, loaded };

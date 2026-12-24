@@ -37,7 +37,7 @@ export function PreviewingBotChat(props: {
         <div
           data-chat-keyboard-scroll-scope
           data-active="true"
-          className="h-dvh bg-canvas"
+          className="h-safe-dvh bg-canvas"
         >
           <ChatMessages
             taskTitle="Boot time"

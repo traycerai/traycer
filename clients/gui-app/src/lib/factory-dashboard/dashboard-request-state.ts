@@ -12,6 +12,8 @@ import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-mo
  * - `unsent`: in the draft of the agent's chat, also one the person took back
  *   there from the queue.
  * - `queued`: sent, and the agent is still busy with what it began before.
+ * - `waiting`: in the agent's queue while the agent does nothing, as when the
+ *   queue is paused.
  * - `working`: the agent is on it.
  * - `answered`: the agent finished without a preview or a refusal.
  * - `failed`: the agent said why it cannot be done.
@@ -19,6 +21,7 @@ import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-mo
 export type RequestPhase =
   | "unsent"
   | "queued"
+  | "waiting"
   | "working"
   | "answered"
   | "failed";
@@ -36,35 +39,28 @@ export const REQUEST_ANSWER_GRACE_MS = 15_000;
  */
 export const EARLIER_RUN_MS = 30_000;
 
+interface RequestStanding {
+  readonly inDraft: boolean;
+  /** A message in a queue carries it. */
+  readonly inQueue: boolean;
+  readonly working: boolean;
+  /** When the agent's run now began; `null` when its host does not say. */
+  readonly runStartedAt: number | null;
+  /** When the agent was last seen working; `null` when not since. */
+  readonly idleSince: number | null;
+  readonly now: number;
+}
+
 /** `null` for a request with nothing to say to this person. */
 export function requestPhase(
   request: FactoryDashboardRequest,
-  input: {
-    readonly inDraft: boolean;
-    readonly working: boolean;
-    /** When the agent's run now began; `null` when its host does not say. */
-    readonly runStartedAt: number | null;
-    /** When the agent was last seen working; `null` when not since. */
-    readonly idleSince: number | null;
-    readonly now: number;
-  },
+  standing: RequestStanding,
 ): RequestPhase | null {
-  const { idleSince, inDraft, now, runStartedAt, working } = input;
   switch (request.state) {
     case "draft":
-      return inDraft ? "unsent" : null;
-    case "sent": {
-      if (inDraft) return "unsent";
-      if (working)
-        return runStartedAt !== null &&
-          request.updatedAt - runStartedAt > EARLIER_RUN_MS
-          ? "queued"
-          : "working";
-      const quietSince = Math.max(request.updatedAt, idleSince ?? 0);
-      return now - quietSince < REQUEST_ANSWER_GRACE_MS
-        ? "working"
-        : "answered";
-    }
+      return standing.inDraft ? "unsent" : null;
+    case "sent":
+      return sentPhase(request.updatedAt, standing);
     case "failed":
       return "failed";
     case "preview":
@@ -73,6 +69,18 @@ export function requestPhase(
     case "cancelled":
       return null;
   }
+}
+
+function sentPhase(sentAt: number, standing: RequestStanding): RequestPhase {
+  const { idleSince, inDraft, inQueue, now, runStartedAt, working } = standing;
+  if (inDraft) return "unsent";
+  if (inQueue) return working ? "queued" : "waiting";
+  if (working)
+    return runStartedAt !== null && sentAt - runStartedAt > EARLIER_RUN_MS
+      ? "queued"
+      : "working";
+  const quietSince = Math.max(sentAt, idleSince ?? 0);
+  return now - quietSince < REQUEST_ANSWER_GRACE_MS ? "working" : "answered";
 }
 
 /** The tab a request's bar is on; `null` for a new tab, which has none yet. */

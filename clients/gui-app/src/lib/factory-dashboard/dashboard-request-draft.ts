@@ -73,7 +73,7 @@ export function dashboardNoteBlocks(input: {
 
 /**
  * The draft without a request's chip, and without its note while the person
- * has not changed it.
+ * has not changed it or put anything beside it.
  */
 export function withoutDashboardRequest(
   content: JsonContent,
@@ -89,7 +89,8 @@ export function withoutDashboardRequest(
   const added = blocks.slice(at, at + lines.length);
   const untouched = lines.every(
     (line, index) =>
-      index < added.length && blockText(added[index]) === line.trim(),
+      index < added.length &&
+      textBeside(added[index], requestId) === line.trim(),
   );
   return {
     ...content,
@@ -101,11 +102,15 @@ export function withoutDashboardRequest(
   };
 }
 
-function blockText(block: JsonContent): string {
-  return (block.content ?? [])
-    .map((node) => (node.type === "text" ? (node.text ?? "") : ""))
-    .join("")
-    .trim();
+/** A block's text; `null` when more than the request's chip is beside it. */
+function textBeside(block: JsonContent, requestId: string): string | null {
+  const rest = withoutChip(block, requestId).content ?? [];
+  return rest.every((node) => node.type === "text")
+    ? rest
+        .map((node) => node.text ?? "")
+        .join("")
+        .trim()
+    : null;
 }
 
 function withoutChip(node: JsonContent, requestId: string): JsonContent {

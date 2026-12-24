@@ -27,6 +27,7 @@ const sent: FactoryDashboardRequest = {
 
 interface Run {
   readonly inDraft: boolean;
+  readonly inQueue: boolean;
   readonly working: boolean;
   readonly runStartedAt: number | null;
   readonly idleSince: number | null;
@@ -35,6 +36,7 @@ interface Run {
 
 const idle: Run = {
   inDraft: false,
+  inQueue: false,
   working: false,
   runStartedAt: null,
   idleSince: null,
@@ -75,6 +77,16 @@ describe("where a request stands", () => {
       when: "the agent stayed idle for the grace time",
       run: { ...idle, now: SENT_AT + REQUEST_ANSWER_GRACE_MS },
       phase: "answered",
+    },
+    {
+      when: "its message waits in a queue the idle agent does not begin",
+      run: { ...idle, inQueue: true, now: SENT_AT + REQUEST_ANSWER_GRACE_MS },
+      phase: "waiting",
+    },
+    {
+      when: "its message waits in the queue of an agent at work",
+      run: { ...idle, inQueue: true, working: true },
+      phase: "queued",
     },
     {
       when: "the agent stopped only just now",

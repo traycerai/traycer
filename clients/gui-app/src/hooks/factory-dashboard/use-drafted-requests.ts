@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useMemo,
@@ -64,9 +65,39 @@ function isQueued(epicId: string, requestId: string): boolean {
   );
 }
 
+/** A message in the queue carries it, told as soon as one does or none. */
+export function useQueuedRequest(epicId: string, requestId: string): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => subscribeQueues(epicId, onChange),
+    [epicId],
+  );
+  return useSyncExternalStore(subscribe, () => isQueued(epicId, requestId));
+}
+
+function subscribeQueues(epicId: string, onChange: () => void): () => void {
+  const registry = getChatSessionRegistry();
+  const openChats = (): readonly (() => void)[] =>
+    registry
+      .listHandles()
+      .filter((handle) => handle.epicId === epicId)
+      .map((handle) => handle.store.subscribe(onChange));
+  let stops = openChats();
+  const stop = registry.subscribe(() => {
+    stops.forEach((stopChat) => stopChat());
+    stops = openChats();
+    onChange();
+  });
+  return () => {
+    stop();
+    stops.forEach((stopChat) => stopChat());
+  };
+}
+
 /**
  * Cancels a request the person took out of its draft or of the queue. One
- * that left its draft because it was sent is the agent's by now, and stays.
+ * that left its draft because it was sent is the agent's by now, and stays, as
+ * does one a queued message still carries, such as when its host refused the
+ * edit.
  */
 export function useCancelRemovedRequests(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -89,8 +120,8 @@ export function useCancelRemovedRequests(input: {
       const taken =
         state === "draft" ||
         (state === "sent" &&
-          (from === "queue" ||
-            (from === "draft" && !isQueued(epicId, requestId))));
+          from !== "emptiedDraft" &&
+          !isQueued(epicId, requestId));
       if (taken) await writes.answer("cancel", requestId);
     },
   );

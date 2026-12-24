@@ -87,6 +87,37 @@ describe("a request in a chat's draft", () => {
     expect(dashboardRequestsInContent(left)).toEqual([]);
   });
 
+  it("keeps the words and a mention the person put beside the chip", () => {
+    const [first, ...rest] = blocks;
+    const mention: JsonContent = {
+      type: "mention",
+      attrs: {
+        contextType: "file",
+        path: "src/reviews.ts",
+        label: "reviews.ts",
+      },
+    };
+
+    const left = withoutDashboardRequest(
+      doc([
+        { ...first, content: [...(first.content ?? []), mention] },
+        ...rest,
+      ]),
+      "request-1",
+      NOTE,
+    );
+
+    expect(left).toEqual(
+      doc([
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: " Show tickets by week." }, mention],
+        },
+        ...rest,
+      ]),
+    );
+  });
+
   it("leaves a draft alone that holds another request", () => {
     const draft = doc([before, ...blocks]);
 

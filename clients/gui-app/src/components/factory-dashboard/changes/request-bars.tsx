@@ -15,7 +15,10 @@ import {
 } from "@/components/factory-dashboard/changes/use-change-surface";
 import { formForRequest } from "@/components/factory-dashboard/dashboard-selection";
 import { answerKey } from "@/hooks/factory-dashboard/use-dashboard-change-writes";
-import { useDraftedRequests } from "@/hooks/factory-dashboard/use-drafted-requests";
+import {
+  useDraftedRequests,
+  useQueuedRequest,
+} from "@/hooks/factory-dashboard/use-drafted-requests";
 import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
@@ -163,6 +166,7 @@ function RequestBar(props: RequestBarProps): ReactNode {
 const END_LABELS: Readonly<Record<RequestPhase, string>> = {
   unsent: "Discard",
   queued: "Cancel request",
+  waiting: "Cancel request",
   working: "Cancel request",
   answered: "Dismiss",
   failed: "Dismiss",
@@ -182,6 +186,8 @@ function barTitle(
       );
     case "queued":
       return <>{agent(true)} starts on your change after its current work</>;
+    case "waiting":
+      return <>Your request waits in the queue of {agent(false)}</>;
     case "working":
       return <>{agent(true)} is working on your change</>;
     case "answered":
@@ -237,6 +243,7 @@ function useRequestPhase(props: RequestBarProps): RequestPhase | null {
         state.chats.byId[agentId].ownedByViewer),
     false,
   );
+  const inQueue = useQueuedRequest(epicId, request.requestId);
   const activity = useEpicAgentActivity(epicId);
   const starts = useEpicAgentRunStarts(epicId);
   // A request to a bot that was new when it was made may name none for good.
@@ -265,6 +272,7 @@ function useRequestPhase(props: RequestBarProps): RequestPhase | null {
   if (!own && drafted === null) return null;
   return requestPhase(request, {
     inDraft: drafted !== null,
+    inQueue,
     working,
     runStartedAt: agentId === null ? null : (starts.get(agentId) ?? null),
     idleSince: seen.idleSince,

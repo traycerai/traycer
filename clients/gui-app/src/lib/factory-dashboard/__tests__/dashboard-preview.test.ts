@@ -24,6 +24,7 @@ import {
   previewOf,
   byAgent,
   deliveries,
+  sandboxesAsFigure,
 } from "@/lib/factory-dashboard/__tests__/dashboard-preview-cases";
 
 async function sentence(
@@ -143,6 +144,19 @@ describe("what a preview says it adds and takes away", () => {
     },
   ])("says $change as people read it", async ({ edit, said }) => {
     expect(await sentence([edit], "usage")).toBe(said);
+  });
+
+  it("says what changes in the list a sandboxes figure opens", async () => {
+    const figure = sandboxesAsFigure({ sortBy: "charge", limit: 5 });
+    const after = sandboxesAsFigure({ sortBy: "awake", limit: 20 });
+    const tabs = BUILT_IN_TABS.map((tab) =>
+      tab.tabId === "usage" ? { ...tab, effective: [figure] } : tab,
+    );
+    const preview = await previewOf(tabs, [put("usage", after)]);
+
+    expect(previewSentence({ preview, tabs, openTabId: "usage" })).toBe(
+      "Sorts “Machines” by time awake, and lists up to 20 rows in “Machines”, not 5.",
+    );
   });
 
   it("says a tab is brought back", () => {

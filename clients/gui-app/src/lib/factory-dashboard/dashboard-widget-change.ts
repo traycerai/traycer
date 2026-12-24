@@ -108,7 +108,10 @@ function queryPhrases(
   const redrawn = before.visualization !== after.visualization;
   // How a figure is drawn decides its bucket.
   if (redrawn) said.add("bucket");
-  const lists = after.visualization === "table" && !redrawn;
+  // The one line about sandboxes opens their list.
+  const lists =
+    !redrawn &&
+    (after.visualization === "table" || after.source === "sandboxes");
   const phrases = [
     ...(redrawn
       ? [`shows ${name} as ${VISUALIZATION_NAMES[after.visualization]}`]

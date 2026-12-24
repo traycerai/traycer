@@ -45,6 +45,20 @@ export function drawnAsBars(widget: FactoryWidgetV2): FactoryWidgetV2 {
   return { ...widget, visualization: "bars" };
 }
 
+/** The one line about sandboxes, which opens their list. */
+export function sandboxesAsFigure(
+  query: Extract<FactoryWidgetV2, { readonly source: "sandboxes" }>["query"],
+): FactoryWidgetV2 {
+  return {
+    widgetId: "machines",
+    title: "Machines",
+    layout: { order: 8, span: 1, hidden: false },
+    source: "sandboxes",
+    visualization: "stat",
+    query,
+  };
+}
+
 export function hidden(widget: FactoryWidgetV2): FactoryWidgetV2 {
   return { ...widget, layout: { ...widget.layout, hidden: true } };
 }

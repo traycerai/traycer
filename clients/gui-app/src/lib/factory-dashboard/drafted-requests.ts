@@ -1,7 +1,10 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { dashboardRequestIdsInContent } from "@traycer/protocol/common/dashboard-request-mention";
 import { withoutDashboardRequest } from "@/lib/factory-dashboard/dashboard-request-draft";
-import { chatDraftAddressFromKey } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftAddressFromKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -99,6 +102,25 @@ export const EMPTIED_DRAFT_SETTLE_MS = 180_000;
  */
 export type RequestTakenFrom = "draft" | "emptiedDraft" | "queue";
 
+const draftsAside = new Map<string, DraftAside>();
+const asideListeners = new Set<() => void>();
+
+interface DraftAside {
+  readonly address: ChatDraftAddress;
+  readonly content: JsonContent;
+}
+
+/** A queue edit has taken the message box; the draft comes back after it. */
+export function setDraftAside(holderId: string, draft: DraftAside): void {
+  draftsAside.set(holderId, draft);
+}
+
+/** The draft is in its message box again, or gone for good. */
+export function endDraftAside(holderId: string): void {
+  if (!draftsAside.delete(holderId)) return;
+  for (const listener of asideListeners) listener();
+}
+
 const queueListeners = new Set<
   (epicId: string, requestIds: readonly string[]) => void
 >();
@@ -164,9 +186,11 @@ export function watchRemovedRequests(
       if (!held.has(requestId)) settle(requestId, "queue");
   };
   const stop = subscribeDraftedRequests(read);
+  asideListeners.add(read);
   queueListeners.add(fromQueue);
   return () => {
     stop();
+    asideListeners.delete(read);
     queueListeners.delete(fromQueue);
     for (const timer of waiting.values()) window.clearTimeout(timer);
   };
@@ -178,8 +202,16 @@ interface HeldRequest {
 }
 
 function heldRequests(epicId: string): ReadonlyMap<string, HeldRequest> {
+  const aside = [...draftsAside.values()].flatMap(({ address, content }) =>
+    address.epicId === epicId
+      ? requestIdsIn(content).map((requestId) => ({
+          requestId,
+          chatId: address.chatId,
+        }))
+      : [],
+  );
   return new Map(
-    draftedRequests(epicId).map(({ chatId, requestId }) => [
+    [...aside, ...draftedRequests(epicId)].map(({ chatId, requestId }) => [
       requestId,
       { chatId, resets: resetsOf(epicId, chatId) },
     ]),

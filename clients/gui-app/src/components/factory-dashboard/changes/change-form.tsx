@@ -7,6 +7,7 @@ import {
 } from "@traycer/protocol/host/factory-dashboard";
 import { AgentPicker } from "@/components/factory-dashboard/changes/agent-picker";
 import {
+  copiedTab,
   pickedChart,
   type DashboardFormStart,
   type DashboardSelection,
@@ -112,6 +113,8 @@ export function ChangeForm(props: ChangeFormProps): ReactNode {
             : "What should change?"
         }
         value={note}
+        // What is typed now would be in no request, and go with the form.
+        readOnly={props.pending}
         onChange={(event) => selection.setNote(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey))
@@ -223,7 +226,7 @@ function StartFrom(props: {
   readonly onChoose: (copyOf: string | null) => void;
 }): ReactNode {
   const { copyOf, onChoose, tabs } = props;
-  const copied = tabs.find((tab) => tab.tabId === copyOf);
+  const copied = copiedTab(tabs, copyOf);
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
@@ -235,8 +238,7 @@ function StartFrom(props: {
           data-testid="dashboard-start-from"
         >
           <span className="truncate">
-            Start from:{" "}
-            {copied === undefined ? "Empty" : `Copy of ${copied.title}`}
+            Start from: {copied === null ? "Empty" : `Copy of ${copied.title}`}
           </span>
           <ChevronDown data-icon="inline-end" aria-hidden />
         </Button>
