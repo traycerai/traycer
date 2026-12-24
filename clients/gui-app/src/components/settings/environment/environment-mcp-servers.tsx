@@ -128,6 +128,7 @@ import {
   toastFromHostError,
 } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { useOpenLink } from "@/lib/links/open-link";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { cn } from "@/lib/utils";
 import {
@@ -1444,6 +1445,7 @@ function EnvironmentMcpServers({
     rememberConnectRefusal(connectRefusalLine(reason), origin),
   );
   const direct = useDirectConnectorDisconnect();
+  const openLink = useOpenLink();
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
   const { toolsPending, held: actionsHeld } = connectorActionState(
     action.isPending,
@@ -1747,7 +1749,12 @@ function EnvironmentMcpServers({
             read: renderedRead,
             viewCurrent: pageCurrent,
           })
-          .then(() => setIssue(null))
+          .then((uninstallUrl) => {
+            setIssue(null);
+            // Sentry keeps our app until the person uninstalls it there.
+            if (uninstallUrl !== null && pageCurrent())
+              void openLink(uninstallUrl, "account", null);
+          })
           .catch(() => {
             disconnecting(null);
             setIssue({ kind: "refused", line: DISCONNECT_FAILED });
