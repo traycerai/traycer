@@ -89,6 +89,7 @@ import type {
 import type { Attachment } from "@/lib/composer/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import type { ComposerSendNotice } from "@/components/home/composer/composer-send-notice-context";
 import type { ChatComposerSubmitInput } from "./chat-composer";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
@@ -176,15 +177,15 @@ interface UseChatComposerSubmitArgs {
   readonly sendDisabled: boolean | undefined;
   /**
    * The reason shown in the composer's tooltip or status line. An attempted
-   * send blocked by `sendDisabled` or `workspaceBlocked` shows it once.
+   * send blocked by `sendDisabled` or `workspaceBlocked` shows it.
    * `null` when there is no hint.
    */
   readonly sendDisabledHint: string | null;
   /**
-   * Opens Send's tooltip, which says `sendDisabledHint`, and answers whether
-   * it did. A toast says the hint where it did not.
+   * The tooltip of a Send that is off, which says `sendDisabledHint`. A toast
+   * says the hint where this is `null` or no Send has joined it.
    */
-  readonly openSendTooltip: () => boolean;
+  readonly sendNoticeRef: RefObject<ComposerSendNotice | null> | null;
   /**
    * True when the bound workspace folder can't back a turn (none linked, or
    * the host resolved no existing folder). The editor's Enter handler calls
@@ -376,7 +377,7 @@ export function useChatComposerSubmit(
     hasPendingApprovals,
     sendDisabled,
     sendDisabledHint,
-    openSendTooltip,
+    sendNoticeRef,
     workspaceBlocked,
     imagesUnsupported,
     attachmentPreparationPending,
@@ -414,15 +415,23 @@ export function useChatComposerSubmit(
   }, [connectionStatus, sendDisabled, sendDisabledHint, workspaceBlocked]);
   // When the last refused-submit line was written, for the window above.
   const lastRefusedSubmitLogAt = useRef<number | null>(null);
-  // Check the live block and throttle before reading the draft for a refusal.
   const refusedSubmitLogDue = useCallback((): boolean => {
-    const { sendDisabled, workspaceBlocked } = liveSendBlockRef.current;
-    if (sendDisabled !== true && !workspaceBlocked) return false;
     const last = lastRefusedSubmitLogAt.current;
     return last === null || Date.now() - last >= REFUSED_SUBMIT_LOG_WINDOW_MS;
   }, []);
+  // Whether a refusal now has anything to do, checked before the draft is read
+  // for it: Send's tooltip opens for each one, the line and the toast wait for
+  // their window.
+  const refusedSubmitDue = useCallback((): boolean => {
+    const { sendDisabled, workspaceBlocked } = liveSendBlockRef.current;
+    if (sendDisabled !== true && !workspaceBlocked) return false;
+    return (sendNoticeRef?.current ?? null) !== null || refusedSubmitLogDue();
+  }, [refusedSubmitLogDue, sendNoticeRef]);
   const noteRefusedSubmit = useCallback(
     (stage: RefusedSubmitStage): void => {
+      if (!refusedSubmitDue()) return;
+      const tooltip = sendNoticeRef?.current ?? null;
+      tooltip?.open();
       if (!refusedSubmitLogDue()) return;
       lastRefusedSubmitLogAt.current = Date.now();
       const live = liveSendBlockRef.current;
@@ -437,16 +446,23 @@ export function useChatComposerSubmit(
             : "stream-not-open",
         stage,
       });
-      // The same refusal, said to the user. Shares the log's window, so a held
-      // Enter raises one notice, and the id makes a repeat replace it in place
-      // instead of stacking. Nothing to say when the composer gave no reason.
-      if (live.sendDisabledHint !== null && !openSendTooltip()) {
+      // The same refusal, said to the user where no tooltip says it. Shares
+      // the log's window, so a held Enter raises one notice, and the id makes
+      // a repeat replace it in place instead of stacking. Nothing to say when
+      // the composer gave no reason.
+      if (live.sendDisabledHint !== null && tooltip === null) {
         toast.info(live.sendDisabledHint, {
           id: `chat-composer-send-disabled:${taskId}`,
         });
       }
     },
-    [openSendTooltip, refusedSubmitLogDue, targetHostId, taskId],
+    [
+      refusedSubmitDue,
+      refusedSubmitLogDue,
+      sendNoticeRef,
+      targetHostId,
+      taskId,
+    ],
   );
   // The LIVE queue-edit target, for the continuation to re-check. A captured
   // value cannot answer "is this still the submit the user asked for" - that is
@@ -749,7 +765,7 @@ export function useChatComposerSubmit(
         return readDraftToSend();
       };
       if (submitBlocked()) {
-        if (refusedSubmitLogDue() && readDraftToSend() !== null) {
+        if (refusedSubmitDue() && readDraftToSend() !== null) {
           noteRefusedSubmit("initial");
         }
         return;
@@ -1316,7 +1332,7 @@ export function useChatComposerSubmit(
       getQueuedSteerRestartConfirmationSupported,
       getSteerWithOtherSettingsEndsTurn,
       noteRefusedSubmit,
-      refusedSubmitLogDue,
+      refusedSubmitDue,
       submitBlocked,
       targetHostId,
       taskId,
@@ -1597,7 +1613,7 @@ interface ReadDraft {
 }
 
 /**
- * At most one refused-submit line (and notice) per this window, counted from
+ * At most one refused-submit line (and toast) per this window, counted from
  * the last one written: a held Enter repeats the refusal every few tens of
  * milliseconds and would otherwise write one each.
  */

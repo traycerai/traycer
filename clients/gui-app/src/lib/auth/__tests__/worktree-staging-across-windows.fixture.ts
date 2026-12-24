@@ -260,7 +260,7 @@ async function mountStagingComposer(
       hasPendingApprovals: false,
       sendDisabled: false,
       sendDisabledHint: null,
-      openSendTooltip: () => false,
+      sendNoticeRef: null,
       workspaceBlocked: false,
       imagesUnsupported: false,
       attachmentPreparationPending: false,

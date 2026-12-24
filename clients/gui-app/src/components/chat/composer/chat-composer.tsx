@@ -25,6 +25,7 @@ import {
   type ComponentProps,
   type DragEvent,
   type HTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -1319,7 +1320,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
-  const { sendNotice, openSendTooltip } = useSendNotice(sendDisabledNotice);
+  const { sendNotice, noteKey, repeatsRefusal } =
+    useSendNotice(sendDisabledNotice);
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
@@ -1339,7 +1341,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       hasPendingApprovals,
       sendDisabled: dispatchBlocked,
       sendDisabledHint: sendBlockedHint,
-      openSendTooltip,
+      sendNoticeRef: sendNotice,
       workspaceBlocked,
       imagesUnsupported,
       attachmentPreparationPending: pastePending,
@@ -1424,10 +1426,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // refuses outright leaves the draft where the user is looking at it.
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
+      if (repeatsRefusal()) return;
       submitDraft(source);
       if (maySubmit) setComposerExpanded(false);
     },
-    [maySubmit, setComposerExpanded, submitDraft],
+    [maySubmit, repeatsRefusal, setComposerExpanded, submitDraft],
   );
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
@@ -1547,7 +1550,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
             cancelledMessages={cancelledMessages}
           />
           {topSlot}
-          <div data-composer-stack="" className="relative flex flex-col gap-3">
+          <div
+            data-composer-stack=""
+            className="relative flex flex-col gap-3"
+            onKeyDownCapture={noteKey}
+          >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
                 viewTabId={viewTabId}
@@ -1676,28 +1683,39 @@ function ChatComposerImpl(props: ChatComposerProps) {
 }
 
 /**
- * Send's tooltip as `sendDisabledNotice` uses it: what the toolbar's Send
- * joins, and the open of it, which answers `false` while no Send has joined.
+ * Send's tooltip as `sendDisabledNotice` uses it: what a Send that is off
+ * joins, and whether the submit under way only repeats a refusal it has said.
+ * A held Enter does: it asked at its first press, and its repeats would keep
+ * the tooltip open and speak it over and over.
  */
 function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
   readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
-  readonly openSendTooltip: () => boolean;
+  /** Hears each key before the editor does. */
+  readonly noteKey: (event: ReactKeyboardEvent) => void;
+  readonly repeatsRefusal: () => boolean;
 } {
   const tooltip = useRef<ComposerSendNotice | null>(null);
-  const openSendTooltip = useCallback((): boolean => {
-    if (tooltip.current === null) return false;
-    tooltip.current.open();
-    return true;
+  const keyRepeats = useRef(false);
+  const noteKey = useCallback((event: ReactKeyboardEvent): void => {
+    keyRepeats.current = event.repeat;
   }, []);
-  return { sendNotice: where === "tooltip" ? tooltip : null, openSendTooltip };
+  const repeatsRefusal = useCallback(
+    (): boolean => keyRepeats.current && tooltip.current !== null,
+    [],
+  );
+  return {
+    sendNotice: where === "tooltip" ? tooltip : null,
+    noteKey,
+    repeatsRefusal,
+  };
 }
 
 /**
  * The box's part of `TextOnlyBoxGate`: while it takes text only, nothing in
- * it responds but its editor and the button that queues a follow-up
- * (`useTextOnlyAllowList`), the editor holds lines of plain text and nothing
- * else (`text-only-guard-extension.ts`), a paste inserts its plain text,
- * nothing is dropped on it, and its dictation hotkey is off.
+ * it responds but its editor and the button that queues a follow-up or says
+ * why Send is off (`useTextOnlyAllowList`), the editor holds lines of plain
+ * text and nothing else (`text-only-guard-extension.ts`), a paste inserts its
+ * plain text, nothing is dropped on it, and its dictation hotkey is off.
  */
 function useTextOnlyBox(
   pickerStore: ComposerPickerStore,

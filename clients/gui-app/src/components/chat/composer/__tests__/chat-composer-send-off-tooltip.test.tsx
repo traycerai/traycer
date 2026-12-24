@@ -140,6 +140,7 @@ vi.mock("@/hooks/settings/use-open-permission-settings", () => ({
 }));
 
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
+import { TextOnlyBoxContext } from "@/components/chat/composer/text-only-box-context";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 
 const HINT = "Reconnecting to the host.";
@@ -173,54 +174,71 @@ afterEach(() => {
   useComposerDraftStore.getState().clearDraft(epic1Chat(TASK_ID));
 });
 
-/** The composer with Send off, its editor ready and holding typed text. */
-async function mountComposer(options: {
+interface MountOptions {
   readonly notice: "toast" | "tooltip";
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
-}): Promise<HTMLElement> {
-  render(
+  readonly textOnly: boolean;
+}
+
+function composer(options: MountOptions, sendOff: boolean) {
+  return (
     <QueryClientProvider client={queryClient}>
-      <ChatComposer
-        taskId={TASK_ID}
-        isActive
-        sendDisabled
-        sendDisabledHint={HINT}
-        sendDisabledNotice={options.notice}
-        mentionRoots={[]}
-        runWorkingDirectory={null}
-        fallbackToGlobalMentionRoots={false}
-        currentEpicId="epic-1"
-        viewTabId="tab-1"
-        settingsSeed={SETTINGS}
-        fallbackSettingsSeed={null}
-        providerFallback={NO_PROVIDER_FALLBACK}
-        onSubmitMessage={sent}
-        onSideChat={null}
-        onSettingsChange={null}
-        activeTurnStatus={options.activeTurnStatus}
-        steerCapable={false}
-        steerProtocolSupported
-        autoPermissionModeProtocolSupported={null}
-        ultracodeProtocolSupported={false}
-        getDraftBlobBridgeSupported={() => false}
-        getActiveTurnForSteer={() => null}
-        editingQueueItemId={null}
-        onCancelQueueEdit={null}
-        hasPendingApprovals={false}
-        stopDisabled={false}
-        onStopTurn={() => undefined}
-        workspaceControls={null}
-        workspaceAvailability={{ status: "ready", disabledHint: null }}
-        topSpacing="normal"
-        topSlot={null}
-        restingSandbox={null}
-      />
-    </QueryClientProvider>,
+      <TextOnlyBoxContext value={options.textOnly}>
+        <ChatComposer
+          taskId={TASK_ID}
+          isActive
+          sendDisabled={sendOff}
+          sendDisabledHint={sendOff ? HINT : null}
+          sendDisabledNotice={options.notice}
+          mentionRoots={[]}
+          runWorkingDirectory={null}
+          fallbackToGlobalMentionRoots={false}
+          currentEpicId="epic-1"
+          viewTabId="tab-1"
+          settingsSeed={SETTINGS}
+          fallbackSettingsSeed={null}
+          providerFallback={NO_PROVIDER_FALLBACK}
+          onSubmitMessage={sent}
+          onSideChat={null}
+          onSettingsChange={null}
+          activeTurnStatus={options.activeTurnStatus}
+          steerCapable={false}
+          steerProtocolSupported
+          autoPermissionModeProtocolSupported={null}
+          ultracodeProtocolSupported={false}
+          getDraftBlobBridgeSupported={() => false}
+          getActiveTurnForSteer={() => null}
+          editingQueueItemId={null}
+          onCancelQueueEdit={null}
+          hasPendingApprovals={false}
+          stopDisabled={false}
+          onStopTurn={() => undefined}
+          workspaceControls={null}
+          workspaceAvailability={{ status: "ready", disabledHint: null }}
+          topSpacing="normal"
+          topSlot={null}
+          restingSandbox={null}
+        />
+      </TextOnlyBoxContext>
+    </QueryClientProvider>
   );
+}
+
+/** The composer with Send off, its editor ready and holding typed text. */
+async function mountComposer(options: MountOptions): Promise<{
+  readonly editor: HTMLElement;
+  readonly setSendOff: (sendOff: boolean) => void;
+}> {
+  const view = render(composer(options, true));
   const editor = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(editorOf(editor).isInitialized).toBe(true));
   typeInto(editor, "hello");
-  return editor;
+  return {
+    editor,
+    setSendOff: (sendOff) => {
+      view.rerender(composer(options, sendOff));
+    },
+  };
 }
 
 function send(): HTMLElement {
@@ -233,6 +251,13 @@ function tooltipText(): string | null {
 
 function pressEnter(editor: HTMLElement): void {
   fireEvent.keyDown(editor, { key: "Enter" });
+}
+
+/** The live regions that hold the reason, which a screen reader speaks. */
+function spokenRegions(): HTMLElement[] {
+  return screen
+    .getAllByRole("status")
+    .filter((region) => region.textContent === HINT);
 }
 
 function tap(target: HTMLElement): void {
@@ -250,10 +275,14 @@ function advance(ms: number): void {
 }
 
 describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', () => {
-  const idle = { notice: "tooltip", activeTurnStatus: null } as const;
+  const idle = {
+    notice: "tooltip",
+    activeTurnStatus: null,
+    textOnly: false,
+  } as const;
 
   it("opens Send's tooltip on Enter instead of a toast, and keeps the text", async () => {
-    const editor = await mountComposer(idle);
+    const { editor } = await mountComposer(idle);
     expect(tooltipText()).toBeNull();
 
     pressEnter(editor);
@@ -265,7 +294,7 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
   });
 
   it("closes the tooltip it opened by itself after 4 s", async () => {
-    const editor = await mountComposer(idle);
+    const { editor } = await mountComposer(idle);
     vi.useFakeTimers();
     pressEnter(editor);
 
@@ -275,8 +304,86 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
     expect(tooltipText()).toBeNull();
   });
 
+  it("times and speaks each further Enter anew", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+    pressEnter(editor);
+    advance(3_900);
+    const first = spokenRegions()[0].firstElementChild;
+
+    pressEnter(editor);
+
+    expect(spokenRegions()[0].firstElementChild).not.toBe(first);
+    advance(3_999);
+    expect(tooltipText()).toBe(HINT);
+    advance(1);
+    expect(tooltipText()).toBeNull();
+  });
+
+  it("opens again on an Enter soon after Escape closed it", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+    pressEnter(editor);
+    expect(tooltipText()).toBe(HINT);
+
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(tooltipText()).toBeNull();
+    advance(500);
+    pressEnter(editor);
+
+    expect(tooltipText()).toBe(HINT);
+  });
+
+  it("asks once for a held Enter", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+    const repeat = (): void => {
+      fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+    };
+    pressEnter(editor);
+    expect(tooltipText()).toBe(HINT);
+
+    advance(3_000);
+    repeat();
+    advance(999);
+    expect(tooltipText()).toBe(HINT);
+    advance(1);
+    expect(tooltipText()).toBeNull();
+    repeat();
+
+    expect(tooltipText()).toBeNull();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("forgets the tooltip once there is no reason for Send to be off", async () => {
+    const { editor, setSendOff } = await mountComposer(idle);
+    vi.useFakeTimers();
+    pressEnter(editor);
+    expect(tooltipText()).toBe(HINT);
+
+    advance(1_000);
+    setSendOff(false);
+    advance(1_000);
+    setSendOff(true);
+
+    expect(tooltipText()).toBeNull();
+    expect(spokenRegions()).toHaveLength(0);
+  });
+
+  it("opens and speaks on a tap in a box that takes text only", async () => {
+    await mountComposer({ ...idle, textOnly: true });
+    expect(send().closest("[inert]")).toBeNull();
+
+    tap(send());
+
+    expect(tooltipText()).toBe(HINT);
+    const spoken = spokenRegions();
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0].closest("[inert]")).toBeNull();
+  });
+
   it("gives a screen reader the reason on Send, and speaks it after Enter", async () => {
-    const editor = await mountComposer(idle);
+    const { editor } = await mountComposer(idle);
     const button = screen.getByRole("button", {
       name: "Send",
       description: HINT,
@@ -290,9 +397,7 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
 
     pressEnter(editor);
 
-    const spoken = screen
-      .getAllByRole("status")
-      .filter((region) => region.textContent === HINT);
+    const spoken = spokenRegions();
     expect(spoken).toHaveLength(1);
     expect(regions).toContain(spoken[0]);
   });
@@ -312,13 +417,13 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
     ],
   ])("opens the tooltip on %s without speaking it", async (_name, point) => {
     await mountComposer(idle);
+    vi.useFakeTimers();
 
     point(send());
+    advance(500);
 
-    await waitFor(() => expect(tooltipText()).toBe(HINT));
-    expect(
-      screen.getAllByRole("status").map((region) => region.textContent),
-    ).not.toContain(HINT);
+    expect(tooltipText()).toBe(HINT);
+    expect(spokenRegions()).toHaveLength(0);
   });
 
   it("opens the tooltip on a touch tap, and it stays open after the click", async () => {
@@ -342,13 +447,11 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
     fireEvent.click(send(), { detail: 0 });
 
     expect(tooltipText()).toBe(HINT);
-    expect(
-      screen.getAllByRole("status").map((region) => region.textContent),
-    ).toContain(HINT);
+    expect(spokenRegions()).toHaveLength(1);
   });
 
   it("ignores the Enter that ends a composed word", async () => {
-    const editor = await mountComposer(idle);
+    const { editor } = await mountComposer(idle);
     vi.useFakeTimers();
 
     fireEvent.compositionStart(editor);
@@ -371,8 +474,8 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
   });
 
   it("says it in a toast while a turn runs, where Stop stands for Send", async () => {
-    const editor = await mountComposer({
-      notice: "tooltip",
+    const { editor } = await mountComposer({
+      ...idle,
       activeTurnStatus: "running",
     });
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
@@ -385,10 +488,14 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
 });
 
 describe('a send refused while Send is off, with sendDisabledNotice="toast"', () => {
-  const idle = { notice: "toast", activeTurnStatus: null } as const;
+  const idle = {
+    notice: "toast",
+    activeTurnStatus: null,
+    textOnly: false,
+  } as const;
 
   it("raises the toast on Enter and opens no tooltip", async () => {
-    const editor = await mountComposer(idle);
+    const { editor } = await mountComposer(idle);
 
     pressEnter(editor);
 
