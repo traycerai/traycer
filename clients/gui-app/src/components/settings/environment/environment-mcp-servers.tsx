@@ -595,7 +595,7 @@ function ConnectorWriteDialogs(props: {
   /** The services the form offers in place of a custom connector. */
   readonly offered: readonly string[];
   readonly onConnect: (target: ConnectorFormTarget) => void;
-  readonly onAdded: () => void;
+  readonly onAdded: (switchedOn: McpServerEnableOutcome, name: string) => void;
   readonly onCloseAdding: () => void;
   readonly fallback: NewTokenConnector | null;
   readonly combined: RenderedConnectorRows;
@@ -1396,8 +1396,13 @@ function EnvironmentMcpServers({
         githubServers.managed.length + githubServers.legacy.length,
       )}
       onConnect={connectFromForm}
-      onAdded={() => {
-        setIssue(null);
+      onAdded={(switchedOn, name) => {
+        setIssue(
+          stillOffIssue(switchedOn, {
+            refused: `Saved. ${name} is off. Try turning it on again.`,
+            unknown: `Saved. Couldn't confirm whether ${name} is on. Refresh and check.`,
+          }),
+        );
         setSearch("");
       }}
       onCloseAdding={() => setAdding(null)}

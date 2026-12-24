@@ -269,7 +269,7 @@ function shownWord(before: string, word: string, hide: Hide): string {
 
 /** A shell's `-c` script, which is one word of the command and holds several. */
 function shownScript(script: string, hide: Hide): string {
-  const words = [...script.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)];
+  const words = [...script.matchAll(/(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'])+/g)];
   const shown = shownWords(
     [],
     words.map(([word]) => word),

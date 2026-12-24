@@ -65,6 +65,8 @@ import {
   signInLine,
 } from "../custom-connector-form-words";
 import { GITHUB_ACCOUNT_COPY } from "../connector-installs";
+import { shownCommandLine } from "../connector-list";
+import { commandWords } from "../custom-connector-paste";
 import {
   ADDRESS,
   BASIC_LOGIN,
@@ -981,6 +983,304 @@ describe("a saved command", () => {
   });
 });
 
+describe("a command's password, in the list and in Edit", () => {
+  /** A key that stands where a variable's name does. */
+  const NAMED_KEY = [
+    "ghp_",
+    "aB3dE9fG12hJ",
+    "4kLmN7pQ8rS5",
+    "tUvWx2yZ6bCd",
+  ].join("");
+
+  function shownIn(command: string, args: readonly string[]) {
+    const form = editCommand(command, args);
+    expect(savedAtOnce(form)).toMatchObject({ command, args });
+    return [shownCommandLine(command, args), form.box];
+  }
+
+  it.each<[string, readonly string[], string]>([
+    [
+      "a short value",
+      ["server.js", "--password", "abcde"],
+      "node server.js --password ••••",
+    ],
+    [
+      "one letter, only where the value stands",
+      ["server.js", "--password", "e", "--x", "e"],
+      "node server.js --password •••• --x e",
+    ],
+    [
+      "one digit in an address",
+      ["https://x.test/mcp?token=1&page=1"],
+      "node https://x.test/mcp?token=••••&page=1",
+    ],
+    [
+      "no variable",
+      ["server.js", "--password", "$TOK", "--token", "${TOK}"],
+      "node server.js --password $TOK --token ${TOK}",
+    ],
+  ])("after its own name, hides %s", (_name, args, line) => {
+    expect(shownIn("node", args)).toEqual([line, line]);
+  });
+
+  it.each([
+    "npx -y acme-mcp --max-tokens 4096 --auth none",
+    "npx acme-mcp --token-limit 500",
+    "npx acme-mcp --token-type jwt",
+    "npx acme-mcp --sort-key name",
+    "npx acme-mcp --require-token true",
+    "npx acme-mcp --secret-store aws",
+    "docker run -e MAX_TOKENS=4096 acme/mcp",
+    "docker run -e PLAYWRIGHT_BROWSER=chromium acme/mcp",
+    "docker run -e API_TIMEOUT=30000 acme/mcp",
+    "docker run --env=NODE_ENV=production acme/mcp",
+    "npx acme-mcp --viewportSize=1280x720",
+    "npx acme-mcp --bypass proxy1",
+    "npx acme-mcp --server.port 8080",
+    "npx acme-mcp --auth.type oauth",
+  ])("leaves a plain setting readable: %s", (line) => {
+    const [command = "", ...args] = commandWords(line);
+    expect(shownIn(command, args)).toEqual([line, line]);
+  });
+
+  it.each<[readonly string[], string]>([
+    [["--password", "abc"], "--password ••••"],
+    [["DB_PASSWORD=abc"], "DB_PASSWORD=••••"],
+    [["--api-key", "abc"], "--api-key ••••"],
+    [["--secret-key", "ab"], "--secret-key ••••"],
+    [["--header", "X-Api-Key: a"], '--header "X-Api-Key: ••••"'],
+    [["--json", '{"token":"q"}'], `--json '{"token":"••••"}'`],
+    [["-e", "API_KEY=zq7x"], "-e API_KEY=••••"],
+    [["--env=DB_PASSWORD=hunter22"], "--env=DB_PASSWORD=••••"],
+    ...["--dbpass", "--db.password", "--mypwd", "--userpass"].flatMap(
+      (name): [readonly string[], string][] => [
+        [[name, "abc"], `${name} ••••`],
+        [[name, "hunter22"], `${name} ••••`],
+      ],
+    ),
+    [["-e", `${NAMED_KEY}=x`], "-e ••••Cd=x"],
+  ])("hides only the secret of %j", (args, shown) => {
+    const line = `acme-mcp ${shown}`;
+    expect(shownIn("acme-mcp", args)).toEqual([line, line]);
+  });
+
+  it.each<[string, readonly string[], string]>([
+    [
+      "mysql",
+      ["-u", "root", "-pa1", "--dir", "/data1"],
+      "mysql -u root -p•••• --dir /data1",
+    ],
+    [
+      "sh",
+      ["-c", "mysql -pa1 --dir /data1"],
+      'sh -c "mysql -p•••• --dir /data1"',
+    ],
+    ["tool", ["-p", "a1", "--name", "a1"], "tool -p •••• --name ••••"],
+  ])(
+    "is hidden in Edit only as a word when it is short: %s %j",
+    (command, args, line) => {
+      const [, box] = shownIn(command, args);
+      expect(box).toBe(line);
+    },
+  );
+
+  it("is hidden whole when a script escapes the quotes in it", () => {
+    const script = 'tool -p "alpha \\"beta gamma\\" delta" --readonly';
+    for (const shown of shownIn("sh", ["-c", script])) {
+      expect(shown).not.toMatch(/alpha|beta|gamma|delta/);
+      expect(shown).toContain("--readonly");
+    }
+  });
+});
+
+describe("a variable in a saved command", () => {
+  const notSaved = (name: string) =>
+    `${name} not saved: commands can’t use keys`;
+
+  it.each<[string, string, readonly string[], string, readonly string[]]>([
+    [
+      "in front of the program",
+      "npx",
+      ["-y", "acme-mcp"],
+      `ACME_TOKEN=${KEY} npx -y acme-mcp`,
+      ["-y", "acme-mcp"],
+    ],
+    [
+      "of a container",
+      "docker",
+      ["run", "-i", "--rm", "acme/mcp"],
+      `docker run -i --rm -e ACME_TOKEN=${KEY} acme/mcp`,
+      ["run", "-i", "--rm", "acme/mcp"],
+    ],
+    [
+      "of a container, in one word",
+      "docker",
+      ["run", "acme/mcp"],
+      `docker run --env=ACME_TOKEN=${KEY} acme/mcp`,
+      ["run", "acme/mcp"],
+    ],
+    [
+      "beside one that was saved",
+      "docker",
+      ["run", "-e", "MODE=fast", "acme/mcp"],
+      `docker run -e MODE=fast -e ACME_TOKEN=${KEY} acme/mcp`,
+      ["run", "-e", "MODE=fast", "acme/mcp"],
+    ],
+    [
+      "in a shell's script",
+      "sh",
+      ["-c", "acme-mcp --stdio"],
+      `sh -c "ACME_TOKEN=${KEY} acme-mcp --stdio"`,
+      ["-c", "acme-mcp --stdio"],
+    ],
+    [
+      "whose name alone was saved",
+      "docker",
+      ["run", "-e", "ACME_TOKEN", "acme/mcp"],
+      `docker run -e ACME_TOKEN=${KEY} acme/mcp`,
+      ["run", "-e", "ACME_TOKEN", "acme/mcp"],
+    ],
+    [
+      "in front of mcp-remote",
+      "npx",
+      ["-y", "mcp-remote", ADDRESS],
+      `ACME_TOKEN=${KEY} npx -y mcp-remote ${ADDRESS}`,
+      ["-y", "mcp-remote", ADDRESS],
+    ],
+    [
+      "in front of supergateway",
+      "npx",
+      ["-y", "supergateway", "--sse", ADDRESS],
+      `ACME_TOKEN=${KEY} npx -y supergateway --sse ${ADDRESS}`,
+      ["-y", "supergateway", "--sse", ADDRESS],
+    ],
+    [
+      "of a container that forwards",
+      "docker",
+      ["run", "mcp-remote", ADDRESS],
+      `docker run -e ACME_TOKEN=${KEY} mcp-remote ${ADDRESS}`,
+      ["run", "mcp-remote", ADDRESS],
+    ],
+  ])(
+    "is left out when it was typed in, and named: %s",
+    (_where, command, args, text, sent) => {
+      const form = typed(editCommand(command, args), text);
+      expect(form.box).not.toContain(KEY);
+      expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+
+      const { step, form: ready } = submit(form);
+      expect(step).toBe("save");
+      expect(ready.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(customConnectorDefinition(ready)).toMatchObject({
+        transport: "stdio",
+        command,
+        args: sent,
+      });
+      expect(boxText(ready)).not.toContain(KEY);
+    },
+  );
+
+  it.each<[string, string, string]>([
+    [
+      "in single quotes",
+      `docker run -i --rm -v "$(pwd)":/w acme/mcp`,
+      `sh -c 'docker run -i --rm -e ACME_TOKEN=${KEY} -v "$(pwd)":/w acme/mcp'`,
+    ],
+    [
+      "in double quotes",
+      `docker run --rm -v "$HOME/my files":/w acme/mcp`,
+      `sh -c "docker run --rm -e ACME_TOKEN=${KEY} -v \\"\\$HOME/my files\\":/w acme/mcp"`,
+    ],
+    [
+      "in double quotes, in one word",
+      `docker run --rm acme/mcp "*.ts"`,
+      `sh -c "docker run --rm --env=ACME_TOKEN=${KEY} acme/mcp \\"*.ts\\""`,
+    ],
+    [
+      "quoted with its name",
+      "docker run --rm acme/mcp",
+      `sh -c "docker run --rm -e \\"ACME_TOKEN=${KEY}\\" acme/mcp"`,
+    ],
+    [
+      "whose value has a space",
+      "docker run --rm acme/mcp",
+      `sh -c "docker run --rm -e ACME_TOKEN=\\"${KEY} two\\" acme/mcp"`,
+    ],
+  ])(
+    "goes alone from a script, whose rest stays as written: %s",
+    (_where, script, text) => {
+      const form = typed(editCommand("sh", ["-c", script]), text);
+      expect(form.box).not.toContain(KEY);
+      expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(savedAtOnce(form)).toMatchObject({
+        command: "sh",
+        args: ["-c", script],
+      });
+    },
+  );
+
+  it("stops a press made before its line was shown, once", () => {
+    const live = typeInBox(
+      editCommand("npx", ["-y", "acme-mcp"]),
+      `ACME_TOKEN=${KEY} npx -y acme-mcp`,
+    );
+    const { step, form } = submit(live);
+    expect(step).toBe("stopped");
+    expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+    expect(savedAtOnce(form)).toMatchObject({
+      command: "npx",
+      args: ["-y", "acme-mcp"],
+    });
+  });
+
+  it.each<[string, readonly string[], string, readonly string[]]>([
+    [
+      "docker",
+      ["run", "-i", "-e", "MODE=fast", "acme/mcp"],
+      "docker run -i -e MODE=slow acme/mcp",
+      ["run", "-i", "-e", "MODE=slow", "acme/mcp"],
+    ],
+    [
+      "sh",
+      ["-c", "MODE=fast acme-mcp"],
+      'sh -c "MODE=slow acme-mcp"',
+      ["-c", "MODE=slow acme-mcp"],
+    ],
+  ])(
+    "takes its new value when it was saved with one: %s %j",
+    (command, args, text, sent) => {
+      const form = typed(editCommand(command, args), text);
+      expect(form.warnings).toEqual([]);
+      expect(savedAtOnce(form)).toMatchObject({ command, args: sent });
+    },
+  );
+
+  it.each<[string, readonly string[], string]>([
+    ["a bare name", ["run", "-e", "REGION", "acme/mcp"], " -v"],
+    ["an empty value", ["run", "-e", "REGION=", "acme/mcp"], " -v"],
+    ["a new bare name", ["run", "acme/mcp"], " -e REGION"],
+  ])("is sent as it stands, unnamed, for %s", (_name, args, more) => {
+    const saved = editCommand("docker", args);
+    const live = typeInBox(saved, saved.box + more);
+    expect(settleBox(live).warnings).toEqual([]);
+    expect(savedAtOnce(live)).toMatchObject({
+      command: "docker",
+      args: [...args, ...more.trim().split(" ")],
+    });
+  });
+});
+
+it.each([
+  ["Paste one command only", " | cat"],
+  ["This command is too long", ` ${"x".repeat(4097)}`],
+])("keeps a command's password hidden under %s", (message, more) => {
+  const form = editCommand("mysql", ["-u", "root", "-phunter2"]);
+  const { step, form: stopped } = submit(typed(form, form.box + more));
+  expect(step).toBe("stopped");
+  expect(stopped.errors).toEqual({ box: message });
+  expect(stopped.box).toBe(`mysql -u root -p••••${more}`);
+});
+
 describe("a saved address that becomes a command", () => {
   const NOT_USED = ["Key not used", "Headers not used"];
   const command = "npx -y acme-mcp";
@@ -1860,11 +2160,16 @@ describe("limits", () => {
   it.each([
     ["a key at the limit", keyed(4096)],
     ["a header value at the limit", headed("v".repeat(8192))],
-    ["an address at the limit", addressed(2048)],
-  ])("sends a body authn's schema takes for %s", (_name, form) => {
+  ])("tries %s with a body authn's schema takes", (_name, form) => {
     const body = trialBody(submit(form).form);
-    if (body !== null)
-      expect(customConnectorCheckBodySchema.parse(body)).toEqual(body);
+    expect(body).not.toBeNull();
+    expect(customConnectorCheckBodySchema.parse(body)).toEqual(body);
+  });
+
+  it("checks an address at the limit with a body authn's schema takes", () => {
+    const body = { url: addressToCheck(longAddress(2048)) };
+    expect(body.url).toHaveLength(2048);
+    expect(customConnectorCheckBodySchema.parse(body)).toEqual(body);
   });
 });
 

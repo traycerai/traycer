@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   commandLine,
   commandWords,
@@ -6,7 +6,7 @@ import {
   readPaste,
   revealSecrets,
 } from "../custom-connector-paste";
-import { KEY, READ_CASES } from "./custom-connector-fixtures";
+import { ADDRESS, KEY, READ_CASES } from "./custom-connector-fixtures";
 
 function reading(text: string) {
   const { servers, key } = readPaste(text);
@@ -40,6 +40,79 @@ describe("reading a paste", () => {
       notes: [],
       text,
     });
+  });
+});
+
+describe("reading a settings file", () => {
+  /** The words of each command it holds, or the address of a web server. */
+  function servers(text: string) {
+    return readPaste(text).servers.map(({ kind, address }) =>
+      kind === "command" ? commandWords(address) : address,
+    );
+  }
+
+  it("reads a TOML table named __proto__ as a server like any other", () => {
+    onTestFinished(() => {
+      Reflect.deleteProperty(Object.prototype, "url");
+    });
+    const read = servers(
+      [
+        "[mcp_servers.__proto__]",
+        `url = "${ADDRESS}"`,
+        "[mcp_servers.acme]",
+        'command = "npx"',
+        'args = ["-y", "acme-mcp"]',
+      ].join("\n"),
+    );
+    expect(Object.hasOwn(Object.prototype, "url")).toBe(false);
+    expect(read).toEqual([ADDRESS, ["npx", "-y", "acme-mcp"]]);
+  });
+
+  it.each<[string, object, readonly string[]]>([
+    [
+      "a program's path with spaces, beside its arguments",
+      { command: "C:\\Program Files\\nodejs\\node.exe", args: ["s.js"] },
+      ["C:\\Program Files\\nodejs\\node.exe", "s.js"],
+    ],
+    ...[
+      "/opt/my tools/acme",
+      "~/my tools/acme",
+      "./my tools/acme",
+      "../my tools/acme",
+      "\\\\nas\\my tools\\acme.exe",
+    ].map((command): [string, object, readonly string[]] => [
+      `${command}, a path with spaces, beside its arguments`,
+      { command, args: ["--x"] },
+      [command, "--x"],
+    ]),
+    [
+      "a command line beside more arguments",
+      { command: "npx -y acme-mcp", args: ["--x"] },
+      ["npx", "-y", "acme-mcp", "--x"],
+    ],
+    [
+      "a whole command line",
+      { command: "npx -y acme-mcp" },
+      ["npx", "-y", "acme-mcp"],
+    ],
+    [
+      "a whole command line beside no arguments",
+      { command: "npx -y acme-mcp", args: [] },
+      ["npx", "-y", "acme-mcp"],
+    ],
+    [
+      "an argument that ends like a list",
+      { command: "npx", args: ["acme-mcp", ",]", ", }"] },
+      ["npx", "acme-mcp", ",]", ", }"],
+    ],
+  ])("reads %s", (_name, server, words) => {
+    const text = JSON.stringify({ mcpServers: { acme: server } });
+    expect(servers(text)).toEqual([words]);
+  });
+
+  it("leaves out trailing commas, and none inside an argument", () => {
+    const text = `{"mcpServers":{"acme":{"command":"npx","args":["a\\",]", ",]",],},},}`;
+    expect(servers(text)).toEqual([["npx", 'a",]', ",]"]]);
   });
 });
 

@@ -70,7 +70,10 @@ export function AddConnectorDialog(
     /** The services Traycer can connect itself here, offered in place of a custom one. */
     readonly services: readonly string[];
     readonly onConnect: (target: ConnectorFormTarget) => void;
-    readonly onSaved: () => void;
+    readonly onSaved: (
+      switchedOn: McpServerEnableOutcome,
+      name: string,
+    ) => void;
   },
 ): ReactNode {
   const { text, services } = props;
@@ -147,8 +150,13 @@ export function EditConnectorDialog(
   const signIn = useCustomConnectorSignIn(
     server.url === null ? null : server.serverId,
   );
-  // An answer from an earlier opening may be out of date.
-  const read = signIn.isFetchedAfterMount ? signIn.data : undefined;
+  // An answer from an earlier opening may be out of date, and stays when a read
+  // after this one fails: only a newer answer opens the form.
+  const [cachedAt] = useState(signIn.dataUpdatedAt);
+  const read =
+    signIn.isFetchedAfterMount && signIn.dataUpdatedAt !== cachedAt
+      ? signIn.data
+      : undefined;
   const ready = server.url === null || read !== undefined;
   const work = useCustomConnectorForm({
     open: () => openEditForm({ ...saved, signIn: read ?? null }),

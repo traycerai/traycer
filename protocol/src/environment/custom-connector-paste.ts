@@ -88,7 +88,7 @@ const SITE = new RegExp(
 );
 const LOCAL_SITE = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/\S*)?$/;
 const SECRET_LABEL =
-  /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pw|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_](?:key|pass|pwd)$|^(?!no[-_]).*[-_]auth$)/i;
+  /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pw|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_]key$|(?<!by|com|tres)pass$|pwd$|^(?!no[-_]).*[-_]auth$)/i;
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
 /** `sam@acme.example:password` */
@@ -193,6 +193,15 @@ function isSecretLabel(label: string): boolean {
   return SECRET_LABEL.test(label.replace(/^[^A-Za-z]+/, ""));
 }
 
+/**
+ * A name that says by itself that a short value under it is a secret:
+ * `--password`, `DB_PASSWORD`, `--api-key`, but not `--max-tokens`.
+ */
+const SHORT_SECRET_LABEL =
+  /(?:(?:api|access|secret|private|auth)[-_]?key|access[-_]?code|token|secret|passw(?:or)?d|passcode|passphrase|credential|authorization|(?<!by|com|tres)pass|pwd|(?:^|[-_])(?:pw|pat))$/i;
+/** A setting, never a secret: `--require-token true`. */
+const PLAIN_SETTING = /^(?:true|false|none|null|on|off|yes|no)$/i;
+
 const AUTH_SCHEME = /^(?:bearer|basic|token)\s+/i;
 
 /** A word as any sentence has it, without a digit, a symbol or a hyphen. */
@@ -247,15 +256,40 @@ function valueAt(text: string, label: number, at: number): string {
  * starts and no value is read twice, so a long paste is read in one pass.
  */
 function secretsIn(text: string): readonly string[] {
+  return secretsAndPlaces(text).secrets;
+}
+
+/**
+ * The secrets a text holds, and where a short one stands under a secret's
+ * name. A short one is hidden there only: elsewhere it is an ordinary letter.
+ */
+function secretsAndPlaces(text: string): {
+  readonly secrets: readonly string[];
+  readonly places: readonly (readonly [number, number])[];
+} {
   const found = new Set<string>();
+  const places: [number, number][] = [];
+  // `${NAME}` names a variable, and a person has to see which.
   const add = (value: string): void => {
-    // `${NAME}` names a variable, and a person has to see which.
     if (
       value.length >= 6 &&
       !value.includes(MARK) &&
       !/^\$\{\w+\}?$/.test(value)
     )
       found.add(value);
+  };
+  // A short value is one under a name that says so, `$NAME` and settings aside.
+  const addAt = (value: string, from: number, label: string): void => {
+    if (value.length >= 6) add(value);
+    else if (
+      value !== "" &&
+      from >= 0 &&
+      SHORT_SECRET_LABEL.test(label) &&
+      !PLAIN_SETTING.test(value) &&
+      !value.includes(MARK) &&
+      !/^\$\{?\w+\}?$/.test(value)
+    )
+      places.push([from, from + value.length]);
   };
   const addLabelled = (
     labels: RegExp,
@@ -271,7 +305,8 @@ function secretsIn(text: string): readonly string[] {
       if (match.index < read || !isSecret) continue;
       const value = valueAt(text, match.index, at);
       read = at + value.length;
-      add(take(value));
+      const taken = take(value);
+      addAt(taken, text.indexOf(taken, at), label);
     }
   };
   addLabelled(
@@ -283,7 +318,7 @@ function secretsIn(text: string): readonly string[] {
   );
   for (const [, value = ""] of text.matchAll(/\bbearer\s+([^\s"'`<>]+)/gi))
     if (!isPlainWord(value)) add(value.replace(/[.,;!?)]+$/, ""));
-  addLabelled(/(?<!\S)(--?[A-Za-z][\w-]*)\s+(?=[^\s-])/g, (value) => value);
+  addLabelled(/(?<!\S)(--?[A-Za-z][\w.:-]*)\s+(?=[^\s-])/g, (value) => value);
   for (const [, phrase = ""] of text.matchAll(
     /^[^\n:"'{]{0,40}\bpass(?:word|code|phrase)[ \t]*:[ \t]*([^\s"'].*)$/gim,
   ))
@@ -303,24 +338,37 @@ function secretsIn(text: string): readonly string[] {
   }
   for (const chunk of text.split(/[\s"'`<>,]+/)) {
     const word = chunk.replace(/[.,;!?)]+$/, "");
-    if (isSurelyKey(word)) add(word);
+    // `--env=NAME=value`: the value is judged, not the name with it, unless
+    // the name is a key itself.
+    const [name = ""] =
+      /^(?:--?[A-Za-z][\w-]*=)?(?:[A-Za-z_]\w*=)?(?=[^=])/.exec(word) ?? [];
+    const value =
+      digitCount(name) < 3 && !name.split("=").some(isSurelyKey)
+        ? word.slice(name.length)
+        : word;
+    if (isSurelyKey(value)) add(value);
     else
-      for (const part of word.split(/[=/&?#:@]+/))
+      for (const part of value.split(/[=/&?#:@]+/))
         if (isSurelyKey(part)) add(part);
   }
   for (const [, password = ""] of text.matchAll(EMAIL_LOGIN)) add(password);
   // An address with an id like this in it may need no other key.
   for (const [address] of text.matchAll(/:\/\/[^\s"'`<>]+/g))
     for (const [id] of address.matchAll(UUID)) add(id);
-  return [...found];
+  return { secrets: [...found], places };
 }
 
-/** Where a text holds these secrets. Those that overlap or touch are one part. */
+/**
+ * Where a text holds its secrets and these. Those that overlap or touch are one
+ * part.
+ */
 function hiddenParts(
   text: string,
   secrets: readonly string[],
+  at: readonly (readonly [number, number])[],
 ): readonly (readonly [number, number])[] {
-  const parts = secrets.flatMap((secret) => {
+  const { secrets: own, places } = secretsAndPlaces(text);
+  const parts = [...own, ...secrets].flatMap((secret) => {
     const found: [number, number][] = [];
     if (secret === "") return found;
     for (
@@ -332,7 +380,9 @@ function hiddenParts(
     return found;
   });
   const merged: [number, number][] = [];
-  for (const [from, to] of parts.sort(([a], [b]) => a - b)) {
+  for (const [from, to] of [...parts, ...places, ...at].sort(
+    ([a], [b]) => a - b,
+  )) {
     const last = merged.at(-1);
     if (last !== undefined && from <= last[1]) last[1] = Math.max(last[1], to);
     else merged.push([from, to]);
@@ -353,20 +403,22 @@ export function hideSecrets(
 ): { readonly text: string; readonly marks: SecretMarks } {
   return marked(
     text,
-    whole ? [[0, text.length]] : hiddenParts(text, secretsIn(text)),
+    whole ? [[0, text.length]] : hiddenParts(text, [], []),
     [],
   );
 }
 
 /**
- * As `hideSecrets`, and hides `also` too: what a command's own rule finds. Its
- * marks keep no ending, which a value written with escapes would give away.
+ * As `hideSecrets`, and hides what a command's own rule finds too: `also`
+ * wherever it stands, and the parts of the text `at` names. Their marks keep
+ * no ending, which a value written with escapes would give away.
  */
 export function hideSecretsWith(
   text: string,
   also: readonly string[],
+  at: readonly (readonly [number, number])[],
 ): { readonly text: string; readonly marks: SecretMarks } {
-  return marked(text, hiddenParts(text, [...secretsIn(text), ...also]), also);
+  return marked(text, hiddenParts(text, also, at), also);
 }
 
 function marked(
@@ -427,11 +479,28 @@ export function webAddress(text: string): string | null {
 
 /** Splits a command line as a shell would, without running or expanding any of it. */
 export function commandWords(line: string): readonly string[] {
-  const text = line.replace(/\\\r\n/g, "\\\n");
-  const words: string[] = [];
+  return commandWordsAt(line.replace(/\\\r\n/g, "\\\n")).map(
+    ({ value }) => value,
+  );
+}
+
+/** Each word `commandWords` reads, and where it is written in the line. */
+function commandWordsAt(text: string): readonly {
+  readonly value: string;
+  readonly from: number;
+  readonly to: number;
+}[] {
+  const words: { value: string; from: number; to: number }[] = [];
   let word = "";
   let quote = "";
   let open = false;
+  let from = -1;
+  const end = (to: number): void => {
+    if (open || word !== "") words.push({ value: word, from, to });
+    word = "";
+    open = false;
+    from = -1;
+  };
   for (let i = 0; i < text.length; i += 1) {
     const char = text.charAt(i);
     const next = text.charAt(i + 1);
@@ -441,20 +510,20 @@ export function commandWords(line: string): readonly string[] {
         if (next !== "\n") word += next;
         i += 1;
       } else word += char;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-      open = true;
-    } else if (char === "\\" && /[^\S\n]|["'$&|;]/.test(next)) {
-      word += next;
-      i += 1;
-      open = true;
-    } else if (/\s/.test(char) || (char === "\\" && next === "\n")) {
-      if (open || word !== "") words.push(word);
-      word = "";
-      open = false;
-    } else word += char;
+    } else if (/\s/.test(char) || (char === "\\" && next === "\n")) end(i);
+    else {
+      if (from < 0) from = i;
+      if (char === '"' || char === "'") {
+        quote = char;
+        open = true;
+      } else if (char === "\\" && /[^\S\n]|["'$&|;]/.test(next)) {
+        word += next;
+        i += 1;
+        open = true;
+      } else word += char;
+    }
   }
-  if (open || word !== "") words.push(word);
+  end(text.length);
   return words;
 }
 
@@ -548,7 +617,7 @@ function commandName(words: readonly string[]): string {
     .split(/[/\\]/)
     .filter((part) => part !== "");
   let name = (parts.pop() ?? "").replace(
-    /\.(?:m?js|ts|py|sh|exe|cmd|jar|git|tgz)$/,
+    /\.(?:[mc]?js|[mc]?ts|py|sh|exe|cmd|jar|git|tgz)$/,
     "",
   );
   if (/^(?:mcp|server|mcp-server|index|main|cli)$/.test(name))
@@ -661,6 +730,98 @@ function containerVariables(words: readonly string[]): {
     i = at;
   }
   return { words: kept, variables };
+}
+
+/**
+ * The variables a command line sets, by name: in front of the program, in a
+ * container's `-e`, and in a shell's `-c` script. A forwarder is read as a
+ * command here: what it runs is still a command.
+ */
+export function commandVariables(
+  line: string,
+): Readonly<Record<string, string>> {
+  return variablesOf(commandWords(line));
+}
+
+function variablesOf(line: readonly string[]): Variables {
+  const words = withoutAssignments(line);
+  const front = Object.fromEntries(
+    line.slice(0, line.length - words.length).map(assignment),
+  );
+  const [program = "", flag = "", script = ""] = words;
+  if (
+    /^(?:sh|bash|zsh)$/.test(program) &&
+    /^-l?c$/.test(flag) &&
+    script !== "" &&
+    !hasShellOperators(script)
+  )
+    return { ...front, ...variablesOf(commandWords(script)) };
+  return /^(?:docker|podman)$/.test(program)
+    ? { ...containerVariables(words).variables, ...front }
+    : front;
+}
+
+/**
+ * A command line without the variables named, as a pasted command leaves them
+ * out: one set in front of the program, a container's `-e NAME=value` and
+ * `--env=NAME=value`, and either inside a shell's `-c` script. Only their own
+ * characters go; the rest stays as written, quotes and all. A container's
+ * variable in `bare` keeps its `-e NAME`, which was there before its value.
+ */
+export function withoutVariables(
+  line: string,
+  names: readonly string[],
+  bare: readonly string[],
+): string {
+  const text = line.replace(/\\\r\n/g, "\\\n");
+  const words = commandWordsAt(text);
+  const values = words.map(({ value }) => value);
+  const lead = values.length - withoutAssignments(values).length;
+  const edits: (readonly [number, number, string])[] = [];
+  let last = false;
+  // A word goes with the space after it, and the last one with the line's end.
+  const cut = (first: number, to: number): void => {
+    const next = words[to + 1];
+    last ||= next === undefined;
+    edits.push([words[first]?.from ?? 0, next?.from ?? text.length, ""]);
+  };
+  values.slice(0, lead).forEach((value, at) => {
+    if (names.includes(assignment(value)[0])) cut(at, at);
+  });
+  const [program = "", flag = "", script = ""] = values.slice(lead);
+  const scriptWord = words[lead + 2];
+  if (
+    /^(?:sh|bash|zsh)$/.test(program) &&
+    /^-l?c$/.test(flag) &&
+    script !== "" &&
+    scriptWord !== undefined &&
+    !hasShellOperators(script)
+  ) {
+    // The script is cut as the shell reads it, then quoted again as one word.
+    edits.push([
+      scriptWord.from,
+      scriptWord.to,
+      commandLine([withoutVariables(script, names, bare)]),
+    ]);
+  } else if (/^(?:docker|podman)$/.test(program))
+    for (let at = lead + 1; at < values.length; at += 1) {
+      const word = values[at] ?? "";
+      const joined = word.startsWith("--env=");
+      if (!joined && word !== "-e" && word !== "--env") continue;
+      const value = joined ? at : at + 1;
+      const [name] = assignment(
+        joined ? word.slice("--env=".length) : (values[value] ?? ""),
+      );
+      const written = words[value];
+      if (names.includes(name) && bare.includes(name) && written)
+        edits.push([written.from, written.to, joined ? `--env=${name}` : name]);
+      else if (names.includes(name)) cut(at, value);
+      at = value;
+    }
+  let kept = text;
+  for (const [from, to, written] of edits.sort(([a], [b]) => b - a))
+    kept = kept.slice(0, from) + written + kept.slice(to);
+  return last ? kept.trimEnd() : kept;
 }
 
 /** A login this form can't use, and the text without it. */
@@ -903,7 +1064,17 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
   let words: readonly string[];
   if (Array.isArray(command)) words = command.map(String);
   else if (typeof command !== "string" || command === "") return null;
-  else words = /\s/.test(command) ? commandWords(command) : [command];
+  // Beside its arguments, a path is one program, spaces and all.
+  else
+    words =
+      /\s/.test(command) &&
+      !(
+        Array.isArray(args) &&
+        args.length > 0 &&
+        /^(?:[/~]|\.\.?[\\/]|\\\\|[A-Za-z]:[\\/])/.test(command)
+      )
+        ? commandWords(command)
+        : [command];
   return commandServer(
     [...words, ...(Array.isArray(args) ? args.map(String) : [])],
     texts(
@@ -928,13 +1099,44 @@ function looseJson(text: string): unknown {
   const quoted = text.includes('"')
     ? text
     : text.replace(/'/g, '"').replace(/([{,]\s*)([\w-]+)\s*:/g, '$1"$2":');
+  return (
+    (
+      parsedJson(text) ??
+      parsedJson(withoutTrailingCommas(quoted.replace(/^\s*\/\/.*$/gm, "")))
+    )?.value ?? null
+  );
+}
+
+function parsedJson(text: string): { readonly value: unknown } | null {
   try {
-    return JSON.parse(
-      quoted.replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1"),
-    );
+    return { value: JSON.parse(text) };
   } catch {
     return null;
   }
+}
+
+/** JSON without a comma before a closing bracket. Strings stay as written. */
+function withoutTrailingCommas(json: string): string {
+  const closes = /\s*[}\]]/y;
+  let out = "";
+  let quoted = false;
+  for (let i = 0; i < json.length; i += 1) {
+    const char = json.charAt(i);
+    if (quoted) {
+      if (char === "\\") {
+        out += json.slice(i, i + 2);
+        i += 1;
+        continue;
+      }
+      if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === ",") {
+      closes.lastIndex = i + 1;
+      if (closes.test(json)) continue;
+    }
+    out += char;
+  }
+  return out;
 }
 
 function jsonServers(text: string): readonly ServerDraft[] | null {
@@ -993,30 +1195,43 @@ function tomlValue(text: string): unknown {
 }
 
 function tomlServers(text: string): readonly ServerDraft[] | null {
-  const servers: Record<string, Record<string, unknown>> = {};
-  let table: Record<string, unknown> | null = null;
+  // Maps, so that a table named `__proto__` is a table like any other.
+  const servers = new Map<string, Map<string, unknown>>();
+  let table: Map<string, unknown> | null = null;
   let around = "";
   for (const line of text.split(/\r?\n/)) {
     const heading =
       /^\s*\[mcp_servers\.(?:"([^"]+)"|([\w-]+))(?:\.(\w+))?\]/.exec(line);
     if (heading !== null) {
       const [, quoted, plain = "", part] = heading;
-      const server = (servers[quoted ?? plain] ??= {});
+      const name = quoted ?? plain;
+      const server = servers.get(name) ?? new Map<string, unknown>();
+      servers.set(name, server);
       table = server;
       if (part !== undefined) {
-        table = {};
-        server[part] = table;
+        table = new Map<string, unknown>();
+        server.set(part, table);
       }
       continue;
     }
     const [, name, value] =
       /^\s*"?([\w-]+)"?\s*=\s*(.*\S)\s*$/.exec(line) ?? [];
     if (table !== null && name !== undefined && value !== undefined)
-      table[name] = tomlValue(value);
+      table.set(name, tomlValue(value));
     else around += `${line}\n`;
   }
-  const read = settingsServers(servers);
+  const read = settingsServers(tableFields(servers));
   return read.length > 0 ? read.map((server) => noted(server, around)) : null;
+}
+
+/** A TOML table as fields, each name its own field. */
+function tableFields(table: ReadonlyMap<string, unknown>): Fields {
+  return Object.fromEntries(
+    [...table].map(([name, value]) => [
+      name,
+      value instanceof Map ? tableFields(value) : value,
+    ]),
+  );
 }
 
 /** `claude mcp add …` and the same command of other clients. */

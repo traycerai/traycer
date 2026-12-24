@@ -16,7 +16,13 @@ import {
   type,
   type FormAuthn,
 } from "./custom-connector-form-test-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -68,6 +74,12 @@ function mountSaved(
   });
   fake.signIn = () => json(200, signIn);
   return fake;
+}
+
+/** As in the app, where an answer outlives the dialog that asked for it. */
+function keepsAnswers({ harness: { queryClient } }: FormAuthn): void {
+  const { queries } = queryClient.getDefaultOptions();
+  queryClient.setDefaultOptions({ queries: { ...queries, gcTime: 60_000 } });
 }
 
 /** The form of the saved connector, once it was read how it signs in. */
@@ -127,10 +139,7 @@ describe("Editing a custom connector from its row", () => {
 
   it("offers Retry when the read fails, and never shows an earlier opening's answer as current", async () => {
     const fake = mountSaved({}, WITH_KEY);
-    const { queryClient } = fake.harness;
-    const { queries } = queryClient.getDefaultOptions();
-    // As in the app, where an answer outlives the dialog that asked for it.
-    queryClient.setDefaultOptions({ queries: { ...queries, gcTime: 60_000 } });
+    keepsAnswers(fake);
     fake.signIn = () => json(500, {});
     fake.render();
     await pressRowMenu(NAME, "Edit");
@@ -165,6 +174,42 @@ describe("Editing a custom connector from its row", () => {
         .getByRole("radio", { name: "No login" })
         .getAttribute("aria-checked"),
     ).toBe("true");
+  });
+
+  it("shows no earlier opening's answer when the read of this one fails", async () => {
+    const fake = mountSaved({}, WITH_KEY);
+    keepsAnswers(fake);
+    fake.render();
+    await openEdit();
+    press("Cancel");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fake.signIn = () => json(500, {});
+    await pressRowMenu(NAME, "Edit");
+    expect(
+      await screen.findByText("Couldn't read this connector."),
+    ).toBeTruthy();
+    expect(dialog().queryByText("Saved")).toBeNull();
+    expect(dialog().queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("keeps an open form and what was typed when a later read fails", async () => {
+    const fake = mountSaved({}, WITH_KEY);
+    fake.render();
+    await openEdit();
+    type(field("Name"), "Acme work");
+    let failed = 0;
+    fake.signIn = () => {
+      failed += 1;
+      return json(500, {});
+    };
+    await act(() => fake.harness.queryClient.refetchQueries());
+
+    expect(failed).toBe(1);
+    expect(dialog().queryByText("Couldn't read this connector.")).toBeNull();
+    expect(field("Name").value).toBe("Acme work");
+    press("Save");
+    expect(await screen.findByText("Acme work saved")).toBeTruthy();
   });
 
   it("takes a saved key back after Replace, and says when someone else changed the connector", async () => {
