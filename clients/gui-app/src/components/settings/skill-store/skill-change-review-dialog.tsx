@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -85,6 +87,12 @@ import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 import { unavailableAria } from "./unavailable-aria";
 
 /**
+ * Closes the review for the chat its request was written into. Closing it any
+ * other way goes back to the skill it was opened from.
+ */
+const LeaveReview = createContext<() => void>(() => {});
+
+/**
  * One skill's waiting review, for its reviewer to end with Decline or Accept;
  * anyone else sees the same change(s) and can only close it. Close leaves them
  * waiting. When multiple competing changes wait on the same skill, a two-tab
@@ -103,6 +111,8 @@ export function SkillChangeReviewDialog(props: {
   /** The reviewer's Accept or Decline landed. */
   readonly onDecided: () => void;
   readonly onClose: () => void;
+  /** The person went on to a chat about it. */
+  readonly onLeave: () => void;
 }): ReactNode {
   const content = useRef<HTMLDivElement>(null);
   const skillKey = props.skill.skillId;
@@ -194,7 +204,9 @@ export function SkillChangeReviewDialog(props: {
         />
         {/* Each skill or change is read and drawn afresh. The header stays, so
             a step leaves focus on the stepper. */}
-        {reviewBody}
+        <LeaveReview.Provider value={props.onLeave}>
+          {reviewBody}
+        </LeaveReview.Provider>
       </DialogContent>
     </Dialog>
   );
@@ -731,7 +743,6 @@ function CompetingFooter(props: {
         quiet={false}
         disabled={props.writing}
         availableTooltip="Opens a new chat with the request written."
-        onClose={props.onClose}
       />
       <Button
         type="button"
@@ -1226,7 +1237,6 @@ function ReviewerFooter(props: {
           quiet
           disabled={writing}
           availableTooltip={null}
-          onClose={props.onClose}
         />
       )}
       <TooltipWrapper
@@ -1253,7 +1263,6 @@ function ReviewerFooter(props: {
           quiet={false}
           disabled={unavailable}
           availableTooltip="Opens a new chat with the request written."
-          onClose={props.onClose}
         />
       ) : null}
       <TooltipWrapper
@@ -1303,9 +1312,9 @@ function AgentReviewAction(props: {
   readonly quiet: boolean;
   readonly disabled: boolean;
   readonly availableTooltip: string | null;
-  readonly onClose: () => void;
 }): ReactNode {
   const agentReview = useSkillAgentReview();
+  const leave = useContext(LeaveReview);
   if (agentReview.hidden) return null;
   const noComputerReason =
     !props.disabled && !agentReview.available
@@ -1316,7 +1325,7 @@ function AgentReviewAction(props: {
     (!props.disabled && agentReview.available ? props.availableTooltip : null);
   const start = (): void => {
     if (props.disabled || !agentReview.available) return;
-    if (agentReview.launch(props.request)) props.onClose();
+    if (agentReview.launch(props.request)) leave();
   };
   return (
     <TooltipWrapper
