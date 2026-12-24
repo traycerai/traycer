@@ -1,0 +1,470 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Check, X } from "lucide-react";
+import {
+  CONNECTOR_LIST_COPY as COPY,
+  connectorFailureLine,
+  connectorShortName,
+} from "@traycer/protocol/environment/connector-list";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import {
+  ConnectorLine,
+  ConnectorRowHead,
+  ConnectorRowPanel,
+  ConnectorStatus,
+  type ConnectorTone,
+} from "./connector-list-row";
+import {
+  canCancelReturn,
+  dismissFailedReturn,
+  returnActions,
+  returnNotice,
+  type ReturnView,
+} from "./connector-return-broker";
+import { ConnectorReturnPicker } from "./connector-return-controls";
+import { useKnownConfigurationName } from "./mcp-servers-model";
+import { useReturnCode } from "./use-return-code";
+
+type AttemptPhase =
+  | "failed"
+  | "opening"
+  | "connecting"
+  | "checking"
+  | "cancelling"
+  | "cancel-failed"
+  | "choosing"
+  | "codes-spent"
+  | "browser-failed"
+  | "waiting";
+
+function attemptPhase(view: ReturnView): AttemptPhase {
+  const { kind } = view.state;
+  if (kind === "failed") return "failed";
+  if (view.doing === "cancelling") return "cancelling";
+  if (kind === "sites" || kind === "choose-github") return "choosing";
+  if (kind === "starting" || view.doing === "opening") return "opening";
+  if (view.doing === "connecting") return "connecting";
+  if (kind === "cancel-retry") return "cancel-failed";
+  if (kind !== "waiting") return "checking";
+  if (view.exhausted) return "codes-spent";
+  return view.browserFailed ? "browser-failed" : "waiting";
+}
+
+/** How an open attempt stands, in one line. */
+function attemptStatus(
+  view: ReturnView,
+  phase: Exclude<AttemptPhase, "failed">,
+  name: string,
+): { readonly tone: ConnectorTone; readonly line: string } {
+  switch (phase) {
+    case "opening":
+      return { tone: "busy", line: COPY.opening(name) };
+    case "connecting":
+      return { tone: "busy", line: COPY.connecting(name) };
+    case "checking":
+      return { tone: "busy", line: COPY.checking(name) };
+    case "cancel-failed":
+      return { tone: "failed", line: COPY.cancelFailed };
+    case "codes-spent":
+      return { tone: "failed", line: COPY.tooManyCodes };
+    case "browser-failed":
+      return { tone: "failed", line: COPY.browserFailed };
+    case "cancelling":
+    case "choosing":
+      return { tone: "busy", line: COPY.waiting(name) };
+    case "waiting": {
+      const line = view.second
+        ? COPY.oneMoreApproval(view.workspace)
+        : COPY.waiting(name);
+      const copied = view.state.kind === "waiting" && view.state.copied;
+      return {
+        tone: "busy",
+        line: copied ? `${line} · ${COPY.linkCopied}` : line,
+      };
+    }
+  }
+}
+
+/** Copies what the person can send to whoever has to act. */
+export function CopyMessageButton(props: {
+  readonly message: string;
+}): ReactNode {
+  const { copied, copy } = useClipboardCopy({
+    resetMs: 2_000,
+    onSuccess: null,
+    onError: null,
+  });
+  return (
+    <Button type="button" variant="outline" onClick={() => copy(props.message)}>
+      {copied ? <Check aria-hidden /> : null}
+      {copied ? COPY.copied : COPY.copyMessage}
+    </Button>
+  );
+}
+
+function CancelButton({ view }: { readonly view: ReturnView }): ReactNode {
+  return (
+    <Button type="button" variant="ghost" onClick={returnActions(view).cancel}>
+      {COPY.cancel}
+    </Button>
+  );
+}
+
+/** The other ways on, for somebody whose browser trip didn't work out. */
+function TroubleMenu(props: {
+  readonly view: ReturnView;
+  readonly onEnterCode: () => void;
+}): ReactNode {
+  const { view } = props;
+  const actions = returnActions(view);
+  const limited = view.busy || view.copyLimit;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="outline">
+          {COPY.havingTrouble}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-max min-w-48">
+        <DropdownMenuItem disabled={limited} onSelect={actions.openAgain}>
+          {COPY.openAgain}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={limited}
+          onSelect={() => actions.submit({ kind: "copy" })}
+        >
+          {COPY.copyLink}
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={view.busy} onSelect={props.onEnterCode}>
+          {COPY.enterCode}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** What can be done about an open attempt now. */
+function AttemptActions(props: {
+  readonly view: ReturnView;
+  readonly onEnterCode: () => void;
+}): ReactNode {
+  const { view } = props;
+  const actions = returnActions(view);
+  switch (attemptPhase(view)) {
+    case "failed":
+    case "connecting":
+    case "choosing":
+      return null;
+    case "opening":
+      return <CancelButton view={view} />;
+    case "cancelling":
+      return (
+        <Button type="button" variant="ghost" disabled>
+          {COPY.cancel}
+          <MutedAgentSpinner />
+        </Button>
+      );
+    case "checking":
+      // A connection the server ended is only read again. It has no buttons.
+      return view.state.kind === "rereading" ? null : (
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={view.busy}
+            onClick={actions.refresh}
+          >
+            {COPY.refresh}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={!canCancelReturn(view)}
+            onClick={actions.cancel}
+          >
+            {COPY.cancel}
+          </Button>
+        </>
+      );
+    case "cancel-failed":
+      return (
+        <Button type="button" variant="outline" onClick={actions.cancel}>
+          {COPY.cancelAgain}
+        </Button>
+      );
+    case "codes-spent":
+      return (
+        <>
+          <Button type="button" onClick={actions.restart}>
+            {COPY.startAgain}
+          </Button>
+          <CancelButton view={view} />
+        </>
+      );
+    case "browser-failed":
+      return (
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={view.busy || view.copyLimit}
+            onClick={() => actions.submit({ kind: "copy" })}
+          >
+            {COPY.copyLink}
+          </Button>
+          <Button
+            type="button"
+            disabled={view.busy || view.copyLimit}
+            onClick={actions.openAgain}
+          >
+            {COPY.tryAgain}
+          </Button>
+          <CancelButton view={view} />
+        </>
+      );
+    case "waiting":
+      return (
+        <>
+          <TroubleMenu view={view} onEnterCode={props.onEnterCode} />
+          <CancelButton view={view} />
+        </>
+      );
+  }
+}
+
+/** "7k4mq2xd" as the return page shows it: "7K4M-Q2XD". */
+function shownReturnCode(typed: string): string {
+  const code = typed
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .toUpperCase()
+    .slice(0, 8);
+  return code.length > 4 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+}
+
+/** Where the code from the browser's last page is typed. */
+function ReturnCodeEntry(props: {
+  readonly view: ReturnView;
+  readonly name: string;
+  readonly onBack: () => void;
+}): ReactNode {
+  const { view, name } = props;
+  const inputId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [edited, setEdited] = useState(false);
+  const { preview, lookup, submit } = useReturnCode(view, input);
+  const recognised = preview?.kind === "verified";
+  // What refused the last code stands until the person types another.
+  const standing = edited ? null : returnNotice(view);
+  const refusal = preview !== null && !recognised ? preview.line : standing;
+  // The person asked for this field, from a menu that is gone by now.
+  useEffect(() => input.current?.focus(), []);
+  return (
+    <div className="flex min-w-0 flex-col gap-2.5">
+      <form
+        className="flex flex-col gap-1.5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <label htmlFor={inputId} className="text-ui-xs font-medium">
+          {COPY.returnCode}
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Input
+            id={inputId}
+            ref={input}
+            className="flex-1 basis-36"
+            placeholder="XXXX-XXXX"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            aria-invalid={refusal !== null || undefined}
+            aria-describedby={`${inputId}-line`}
+            data-private=""
+            data-1p-ignore=""
+            data-lpignore="true"
+            onChange={(event) => {
+              const field = event.currentTarget;
+              // A rewrite would move a caret that is inside the code, and
+              // would drop the letters a phone keyboard still composes.
+              if (
+                field.selectionStart === field.value.length &&
+                !(
+                  event.nativeEvent instanceof InputEvent &&
+                  event.nativeEvent.isComposing
+                )
+              )
+                field.value = shownReturnCode(field.value);
+              setEdited(true);
+              lookup(field.value);
+            }}
+          />
+          <Button type="submit" disabled={!recognised}>
+            {COPY.connect}
+          </Button>
+          <Button type="button" variant="ghost" onClick={props.onBack}>
+            {COPY.back}
+          </Button>
+        </div>
+      </form>
+      <span id={`${inputId}-line`} role="status">
+        {recognised ? (
+          <ConnectorLine tone="done">
+            {preview.label === null ? name : `${name} · ${preview.label}`}
+          </ConnectorLine>
+        ) : (
+          <ConnectorLine tone={refusal === null ? "plain" : "failed"}>
+            {refusal ?? COPY.codeWarning}
+          </ConnectorLine>
+        )}
+      </span>
+    </div>
+  );
+}
+
+interface AttemptProps {
+  readonly view: ReturnView;
+  /** The connector's name as its row shows it. */
+  readonly title: string;
+  readonly catalogueId: string | null;
+}
+
+/** A connector's row while it is being connected. */
+export function ConnectorAttempt(props: AttemptProps): ReactNode {
+  const { view, title, catalogueId } = props;
+  /** The approval whose code is being typed. The next one starts without. */
+  const [typing, setTyping] = useState<number | null>(null);
+  const name = connectorShortName(catalogueId, title);
+  const phase = attemptPhase(view);
+  if (phase === "failed") return null;
+  const entering = typing === view.phase && phase === "waiting";
+  const status = attemptStatus(view, phase, name);
+  const notice = returnNotice(view);
+  // Linear's admin-only page never returns here. The next start avoids it.
+  const offersNonAdmin =
+    phase === "waiting" &&
+    !entering &&
+    view.catalogueId === "linear" &&
+    view.asksForEvents;
+  return (
+    <>
+      <ConnectorRowHead
+        name={title}
+        catalogueId={catalogueId}
+        wraps={phase === "waiting" || phase === "browser-failed"}
+        status={
+          <ConnectorStatus name={title} tone={status.tone} line={status.line}>
+            {offersNonAdmin ? (
+              <>
+                {" · "}
+                <Button
+                  type="button"
+                  variant="plain-link"
+                  size="inline-xs"
+                  className="underline"
+                  onClick={returnActions(view).restart}
+                >
+                  {COPY.notAnAdmin}
+                </Button>
+              </>
+            ) : null}
+          </ConnectorStatus>
+        }
+        actions={
+          entering ? null : (
+            <AttemptActions
+              view={view}
+              onEnterCode={() => setTyping(view.phase)}
+            />
+          )
+        }
+      />
+      {entering ? (
+        <ConnectorRowPanel>
+          <ReturnCodeEntry
+            view={view}
+            name={name}
+            onBack={() => setTyping(null)}
+          />
+        </ConnectorRowPanel>
+      ) : null}
+      {phase === "choosing" ? (
+        <ConnectorRowPanel>
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-ui-sm">
+            <ConnectorReturnPicker view={view} />
+          </div>
+        </ConnectorRowPanel>
+      ) : null}
+      {entering || notice === null ? null : (
+        <ConnectorRowPanel>
+          <span role="alert">
+            <ConnectorLine tone="failed">{notice}</ConnectorLine>
+          </span>
+        </ConnectorRowPanel>
+      )}
+    </>
+  );
+}
+
+/** A connector's row after connecting it failed. */
+export function ConnectorAttemptFailed(
+  props: AttemptProps & {
+    /** What else its row still offers, null for nothing. */
+    readonly menu: ReactNode;
+  },
+): ReactNode {
+  const { view, title, catalogueId } = props;
+  const environment = useKnownConfigurationName();
+  const failure = connectorFailureLine(
+    view.failure ?? { code: "unknown", reason: null, approvalUrl: null },
+    { catalogueId, name: title, environment },
+  );
+  return (
+    <ConnectorRowHead
+      name={title}
+      catalogueId={catalogueId}
+      wraps={failure.message !== null}
+      status={
+        <ConnectorStatus
+          name={title}
+          tone={failure.waitsForSomeone ? "waiting" : "failed"}
+          line={failure.line}
+        >
+          {null}
+        </ConnectorStatus>
+      }
+      actions={
+        <>
+          {failure.message === null ? null : (
+            <CopyMessageButton message={failure.message} />
+          )}
+          {failure.retry ? (
+            <Button type="button" onClick={returnActions(view).again}>
+              {COPY.tryAgain}
+            </Button>
+          ) : null}
+          {props.menu}
+          <Button
+            type="button"
+            variant="muted"
+            size="icon"
+            aria-label={COPY.dismiss}
+            onClick={() => dismissFailedReturn(view)}
+          >
+            <X />
+          </Button>
+        </>
+      }
+    />
+  );
+}

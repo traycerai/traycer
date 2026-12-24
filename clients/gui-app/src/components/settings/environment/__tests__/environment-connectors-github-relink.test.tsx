@@ -36,17 +36,14 @@ import {
   ConfigurationSourceBoundary,
   type CloudConfigurationTarget,
 } from "@/components/settings/environment/configuration-source-boundary";
-import { GithubFeedback } from "@/components/settings/environment/github-connector-row";
 import {
   connectorKey,
   deliverConnectorReturn,
   refreshConnectorReturns,
   returnView,
   subscribeReturns,
-  type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
-import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import type {
   EnvironmentDescriptorV11,
@@ -66,7 +63,6 @@ import {
 import {
   CONNECTOR_SERVICES_PATH,
   githubAccount,
-  githubRow,
   githubSelection,
 } from "./environment-connectors-support";
 import {
@@ -976,155 +972,4 @@ describe("the relink offer under the real configuration boundary", () => {
     expect(wire.prepares()).toEqual([]);
     expect(runtime.opened).toEqual([]);
   });
-});
-
-describe("GithubFeedback", () => {
-  const FAILED_INSTALL: ReturnView = {
-    github: true,
-    key: "github-install",
-    name: "GitHub",
-    catalogueId: "github",
-    phase: 1,
-    state: { kind: "failed" },
-    busy: false,
-    cancelling: false,
-    exhausted: false,
-    copyLimit: false,
-    workspace: null,
-    asksForEvents: false,
-    line: FAILED_LINE,
-    relink: true,
-  };
-
-  function connectionOf(input: {
-    readonly accounts: readonly GithubConnectorAccount[] | null;
-    readonly busy: boolean;
-    readonly isFetching: boolean;
-    readonly link: () => void;
-  }): GithubConnection {
-    return {
-      row:
-        input.accounts === null ? undefined : githubRow(input.accounts, false),
-      isFetching: input.isFetching,
-      busy: input.busy,
-      waiting: false,
-      opener: null,
-      message: null,
-      install: FAILED_INSTALL,
-      person: null,
-      connect: () => undefined,
-      link: input.link,
-      disconnect: () => undefined,
-    };
-  }
-
-  it("shows Link my account beside the failed line when every condition holds", () => {
-    render(
-      <GithubFeedback
-        connection={connectionOf({
-          accounts: [],
-          busy: false,
-          isFetching: false,
-          link: () => undefined,
-        })}
-        relink={() => undefined}
-      />,
-    );
-
-    expect(screen.getByText(FAILED_LINE)).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: LINK })).toHaveLength(1);
-  });
-
-  /** A feedback surface that must show the failed line and no Link. */
-  interface WithoutLink {
-    readonly title: string;
-    readonly accounts: readonly GithubConnectorAccount[] | null;
-    readonly marker: (() => void) | null;
-  }
-
-  const WITHOUT_LINK: readonly WithoutLink[] = [
-    { title: "the surface does not allow it", accounts: [], marker: null },
-    {
-      title: "a connected account sits beside a waiting one",
-      accounts: [
-        githubAccount(1, {}),
-        githubAccount(2, {
-          status: "awaiting_approval",
-          statusReason: "github_install_requested",
-        }),
-      ],
-      marker: (): void => undefined,
-    },
-    {
-      title: "the row has not been read",
-      accounts: null,
-      marker: (): void => undefined,
-    },
-  ];
-
-  it.each(WITHOUT_LINK)(
-    "shows the failed line and no Link my account when $title",
-    ({ accounts, marker }) => {
-      render(
-        <GithubFeedback
-          connection={connectionOf({
-            accounts,
-            busy: false,
-            isFetching: false,
-            link: () => undefined,
-          })}
-          relink={marker}
-        />,
-      );
-
-      expect(screen.getByText(FAILED_LINE)).toBeTruthy();
-      expect(screen.queryByRole("button", { name: LINK })).toBeNull();
-    },
-  );
-
-  it("marks the person press and calls link once for one press", () => {
-    const calls: string[] = [];
-    render(
-      <GithubFeedback
-        connection={connectionOf({
-          accounts: [],
-          busy: false,
-          isFetching: false,
-          link: () => calls.push("link"),
-        })}
-        relink={() => calls.push("mark")}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: LINK }));
-
-    expect(calls).toEqual(["mark", "link"]);
-  });
-
-  it.each([
-    { title: "the connection is busy", busy: true, isFetching: false },
-    { title: "the services read is refreshing", busy: false, isFetching: true },
-  ])(
-    "disables Link my account while $title, and marks and calls nothing",
-    ({ busy, isFetching }) => {
-      const calls: string[] = [];
-      render(
-        <GithubFeedback
-          connection={connectionOf({
-            accounts: [],
-            busy,
-            isFetching,
-            link: () => calls.push("link"),
-          })}
-          relink={() => calls.push("mark")}
-        />,
-      );
-      const button = screen.getByRole("button", { name: LINK });
-
-      fireEvent.click(button);
-
-      expect(button).toHaveProperty("disabled", true);
-      expect(calls).toEqual([]);
-    },
-  );
 });

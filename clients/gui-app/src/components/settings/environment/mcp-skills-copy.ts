@@ -9,35 +9,6 @@ import { teamCustodySentence } from "@/lib/sandboxes/secrets-page-copy";
  * tab. `name` is the configuration's: "Personal" or the team's.
  */
 
-/**
- * Which providers use a server, mid-line after "·": every provider,
- * one, a few by name, or none.
- */
-export function providersPhrase(
-  using: readonly string[],
-  total: number,
-): string {
-  if (using.length === 0) return "no provider uses it";
-  if (using.length === total) return "all providers";
-  const [first, second, third] = using;
-  if (using.length === 1) return `${first} only`;
-  if (using.length === 2) return `${first}, ${second}`;
-  if (using.length === 3) return `${first}, ${second} and ${third}`;
-  return `${first}, ${second} and ${using.length - 2} more`;
-}
-
-/** A server switched off for everyone. */
-export const DISABLED_SERVER_PHRASE = "disabled · no provider uses it";
-
-/** A server's tool count as a host reported it. */
-export function toolCountPhrase(count: number): string {
-  return count === 1 ? "1 tool" : `${count} tools`;
-}
-
-export function serverSwitchLabel(enabled: boolean): string {
-  return enabled ? "Enabled" : "Disabled";
-}
-
 /** A failed send of the Enabled switch. */
 export function serverSwitchFailed(server: string, enabled: boolean): string {
   return `Couldn't turn ${server} ${enabled ? "on" : "off"}. Try again.`;

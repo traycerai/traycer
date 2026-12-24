@@ -70,6 +70,10 @@ export function McpServerDialog(props: {
     readonly name: string;
     readonly url: string;
   } | null;
+  /** What the Name field of a new connector starts with. */
+  readonly startingName?: string;
+  /** The control that opened it, where focus returns. */
+  readonly returnFocusTo?: HTMLElement | null;
   readonly lockName?: boolean;
   readonly displayName?: string;
   readonly tokenOnly?: boolean;
@@ -84,9 +88,14 @@ export function McpServerDialog(props: {
   const source = useConfigurationSource();
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
-  const [form, setForm] = useState<McpServerForm>(() =>
-    initialDialogForm(server, props.initialEntry, props.tokenOnly === true),
-  );
+  const [form, setForm] = useState<McpServerForm>(() => {
+    const initial = initialDialogForm(
+      server,
+      props.initialEntry,
+      props.tokenOnly === true,
+    );
+    return { ...initial, name: props.startingName ?? initial.name };
+  });
   const [problem, setProblem] = useState<string | null>(null);
   const update: FormUpdate = (patch) =>
     setForm((current) => ({ ...current, ...patch }));
@@ -162,7 +171,11 @@ export function McpServerDialog(props: {
         if (!open) props.onClose();
       }}
     >
-      <DialogContent className="flex flex-col" aria-describedby={undefined}>
+      <DialogContent
+        className="flex flex-col"
+        aria-describedby={undefined}
+        returnFocusTo={props.returnFocusTo}
+      >
         <ServerDialogHeader
           title={
             server === null

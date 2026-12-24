@@ -1239,26 +1239,38 @@ build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
-The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
-from `environment.configuration.mcpServers.list`, under **Connected** or
-**Available**, with **Add custom** above the list. A connected catalogue
-service shows its mark, name, account, bots and **Disconnect**. One switched
-off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
-viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
-Microsoft Teams, beside Connect until the row is connected. After that press
-the page rereads the services on each return to the app until Teams is
-connected. It does the same while a GitHub account is suspended, but a Connect
+The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
+list in two parts (`environment-connector-list.tsx`), with search and **Add
+custom** beside its title. **Your connectors** holds a row for everything
+connected, being connected, or added by hand. **Add a connector** holds a tile
+for every other service, filtered by category; a search looks through both parts
+and every category. The words and the order of the services are the dashboard's
+too, so they live in `protocol/src/environment/connector-list.ts`.
+A row is a mark, a name, one line on how it stands, and what can be done now; the
+rest is in its ⋯ menu, which is absent where it would hold nothing. Rows that
+need the person come first (`connector-list-model.ts`). Pressing a tile connects:
+the service becomes a row, and focus goes with it (`use-connector-focus.ts`) and
+back when it is cancelled, dismissed or disconnected.
+A row being connected (`connector-attempt.tsx`) says so under the name, beside
+**Having trouble?** (Open again, Copy link, Enter return code) and Cancel. Open
+again and Copy link give a new link for the same attempt. The row follows the
+browser by itself when the app gets the focus. A cancel that didn't go through
+says so and can only be cancelled again.
+**Tools** opens the switches in the row (`connector-tools-panel.tsx`), staged
+until **Save changes**. There is no shared Mixed switch. Reading never changes a
+toggle. Each provider keeps its existing cache and discovery polling.
+GitHub's row (`github-list-row.tsx`) has a line for each account, with that
+account's Tools and Disconnect in its own ⋯; GitHub's own ⋯ links the person's
+account or connects another one. A signed-in Teams row adds **Add to a team**,
+which opens Microsoft Teams, beside Reconnect until the row is connected. After
+that press the page rereads the services on each return to the app until Teams
+is connected. It does the same while a GitHub account is suspended, but a Connect
 view doesn't.
-Disconnect ends the sign-in; for a pasted credential, or a server that needs
-none, it asks first and then removes the server, or disconnects the whole
-service where its events are connected. A connector added by hand shows
-its transport and an Enabled switch, and Remove is a trash button that
-confirms. There is no Edit button and no Tools button. Opening a card stages
-one switch per tool until **Save changes**. Providers are named in the
-**Server details** line. There is no shared Mixed switch. Tool names on this
-page truncate, with the full name on hover; a provider tab's tool names still
-wrap. Reading never changes a toggle. Each provider keeps its existing cache
-and discovery polling.
+Disconnect asks first and ends the sign-in; for a pasted credential, or a server
+that needs none, it removes the server, or disconnects the whole service where
+its events are connected. Someone who can't change connectors sees tiles that
+can't be pressed, and Tools read-only. Tool names on this page truncate, with the
+full name on hover; a provider tab's tool names still wrap.
 Add (`mcp-server-dialog.tsx`) writes `mcpServers.put@1.1`; a remote server's
 Secret is picked from the configuration's secrets or typed, and a command
 server is refused one. Remove asks first, naming where the server goes from,

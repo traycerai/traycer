@@ -115,7 +115,7 @@ export interface GuardedConnectorFence {
   readonly read: ConnectorServicesFencedRead | null;
 }
 
-type ConnectorAction =
+export type ConnectorAction =
   | {
       kind: "create";
       environmentId: string;

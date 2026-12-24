@@ -18,6 +18,11 @@ interface SettingsPanelShellProps {
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
   /**
+   * Several controls beside the title, each placed on the header's own line, so
+   * a narrow page can wrap one of them under the title and keep the rest there.
+   */
+  headerControls?: ReactNode;
+  /**
    * Stretch the panel to the settings scroll container's height so its body can
    * own an internal scroll instead of growing the outer settings overlay scroll.
    * The body's root element must stretch (e.g. `h-full`). Screen-size aware: the
@@ -41,6 +46,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     titleInfo,
     description,
     headerAction,
+    headerControls,
     fillHeight,
     wide,
     bodyClassName,
@@ -66,7 +72,12 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           compact ? "mb-4" : "mb-8",
         )}
       >
-        <div className="min-w-0 space-y-2">
+        <div
+          className={cn(
+            "min-w-0 space-y-2",
+            headerControls !== undefined && "mr-auto",
+          )}
+        >
           <div className="flex items-center gap-2">
             <h1
               className={cn(
@@ -92,6 +103,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         {headerAction === undefined ? null : (
           <div className="shrink-0">{headerAction}</div>
         )}
+        {headerControls}
       </header>
       <div
         data-settings-panel-body

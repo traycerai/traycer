@@ -276,6 +276,9 @@ const buttonVariants = cva(
         // words, so it is their hover and their click.
         "activity-row":
           "h-auto min-w-0 max-w-full shrink justify-start gap-2 rounded-sm px-1 py-1 text-left text-ui-sm font-normal",
+        // How many things a list row holds, opening them under it: `default`
+        // that gives its padding back to the row's text in a narrow list.
+        "row-count": cn(DEFAULT_BUTTON_SIZE, "@max-[560px]:px-1.5"),
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",

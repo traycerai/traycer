@@ -249,7 +249,7 @@ export function AddSkillDialog(props: {
             />
           </div>
         ) : null}
-        <GithubFeedback connection={github} relink={null} />
+        <GithubFeedback connection={github} />
       </DialogContent>
     </Dialog>
   );
