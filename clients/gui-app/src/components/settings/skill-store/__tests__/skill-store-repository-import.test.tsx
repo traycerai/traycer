@@ -870,7 +870,9 @@ describe("imported skill mode transitions and history restore confirmations", ()
     await user.click(
       within(confirmAgain).getByRole("button", { name: "Auto-update" }),
     );
-    await findNotice("Set to Auto-update.");
+    await findNotice(
+      "Set to Auto-update. The edits made here stay in History.",
+    );
     expect(shell.writes()).toEqual([
       {
         kind: "set_mode",

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ExternalLink, MoreHorizontal, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
@@ -6,7 +12,10 @@ import {
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -75,6 +84,7 @@ import {
   takeAgainDescription,
   takeAgainTitle,
   waitingLine,
+  whileWaiting,
   type SkillMark,
   type SkillSettingOption,
 } from "./skill-dialog-words";
@@ -211,8 +221,13 @@ function useSkillSettingOptions(
       ? (skill.owner.environmentId ?? pageEnvironmentId)
       : null,
   );
-  if (followed === null)
-    return skillModeOptions(source, skill.owner.kind === "user");
+  if (followed === null) {
+    const options = skillModeOptions(source, skill.owner.kind === "user");
+    // The setting a skill has already stays as it is offered.
+    return skill.mode === "self_evolving"
+      ? options
+      : whileWaiting(options, skill.waiting);
+  }
   const mayPropose =
     repositories.data?.some(
       (repository) =>
@@ -869,6 +884,12 @@ function SkillWaitingLine(props: {
   );
 }
 
+/**
+ * The update's line goes once it is taken, and its button with it. While the
+ * write is out it is `aria-disabled`, not `disabled`, which would drop the
+ * focus: the button keeps it, and as it goes hands it to the skill's dialog.
+ * Otherwise the Settings dialog behind would take it.
+ */
 function TakeUpdateButton(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
@@ -876,14 +897,33 @@ function TakeUpdateButton(props: {
 }): ReactNode {
   const take = useSkillTakeUpdate(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const node = button.current;
+    return () => {
+      if (node === document.activeElement)
+        node?.closest<HTMLElement>('[role="dialog"]')?.focus();
+    };
+  }, []);
   return (
     <Button
+      ref={button}
       type="button"
       size="sm"
-      disabled={writing}
-      onClick={() => take.mutate(props.update)}
+      aria-disabled={writing || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={() => {
+        if (!writing) take.mutate(props.update);
+      }}
     >
-      {take.isPending ? <MutedAgentSpinner /> : null}
+      {take.isPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+          tone="inherit"
+        />
+      ) : null}
       Take update
     </Button>
   );

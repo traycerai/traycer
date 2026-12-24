@@ -133,6 +133,7 @@ describe("the write answer", () => {
       mode: "frozen",
       held: [{ environmentName: "Acme" }],
       released: [],
+      resetFromCustomized: false,
     });
     expect(
       skillWrittenSchema.safeParse({
@@ -191,6 +192,7 @@ describe("the mode and update source", () => {
     expect(untouchedRepo.mode).toBe("supervised");
     expect(untouchedRepo.source).toEqual({
       kind: "repo",
+      home: "traycer",
       label: "acme/skills",
       refKind: "branch",
       ref: null,
@@ -206,6 +208,7 @@ describe("the mode and update source", () => {
     expect(skillIsCustomized(untouchedRepo)).toBe(false);
     expect(customizedRepo.source).toEqual({
       kind: "repo",
+      home: "traycer",
       label: "acme/skills",
       refKind: "branch",
       ref: null,
@@ -221,6 +224,7 @@ describe("the mode and update source", () => {
     expect(skillIsCustomized(customizedRepo)).toBe(true);
     expect(fullRepo.source).toEqual({
       kind: "repo",
+      home: "traycer",
       label: "acme/skills",
       refKind: "pinned",
       ref: "4f2a9c1000000000000000000000000000000000",

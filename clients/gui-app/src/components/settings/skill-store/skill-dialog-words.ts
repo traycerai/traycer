@@ -7,6 +7,10 @@ import type {
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
+import {
+  DECIDE_FIRST,
+  sourceUpdateName,
+} from "@/lib/skill-store/skill-store-words";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -59,17 +63,18 @@ export const NAME_IS_TRAYCERS =
 /** The tooltip on what a member sees and only an admin changes. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
-/** One choice of a skill's dropdown, and the line under its name. */
+/** One choice of a skill's dropdown, and the line under its name: what it means, or why it is off. */
 export interface SkillSettingOption<Setting extends SkillSetting> {
   readonly setting: Setting;
   readonly description: string;
+  readonly off: boolean;
 }
 
 function option<Setting extends SkillSetting>(
   setting: Setting,
   description: string,
 ): SkillSettingOption<Setting> {
-  return { setting, description };
+  return { setting, description, off: false };
 }
 
 /**
@@ -103,6 +108,32 @@ export function skillModeOptions(
     ),
     option("frozen", frozenWithSource(source)),
   ];
+}
+
+/**
+ * The same with what waits on the skill. Self-evolving puts a change that
+ * waits alone in use, and leaves a repository's update waiting. It is off
+ * while there is something to decide first: a removal, or several at once.
+ */
+export function whileWaiting(
+  options: readonly SkillSettingOption<SkillMode>[],
+  waiting: readonly WaitingChange[],
+): readonly SkillSettingOption<SkillMode>[] {
+  const change = waiting.at(0);
+  if (change === undefined) return options;
+  const off = waiting.length > 1 || change.gone;
+  if (!off && sourceUpdateName(change) !== null) return options;
+  return options.map((each) =>
+    each.setting === "self_evolving"
+      ? {
+          ...each,
+          off,
+          description: off
+            ? DECIDE_FIRST
+            : `${each.description} The change that waits is then in use.`,
+        }
+      : each,
+  );
 }
 
 /**

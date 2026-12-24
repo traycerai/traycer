@@ -57,11 +57,12 @@ export function SkillModeSelect<Setting extends SkillSetting>(props: {
           </span>
         </TooltipWrapper>
         <SelectContent align="end" className="w-[min(90vw,24rem)]">
-          {props.options.map(({ setting, description }) => (
+          {props.options.map(({ setting, description, off }) => (
             <SelectItem
               key={setting}
               value={setting}
               textValue={skillModeLabel(setting)}
+              disabled={off}
               data-testid={`skill-mode-option-${setting}`}
             >
               <span className="flex min-w-0 flex-col gap-0.5 py-1">

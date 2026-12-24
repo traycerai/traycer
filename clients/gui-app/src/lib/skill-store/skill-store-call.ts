@@ -32,6 +32,7 @@ import {
   type SkillRepositoryScanAnswer,
   type SkillWritten,
 } from "./skill-store-answers";
+import { DECIDE_FIRST } from "./skill-store-words";
 import {
   skillPlacesAnswerSchema,
   type SkillPlacesAnswer,
@@ -97,6 +98,7 @@ const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
     "skill_source_followed",
     "It is followed already. Its new skills come by themselves.",
   ],
+  ["skill_decide_first", DECIDE_FIRST],
 ]);
 
 /** The line a refusal's notice shows under the first; undefined for one the app cannot explain. */

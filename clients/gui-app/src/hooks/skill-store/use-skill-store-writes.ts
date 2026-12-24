@@ -282,17 +282,17 @@ function modeSetNotice(
 ): string | null {
   if (answer.outcome !== "mode_set") return null;
   const label = skillModeLabel(setting);
-  if (setting === "self_evolving") {
-    const released = answer.released.length;
-    if (released === 0) return `Set to ${label}.`;
-    if (released === 1)
-      return `Set to ${label}. The waiting change is now in use.`;
-    return `Set to ${label}. ${String(released)} waiting changes are now in use.`;
-  }
+  const set = answer.resetFromCustomized
+    ? `Set to ${label}. The edits made here stay in History.`
+    : `Set to ${label}.`;
+  if (setting === "self_evolving")
+    return answer.released.length === 0
+      ? set
+      : `${set} The waiting change is now in use.`;
   const held = answer.held.length;
-  if (held === 0) return `Set to ${label}.`;
-  if (held === 1) return `Set to ${label}. A change that was in use now waits.`;
-  return `Set to ${label}. ${String(held)} changes that were in use now wait.`;
+  if (held === 0) return set;
+  if (held === 1) return `${set} A change that was in use now waits.`;
+  return `${set} ${String(held)} changes that were in use now wait.`;
 }
 
 /**

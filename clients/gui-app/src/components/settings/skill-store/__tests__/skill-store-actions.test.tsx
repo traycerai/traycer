@@ -240,38 +240,24 @@ describe("changing the skill setting", () => {
     },
   );
 
-  it.each([
-    {
-      released: 1,
-      notice: "Set to Self-evolving. The waiting change is now in use.",
-    },
-    {
-      released: 3,
-      notice: "Set to Self-evolving. 3 waiting changes are now in use.",
-    },
-  ])(
-    "says what setting Self-evolving put into use when $released change(s) were waiting",
-    async ({ released, notice }) => {
-      const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
-      shell.onWrite = () =>
-        answered({
-          outcome: "mode_set",
-          skillId: "notes",
-          mode: "self_evolving",
-          held: [],
-          released: Array.from({ length: released }, () => ({
-            environmentName: "Acme",
-          })),
-        });
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-      const dialog = await openSkill(user);
+  it("says that setting Self-evolving put the waiting change into use", async () => {
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
+    shell.onWrite = () =>
+      answered({
+        outcome: "mode_set",
+        skillId: "notes",
+        mode: "self_evolving",
+        held: [],
+        released: [{ environmentName: "Acme" }],
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
 
-      chooseSkillMode(dialog, "self_evolving");
+    chooseSkillMode(dialog, "self_evolving");
 
-      await findNotice(notice);
-    },
-  );
+    await findNotice("Set to Self-evolving. The waiting change is now in use.");
+  });
 
   it("leaves the setting where it was and says it could not update when the server refuses", async () => {
     const shell = shellWith(notes({}));
