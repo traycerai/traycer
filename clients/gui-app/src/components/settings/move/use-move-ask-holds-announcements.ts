@@ -1,5 +1,5 @@
 import { useThisComputer } from "@/components/settings/move/this-computer";
-import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
+import { useThisComputersMoveUnpolled } from "@/components/settings/move/use-this-computers-move";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
@@ -21,7 +21,7 @@ import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
  */
 export function useMoveAskHoldsAnnouncements(enabled: boolean): boolean {
   const computer = useThisComputer();
-  const move = useThisComputersMove(computer, enabled);
+  const move = useThisComputersMoveUnpolled(computer, enabled);
   const answered = useOnboardingStore((state) => state.moveInvitationAnswered);
   const sheetOpen = useMoveSheetStore((state) => state.target !== null);
   const onePlanOpen = useOnePlanMoveStore((state) => state.request !== null);
