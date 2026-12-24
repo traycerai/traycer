@@ -1,6 +1,7 @@
 import type {
   ActivityChange,
   ActivitySkill,
+  Author,
   PullRequestEvent,
 } from "./skill-store-answers";
 import { authorName } from "./skill-store-words";
@@ -92,9 +93,46 @@ function knownMaker({ by, approvedBy }: ActivityChange): string | null {
   return by.person;
 }
 
+/** What an admin accepted, as Needs approval calls it. A change of where it applies is a Change. */
+function acceptedKind({ change, before, by }: ActivityChange): string {
+  if (change.kind === "removed") return "Removal";
+  // Also a new skill that was in use here while the other environments waited.
+  if (before === null) return "New skill";
+  return by.source === null ? "Change" : "Update";
+}
+
+/**
+ * Who a row names: the admin for a change they accepted, which happened when
+ * they did, and else who made it.
+ */
+export function runBy(run: ChangeRun): Author {
+  const { by, approvedBy } = run[0];
+  return approvedBy === null
+    ? by
+    : {
+        person: approvedBy,
+        avatarUrl: null,
+        bot: null,
+        source: null,
+        agent: null,
+      };
+}
+
+/**
+ * What an admin accepted and whose it was, which the row leaves out for the
+ * admin's name. Null for a run nobody had to accept.
+ */
+export function acceptedFrom(run: ChangeRun): string | null {
+  const [change] = run;
+  return change.approvedBy === null
+    ? null
+    : `${acceptedKind(change)} from ${authorName(change.by)}`;
+}
+
 /** What a run of changes did to the skill. A save that edited it and moved it did both. */
 export function runWords(run: ChangeRun): string {
-  const { change } = run[0];
+  const { change, approvedBy } = run[0];
+  if (approvedBy !== null) return `${acceptedKind(run[0])} accepted`;
   if (run.length > 1)
     return run[run.length - 1].change.kind === "created"
       ? "Created and edited"

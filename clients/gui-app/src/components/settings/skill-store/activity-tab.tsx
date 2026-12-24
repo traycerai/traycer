@@ -22,10 +22,12 @@ import {
   ACTIVITY_PERIODS,
   OPENING_PERIOD,
   SINCE_SEEN,
+  acceptedFrom,
   changeRuns,
   endsRemoved,
   isNewSince,
   noChangesIn,
+  runBy,
   runWords,
   viewOf,
   type ActivityPeriod,
@@ -341,8 +343,7 @@ function ChangeRow(props: {
       opens={props.opens}
       onOpen={props.onOpen}
       happened={runWords(run)}
-      author={run[0].by}
-      whoLead={null}
+      who={<Who author={runBy(run)} lead={null} note={acceptedFrom(run)} />}
       at={run[0].at}
     >
       {view === null ? null : (
@@ -377,8 +378,7 @@ function PullRequestRow(props: {
       opens={props.opens}
       onOpen={props.onOpen}
       happened={`Pull request #${String(event.number)} ${event.kind}`}
-      author={event.by}
-      whoLead="Proposed by"
+      who={<Who author={event.by} lead="Proposed by" note={null} />}
       at={event.at}
     >
       <Button
@@ -408,9 +408,7 @@ function ActivityRow(props: {
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly happened: string;
-  readonly author: Author;
-  /** Words before who did it, which give way to the name; null for none. */
-  readonly whoLead: string | null;
+  readonly who: ReactNode;
   readonly at: number;
   readonly children: ReactNode;
 }): ReactNode {
@@ -462,7 +460,7 @@ function ActivityRow(props: {
         role="cell"
         className="flex min-w-0 text-muted-foreground @max-xl/skills:row-start-3 @max-xl/skills:ps-3"
       >
-        <Who author={props.author} lead={props.whoLead} />
+        {props.who}
       </div>
       <div
         role="cell"
@@ -513,21 +511,23 @@ export function ActivityTabDot(props: {
 }
 
 /**
- * Who did it on one line, whole on hover with where they did it. When `lead`
- * and the name do not fit beside each other, the name wraps under it and only
- * the name's line shows; a name too long for that line is cut.
+ * Who did it on one line, whole on hover with `note`, or without one with where
+ * they did it. When `lead` and the name do not fit beside each other, the name
+ * wraps under it and only the name's line shows; a name too long for that line
+ * is cut.
  */
 function Who(props: {
   readonly author: Author;
   readonly lead: string | null;
+  readonly note: string | null;
 }): ReactNode {
   const { author, lead } = props;
   const name = authorName(author);
-  const where = authorWhere(author);
+  const more = props.note ?? authorWhere(author);
   const whole = lead === null ? name : `${lead} ${name}`;
   return (
     <TooltipWrapper
-      label={where === null ? whole : `${whole}. ${where}`}
+      label={more === null ? whole : `${whole}. ${more}`}
       side="top"
       sideOffset={undefined}
       align="start"

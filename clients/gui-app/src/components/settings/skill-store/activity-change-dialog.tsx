@@ -11,6 +11,8 @@ import {
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
+  acceptedFrom,
+  runBy,
   runWords,
   type ChangeRun,
   type ChangeView,
@@ -52,6 +54,12 @@ export function ActivityChangeDialog(props: {
   const { opens } = props;
   const { skill, run, view } = props.viewed;
   const age = useCompactRelativeTime(run[0].at);
+  const who = authorName(runBy(run));
+  const accepted = acceptedFrom(run);
+  const whatAndWho =
+    accepted === null
+      ? `${runWords(run)} · ${who}`
+      : `${accepted} · Accepted by ${who}`;
   return (
     <Dialog
       open
@@ -72,7 +80,7 @@ export function ActivityChangeDialog(props: {
               {skill.name}
             </DialogTitle>
             <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {runWords(run)} · {authorName(run[0].by)} · {age}
+              {whatAndWho} · {age}
             </span>
           </div>
           <DialogClose asChild>
