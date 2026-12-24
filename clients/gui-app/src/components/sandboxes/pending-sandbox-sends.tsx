@@ -97,6 +97,10 @@ import {
 } from "@/components/composer/sandbox-setup-line";
 import { RestedTaskMessageLine } from "@/components/sandboxes/rested-task-message-line";
 import {
+  queueOwnerBlobClient,
+  useEarlyImageUpload,
+} from "@/components/sandboxes/use-early-image-upload";
+import {
   StoppedSandboxSendReceipts,
   StoppedSandboxSendReceiptStrip,
 } from "@/components/sandboxes/stopped-sandbox-send-receipts";
@@ -202,7 +206,6 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
-import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import type {
   NestedFocusProvenance,
@@ -1405,6 +1408,7 @@ function PendingSendDelivery(
     sandbox.environment,
     props.chatLineReady,
   );
+  useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
   useEffect(() => {
     if (delivering) markSandboxDeliveryReadiness(send.id, environment);
@@ -2753,16 +2757,6 @@ async function contentForHost(
   readonly content: JsonContent;
   readonly attachmentsByHash: boolean;
 } | null> {
-  const ownerClient: DraftBlobClient = {
-    request: (method, params) =>
-      sendsAsQueueOwner(client, ownerUserId)
-        ? client.request(method, params)
-        : Promise.reject(new Error("Queued send account changed")),
-    requestWithOptions: (method, params, options) =>
-      sendsAsQueueOwner(client, ownerUserId)
-        ? client.requestWithOptions(method, params, options)
-        : Promise.reject(new Error("Queued send account changed")),
-  };
   const plan = planAttachmentsByHash(content);
   if (plan.eligible.length === 0 && plan.ineligible.length === 0) {
     return { content, attachmentsByHash: false };
@@ -2773,7 +2767,7 @@ async function contentForHost(
     createAttachmentsByHashSupported(hostId, "epic.createChat")
       ? await confirmAttachmentsByHash({
           hostId,
-          client: ownerClient,
+          client: queueOwnerBlobClient(client, ownerUserId),
           plan,
           ownerUserId,
           onProgress: null,
