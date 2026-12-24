@@ -1106,10 +1106,9 @@ describe("<TabStrip />", () => {
     expect(position("Reveal in task panel")).toBeGreaterThanOrEqual(0);
     expect(position("Copy path")).toBeLessThan(position("Split right"));
     expect(position("Split right")).toBeLessThan(position("Split down"));
-    expect(position("Split down")).toBeLessThan(position("More splits"));
-    expect(position("More splits")).toBeLessThan(
-      position("Reveal in task panel"),
-    );
+    expect(position("Split down")).toBeLessThan(position("Split left"));
+    expect(position("Split left")).toBeLessThan(position("Split up"));
+    expect(position("Split up")).toBeLessThan(position("Reveal in task panel"));
     expect(position("Reveal in task panel")).toBeLessThan(position("Close"));
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy path" }));
 

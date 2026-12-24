@@ -74,6 +74,112 @@ function inputFill(
 }
 
 describe("colours index.css mixes from every built-in theme", () => {
+  it.each(MODES)(
+    "keeps picker details and unavailable choices readable, mode=%s",
+    (mode) => {
+      const lightInkShares = [
+        ...surfaceCss.matchAll(
+          /color-mix\(in srgb, var\(--popover-foreground\) (\d+)%, black\)/g,
+        ),
+      ].map((match) => Number(match[1]) / 100);
+      expect(lightInkShares).toHaveLength(3);
+      const rowShares = [
+        ...surfaceCss.matchAll(
+          /--menu-row-fill:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/g,
+        ),
+      ].map((match) => Number(match[1]) / 100);
+      const edgeShares = [
+        ...surfaceCss.matchAll(
+          /--menu-row-edge:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/g,
+        ),
+      ].map((match) => Number(match[1]) / 100);
+      const mutedShare =
+        /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
+          css,
+        );
+      const draculaShare =
+        /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
+          surfaceCss,
+        );
+      const surfaceShare =
+        /--raised-surface:\s*color-mix\(in srgb,\s*var\(--popover\)\s*(\d+)%/.exec(
+          css,
+        );
+      if (
+        rowShares.length !== 3 ||
+        edgeShares.length !== 2 ||
+        mutedShare === null ||
+        draculaShare === null ||
+        surfaceShare === null
+      )
+        throw new Error("Missing picker contrast rules");
+      for (const preset of themePresets()) {
+        const tokens = resolveThemeTokens(preset, mode);
+        const foreground = themeToken(tokens, "--foreground");
+        const popover = themeToken(tokens, "--popover");
+        const plate =
+          mode === "light"
+            ? popover
+            : compositeOverBackground(
+                foreground,
+                1 - Number(surfaceShare[1]) / 100,
+                popover,
+              );
+        const fill = compositeOverBackground(
+          foreground,
+          mode === "light"
+            ? rowShares[0]
+            : rowShares[preset === "everforest" ? 2 : 1],
+          plate,
+        );
+        const inks =
+          mode === "light"
+            ? lightInkShares.map((share) =>
+                compositeOverBackground(
+                  themeToken(tokens, "--popover-foreground"),
+                  share,
+                  "#000000",
+                ),
+              )
+            : [
+                compositeOverBackground(
+                  "#ffffff",
+                  1 -
+                    Number(
+                      preset === "dracula" ? draculaShare[1] : mutedShare[1],
+                    ) /
+                      100,
+                  themeToken(tokens, "--muted-foreground"),
+                ),
+                themeToken(tokens, "--popover-foreground"),
+              ];
+        for (const ink of inks) {
+          expect(
+            contrastRatio(ink, plate),
+            `${preset} unavailable`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(ink, fill),
+            `${preset} picker detail`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+        const edge = compositeOverBackground(
+          foreground,
+          edgeShares[mode === "light" ? 0 : 1],
+          fill,
+        );
+        expect(
+          contrastRatio(edge, fill),
+          `${preset} row edge inside`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(edge, plate),
+          `${preset} row edge outside`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+
   it("keeps desktop dark menu text readable on raised and highlighted surfaces", () => {
     const surface =
       /--raised-surface:\s*color-mix\(in srgb,\s*var\(--popover\)\s*(\d+)%/.exec(

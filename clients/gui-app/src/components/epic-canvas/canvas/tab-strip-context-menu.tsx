@@ -4,9 +4,6 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
-  ContextMenuSub,
-  ContextMenuSubTrigger,
-  ContextMenuSubContent,
 } from "@/components/ui/context-menu";
 
 import {
@@ -157,9 +154,6 @@ function PrimaryTabMenuItems(props: TabStripContextMenuProps): ReactNode {
           Copy path
         </ContextMenuItem>
       )}
-      {canRename || onOpenUsage !== null || onCopyFilePath !== null ? (
-        <ContextMenuSeparator />
-      ) : null}
     </>
   );
 }
@@ -213,26 +207,18 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         <PanelBottom className="size-4" />
         Split down
       </ContextMenuItem>
-      <ContextMenuSub>
-        <ContextMenuSubTrigger>
-          <PanelLeft className="size-4" />
-          More splits
-        </ContextMenuSubTrigger>
-        <ContextMenuSubContent>
-          <ContextMenuItem
-            onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
-          >
-            <PanelLeft className="size-4" />
-            Split left
-          </ContextMenuItem>
-          <ContextMenuItem
-            onSelect={() => onSplit(groupId, tabId, "vertical", true)}
-          >
-            <PanelTop className="size-4" />
-            Split up
-          </ContextMenuItem>
-        </ContextMenuSubContent>
-      </ContextMenuSub>
+      <ContextMenuItem
+        onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
+      >
+        <PanelLeft className="size-4" />
+        Split left
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={() => onSplit(groupId, tabId, "vertical", true)}
+      >
+        <PanelTop className="size-4" />
+        Split up
+      </ContextMenuItem>
       {revealRow === null ? (
         <RevealInSidebarItem onSelect={() => onRevealInSidebar(tab)} />
       ) : (

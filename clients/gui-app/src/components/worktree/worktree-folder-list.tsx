@@ -100,7 +100,7 @@ export function WorktreeFolderList(props: WorktreeFolderListProps): ReactNode {
             ref={searchInputRef}
             placeholder="Search repo, branch, or path…"
           />
-          <WorktreeFolderNoMatchReporter />
+          <WorktreeFolderNoMatchReporter selectedValue={initialValue} />
           <CommandList>
             <CommandNoMatch things="folders" empty={props.emptyMessage} />
             <CommandGroup>

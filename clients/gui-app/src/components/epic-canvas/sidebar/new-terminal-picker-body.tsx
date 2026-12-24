@@ -290,7 +290,9 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-border/60 bg-muted/20 px-2.5 py-2.5">
         <div className="min-w-0 text-xs text-muted-foreground">
-          {filterBlocksLaunch ? <span>Choose a matching folder.</span> : null}
+          {filterBlocksLaunch ? (
+            <span role="status">Choose a matching folder.</span>
+          ) : null}
           <TerminalFolderRetry
             visible={bindingsQuery.isError || hasUnverifiedRows}
             pending={bindingsQuery.isFetching}

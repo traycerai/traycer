@@ -18,8 +18,12 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -120,6 +124,21 @@ createRoot(root).render(
             </DropdownMenuItem>
             <DropdownMenuItem variant="destructive">Sign out</DropdownMenuItem>
             <DropdownMenuItem disabled>Unavailable</DropdownMenuItem>
+            <DropdownMenuItem disabledReason="Open the task first">
+              Rename fixture
+            </DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>More options</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuItem>Nested option</DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger>Touch actions</DropdownMenuTrigger>
+          <DropdownMenuContent appearance="touch-menu">
+            <DropdownMenuItem>Touch option</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <ContextMenu>
@@ -147,13 +166,19 @@ createRoot(root).render(
             />
             <CommandList>
               <CommandGroup>
-                <CommandItem value="one">One</CommandItem>
+                <CommandItem value="one">
+                  <span>One</span>
+                  <span data-picker-detail="" className="text-muted-foreground">
+                    Detail
+                  </span>
+                </CommandItem>
               </CommandGroup>
             </CommandList>
           </Command>
           <button type="button" data-labels-panel-row="" data-active="">
             Carrier QA
           </button>
+          <Input aria-label="Search fixture labels" data-labels-panel-row="" />
         </div>
         <div
           data-slot="popover-content"
@@ -161,10 +186,27 @@ createRoot(root).render(
           className="w-72 rounded-md border"
         >
           <WorktreeFolderList
-            rows={[terminalFolder]}
+            rows={[
+              terminalFolder,
+              {
+                ...terminalFolder,
+                runningDir: "/work/checking",
+                branch: "checking",
+              },
+            ]}
             selectedRow={terminalFolder}
             secondaryLabel={(row) => row.runningDir}
-            rowBadge={() => null}
+            rowBadge={(row) =>
+              row.branch === "checking"
+                ? {
+                    label: "checking",
+                    pending: true,
+                    disabled: true,
+                    tone: "neutral",
+                    detail: "Checking folder",
+                  }
+                : null
+            }
             onSelect={() => undefined}
             autoFocusSearch={false}
             emptyMessage="No folders"

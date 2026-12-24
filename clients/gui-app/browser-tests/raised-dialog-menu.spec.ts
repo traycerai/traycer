@@ -357,7 +357,7 @@ test("destructive text and keyboard outlines remain readable in every built-in t
         ),
         `${mode}/${id} ordinary edge`,
       ).toBeGreaterThanOrEqual(3);
-      await page.keyboard.press("End");
+      await page.keyboard.press("ArrowDown");
       await expect(danger).toBeFocused();
       const focus = await read();
       const entry = {
@@ -383,7 +383,7 @@ test("destructive text and keyboard outlines remain readable in every built-in t
   console.warn(`PAINTED_MENU_CONTRAST ${JSON.stringify(measured)}`);
   await page.emulateMedia({ forcedColors: "active" });
   await page.keyboard.press("Home");
-  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowDown");
   await expect(danger).toBeFocused();
   const forced = await danger.evaluate((item) => ({
     style: getComputedStyle(item).outlineStyle,
@@ -515,6 +515,10 @@ test("hidden tab search and selection remain legible in every dark theme", async
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(fixture("raised-dialog-menu"));
+  await page.addStyleTag({
+    content:
+      "*, *::before, *::after { transition: none !important; animation: none !important; }",
+  });
   const input = page.getByRole("combobox", { name: "Search hidden tabs" });
   const item = page.locator(
     '[data-hidden-tabs-picker] [data-slot="command-item"][data-selected="true"]',
@@ -612,4 +616,155 @@ test("hidden tab search and selection remain legible in every dark theme", async
     expect(entry.placeholder, id).toBeGreaterThanOrEqual(4.5);
   }
   console.warn("HIDDEN_TABS_CONTRAST", JSON.stringify(measured));
+});
+
+test("submenu cues stay on rows without painting the labels search field", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(fixture("raised-dialog-menu"));
+  await page.getByRole("button", { name: "Account actions" }).click();
+  const parent = page.getByRole("menuitem", { name: "More options" });
+  await parent.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(
+    page.getByRole("menuitem", { name: "Nested option" }),
+  ).toBeVisible();
+  await expect(parent).toHaveAttribute("data-state", "open");
+  expect(
+    await parent.evaluate((element) => getComputedStyle(element).boxShadow),
+  ).toMatch(/1px.*inset/);
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(parent).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.emulateMedia({ forcedColors: "none" });
+  const search = page.getByRole("textbox", { name: "Search fixture labels" });
+  await search.focus();
+  const normal = await search.evaluate(
+    (element) => getComputedStyle(element).boxShadow,
+  );
+  await search.evaluate((element) => element.setAttribute("data-active", ""));
+  expect(
+    await search.evaluate((element) => getComputedStyle(element).boxShadow),
+  ).toBe(normal);
+});
+
+test("desktop-width touch menus retain their own appearance", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(fixture("raised-dialog-menu"));
+  await page.getByRole("button", { name: "Touch actions" }).click();
+  const row = page.getByRole("menuitem", { name: "Touch option" });
+  await row.focus();
+  await expect(row).toHaveAttribute("data-highlighted", "");
+  expect(
+    await row.evaluate((element) => getComputedStyle(element).boxShadow),
+  ).not.toMatch(/1px.*inset/);
+  await page.emulateMedia({ forcedColors: "active" });
+  expect(
+    await row.evaluate((element) => getComputedStyle(element).outlineOffset),
+  ).not.toBe("-2px");
+});
+
+for (const width of [390, 1440]) {
+  test(`native phone keeps its menu appearance at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${fixture("raised-dialog-menu")}?phone=1`);
+    await page.getByRole("button", { name: "Account actions" }).click();
+    const row = page.getByRole("menuitem", { name: "Settings" });
+    await row.focus();
+    await expect(row).toHaveAttribute("data-highlighted", "");
+    expect(
+      await row.evaluate((element) => getComputedStyle(element).boxShadow),
+    ).not.toMatch(/1px.*inset/);
+  });
+}
+
+test("picker details and unavailable rows stay readable in all themes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(fixture("raised-dialog-menu"));
+  await page.addStyleTag({
+    content:
+      "*, *::before, *::after { transition: none !important; animation: none !important; }",
+  });
+  const hidden = page.locator(
+    '[data-hidden-tabs-picker] [data-slot="command-item"][data-selected="true"]',
+  );
+  const folder = page.locator(
+    '[data-testid="new-terminal-picker-scroller"] [data-slot="command-item"][data-selected="true"]',
+  );
+  const disabledFolder = page.locator(
+    '[data-testid="new-terminal-picker-scroller"] [data-slot="command-item"][aria-disabled="true"]',
+  );
+  await page.getByRole("button", { name: "Account actions" }).click();
+  const unavailable = page.getByRole("menuitem", { name: "Rename fixture" });
+  await unavailable.focus();
+  await expect(unavailable).toHaveAttribute("aria-disabled", "true");
+  await expect(unavailable).toBeFocused();
+  for (const mode of ["light", "dark"] as const) {
+    for (const { id } of THEME_PRESETS) {
+      await page.evaluate(
+        ([preset, scheme]) => window.__setRaisedPreset(preset, scheme),
+        [id, mode] as const,
+      );
+      await nextFrames(page, 2);
+      for (const [row, surfaceSelector, details] of [
+        [hidden, "[data-hidden-tabs-picker]", "[data-picker-detail]"],
+        [
+          folder,
+          '[data-testid="new-terminal-picker-scroller"]',
+          'span[dir="ltr"]',
+        ],
+        [
+          disabledFolder,
+          '[data-testid="new-terminal-picker-scroller"]',
+          'span[dir="ltr"]',
+        ],
+        [unavailable, '[data-slot="dropdown-menu-content"]', null],
+      ] as const) {
+        const colors = await row.evaluate(
+          (element, input) => {
+            const surface = element.closest(input.surfaceSelector);
+            if (!(surface instanceof HTMLElement))
+              throw new Error("Missing picker surface");
+            const style = getComputedStyle(element);
+            const detail =
+              input.details === null
+                ? element
+                : element.querySelector(input.details);
+            if (!(detail instanceof Element)) throw new Error("Missing detail");
+            return {
+              ink: getComputedStyle(detail).color,
+              fill: style.backgroundColor,
+              plate: getComputedStyle(surface).backgroundColor,
+              opacity: style.opacity,
+              edge: style.boxShadow,
+            };
+          },
+          { surfaceSelector, details },
+        );
+        expect(Number(colors.opacity), `${mode}/${id} opacity`).toBe(1);
+        expect(
+          paintedContrast(colors.ink, colors.fill, colors.plate),
+          `${mode}/${id} ${surfaceSelector}`,
+        ).toBeGreaterThanOrEqual(4.5);
+        if (row === hidden || row === folder) {
+          expect(
+            paintedContrast(shadowInk(colors.edge), colors.fill, colors.plate),
+            `${mode}/${id} inside edge`,
+          ).toBeGreaterThanOrEqual(3);
+          expect(
+            paintedContrast(shadowInk(colors.edge), colors.plate, colors.plate),
+            `${mode}/${id} outside edge`,
+          ).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
+  }
 });

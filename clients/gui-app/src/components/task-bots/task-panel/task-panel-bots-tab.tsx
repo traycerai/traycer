@@ -194,6 +194,7 @@ import {
 import {
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
+  TaskPanelScrollerContext,
 } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
@@ -364,6 +365,7 @@ function TaskBotsList(
   },
 ): ReactNode {
   const { epicId, tabId } = props;
+  const scroller = use(TaskPanelScrollerContext);
   const pressOpensMenu = useCoarsePointer();
   const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
@@ -624,9 +626,22 @@ function TaskBotsList(
           <button
             type="button"
             className="text-foreground underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() =>
-              useTaskPanelStore.getState().setThreadFilter(tabId, "all")
-            }
+            onClick={(event) => {
+              if (
+                event.currentTarget ===
+                event.currentTarget.ownerDocument.activeElement
+              ) {
+                const scope =
+                  event.currentTarget.closest("[data-epic-sidebar-panel]") ??
+                  scroller;
+                scope
+                  ?.querySelector<HTMLButtonElement>(
+                    '[data-testid="task-panel-bots-filter"]',
+                  )
+                  ?.focus();
+              }
+              useTaskPanelStore.getState().setThreadFilter(tabId, "all");
+            }}
           >
             Show all threads
           </button>

@@ -218,7 +218,10 @@ export function TeammateRowsFixture(): ReactNode {
         >
           <TeammateTaskBotsContext value={TEAMMATES}>
             <div className="h-dvh bg-canvas p-4 text-canvas-foreground">
-              <div className="h-96 w-80 overflow-y-auto">
+              <div
+                data-epic-sidebar-panel
+                className="h-96 w-80 overflow-y-auto"
+              >
                 <TaskPanelBotsTab
                   epicId={EPIC_ID}
                   tabId={VIEW_TAB_ID}

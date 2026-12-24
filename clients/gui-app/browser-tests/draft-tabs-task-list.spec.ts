@@ -41,6 +41,13 @@ test.describe("side column at 1280x800", () => {
   test("lists the tasks and the one draft, not Settings or History", async ({
     page,
   }) => {
+    await page.goto(`${fixture("side-tab-strip")}?edge=left`);
+    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+    // Four single rows and one split pair; the draft must not add another.
+    await expect(page.getByTestId("task-list-count")).toHaveText("5");
+    await expect(
+      page.getByTestId("split-tab-group-fixture-split"),
+    ).toBeVisible();
     await page.goto(`${fixture("side-tab-strip")}?edge=left&drafts=1`);
     await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
     await nextFrames(page, 6);
@@ -48,7 +55,11 @@ test.describe("side column at 1280x800", () => {
 
     const ids = await rowIds(page.locator("body"));
     expectOneDraftAndNoSystemTabs(ids);
+    expect(ids.filter((id) => id.startsWith("tab-epic"))).toHaveLength(6);
+    await expect(
+      page.getByTestId("split-tab-group-fixture-split"),
+    ).toBeVisible();
     await expect(page.getByTestId("task-list-count")).toHaveText("5");
-    await expect(page.getByText("Tasks, 5", { exact: true })).toBeAttached();
+    await expect(page.getByRole("button", { name: "Tasks, 5" })).toBeVisible();
   });
 });
