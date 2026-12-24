@@ -119,12 +119,8 @@ export class CanvasFrameRegistry {
   update(path: string, update: Partial<CanvasSelectionFrame>): void {
     const previous = this.get(path);
     const next = { ...previous, ...update };
-    if (
-      next.bridge !== previous.bridge ||
-      next.frame !== previous.frame ||
-      next.source !== previous.source ||
-      next.sha256 !== previous.sha256
-    )
+    // The page can take an edit in, or be reported at it, under an open field.
+    if (next.bridge !== previous.bridge || next.frame !== previous.frame)
       next.retype = null;
     this.frames.set(path, next);
     const previousAdopted = adoptedFrameText(previous);

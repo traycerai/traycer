@@ -5,6 +5,7 @@ import {
   followInsertedIds,
   forgetInsertedId,
   insertedText,
+  isBehindFile,
   joinBoardOrder,
   noteMissedRevision,
   noteServedRevision,
@@ -36,15 +37,13 @@ describe("an offset followed through the ids written since it was read", () => {
   it("moves by every id written before it", () => {
     const file = picked("boards/two.html");
     recordInsertedId(file, FIRST, {
-      at: 10,
-      length: 5,
+      shifts: [{ at: 10, length: 5 }],
       sha256After: SECOND,
       textAfter: "second",
       authority: null,
     });
     recordInsertedId(file, SECOND, {
-      at: 20,
-      length: 7,
+      shifts: [{ at: 20, length: 7 }],
       sha256After: THIRD,
       textAfter: "third",
       authority: null,
@@ -56,11 +55,92 @@ describe("an offset followed through the ids written since it was read", () => {
     });
   });
 
+  it("moves by the changes before the element in a version, and by none after it", () => {
+    const file = picked("boards/two-places.html");
+    recordInsertedId(file, FIRST, {
+      shifts: [
+        { at: 50, length: 3 },
+        { at: 10, length: -4 },
+      ],
+      sha256After: SECOND,
+      textAfter: "second",
+      authority: null,
+    });
+
+    expect(followInsertedIds(file, SECOND)).toMatchObject({
+      element: { marker: 36 },
+    });
+  });
+
+  it("ends on the version a file is at after a text was typed back", () => {
+    const file = picked("boards/typed-back.html");
+    const changed = {
+      ...file,
+      servedSha256: SECOND,
+      element: canvasElement({ marker: 45 }),
+    };
+    recordInsertedId(file, FIRST, {
+      shifts: [{ at: 10, length: 5 }],
+      sha256After: SECOND,
+      textAfter: "second",
+      authority: null,
+    });
+    recordInsertedId(file, SECOND, {
+      shifts: [{ at: 10, length: -5 }],
+      sha256After: FIRST,
+      textAfter: "first",
+      authority: null,
+    });
+    const places = () =>
+      [file, changed]
+        .map((selection) => followInsertedIds(selection, null))
+        .map((moved) => [moved?.servedSha256, moved?.element.marker]);
+
+    expect(places()).toEqual([
+      [FIRST, 40],
+      [FIRST, 40],
+    ]);
+
+    recordInsertedId(file, FIRST, {
+      shifts: [{ at: 10, length: 2 }],
+      sha256After: THIRD,
+      textAfter: "third",
+      authority: null,
+    });
+
+    expect(places()).toEqual([
+      [THIRD, 42],
+      [THIRD, 42],
+    ]);
+  });
+
+  it("says a version is behind the file until it or a later one is served", () => {
+    const file = picked("boards/behind.html");
+    recordInsertedId(file, FIRST, {
+      shifts: [{ at: 10, length: 5 }],
+      sha256After: SECOND,
+      textAfter: "second",
+      authority: null,
+    });
+    recordInsertedId(file, SECOND, {
+      shifts: [{ at: 20, length: 7 }],
+      sha256After: THIRD,
+      textAfter: "third",
+      authority: null,
+    });
+    const behind = () =>
+      [FIRST, SECOND, THIRD].map((sha256) => isBehindFile(file, sha256));
+    expect(behind()).toEqual([true, true, false]);
+
+    noteServedRevision(file, SECOND);
+
+    expect(behind()).toEqual([false, true, false]);
+  });
+
   it("is unknown on a revision no id of this app led to", () => {
     const file = picked("boards/unknown.html");
     recordInsertedId(file, FIRST, {
-      at: 10,
-      length: 5,
+      shifts: [{ at: 10, length: 5 }],
       sha256After: SECOND,
       textAfter: "second",
       authority: null,
@@ -72,8 +152,7 @@ describe("an offset followed through the ids written since it was read", () => {
   it("forgets an id once the file is put back to before it", () => {
     const file = picked("boards/put-back.html");
     recordInsertedId(file, FIRST, {
-      at: 10,
-      length: 5,
+      shifts: [{ at: 10, length: 5 }],
       sha256After: SECOND,
       textAfter: "second",
       authority: null,
@@ -92,8 +171,7 @@ describe("how long the ids written to a file are kept", () => {
 
   beforeEach(() => {
     recordInsertedId(file, FIRST, {
-      at: 10,
-      length: 5,
+      shifts: [{ at: 10, length: 5 }],
       sha256After: SECOND,
       textAfter: "second",
       authority: null,
@@ -143,8 +221,7 @@ describe("how long the ids written to a file are kept", () => {
 
   const recordSecondId = () =>
     recordInsertedId(file, SECOND, {
-      at: 20,
-      length: 7,
+      shifts: [{ at: 20, length: 7 }],
       sha256After: THIRD,
       textAfter: "third",
       authority: null,

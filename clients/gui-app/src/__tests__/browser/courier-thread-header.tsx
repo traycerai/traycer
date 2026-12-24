@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
+import type {
+  ThreadStart,
+  ThreadStartMessage,
+} from "@traycer/protocol/host/epic/thread-starts";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
@@ -38,7 +41,8 @@ import { createPageQueryClient } from "./page-query-client";
  * shows at the row's right end; `?detailed=1` puts the thread in Detailed view,
  * where the eye is the labelled pill. `?start=present|removed|unknown` makes the
  * thread start from a message, has the thread's computer answer that, and draws
- * the thread's opening line under the header; `?theme=dark` draws it dark. `?reply=1` also draws the message box's reply bar, with a quote to cancel.
+ * the thread's opening line under the header, over the message `?message=bot|person`
+ * says it started from; `?theme=dark` draws it dark. `?reply=1` also draws the message box's reply bar, with a quote to cancel.
  *
  * `?path=N` makes the thread one at level N: started from the bot at 1, else
  * from the thread above it, each started from the one before, so the header
@@ -67,6 +71,18 @@ const START: ThreadStart | null =
   START_PARAM === "unknown"
     ? START_PARAM
     : null;
+/** `?message=bot|person`: the message the thread started from, by whom. */
+const START_MESSAGES = new Map<string | null, ThreadStartMessage>([
+  [
+    "bot",
+    {
+      from: "bot",
+      text: "The rollout plan is **ready**.\n\n- Tuesday: the invoices index\n- Wednesday: the payment worker",
+    },
+  ],
+  ["person", { from: "person", text: "Can you check the rollout plan?" }],
+]);
+const START_MESSAGE = START_MESSAGES.get(PARAMS.get("message")) ?? null;
 if (PARAMS.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
 const PATH_PARAM = PARAMS.get("path");
@@ -103,6 +119,7 @@ const messengerFactory = createFixtureMessengerFactory({
           chatId: "thread-header-thread",
           ownerUserId: OWNER_ID,
           start: START ?? "unknown",
+          ...(START_MESSAGE === null ? {} : { message: START_MESSAGE }),
         },
       ],
     }),

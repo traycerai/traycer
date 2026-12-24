@@ -8,6 +8,7 @@ import {
   noteMissedRevision,
   noteStampedTid,
   recordInsertedId,
+  type BoardFile,
 } from "@/lib/comments/board-file-order";
 import type {
   ElementStamp,
@@ -45,13 +46,15 @@ interface LivePage {
   readonly generation: number | null;
 }
 
-function readLivePage({ bridge }: CanvasSelectionFrame): LivePage | null {
+export function readLivePage({
+  bridge,
+}: CanvasSelectionFrame): LivePage | null {
   return bridge === null
     ? null
     : { bridge, generation: bridge.servedDocumentGeneration() };
 }
 
-function isLive(page: LivePage, frame: CanvasSelectionFrame): boolean {
+export function isLive(page: LivePage, frame: CanvasSelectionFrame): boolean {
   return (
     frame.bridge === page.bridge &&
     page.bridge.servedDocumentGeneration() === page.generation
@@ -84,9 +87,9 @@ function pageReplaced(
   });
 }
 
-/** Keeps what is selected on the board selected as an id moves its place. */
-function moveSelection(
-  { artifactId, boardPath }: CanvasSelection,
+/** Keeps what is selected on the board selected as an edit moves its place. */
+export function moveSelection(
+  { artifactId, boardPath }: BoardFile,
   sha256: string,
 ): void {
   const { selection, replace } = useCanvasSelectionStore.getState();
@@ -169,7 +172,7 @@ function stampOf(
   ): void => {
     insertedOn = before.servedSha256;
     recordInsertedId(before, before.servedSha256, {
-      ...splice,
+      shifts: [splice],
       sha256After: after.sha256,
       textAfter: after.text,
       authority,

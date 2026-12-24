@@ -1,28 +1,17 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import { ConnectorReturnControls } from "@/components/settings/environment/connector-return-controls";
-import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useGithubConnect } from "@/hooks/environment/use-github-connect";
 import {
   FAILED_LINE,
-  RECEIPT,
-  json,
+  answerWithAccounts,
+  comeBack,
   mountGithubReturns,
   newWorld,
 } from "./environment-connectors-github-test-support";
-import {
-  CONNECTOR_SERVICES_PATH,
-  githubAccount,
-  githubRow,
-} from "./environment-connectors-support";
+import { githubAccount } from "./environment-connectors-support";
 import {
   WIRE_LAUNCH_NONCE,
   WIRE_PHASE_ID,
@@ -96,34 +85,13 @@ async function press(input: {
           : null,
     },
   );
-  const row = githubRow([listed], false);
-  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
-    json(200, {
-      connectors: [
-        {
-          ...row,
-          github: {
-            ...row.github,
-            ...(connectsAccount && { connectsAccount: true }),
-          },
-        },
-      ],
-    }),
-  );
+  answerWithAccounts(harness, [listed], connectsAccount);
   render(<AccountPress account={pressed} />, { wrapper: harness.Wrapper });
   const button = screen.getByRole("button", { name: "Press" });
   await waitFor(() => expect(button).toHaveProperty("disabled", false));
   fireEvent.click(button);
   await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
   return { wire, runtime };
-}
-
-function comeBack(attemptId: string | null | undefined): void {
-  if (attemptId === undefined || attemptId === null)
-    throw new Error("No attempt was prepared.");
-  act(() => {
-    deliverConnectorReturn({ attemptId, receipt: RECEIPT });
-  });
 }
 
 describe("GitHub Connect pressed for one account", () => {

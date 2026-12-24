@@ -5,7 +5,11 @@ import {
 } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
-import { chatFindV10 } from "@traycer/protocol/host/chat-find/contracts";
+import {
+  chatFindUpgradeV10ToV11,
+  chatFindV10,
+  chatFindV11,
+} from "@traycer/protocol/host/chat-find/contracts";
 import {
   CHAT_FIND_MAX_PAGE_SIZE,
   CHAT_FIND_MAX_QUERY_CHARS,
@@ -19,22 +23,34 @@ const baseRequest = {
   chatId: "chat-1",
   query: "hello",
   matchCase: false,
+  corpus: "conversation" as const,
   cursor: null,
   limit: 20,
 };
 
 describe("chat.find is optional, not floor", () => {
-  it("is served at 1.0 with an unsupported degrade", () => {
+  it("is served at 1.0 and 1.1 with an unsupported degrade", () => {
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
     expect(hostRpcRegistry[METHOD][1].versions[0]?.contract).toBe(chatFindV10);
+    expect(hostRpcRegistry[METHOD][1].versions[1]?.contract).toBe(chatFindV11);
 
     const split = splitConnectionManifest(
       hostRpcRegistry,
       RELEASED_FLOOR_METHOD_NAMES,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    expect(split.optionalManifest[METHOD]).toEqual({ major: 1, minor: 0 });
+    expect(split.optionalManifest[METHOD]).toEqual({ major: 1, minor: 1 });
     expect(split.manifest[METHOD]).toBeUndefined();
+  });
+});
+
+describe("chat.find 1.0 to 1.1", () => {
+  it("reads a 1.0 request as one for the whole transcript", () => {
+    const { corpus: _corpus, ...request } = baseRequest;
+    expect(chatFindUpgradeV10ToV11.upgradeRequest(request)).toEqual({
+      ...request,
+      corpus: "transcript",
+    });
   });
 });
 

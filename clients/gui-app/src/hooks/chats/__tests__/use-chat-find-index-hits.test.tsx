@@ -69,6 +69,7 @@ function renderFindHits(
         hostId: mockLocalHostEntry.hostId,
         epicId: "epic-1",
         chatId: "chat-1",
+        corpus: "conversation",
         demand,
       }),
     {
@@ -119,6 +120,7 @@ describe("useChatFindIndexHits", () => {
     ]);
     expect(result.current).toMatchObject({
       kind: "ready",
+      corpus: "conversation",
       hits: [HIT],
       pages: 3,
       more: true,
@@ -175,6 +177,7 @@ describe("useChatFindIndexHits", () => {
       {
         epicId: "epic-1",
         chatId: "chat-1",
+        corpus: "conversation",
         query: " Needle ",
         matchCase: true,
         cursor: null,

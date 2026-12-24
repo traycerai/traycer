@@ -156,11 +156,7 @@ let registry: CanvasFrameRegistry;
 
 function BoardText() {
   const document = useCanvasBoardDocument(ARTIFACT_ID, BOARD, registry, true);
-  return (
-    <p data-testid="board">
-      {document.data?.text ?? (document.isError ? "error" : "loading")}
-    </p>
-  );
+  return <p data-testid="board">{document.data?.text ?? "loading"}</p>;
 }
 
 function mountDocument(): void {

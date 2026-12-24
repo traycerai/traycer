@@ -48,13 +48,14 @@ import {
   canvasSourceAuthority,
 } from "@/lib/query-keys/canvas-query-keys";
 import {
-  boardTextSha256,
+  boardTextAfter,
   type CanvasBoardDocument,
 } from "./canvas-board-document";
 import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
+import { isBehindSavedText } from "./adopt-saved-text";
 import { createElementStamper } from "./element-stamper";
 import { LiveBoardRevisions } from "./live-board-revisions";
 import {
@@ -74,28 +75,6 @@ import {
  * the provider unmounts.
  */
 const focusedSelectionOwners = new Set<symbol>();
-
-/**
- * The board's text after an edit: its text before, with the edit's splices
- * applied. Null unless the result hashes to the edit's new file, so nothing
- * draws from text the file does not have, and never a throw: a comment's
- * submission waits on this.
- */
-async function computeAdoptedText(
-  before: string,
-  splices: AnchoredDraftTidInsertion["splices"],
-  expectedSha256: string,
-): Promise<string | null> {
-  let text = before;
-  for (const splice of splices.toSorted((a, b) => b.start - a.start))
-    text =
-      text.slice(0, splice.start) + splice.replacement + text.slice(splice.end);
-  try {
-    return (await boardTextSha256(text)) === expectedSha256 ? text : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Copies the text selected in a board. The selection is painted over the
@@ -243,11 +222,7 @@ export function CanvasSelectionProvider(
       const adoptedText =
         beforeText === null
           ? null
-          : await computeAdoptedText(
-              beforeText,
-              insertion.splices,
-              insertion.sha256After,
-            );
+          : await boardTextAfter(beforeText, insertion);
       // Revalidate against the live frame: a replacement document that
       // mounted during the awaits above owns the registry now.
       const current = registry.get(insertion.boardPath);
@@ -462,12 +437,20 @@ export function CanvasSelectionProvider(
             sendToChat={{
               scope,
               frameFor: (path) => registry.get(path).frame,
+              authorityFor: (path) =>
+                canvasSourceAuthority(registry.get(path).source),
             }}
           />
         ),
       sourceAdopted: (path, previousSha256, nextSha256) => {
         return revisions.hasAdopted(path, previousSha256, nextSha256);
       },
+      isBehindSavedText: (path, source) =>
+        isBehindSavedText(
+          { revisions, queryClient },
+          { artifactId, boardPath: path },
+          source,
+        ),
       onReloadable: (path, reload) => registry.addReload(path, reload),
       onSource: (path, source) => {
         const served =
@@ -645,6 +628,7 @@ export function CanvasSelectionProvider(
               {...owner}
               boardPath={path}
               registry={registry}
+              revisions={revisions}
               pointerInPage={artifactType === "html"}
               onPick={pick}
               onRetire={retire}
@@ -679,6 +663,7 @@ export function CanvasSelectionProvider(
       stamper,
       props.viewOnly,
       hostClient,
+      queryClient,
     ],
   );
   useEffect(() => {

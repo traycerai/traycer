@@ -224,6 +224,7 @@ import {
 import {
   readThreadStartsRequestSchema,
   readThreadStartsResponseSchema,
+  readThreadStartsResponseSchemaV10,
 } from "@traycer/protocol/host/epic/thread-starts";
 import {
   epicIndexDeleteSubtreeRequestSchema,
@@ -2080,7 +2081,26 @@ export const epicReadThreadStartsV10 = defineRpcContract({
   method: "epic.readThreadStarts",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: readThreadStartsRequestSchema,
+  responseSchema: readThreadStartsResponseSchemaV10,
+});
+
+// `@1.1` adds each present start's own message, optional: a host that predates
+// it sends none, and the app shows the thread without it.
+export const epicReadThreadStartsV11 = defineRpcContract({
+  method: "epic.readThreadStarts",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: readThreadStartsRequestSchema,
   responseSchema: readThreadStartsResponseSchema,
+});
+
+export const epicReadThreadStartsUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicReadThreadStartsV10,
+  typeof epicReadThreadStartsV11
+>({
+  from: epicReadThreadStartsV10.schemaVersion,
+  to: epicReadThreadStartsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Brings an evicted chat's records back onto its host before a message is

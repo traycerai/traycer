@@ -15,6 +15,7 @@ import {
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextEditor } from "./canvas-inline-text-editor";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import {
   sameCanvasElement,
   useCanvasSelectionStore,
@@ -98,13 +99,14 @@ export function CanvasRetypeFields({
   opened,
   artifactId,
   boardPath,
-  registry,
+  revisions,
 }: {
   readonly opened: RetypeField | null;
   readonly artifactId: string;
   readonly boardPath: string;
-  readonly registry: CanvasFrameRegistry;
+  readonly revisions: LiveBoardRevisions;
 }) {
+  const { registry } = revisions;
   const sha256 = useSyncExternalStore(
     registry.subscribe,
     () => registry.get(boardPath).sha256,
@@ -169,6 +171,7 @@ export function CanvasRetypeFields({
       {fields.map((field) => (
         <CanvasInlineTextEditor
           key={field.request.id}
+          revisions={revisions}
           selection={field.selection}
           target={field.target}
           readText={() => readRetypeText(registry, field)}

@@ -103,7 +103,7 @@ describe("a closed draft whose chat is owed the later text", () => {
       if (state.get(draft.id)?.later === null) handed.resolve();
     });
 
-    reconcileLocalChatDrafts();
+    reconcileLocalChatDrafts(() => true);
     await handed.promise;
     unsubscribe();
 
