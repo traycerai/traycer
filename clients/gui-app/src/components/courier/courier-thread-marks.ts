@@ -73,6 +73,8 @@ export interface CourierThreadMarks {
    * seen, which the New divider stands above; `null` for none.
    */
   readonly unreadFrom: string | null;
+  /** How many bubbles the person had not seen. */
+  readonly unreadCount: number;
 }
 
 /** What the marks read beside the rows. */
@@ -148,6 +150,7 @@ interface MutableMarks {
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
+  unreadCount: number;
 }
 
 export function courierSegmentKey(
@@ -414,8 +417,9 @@ function walkTurn(
         courierSegmentKey(message.id, segment.id),
         at,
       );
-      if (marks.unreadFrom === null && isUnseen(walk.unseen, at)) {
-        marks.unreadFrom = rowKey;
+      if (isUnseen(walk.unseen, at)) {
+        marks.unreadFrom ??= rowKey;
+        marks.unreadCount += 1;
       }
     }
   }
@@ -508,6 +512,7 @@ export function courierThreadMarks(
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
   };
   const walk: Walk = {
     run: null,
@@ -582,5 +587,6 @@ export function courierThreadMarks(
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,
     unreadFrom: marks.unreadFrom,
+    unreadCount: marks.unreadCount,
   };
 }

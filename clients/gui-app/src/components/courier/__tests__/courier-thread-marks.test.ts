@@ -273,6 +273,25 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ]);
   });
 
+  it("counts the unseen bubbles and puts the New line above the first of them", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(bot(1, START + MINUTE, [text("seen")])),
+        row(person(2, START + 2 * MINUTE)),
+        row(bot(3, START + 3 * MINUTE, [text("a"), text("b")])),
+        row(bot(4, START + 4 * MINUTE, [text("c")])),
+      ],
+      {
+        ...CONTEXT,
+        unseen: { after: START + MINUTE, upTo: START + 4 * MINUTE },
+      },
+    );
+
+    expect(marks.unreadCount).toBe(3);
+    expect(marks.unreadFrom).toBe("message-3");
+  });
+
   it("still opens a new day where the day changes", () => {
     const marks = courierThreadMarks(
       [row(person(0, START)), row(person(1, START + DAY))],
