@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -279,7 +280,7 @@ function ActivityToolbar(props: {
 }
 
 // What happened, when and View have room for the longest words they hold, so a
-// row is one line; the names share the rest and are cut.
+// row is one line; the names, a repository's too, share the rest and are cut.
 const COLUMNS: TableColumns = {
   grid: "@xl/skills:grid-cols-[minmax(0,1fr)_minmax(11rem,0.8fr)_minmax(0,1.1fr)_minmax(2.5rem,0.2fr)_minmax(4rem,0.3fr)]",
   count: 5,
@@ -502,9 +503,12 @@ function ActivityRow(props: {
       </div>
       <div
         role="cell"
-        className="min-w-0 wrap-anywhere @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3 @xl/skills:truncate"
+        className="min-w-0 @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3"
       >
-        {props.happened}
+        <TruncatedTextWithTooltip
+          text={props.happened}
+          className="block wrap-anywhere @xl/skills:truncate"
+        />
       </div>
       <div
         role="cell"
