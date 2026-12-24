@@ -361,8 +361,9 @@ export type SkillStoreWriteAnswer =
 
 /**
  * A write's answer: what was written, or `stale` when it came too late (409)
- * and nothing was written. Any other answer, an unreadable one included,
- * fails with no reason the app can give.
+ * and nothing was written. A skill over what a request, or a file in the store,
+ * may weigh fails with that reason (413). Any other answer, an unreadable one
+ * included, fails with no reason the app can give.
  */
 export async function writeSkillStore(
   caller: SkillStoreCaller,
@@ -376,6 +377,7 @@ export async function writeSkillStore(
   );
   if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
     return { kind: "stale" };
+  if (answer.status === 413) throw new Error("The skill is too large.");
   const written =
     answer.status === 200 ? skillWrittenSchema.safeParse(answer.body) : null;
   if (written === null || !written.success) throw new Error();
