@@ -487,16 +487,23 @@
 }
 
 .tc-node-mermaid[data-find-hit],
-.tc-node-wireframe[data-find-hit] {
+.tc-node-wireframe[data-find-hit],
+[data-find-block="skills"][data-find-hit] {
   border-color: color-mix(in srgb, var(--primary) 45%, transparent);
   background: color-mix(in srgb, var(--primary) 9%, transparent);
 }
 
 .tc-node-mermaid[data-find-hit="active"],
-.tc-node-wireframe[data-find-hit="active"] {
+.tc-node-wireframe[data-find-hit="active"],
+[data-find-block="skills"][data-find-hit="active"] {
   outline: 2px solid color-mix(in srgb, var(--primary) 75%, transparent);
   outline-offset: 2px;
   background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+/* A line of the transcript: its row clips what is drawn further out. */
+[data-find-block="skills"][data-find-hit="active"] {
+  outline-offset: 0;
 }
 
 /*

@@ -8,7 +8,7 @@ import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environmen
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { CourierLine } from "@/components/courier/courier-line";
-import { markCourierSkillChange } from "@/components/courier/courier-skills";
+import { markCourierSkillChanges } from "@/components/courier/courier-skills";
 import {
   mountTeamPage,
   poolSource,
@@ -159,7 +159,7 @@ function line(label: string, skillChange: ToolCallSkillChange): ReactNode {
   return (
     <section aria-label={label}>
       <CourierLine
-        item={markCourierSkillChange({ id: `line-${label}` }, skillChange)}
+        item={markCourierSkillChanges({ id: `line-${label}` }, [skillChange])}
       />
     </section>
   );
@@ -1777,7 +1777,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 });
 
 describe("the bot view's line of a skill an agent changed", () => {
-  it("reads an applied change as Created skill and opens what the card's name opens", async () => {
+  it("reads an applied change as Created and opens what the card's name opens", async () => {
     const user = userEvent.setup();
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "team-skill" })];
@@ -1789,7 +1789,7 @@ describe("the bot view's line of a skill an agent changed", () => {
     const open = await screen.findByRole("button", {
       name: "Open team-skill",
     });
-    expect(within(region("team")).getByText("Created skill")).toBeTruthy();
+    expect(within(region("team")).getByText("Created")).toBeTruthy();
     expect(within(region("team")).getByText("team-skill")).toBeTruthy();
     expect(within(region("team")).queryByText("Skill")).toBeNull();
 
@@ -1821,7 +1821,7 @@ describe("the bot view's line of a skill an agent changed", () => {
 
     const review = await screen.findByRole("button", { name: "Review" });
     expect(
-      within(region("notes")).getByText("Proposed a change to skill"),
+      within(region("notes")).getByText("Proposed a change to"),
     ).toBeTruthy();
 
     await user.click(review);

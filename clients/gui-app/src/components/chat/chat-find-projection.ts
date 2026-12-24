@@ -36,6 +36,8 @@ import {
   singleSpecialSegment,
 } from "@/components/chat/chat-special-segment";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
+import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -616,7 +618,17 @@ function segmentSearchUnits(
   tileInstanceId: string,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
-  // The line names chats, documents or a skill, not what was sent or written.
+  const skillChanges = courierSkillChangesOf(segment);
+  if (skillChanges !== null) {
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindSegmentUnitId(segment.id),
+        text: skillsLineFindText(skillChanges),
+        owningChain: parentChain,
+      }),
+    ]);
+  }
+  // Any other line names chats or documents, not what was sent or written.
   if (isCourierLine(segment)) return [];
   if (segment.kind === "interview") {
     return interviewSearchUnits(segment, tileInstanceId);
