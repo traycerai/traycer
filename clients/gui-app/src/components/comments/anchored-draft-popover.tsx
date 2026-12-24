@@ -215,8 +215,12 @@ export function AnchoredDraftPopover(
     if (
       composer.current?.isDirty() &&
       !window.confirm("Discard this comment draft? Unsaved text will be lost.")
-    )
+    ) {
+      // Kept to be written on: the press that asked, in any pane, took the
+      // keyboard with it.
+      composer.current.focus();
       return false;
+    }
     useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
     onClosed();
     return true;

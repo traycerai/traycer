@@ -29,6 +29,8 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { CanvasNoteOutline } from "./canvas-outlines";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { getActiveTileOwner } from "@/stores/active-tile-owner";
 import type { CanvasSelection } from "./canvas-selection-store";
 import {
   useCallback,
@@ -128,6 +130,8 @@ export function CanvasSelectionProvider(
     [props.draftOwner, props.commentCardId],
   );
   const parent = useContext(CanvasFrameEventsContext);
+  /** The tile this view is in. A split task shows several at once. */
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
   const [registry] = useState(() => new CanvasFrameRegistry());
   // Comments belong to the task session. This layer also mounts inside a chat
   // tile (an HTML artifact row), whose tab host is the chat's computer for
@@ -416,20 +420,15 @@ export function CanvasSelectionProvider(
         const current = byEpicId[epicId];
         // The same item clicked again keeps its comment, which moves to the
         // click with its box.
-        const isOpenHere =
-          ownsAnchoredDraft(current, owner) &&
-          current.artifactId === artifactId;
         const kept =
-          isOpenHere &&
           point.on !== null &&
+          ownsAnchoredDraft(current, owner) &&
+          current.artifactId === artifactId &&
           current.anchor.kind === "canvas-point" &&
           current.anchor.noteId === point.on.noteId
             ? current
             : null;
-        if (!yieldOpenDraft(epicId, kept !== null)) {
-          if (isOpenHere) focusOpenDraft(epicId);
-          return;
-        }
+        if (!yieldOpenDraft(epicId, kept !== null)) return;
         // The comment is on this spot now, so no element stays picked for it.
         dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
@@ -808,6 +807,14 @@ export function CanvasSelectionProvider(
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || !paneFocused)
         return;
+      // The view in every pane of a split task hears the key.
+      const tile = getActiveTileOwner();
+      if (
+        tileInstanceId !== null &&
+        tile !== null &&
+        tile.tileInstanceId !== tileInstanceId
+      )
+        return;
       if (
         ownsAnchoredDraft(
           useAnchoredDraftStore.getState().byEpicId[epicId],
@@ -840,7 +847,14 @@ export function CanvasSelectionProvider(
       window.removeEventListener("keydown", escape);
       useCanvasSelectionStore.getState().retire(selectionOwner, null);
     };
-  }, [selectionOwner, paneFocused, escapeSelection, epicId, owner]);
+  }, [
+    selectionOwner,
+    paneFocused,
+    escapeSelection,
+    epicId,
+    owner,
+    tileInstanceId,
+  ]);
   return (
     <CanvasFrameEventsContext value={events}>
       <div
