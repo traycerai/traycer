@@ -658,8 +658,6 @@ export class SkillStoreShell {
   newSkillsIn: { readonly sourceId: string } | null = null;
   /** What `repository/list` answers. */
   repositories: RepositoryRow[] = [];
-  /** The followed repository new skills are raised in as pull requests; null while they are made in Traycer. */
-  newSkillsIn: { readonly sourceId: string } | null = null;
   followedSkillsPropose = false;
   /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
   traycerSkills: TraycerSkill[] = [];
