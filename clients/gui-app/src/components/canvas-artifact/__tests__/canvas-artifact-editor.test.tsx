@@ -225,6 +225,10 @@ const HOME = "boards/home.html";
 const CHECKOUT = "boards/checkout.html";
 const DETAILS = "boards/details.html";
 
+// Where a canvas whose first board sits at the canvas origin opens: that board
+// at the landing spot, at the landing zoom.
+const LANDING_VIEW = { x: 60, y: 150, zoom: 0.6 };
+
 const file: CanvasFixtureFile = {
   pages: [
     { id: "page-1", name: "Flow" },
@@ -1638,12 +1642,11 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
 });
 
 describe("CanvasArtifactEditor where a page's view lands", () => {
-  const LANDING_ZOOM = 0.6;
   // Where a page's first board's top-left sits on screen once it has landed.
   const landedOn = (board: { x: number; y: number }): FlowViewport => ({
-    x: 60 - board.x * LANDING_ZOOM,
-    y: 100 - board.y * LANDING_ZOOM,
-    zoom: LANDING_ZOOM,
+    x: LANDING_VIEW.x - board.x * LANDING_VIEW.zoom,
+    y: LANDING_VIEW.y - board.y * LANDING_VIEW.zoom,
+    zoom: LANDING_VIEW.zoom,
   });
   const frame = (x: number, y: number) => ({ x, y, w: 640, h: 480 });
   const onPage = (x: number, y: number, page: string) => ({
@@ -2006,8 +2009,8 @@ describe("CanvasArtifactEditor wheel settling", () => {
     const stage = stageElement();
 
     // One capped (80px) horizontal tick already moves the viewport centre
-    // from (566.67, 333.33) to (700, 333.33) - nearer FAR's centre (1250, 50)
-    // than NEAR's (50, 50) by squared distance (382777 vs 502777).
+    // from (566.67, 250) to (700, 250) - nearer FAR's centre (1250, 50) than
+    // NEAR's (50, 50) by squared distance (342500 vs 462500).
     fireEvent.wheel(stage, { deltaX: 4000, deltaY: 0 });
     expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
 
@@ -2050,7 +2053,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
 
     // A maximal zoom-out tick (deltaY clamped to 240) pivoted at the
     // viewport's own origin shrinks the zoom to ~0.292 and moves the centre
-    // to (1219.85, 860.7) - nearer FAR (657942) than NEAR (2025624).
+    // to (1269.62, 777.22) - nearer FAR (529229) than NEAR (2016322).
     fireEvent.wheel(stage, { deltaY: 4000, ctrlKey: true });
     expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
 
@@ -2176,9 +2179,8 @@ describe("CanvasArtifactEditor wheel settling", () => {
     // viewport, so the canvas must be showing it.
     expect(flow.setViewport).toHaveBeenCalledOnce();
     expect(flow.setViewport).toHaveBeenCalledWith({
-      x: -20,
-      y: 100,
-      zoom: 0.6,
+      ...LANDING_VIEW,
+      x: LANDING_VIEW.x - 80,
     });
     expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
@@ -2216,8 +2218,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
   });
 
   describe("one camera move per animation frame", () => {
-    // INITIAL_VIEW is { x: 60, y: 100, zoom: 0.6 }, and jsdom lays the stage
-    // out at the screen's origin.
+    // jsdom lays the stage out at the screen's origin.
     it("adds up the wheel events of a frame, each capped on its own, into a single move", () => {
       mountWheelEditor();
       const stage = stageElement();
@@ -2231,12 +2232,13 @@ describe("CanvasArtifactEditor wheel settling", () => {
       applyWheelFrame();
 
       expect(flow.setViewport).toHaveBeenCalledOnce();
-      expect(flow.setViewport).toHaveBeenCalledWith({
-        x: 60 - 30 - 30 - 80,
-        y: 100 - 10 + 4,
-        zoom: 0.6,
-      });
-      expect(flow.viewport).toEqual({ x: -80, y: 94, zoom: 0.6 });
+      const moved = {
+        ...LANDING_VIEW,
+        x: LANDING_VIEW.x - 30 - 30 - 80,
+        y: LANDING_VIEW.y - 10 + 4,
+      };
+      expect(flow.setViewport).toHaveBeenCalledWith(moved);
+      expect(flow.viewport).toEqual(moved);
     });
 
     it("zooms about each event's own point, in the order the events came", () => {
@@ -2261,7 +2263,11 @@ describe("CanvasArtifactEditor wheel settling", () => {
 
       // Each zoom keeps the canvas point under its pointer where it was.
       const step = Math.exp(0.3);
-      const first = { x: 200 - (200 - 60) * step, y: 100, zoom: 0.6 * step };
+      const first = {
+        x: 200 - (200 - LANDING_VIEW.x) * step,
+        y: 100 - (100 - LANDING_VIEW.y) * step,
+        zoom: LANDING_VIEW.zoom * step,
+      };
       const panned = { ...first, x: first.x - 50 };
       expect(flow.setViewport).toHaveBeenCalledOnce();
       const moved = flow.setViewport.mock.calls[0][0];
@@ -2275,7 +2281,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
       const stage = stageElement();
       // React Flow reports a viewport only once React has rendered it; a
       // busy canvas can be frames behind the wheel.
-      flow.reportedViewport = { x: 60, y: 100, zoom: 0.6 };
+      flow.reportedViewport = LANDING_VIEW;
 
       fireEvent.wheel(stage, { deltaX: 40, deltaY: 0 });
       applyWheelFrame();
@@ -2283,9 +2289,8 @@ describe("CanvasArtifactEditor wheel settling", () => {
       applyWheelFrame();
 
       expect(flow.setViewport).toHaveBeenLastCalledWith({
-        x: 60 - 40 - 40,
-        y: 100,
-        zoom: 0.6,
+        ...LANDING_VIEW,
+        x: LANDING_VIEW.x - 40 - 40,
       });
     });
 
@@ -2324,7 +2329,6 @@ describe("CanvasArtifactEditor wheel settling", () => {
   });
 
   describe("a finger pinch", () => {
-    // INITIAL_VIEW is { x: 60, y: 100, zoom: 0.6 }.
     const PINCH_OUT = { x: 40, y: 90, zoom: 0.8 };
     const PINCH_WIDER = { x: 20, y: 80, zoom: 1 };
     // Zoomed out and panned right: FAR is on screen and nearest the centre.
@@ -2355,13 +2359,13 @@ describe("CanvasArtifactEditor wheel settling", () => {
       applyWheelFrame();
 
       expect(zoomLayer().style.transform).toMatch(/scale\(/);
-      expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
+      expect(flow.viewport).toEqual(LANDING_VIEW);
       expect(flow.setViewport).not.toHaveBeenCalled();
 
       act(() => {
         vi.advanceTimersByTime(103);
       });
-      expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
+      expect(flow.viewport).toEqual(LANDING_VIEW);
 
       act(() => {
         vi.advanceTimersByTime(1);
@@ -2378,7 +2382,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
       liftFingers({ ...PINCH_OUT, x: 30 });
       applyWheelFrame();
 
-      expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
+      expect(flow.viewport).toEqual(LANDING_VIEW);
       expect(zoomLayer().style.transform).toMatch(/scale\(/);
 
       settleZoomGesture();
@@ -2466,7 +2470,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
 
 describe("CanvasArtifactEditor zoom gestures", () => {
   // The gesture scales what is already drawn and React Flow redraws once, at
-  // the end. INITIAL_VIEW is { x: 60, y: 100, zoom: 0.6 }.
+  // the end.
   const STEP = Math.exp(0.3);
   const ZOOM_IN = { deltaY: -100, ctrlKey: true, clientX: 200, clientY: 100 };
 
@@ -2528,7 +2532,7 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(pane().style.willChange).toBe("transform");
     expect(overlayLayer().style.transform).toBe(pane().style.transform);
     expect(flow.setViewport).not.toHaveBeenCalled();
-    expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
+    expect(flow.viewport).toEqual(LANDING_VIEW);
 
     // 120ms after the wheel event, not after the frame that drew it.
     wait(103);
@@ -2615,14 +2619,17 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     wait(120);
     expect(flow.setViewport).toHaveBeenCalledOnce();
     expect(flow.viewport?.x).toBeCloseTo(200 - 140 * STEP - 50, 10);
-    expect(flow.viewport?.y).toBeCloseTo(100 + 20, 10);
+    expect(flow.viewport?.y).toBeCloseTo(
+      100 - (100 - LANDING_VIEW.y) * STEP + 20,
+      10,
+    );
     expect(pane().style.transform).toBe("");
   });
 
   it("follows React Flow when it draws an earlier pan under a zoom in progress", () => {
     mountEditor();
     // React Flow has yet to draw anything past the starting viewport.
-    flow.reportedViewport = { x: 60, y: 100, zoom: 0.6 };
+    flow.reportedViewport = LANDING_VIEW;
     fireEvent.wheel(pane(), { deltaX: 40, deltaY: 0 });
     frame();
     fireEvent.wheel(pane(), ZOOM_IN);
@@ -2631,9 +2638,10 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(layerTransform().x).toBeCloseTo(200 * (1 - STEP) - 40 * STEP, 10);
 
     // The pan lands. The layer keeps the same picture over the new drawing.
-    flow.reportedViewport = { x: 20, y: 100, zoom: 0.6 };
+    const panLanded = { ...LANDING_VIEW, x: LANDING_VIEW.x - 40 };
+    flow.reportedViewport = panLanded;
     act(() => {
-      flow.onMove?.(null, { x: 20, y: 100, zoom: 0.6 });
+      flow.onMove?.(null, panLanded);
     });
 
     expect(layerTransform().x).toBeCloseTo(200 * (1 - STEP), 10);
@@ -2763,16 +2771,11 @@ describe("CanvasArtifactEditor hidden-pane geometry", () => {
     vi.restoreAllMocks();
   });
 
-  // The real (800x600) viewport centres on canvas (566.67, 333.33); a
-  // collapsed (0x0) one degenerates to a point at its corner, canvas
-  // (-100, -166.67) - both computed from INITIAL_VIEW {x:60,y:100,zoom:0.6}.
-  // A sits on the corner, C sits on the centre, and B sits equidistant
-  // between the two (verified by hand: A-to-centre and C-to-corner are both
-  // ~700,000 squared units away, versus B's ~174,000 from either point) - so
-  // the real size selects {B, C} and a naively-trusted 0x0 would select
-  // {B, A} instead. B is the board this test watches for an unwanted
-  // eviction/re-request; A is the board a missing size guard would wrongly
-  // bring live.
+  // The canvas lands on A, so the real (800x600) viewport centres on canvas
+  // (416.67, 30), and a collapsed (0x0) one degenerates to a point at its
+  // corner, canvas (-250, -470). The real size selects {B, C}; a
+  // naively-trusted 0x0 would select {A, B} instead, evicting C and bringing A
+  // live, which is what this test watches for.
   const A = "boards/a.html";
   const B = "boards/b.html";
   const C = "boards/c.html";
