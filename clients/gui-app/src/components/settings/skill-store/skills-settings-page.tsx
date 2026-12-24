@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { configurationRoleOf } from "@/components/settings/environment/configuration-source";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
@@ -101,8 +102,8 @@ function EnvironmentSkillsPage(props: {
   const { environment } = props;
   const { environmentId } = environment;
   const userId = useAuthStore(signedInUserId);
-  const environments = useEnvironmentListQuery(true).data?.environments;
-  const descriptor = environments?.find((entry) =>
+  const environments = useEnvironmentListQuery(true);
+  const descriptor = environments.data?.environments.find((entry) =>
     environment.personal
       ? entry.ownerKind === "user"
       : entry.environmentId === environmentId &&
@@ -122,6 +123,13 @@ function EnvironmentSkillsPage(props: {
       <SkillsPage
         environment={environment}
         canAdd={descriptor?.environmentId === environmentId}
+        // Not `useCanEditConfiguration`, which is also false in a person's own
+        // Personal while no computer connects it.
+        viewsOnly={
+          descriptor !== undefined &&
+          !environments.isError &&
+          configurationRoleOf(descriptor) === "viewer"
+        }
       />
     </CloudPageFrame>
   );

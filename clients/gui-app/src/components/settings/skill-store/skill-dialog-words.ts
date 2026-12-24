@@ -65,6 +65,9 @@ export const NAME_IS_TRAYCERS =
 /** The tooltip on what a member sees and only an admin changes. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
+/** The tooltip on what a viewer sees and every other member changes. */
+export const LOCK_TOOLTIP_VIEWER = "Only admins and editors change this.";
+
 /** One choice of a skill's dropdown, and the line under its name: what it means, or why it is off. */
 export interface SkillSettingOption<Setting extends SkillSetting> {
   readonly setting: Setting;
