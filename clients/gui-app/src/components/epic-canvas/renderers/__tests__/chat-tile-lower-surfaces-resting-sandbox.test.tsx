@@ -270,7 +270,7 @@ describe("the composer of a chat on a resting sandbox", () => {
   });
 
   it.each([false, true])(
-    "keeps only a resting-copy owner sendable without live workspace controls (viewer: %s)",
+    "keeps only a resting-copy owner sendable (viewer: %s)",
     (isViewer) => {
       const onClone = vi.fn();
       const interactionProps = props(
@@ -305,7 +305,6 @@ describe("the composer of a chat on a resting sandbox", () => {
       expect(lastComposer()).toMatchObject({
         sendDisabled: false,
         hint: null,
-        hasWorkspaceControls: false,
       });
     },
   );
@@ -371,7 +370,6 @@ describe("the composer of a chat on a resting sandbox", () => {
       editingQueueItemId: "queue-edit-1",
       sendDisabled: true,
       canCancelEdit: true,
-      hasWorkspaceControls: false,
     });
     expect(lastComposer()?.hint).not.toBeNull();
   });

@@ -128,6 +128,7 @@ import {
 } from "@/lib/worktree/default-branch-name";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { bindingEntryToFolderIntent } from "@/lib/worktree/binding-to-intent";
+import { useRememberLiveFolders } from "@/stores/chats/last-live-chat";
 import {
   WorktreeScriptsDialog,
   type WorktreeScriptsContext,
@@ -151,6 +152,7 @@ import {
   QUEUE_EDIT_FOLDERS_FIXED_NOTE,
   QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE,
   locationSelectionChanges,
+  branchForSummary,
   workspaceRunBranchLabel,
 } from "./workspace-run-item";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -2105,14 +2107,6 @@ function repoIdentifierForResolvedFolder(
   return entry.kind === "local-only" ? null : entry.repoIdentifier;
 }
 
-function branchForSummary(
-  summary: WorktreeWorkspaceSummaryV15 | null,
-): string | null {
-  if (summary === null) return null;
-  const mainEntry = summary.worktrees.find((w) => w.isMain) ?? null;
-  return mainEntry?.branch ?? summary.mainBranch ?? null;
-}
-
 interface InEpicSurfaceProps {
   readonly surface: BoundOwnerSurface;
   readonly hostLabel: string;
@@ -2264,6 +2258,31 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         ),
       ),
     [bindingEntries, rememberedByPath, summariesByPath],
+  );
+  useRememberLiveFolders(
+    {
+      epicId: surface.epicId,
+      chatId: surface.ownerId,
+      hostId: surface.hostId,
+    },
+    useMemo(
+      () =>
+        surface.bindingResolved
+          ? bindingEntries.map((entry, index) => ({
+              entry,
+              summary: workspaces[index],
+              missing: surface.missingWorktreePaths.includes(
+                entry.workspacePath,
+              ),
+            }))
+          : null,
+      [
+        surface.bindingResolved,
+        surface.missingWorktreePaths,
+        bindingEntries,
+        workspaces,
+      ],
+    ),
   );
 
   // In-epic surfaces address their bound owner host (`props.activeHostId` is

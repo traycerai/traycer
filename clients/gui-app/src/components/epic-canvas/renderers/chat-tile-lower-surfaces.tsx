@@ -503,7 +503,11 @@ export interface ChatLowerComposerState {
   readonly keptPicks?: ChatComposerProps["keptPicks"];
   /** An Auto picked for this chat is not in force yet; the box shows its mode. */
   readonly keptAutoLate?: boolean;
-  /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
+  /**
+   * The Location / Mode+branch / Environment chip cluster (+ context usage).
+   * It changes the chat's folders on the host serving it, so over a copy it is
+   * the last known one, to read only, or `null`.
+   */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;
   /**
@@ -1780,7 +1784,7 @@ function ComposerSurface(props: {
             topSpacing="connected"
             turn={model.turn}
             chat={noticeChatOf(model)}
-            workspace={noticeWorkspaceOf(model)}
+            workspace={model.composer.workspaceControls}
             onRetryAccess={model.access.onRetryAccess}
           />
         )}
@@ -1858,7 +1862,7 @@ function ComposerSurface(props: {
           topSpacing={belowSpacing}
           turn={model.turn}
           chat={noticeChatOf(model)}
-          workspace={noticeWorkspaceOf(model)}
+          workspace={model.composer.workspaceControls}
           onRetryAccess={model.access.onRetryAccess}
         />
       </>
@@ -2143,14 +2147,6 @@ function AgentChatReasonActions(props: {
   }
 }
 
-/**
- * Where the chat runs, as its message box would say below it. The selector acts
- * by chat id on the serving host, so a copy, whose id is its owner's, has none.
- */
-function noticeWorkspaceOf(model: ComposerSurfaceModel): ReactNode {
-  return model.access.isCopy ? null : model.composer.workspaceControls;
-}
-
 /** The chat a composer surface's notice stands for. */
 function noticeChatOf(model: ComposerSurfaceModel): NoticeChat {
   return {
@@ -2323,7 +2319,7 @@ function ViewerComposerSurface(props: {
         topSpacing={layout.topSpacing}
         turn={null}
         chat={noticeChatOf(model)}
-        workspace={noticeWorkspaceOf(model)}
+        workspace={model.composer.workspaceControls}
         onRetryAccess={model.access.onRetryAccess}
       />
     );
@@ -2335,8 +2331,6 @@ function ViewerComposerSurface(props: {
       </ComposerSlotShell>
     );
   }
-  // The selector mutates this host's workspace using the chat id. A copy's id
-  // belongs to its owner, so the serving host must never expose that row.
   return (
     <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
       <div className="flex flex-col gap-3">
@@ -2353,7 +2347,7 @@ function ViewerComposerSurface(props: {
             </Button>
           }
         />
-        {model.access.isCopy ? null : (
+        {model.composer.workspaceControls === null ? null : (
           <ComposerReadonlyWorkspaceModeRow
             workspaceSlot={model.composer.workspaceControls}
           />
@@ -2768,9 +2762,7 @@ function LiveChatComposer(props: {
       hasPendingApprovals={props.hasPendingApprovals}
       stopDisabled={model.turn.stopDisabled}
       onStopTurn={model.turn.onStopTurn}
-      workspaceControls={
-        model.access.isCopy ? null : model.composer.workspaceControls
-      }
+      workspaceControls={model.composer.workspaceControls}
       workspaceAvailability={model.composer.workspaceAvailability}
       providerFallback={model.providerFallback}
       topSpacing={props.topSpacing}
