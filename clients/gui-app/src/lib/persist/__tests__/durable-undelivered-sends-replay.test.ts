@@ -6,6 +6,7 @@ import {
   openWindow,
   handSend,
   created,
+  openDriverSession,
   dispatchFor,
   claim,
   handoffFor,
@@ -19,7 +20,6 @@ import { createElement, type ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ChatMessageDeliveryState } from "@traycer/protocol/host/agent/gui/message-delivery";
 import {
   UNDELIVERED_SEND_TOMBSTONE,
   type UndeliveredSendWrite,
@@ -207,75 +207,6 @@ describe("undelivered sends on the desktop", () => {
       delivery: { chatId: "chat-1" },
     });
   });
-
-  async function openDriverSession(input: {
-    readonly epicId: string;
-    readonly chatId: string;
-    readonly hostId: string;
-    readonly sent: ChatSubscribeClientFrame[];
-    readonly deliveryMessageId: string;
-    readonly deliveryState: ChatMessageDeliveryState;
-  }) {
-    const chatStore = await import("@/stores/chats/chat-session-store");
-    const env =
-      await import("@/stores/chats/test-support/chat-store-test-environment");
-    const flush = await import("@/stores/chats/stream-flush-coordinator");
-    const handle = chatStore.createChatSessionStore({
-      environment: env.CHAT_STORE_TEST_ENVIRONMENT,
-      hostId: input.hostId,
-      epicId: input.epicId,
-      chatId: input.chatId,
-      userId: USER,
-      onAuthError: null,
-      onProviderAuthError: null,
-      wakeTransport: null,
-      streamFlushCoordinator: flush.IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-      streamClientFactory: () => ({
-        sendAction: (frame) => {
-          input.sent.push(frame);
-        },
-        sameTurnSteeringProtocolSupported: () => true,
-        accessPublicationProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => false,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => undefined,
-        heldRecordsLine: () => null,
-        close: () => undefined,
-      }),
-    });
-    handle.store.setState({
-      connectionStatus: "open",
-      snapshotLoaded: true,
-      steerProtocolSupported: true,
-      access: { role: "owner", ownerUserId: USER, canAct: true },
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
-      accessVerdictEpoch: handle.store.getState().connectionEpoch,
-      chat: {
-        id: input.chatId,
-        parentId: null,
-        userId: USER,
-        hostId: input.hostId,
-        title: "Opening Chat",
-        createdAt: 1,
-        updatedAt: 1,
-        isTitleEditedByUser: false,
-        settings: null,
-        activeSessionChain: null,
-        claudePendingWakes: [],
-        archivedAt: null,
-        pinnedUserProviderHandle: null,
-      },
-      messageDelivery: {
-        messageId: input.deliveryMessageId,
-        revision: 1,
-        worktreeIntent: null,
-        state: input.deliveryState,
-      },
-    });
-    return handle;
-  }
 
   it("does not spin on reload after a persistent save failure while clearing held opening follow-ups", async () => {
     const fs = new SwitchableFs();
