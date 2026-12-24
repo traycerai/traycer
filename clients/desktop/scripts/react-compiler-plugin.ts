@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -78,19 +79,22 @@ export async function reactCompilerPlugin(
     let stored: string | undefined;
     try {
       stored = readFileSync(entry, "utf8");
-    } catch {
-      stored = undefined;
-    }
-    if (stored !== undefined) {
       const now = new Date();
       utimesSync(entry, now, now);
-      return JSON.parse(stored);
+    } catch {
+      // Nothing is stored, or a clean-up removed the entry right after the read.
     }
+    if (stored !== undefined) return JSON.parse(stored);
     const result = await compile.call(this, code, id, options);
     if (result !== undefined && result !== null && typeof result === "object") {
       const partial = `${entry}.${process.pid}`;
-      writeFileSync(partial, JSON.stringify(result));
-      renameSync(partial, entry);
+      try {
+        writeFileSync(partial, JSON.stringify(result));
+        renameSync(partial, entry);
+      } catch {
+        // A full disk costs the next build this module, not this one.
+        rmSync(partial, { force: true });
+      }
     }
     return result;
   };
