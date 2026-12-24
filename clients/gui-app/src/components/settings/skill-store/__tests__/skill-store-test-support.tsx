@@ -548,8 +548,9 @@ export function activitySkill(fields: {
 
 /**
  * A worker's save, named for a person who may open its chat: a worker called
- * `name` under the bot Scribe. Override only what a case is about; a null
- * `name` is a chat the person cannot open.
+ * `name` under the bot Scribe, told as the server tells it, with the bot
+ * above in `bot` too. Override only what a case is about; a null `name` is a
+ * chat the person cannot open, a null `botChatId` a worker with no known bot.
  */
 export function byAgent(fields: Partial<SavedByAgent>): Author {
   const agent: SavedByAgent = {
@@ -565,8 +566,26 @@ export function byAgent(fields: Partial<SavedByAgent>): Author {
   };
   return {
     person: null,
-    bot: agent.botChatId === null ? null : { name: agent.botName },
+    bot:
+      agent.botChatId === null
+        ? null
+        : { chatId: agent.botChatId, name: agent.botName, appearance: null },
     agent,
+  };
+}
+
+/**
+ * A save by a thread or worker of the bot `of` names (`byBotChat`), with that
+ * bot's look; override what a case says of the agent itself.
+ */
+export function byWorkerOf(of: Author, fields: Partial<SavedByAgent>): Author {
+  return {
+    ...byAgent({
+      botChatId: of.bot?.chatId ?? null,
+      botName: of.bot?.name ?? null,
+      ...fields,
+    }),
+    bot: of.bot,
   };
 }
 

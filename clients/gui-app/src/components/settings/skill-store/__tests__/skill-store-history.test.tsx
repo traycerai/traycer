@@ -9,7 +9,6 @@ import {
 import {
   NO_MARK,
   OWN_LOOK,
-  WORKER_MARK,
   markCounts,
   mascotMarkup,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
@@ -22,6 +21,7 @@ import {
   byAgent,
   byBot,
   byBotChat,
+  byWorkerOf,
   byPerson,
   diffLines,
   findListRow,
@@ -204,7 +204,7 @@ function entryNamed(dialog: HTMLElement, reason: string): HTMLElement {
 describe("who made each entry", () => {
   function shellWithEntriesBy(): SkillStoreShell {
     const shell = new SkillStoreShell();
-    shell.skills = [skillInUse("v6", { shared: "v6" })];
+    shell.skills = [skillInUse("v7", { shared: "v7" })];
     shell.histories.set("notes", [
       historyVersion({
         version: "v1",
@@ -221,7 +221,7 @@ describe("who made each entry", () => {
       historyVersion({
         version: "v3",
         reason: "A worker's save",
-        by: byAgent({ name: "Reword steps" }),
+        by: byWorkerOf(byBotChat("chat-release", "Release bot", OWN_LOOK), {}),
         at: minutesAgo(5),
       }),
       historyVersion({
@@ -242,13 +242,24 @@ describe("who made each entry", () => {
         by: byBotChat("chat-styled", "Styled bot", OWN_LOOK),
         at: minutesAgo(30),
       }),
+      // As is an older save whose bot was never recorded.
+      historyVersion({
+        version: "v7",
+        reason: "A save by a worker with no known bot",
+        by: byAgent({
+          botChatId: null,
+          botName: null,
+          taskName: "Release 2.1",
+        }),
+        at: minutesAgo(20),
+      }),
     ]);
-    for (const version of ["v1", "v2", "v3", "v4", "v5", "v6"])
+    for (const version of ["v1", "v2", "v3", "v4", "v5", "v6", "v7"])
       shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
     return shell;
   }
 
-  it("starts each entry with the picture of who made it: a bot's mascot, a worker's mark, a person's initials, the Git mark for a repository, and the bot mark for a bot with no chat to draw", async () => {
+  it("starts each entry with the picture and name of who made it: a bot's mascot for its own and its worker's, the task's sign where no bot is known, a person's initials, the Git mark for a repository, and the bot mark for a bot with no chat to draw", async () => {
     mountSkillsPage(shellWithEntriesBy(), "team", "admin");
     const user = userEvent.setup();
 
@@ -259,12 +270,19 @@ describe("who made each entry", () => {
       mascotMarkup("chat-styled", OWN_LOOK, "xs"),
     );
     const worker = entryNamed(dialog, "A worker's save");
-    expect(within(worker).getByText("Reword steps")).toBeTruthy();
+    expect(within(worker).getByText("Release bot")).toBeTruthy();
     expect(worker.textContent).toContain("5m");
-    expect(markCounts(worker)).toEqual(WORKER_MARK);
+    expect(spriteIn(worker, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, "xs"),
+    );
+    const loose = entryNamed(dialog, "A save by a worker with no known bot");
+    expect(within(loose).getByText("Release 2.1")).toBeTruthy();
+    expect(loose.querySelector("svg.lucide-layers")).not.toBeNull();
+    expect(markCounts(loose)).toEqual(NO_MARK);
     const unopenable = entryNamed(dialog, "A save the viewer cannot trace");
     expect(within(unopenable).getByText("A bot")).toBeTruthy();
-    expect(markCounts(unopenable)).toEqual(WORKER_MARK);
+    expect(unopenable.querySelector("svg.lucide-bot")).not.toBeNull();
+    expect(markCounts(unopenable)).toEqual(NO_MARK);
     const older = entryNamed(dialog, "A save before agents were recorded");
     expect(within(older).getByText("Scribe")).toBeTruthy();
     expect(older.querySelector("svg.lucide-bot")).not.toBeNull();
@@ -289,15 +307,19 @@ describe("who made each entry", () => {
 
     expect(
       within(dialog).getAllByRole("button", { name: "Open in chat" }),
-    ).toHaveLength(1);
-    expect(
-      within(entryNamed(dialog, "A worker's save")).getByRole("button", {
-        name: "Open in chat",
-      }),
-    ).toBeTruthy();
+    ).toHaveLength(2);
+    for (const reason of [
+      "A worker's save",
+      "A save by a worker with no known bot",
+    ])
+      expect(
+        within(entryNamed(dialog, reason)).getByRole("button", {
+          name: "Open in chat",
+        }),
+      ).toBeTruthy();
   });
 
-  it("says Approved by the admin on an agent's change they accepted, beside the agent's name", async () => {
+  it("says Approved by the admin on a worker's change they accepted, beside its bot's name and mascot", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v2", { shared: "v2" })];
     shell.histories.set("notes", [
@@ -321,7 +343,10 @@ describe("who made each entry", () => {
     const dialog = await openHistory(user);
 
     const accepted = entryNamed(dialog, "Tightened the steps.");
-    expect(within(accepted).getByText("Reword steps")).toBeTruthy();
+    expect(within(accepted).getByText("Scribe")).toBeTruthy();
+    expect(spriteIn(accepted, "chat-scribe")).toBe(
+      mascotMarkup("chat-scribe", null, "xs"),
+    );
     expect(accepted.textContent).toContain("Approved by Dana");
     expect(
       within(accepted).getByRole("button", { name: "Open in chat" }),
