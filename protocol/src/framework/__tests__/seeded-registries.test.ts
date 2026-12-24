@@ -682,9 +682,9 @@ describe("seeded protocol registries", () => {
     );
 
     it.each(["ticket", "story"] as const)(
-      "gives a %s head's scalars without an assignee an empty one in 4.0, also on a row that is a spec by now, and keeps one that is there",
+      "gives a %s without an assignee an empty one in 4.0, in the row and in its head's scalars, also in the head of a row that is a spec by now, and keeps one that is there",
       (kind) => {
-        const { head } = headed(kind, 2, {});
+        const { assignee: _none, ...unassigned } = headed(kind, 2, {});
         const { status: _status, assignee: _assignee, ...row } = ticket(2);
         const named = headed(kind, 2, { assignee: "user-1" });
 
@@ -692,9 +692,14 @@ describe("seeded protocol registries", () => {
           4,
           epic(
             {
-              "artifact-1": headed(kind, 2, {}),
+              "artifact-1": unassigned,
               // The row's kind can change before a version with it is saved.
-              "artifact-2": { ...row, id: "artifact-2", kind: "spec", head },
+              "artifact-2": {
+                ...row,
+                id: "artifact-2",
+                kind: "spec",
+                head: unassigned.head,
+              },
               "artifact-3": { ...named, id: "artifact-3" },
             },
             {},
@@ -702,16 +707,21 @@ describe("seeded protocol registries", () => {
         );
 
         const withEmpty = headed(kind, 2, { assignee: "" }).head;
-        expect(result).toMatchObject({
-          ok: true,
-          value: {
-            artifacts: {
-              "artifact-1": { head: withEmpty },
-              "artifact-2": { head: withEmpty },
-              "artifact-3": { head: named.head },
-            },
-          },
-        });
+        const artifacts = {
+          "artifact-1": { assignee: "", head: withEmpty },
+          "artifact-2": { head: withEmpty },
+          "artifact-3": { assignee: "", head: named.head },
+        };
+        expect(result).toMatchObject({ ok: true, value: { artifacts } });
+        if (!result.ok) throw new Error(result.error.code);
+        // The filled record is a valid 4.0 one, and coming back up it still
+        // names the same revision: hash, byte length and sequence.
+        expect(
+          loadRecord(persistenceRecordRegistry, "epic", result.value, {
+            major: 4,
+            minor: 0,
+          }),
+        ).toMatchObject({ artifacts });
       },
     );
 
