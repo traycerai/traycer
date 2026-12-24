@@ -552,7 +552,7 @@ describe("TaskList section pins", () => {
     ).toBe("true");
   });
 
-  it("counts open rows and drafts in the header (excluding closed History pins) and puts open pins before unpinned tabs in visualOrderOf", async () => {
+  it("counts only open rows in the header (excluding drafts and closed History pins) and puts open pins before unpinned tabs in visualOrderOf", async () => {
     const closedPin = mine("p-closed");
     const openPin = mine("p-open");
     const unpinned = mine("u1");
@@ -566,8 +566,8 @@ describe("TaskList section pins", () => {
 
     await renderList(createOrganization(() => undefined));
 
-    // p-open + u1 + draft = 3; the closed History pin is excluded.
-    expect(screen.getByTestId("task-list-count").textContent).toBe("3");
+    // p-open + u1 = 2 (draft and closed History pin excluded).
+    expect(screen.getByTestId("task-list-count").textContent).toBe("2");
     expect(useTabVisualOrderStore.getState().keys).toEqual([
       tabRefKey(refOf(epicTab("p-open"))),
       tabRefKey(refOf(epicTab("u1"))),

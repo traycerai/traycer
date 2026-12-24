@@ -162,7 +162,7 @@ afterEach(() => {
 });
 
 describe("the Tasks line", () => {
-  it("says Tasks and includes the open draft in its count", async () => {
+  it("says Tasks and counts the tasks open, not the draft", async () => {
     openTabs(
       [epicTab("a"), draftTab("d"), epicTab("b")],
       [mine("a"), mine("b")],
@@ -172,7 +172,7 @@ describe("the Tasks line", () => {
 
     const header = screen.getByTestId("task-list-header");
     expect(within(header).getByText("Tasks")).toBeTruthy();
-    expect(screen.getByTestId("task-list-count").textContent).toBe("3");
+    expect(screen.getByTestId("task-list-count").textContent).toBe("2");
   });
 
   it("starts a new task from its plus", async () => {
