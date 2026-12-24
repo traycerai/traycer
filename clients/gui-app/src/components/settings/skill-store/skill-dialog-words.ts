@@ -320,27 +320,48 @@ export function removeTitle(name: string): string {
 export const REMOVE_DESCRIPTION =
   "Agents stop using it. It stays under Deleted.";
 
-/** Remove's sentence for a member on a skill that holds changes, whose removal waits. */
-export const REMOVAL_WAITS = "Sends the removal to an admin for approval.";
+/** What Remove asks, and the line under it; null where nothing said of the removal would come true. */
+export interface RemovalQuestion {
+  readonly title: string;
+  readonly description: string | null;
+}
 
 /**
- * What Remove will do, from the skill as the row shows it: a member's removal
- * of a skill that holds changes waits whole, and one of an Everywhere skill
- * stops here and waits for the rest. The notice afterwards says what the store did.
- * Null for a viewer of the skill's team, whom the store refuses: nothing said
- * of the removal would come true.
+ * What Remove asks, from the skill as the row shows it: a member's removal of
+ * a skill that holds changes waits whole, and one of an Everywhere skill stops
+ * here and waits for the rest. The notice afterwards says what the store did.
+ *
+ * `team`: whose the skill is, when it is asked in Personal; null where the
+ * skill is the page's own. A team's skill reaches Personal only as one that
+ * applies Everywhere, so an admin takes it from everyone in the team. The
+ * store refuses a `viewer` of the team.
  */
-export function removeDescription(
+export function removalQuestion(
   skill: SkillWithCopy,
+  team: string | null,
   viewer: boolean,
-): string | null {
-  if (viewer) return null;
-  if (!skill.reviewer) {
-    if (skill.mode !== "self_evolving") return REMOVAL_WAITS;
-    if (skill.inUse.places.some((place) => place.kind === "all_users"))
-      return "Stops on these computers. An admin decides for the rest.";
-  }
-  return REMOVE_DESCRIPTION;
+): RemovalQuestion {
+  const title = removeTitle(skill.inUse.name);
+  if (viewer) return { title, description: null };
+  if (skill.reviewer)
+    return team === null
+      ? { title, description: REMOVE_DESCRIPTION }
+      : {
+          title: `Remove ${skill.inUse.name} from ${team}?`,
+          description: `Agents of everyone in ${team} stop using it. It stays under Deleted in ${team}.`,
+        };
+  const ofTeam = team === null ? "" : ` of ${team}`;
+  if (skill.mode !== "self_evolving")
+    return {
+      title,
+      description: `Sends the removal to an admin${ofTeam} for approval.`,
+    };
+  return {
+    title,
+    description: skill.inUse.places.some((place) => place.kind === "all_users")
+      ? `Stops on these computers. An admin${ofTeam} decides for the rest.`
+      : REMOVE_DESCRIPTION,
+  };
 }
 
 /** The line under a removed skill's name, opened from a chat's card. */

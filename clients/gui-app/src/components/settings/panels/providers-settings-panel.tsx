@@ -242,11 +242,6 @@ const VIEW_COPY: Readonly<
       "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
     empty: "No provider on this host supports MCP servers.",
   },
-  skills: {
-    title: "Skills",
-    description: "The skills each coding agent can use.",
-    empty: "No provider on this host supports skills.",
-  },
 };
 
 /**
@@ -264,18 +259,6 @@ function localProvidersDescription(hostName: string): string {
 export function McpServersSettingsPanel(): ReactNode {
   return (
     <ProvidersPanelViewContext.Provider value="mcp-servers">
-      <ProvidersSettingsPanel />
-    </ProvidersPanelViewContext.Provider>
-  );
-}
-
-/**
- * Settings > Environment > Skills on a Local computer: the computer's own
- * provider rail narrowed to local folder skills.
- */
-export function SkillsLocalSettingsPanel(): ReactNode {
-  return (
-    <ProvidersPanelViewContext.Provider value="skills">
       <ProvidersSettingsPanel />
     </ProvidersPanelViewContext.Provider>
   );
@@ -931,8 +914,8 @@ function ProvidersRailLayout({
   );
   const [initialFocus, setInitialFocus] = useState(() => {
     const focus = useProvidersFocusStore.getState();
-    // Every provider link names the Providers page: a Skills or Connectors
-    // rail mounted on the way there must leave it for that page.
+    // Every provider link names the Providers page: a Connectors rail mounted
+    // on the way there must leave it for that page.
     if (view !== "providers") {
       return { harnessId: null, profileId: null, startSignIn: false };
     }

@@ -15,7 +15,6 @@ import {
 import {
   A_CHANGE_IS_WAITING,
   frozenLockTooltip,
-  reachesWholeEnvironment,
   skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
@@ -257,15 +256,11 @@ function DiffersOn(props: {
   readonly overrides: SkillRowOverrides;
 }): ReactNode {
   const { row, overrides } = props;
-  const diffingIds = reachesWholeEnvironment(row.places)
-    ? diffingHostIdsForKeySuffix(
-        overrides.summary,
-        ["skill_provider_toggle"],
-        row.skill === null
-          ? `:builtin:${row.name}`
-          : `:store:${row.skill.skillId}`,
-      )
-    : [];
+  const diffingIds = diffingHostIdsForKeySuffix(
+    overrides.summary,
+    ["skill_provider_toggle"],
+    row.skill === null ? `:builtin:${row.name}` : `:store:${row.skill.skillId}`,
+  );
   if (diffingIds.length === 0) return null;
   return (
     <div className="flex px-3 pb-1.5">
