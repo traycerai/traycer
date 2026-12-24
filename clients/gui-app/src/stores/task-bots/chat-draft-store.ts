@@ -12,10 +12,8 @@ import type {
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { sentBoxText } from "@/lib/bots-in-tasks/sent-draft-box";
-import type {
-  ThreadFork,
-  ThreadStartMessage,
-} from "@/lib/bots-in-tasks/start-thread";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
+import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";

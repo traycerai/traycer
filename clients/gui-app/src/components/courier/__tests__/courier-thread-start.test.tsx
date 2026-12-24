@@ -44,6 +44,11 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  __resetThreadStartMessagesForTests,
+  keepThreadStartMessage,
+} from "@/stores/courier/thread-start-message-store";
 
 const THREAD_ID = "thread-1";
 const DELETED = "Started from a deleted message";
@@ -730,6 +735,101 @@ describe("how a thread's opening line and header say it started", () => {
       `Started by you at ${courierClockLabel(ANCHOR_AT)}`,
     );
     expect(threadStartHost.requests).toEqual([]);
+  });
+});
+
+describe("the message a thread started from, at its top", () => {
+  const REGION = { name: "Message this thread starts from" };
+  const PAIR = { chatId: THREAD_ID, ownerUserId: OWNER_ID };
+  const MESSAGE = { from: "bot", text: "The **deploy** is green." } as const;
+
+  function region(): HTMLElement | null {
+    return within(opening(THREAD_ID)).queryByRole("region", REGION);
+  }
+
+  beforeEach(() => {
+    __resetThreadStartMessagesForTests();
+    useAuthStore.setState({
+      profile: {
+        userId: OWNER_ID,
+        userName: "Owner",
+        email: "owner@example.test",
+        avatarUrl: null,
+      },
+    });
+  });
+  afterEach(() => {
+    useAuthStore.setState({ profile: null });
+  });
+
+  it("shows what the computer answers, with text that can be quoted", async () => {
+    threadStartHost.answerThreads([
+      { ...PAIR, start: "present", message: MESSAGE },
+    ]);
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    await vi.waitFor(() =>
+      expect(region()?.textContent).toBe("The deploy is green."),
+    );
+    expect(region()?.querySelector("[data-quotable]")).not.toBeNull();
+  });
+
+  it("goes on showing it while the bot is working and the computer cannot say", async () => {
+    threadStartHost.answerThreads([
+      { ...PAIR, start: "present", message: MESSAGE },
+    ]);
+    const session = mountThread(DEFAULT_SETUP, LIVE_TILE);
+    await vi.waitFor(() => expect(region()).not.toBeNull());
+
+    threadStartHost.answerWith(PAIR, "unknown");
+    publishBotHead(session, NEW_HEAD, 20);
+    await vi.waitFor(() => expect(threadStartHost.requests).toHaveLength(2));
+    await act(() => Promise.all(threadStartHost.replies));
+
+    expect(openingLine(THREAD_ID)).toBe("Started from a message");
+    expect(region()?.textContent).toBe("The deploy is green.");
+  });
+
+  it("shows what the first Send kept, and drops it once the message is removed", async () => {
+    keepThreadStartMessage(EPIC_ID, THREAD_ID, {
+      from: "person",
+      text: "Ship it",
+    });
+    threadStartHost.holding = true;
+    threadStartHost.answerWith(PAIR, "removed");
+    const session = mountThread(DEFAULT_SETUP, LIVE_TILE);
+    expect(region()?.textContent).toBe("Ship it");
+
+    await vi.waitFor(() => expect(threadStartHost.held).toHaveLength(1));
+    act(() => threadStartHost.releaseHeld());
+    await vi.waitFor(() => expect(openingLine(THREAD_ID)).toBe(DELETED));
+    expect(region()).toBeNull();
+
+    threadStartHost.holding = false;
+    threadStartHost.answerWith(PAIR, "unknown");
+    publishBotHead(session, NEW_HEAD, 20);
+    await vi.waitFor(() => expect(openingLine(THREAD_ID)).toBe(NEUTRAL));
+    expect(region()).toBeNull();
+  });
+
+  it("reads it from the bot's chat held in this window, with an older computer", () => {
+    threadStartHost.answerWith(PAIR, "E_HOST_UNSUPPORTED");
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("bot-message", ANCHOR_BLOCK_ID)],
+    });
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    expect(region()?.textContent).toBe("The deploy is green.");
+  });
+
+  it("does not show it to the next person signed in", () => {
+    keepThreadStartMessage(EPIC_ID, THREAD_ID, MESSAGE);
+    act(() => useAuthStore.setState({ profile: null }));
+    threadStartHost.answerWith(PAIR, "unknown");
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    expect(region()).toBeNull();
   });
 });
 

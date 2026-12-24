@@ -999,7 +999,9 @@ import {
   epicListChatRecordsV115,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
+  epicReadThreadStartsUpgradeV10ToV11,
   epicReadThreadStartsV10,
+  epicReadThreadStartsV11,
   epicListChatPublicationTargetsV10,
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV13,
@@ -10785,11 +10787,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // old peer answers E_HOST_UNSUPPORTED and the app claims nothing either way.
   "epic.readThreadStarts": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicReadThreadStartsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicReadThreadStartsV11,
+          upgradeFromPreviousVersion: epicReadThreadStartsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
