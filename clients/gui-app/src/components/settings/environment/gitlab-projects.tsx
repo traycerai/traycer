@@ -3,6 +3,7 @@ import { GitlabProjectsRefusal } from "@traycer-clients/shared/environment/confi
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   unnamedGitlabProject,
+  type GitlabFoundProject,
   type GitlabProjectChoicesResponse,
   type GitlabProjectsInUse,
   type GitlabProjectsResponse,
@@ -23,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import {
   GITLAB_PROJECTS_SAVE_FAILED,
   gitlabNeedsConnect,
+  useFoundGitlabProjects,
   useGitlabProjectChoicesQuery,
   useGitlabProjectsQuery,
   useGitlabProjectsSave,
@@ -215,6 +217,7 @@ function GitlabProjectsDialog(props: {
       <ProjectChoices
         // Each read is a new list, also one that answers the same handle.
         key={choices.dataUpdatedAt}
+        environmentId={environmentId}
         choices={choices.data}
         saving={saving}
         issue={issue}
@@ -286,6 +289,7 @@ function Unread(props: {
 }
 
 function ProjectChoices(props: {
+  readonly environmentId: string;
   readonly choices: GitlabProjectChoicesResponse;
   readonly saving: boolean;
   readonly issue: SaveIssue | null;
@@ -295,7 +299,7 @@ function ProjectChoices(props: {
     opener: HTMLButtonElement,
   ) => void;
 }): ReactNode {
-  const { projects } = props.choices;
+  const { projects: offered } = props.choices;
   const { saving } = props;
   // "All" is the person's own tick: every row ticked by hand leaves it off, so
   // nobody switches on later projects without asking for them.
@@ -303,16 +307,33 @@ function ProjectChoices(props: {
   const [ticked, setTicked] = useState<ReadonlySet<string>>(
     () =>
       new Set(
-        projects
+        offered
           .filter((project) => props.choices.all || project.selected)
           .map((project) => project.id),
       ),
   );
   const [search, setSearch] = useState("");
+  // Found ones that were ticked stay in the list once the search is over.
+  const [kept, setKept] = useState<readonly GitlabFoundProject[]>([]);
   // The list that replaced a refused save's has none of the person's ticks,
   // so saving it as it came would save nothing they chose.
   const [changed, setChanged] = useState(false);
   const wanted = search.trim().toLowerCase();
+  const projects = [...offered, ...kept];
+  const listed = new Set(projects.map((project) => project.id));
+  const answered = useFoundGitlabProjects(
+    props.environmentId,
+    props.choices,
+    wanted,
+  );
+  const matches = (project: GitlabFoundProject): boolean =>
+    project.name.toLowerCase().includes(wanted);
+  const found =
+    wanted === ""
+      ? []
+      : answered.filter(
+          (project) => matches(project) && !listed.has(project.id),
+        );
   const tickAll = (on: boolean): void => {
     setChanged(true);
     setAll(on);
@@ -320,10 +341,18 @@ function ProjectChoices(props: {
   };
   const tick = (id: string, on: boolean): void => {
     setChanged(true);
-    const next = new Set(ticked);
+    // Under "all" the found ones show as ticked, so they are.
+    const next = new Set([
+      ...ticked,
+      ...(all ? found.map((project) => project.id) : []),
+    ]);
     if (on) next.add(id);
     else next.delete(id);
     setTicked(next);
+    setKept([
+      ...kept,
+      ...found.filter((project) => project.id === id || next.has(project.id)),
+    ]);
     if (!on) setAll(false);
   };
   return (
@@ -336,7 +365,7 @@ function ProjectChoices(props: {
         />
         {COPY.every}
       </label>
-      {projects.length < SEARCH_FROM ? null : (
+      {offered.length < SEARCH_FROM ? null : (
         <Input
           type="search"
           aria-label={COPY.search}
@@ -346,24 +375,22 @@ function ProjectChoices(props: {
         />
       )}
       <ul className="max-h-[50vh] min-h-0 overflow-y-auto rounded-md border py-1">
-        {projects
-          .filter((project) => project.name.toLowerCase().includes(wanted))
-          .map((project) => (
-            <li key={project.id}>
-              <label className="flex cursor-pointer items-center gap-3 px-3 py-2 text-ui-sm">
-                <Checkbox
-                  checked={ticked.has(project.id)}
-                  disabled={saving}
-                  onCheckedChange={(on) => tick(project.id, on === true)}
-                />
-                <span className="min-w-0 wrap-anywhere">{project.name}</span>
-              </label>
-            </li>
-          ))}
+        {[...projects.filter(matches), ...found].map((project) => (
+          <li key={project.id}>
+            <label className="flex cursor-pointer items-center gap-3 px-3 py-2 text-ui-sm">
+              <Checkbox
+                checked={all || ticked.has(project.id)}
+                disabled={saving}
+                onCheckedChange={(on) => tick(project.id, on === true)}
+              />
+              <span className="min-w-0 wrap-anywhere">{project.name}</span>
+            </label>
+          </li>
+        ))}
       </ul>
       {props.choices.more && all ? (
         <p className="text-ui-sm text-muted-foreground">
-          {COPY.more(projects.length)}
+          {COPY.more(offered.length)}
         </p>
       ) : null}
       {props.issue === "failed" || props.issue === "changed" ? (
