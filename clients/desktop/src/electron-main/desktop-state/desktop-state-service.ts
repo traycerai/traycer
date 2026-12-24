@@ -4488,13 +4488,6 @@ export class DesktopStateService {
     return "reinstalled";
   }
 
-  occupyDraftSlot(address: DraftTakeAddress, clearRevision: number): void {
-    if (clearRevision !== this.clearRevision) return;
-    const slot = this.draftTakeSlot(address);
-    if (slot?.leased === true && !slot.used)
-      this.installDraftTakeSlot(address, { ...slot, used: true }, null);
-  }
-
   /**
    * A host delete took `draftId` off the address's row: an edit there is no
    * longer resolved onto it. Released only when it is the id the address's

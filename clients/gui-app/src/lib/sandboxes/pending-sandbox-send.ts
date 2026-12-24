@@ -25,6 +25,7 @@ import {
 import { recordCancelledSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import {
   composerDraftTakeSource,
+  giveBackToComposer,
   restorePhoneComposerDraft,
   selectComposerDraft,
   useComposerDraftStore,
@@ -136,6 +137,7 @@ import {
   isNewConversationDraftOccupied,
   newChatDraftTakeSource,
   readNewConversationAnnotations,
+  giveBackToNewChat,
   restorePhoneNewChat,
   recordNewChatAuthoredEdit,
   setNewConversationAnnotations,
@@ -3350,11 +3352,13 @@ async function completeBoundMessage(
     returned = { kind: "landing-draft", draftId };
   } else {
     const { address, qualified, annotations, alreadyRestored } = plan;
-    const drafts = useComposerDraftStore.getState();
-    if (!alreadyRestored) {
-      drafts.replaceDraft(address, qualified, null);
-      drafts.restoreBrowserAnnotations(address, annotations);
-    }
+    // For "slot" the desktop's main process has put it back itself.
+    if (
+      !alreadyRestored &&
+      prepared !== "slot" &&
+      !giveBackToComposer(address, qualified, annotations)
+    )
+      return returnBoundMessage(id, true, null);
     const restored = selectComposerDraft(
       useComposerDraftStore.getState().drafts,
       address,
@@ -3964,14 +3968,12 @@ function restorePendingMessage(
   );
   if (prepared === "held") return null;
   if (prepared === "cleared") return { kind: "none" };
-  if (
-    (putAway || prepared === "displaced") &&
-    request.browserAnnotations?.length
-  ) {
+  const displaced = displacedFromTaskDraft(send, request, prepared, putAway);
+  if ((putAway || displaced) && request.browserAnnotations?.length) {
     queueCaptureReturn(send, true, destination);
     return null;
   }
-  if (saveRecoveryDraft || prepared === "displaced")
+  if (saveRecoveryDraft || displaced)
     return restoreSavedPendingMessage(send, destination);
   if (putAway) {
     const draftId = allocateLandingDraftId();
@@ -3987,7 +3989,7 @@ function restorePendingMessage(
       return null;
     void resumePendingSandboxMessageReturn(send.id).catch(() => undefined);
   } else {
-    restorePendingModal(send, request, destination, prepared === "ordinary");
+    restorePendingModal(send, request, destination, prepared === "slot");
   }
   return {
     kind: "task",
@@ -4007,21 +4009,45 @@ function canRestoreToNewChat(send: PendingSandboxSend): boolean {
   );
 }
 
+/**
+ * Whether newer text holds the task's draft on the desktop. Main answers that
+ * for a message it took ("slot" once it has put it back), and any other one is
+ * given back here.
+ */
+function displacedFromTaskDraft(
+  send: PendingSandboxSend,
+  request: ChatReturnRequest,
+  prepared: "ordinary" | "slot" | "displaced",
+  putAway: boolean,
+): boolean {
+  if (prepared !== "ordinary") return prepared === "displaced";
+  if (putAway || !desktopLandingSends()) return false;
+  const records = request.browserAnnotations ?? [];
+  return !giveBackToNewChat(
+    send.epicId,
+    send.restoreContent ?? send.content,
+    send.userId === null || records.length === 0
+      ? undefined
+      : { userId: send.userId, records },
+  );
+}
+
+/** `slot`: the desktop's main process put the text back, but not the cards. */
 function restorePendingModal(
   send: PendingSandboxSend,
-  request: Extract<PendingSandboxSendRequest, { kind: "chat" }>,
+  request: ChatReturnRequest,
   destination: ReturnedSandbox | null,
-  restoreContent: boolean,
+  slot: boolean,
 ): void {
   const modal = useNewConversationModalStore.getState();
-  if (restoreContent || request.browserAnnotations?.length)
+  if (slot && send.userId !== null && request.browserAnnotations?.length) {
     modal.setContent(send.epicId, send.restoreContent ?? send.content);
-  if (send.userId !== null && request.browserAnnotations?.length)
     setNewConversationAnnotations(
       send.epicId,
       send.userId,
       request.browserAnnotations,
     );
+  }
   modal.setSettings(send.epicId, send.settings);
   modal.clearSelection(send.epicId);
   modal.setReturnedSandbox(send.epicId, destination);
