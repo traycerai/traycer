@@ -14,6 +14,7 @@ import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
 import { notePendingPinDrawn } from "@/lib/comments/pending-comment-sender";
 import {
   markDocumentPin,
+  mostSeriousStatus,
   pendingCommentText,
 } from "@/lib/comments/pending-comment-text";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
@@ -212,35 +213,33 @@ export function CommentablePresentation({
       selected === null ? targets.get(active ?? "") : elements.get(selected);
     highlighted?.setAttribute("data-selected", "");
     const pins = new Map<HTMLElement, HTMLButtonElement>();
-    for (const thread of threads) {
-      if (thread.resolved && thread.threadId !== active) continue;
-      const node = targets.get(thread.threadId);
+    const threadsByElement = Map.groupBy(
+      threads.filter(
+        ({ resolved, threadId }) => !resolved || threadId === active,
+      ),
+      ({ threadId }) => targets.get(threadId),
+    );
+    for (const [node, onElement] of threadsByElement) {
       if (node === undefined) continue;
-      let pin = pins.get(node);
-      if (pin === undefined) {
-        pin = document.createElement("button");
-        pin.type = "button";
-        pin.className = "pptx-pin";
-        pin.onclick = () => activate(thread.threadId);
-        node.setAttribute("data-thread", "");
-        node.append(pin);
-        pins.set(node, pin);
-      }
-      const count = Number(pin.dataset.count ?? 0) + 1;
-      pin.dataset.count = String(count);
-      const status = pendingStatuses.get(thread.threadId);
-      notePendingPinDrawn(thread.threadId);
-      // Comments on one element share its pin, which says the worst of them.
-      if (
-        count === 1 ||
-        (status !== undefined && pin.dataset.failed === undefined)
-      )
-        markDocumentPin(
-          pin,
-          "Show comments on " + (thread.data.label ?? slideOf(node)),
-          pendingCommentText(status),
-          status?.state === "failed",
-        );
+      const [first] = onElement;
+      const pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = "pptx-pin";
+      pin.dataset.count = String(onElement.length);
+      pin.onclick = () => activate(first.threadId);
+      const status = mostSeriousStatus(
+        onElement.map(({ threadId }) => pendingStatuses.get(threadId)),
+      );
+      markDocumentPin(
+        pin,
+        "Show comments on " + (first.data.label ?? slideOf(node)),
+        pendingCommentText(status),
+        status?.state === "failed",
+      );
+      node.setAttribute("data-thread", "");
+      node.append(pin);
+      pins.set(node, pin);
+      onElement.forEach(({ threadId }) => notePendingPinDrawn(threadId));
     }
     return () => {
       highlighted?.removeAttribute("data-selected");

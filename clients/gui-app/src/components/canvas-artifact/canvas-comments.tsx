@@ -245,8 +245,11 @@ export function CanvasCommentPins(props: {
     const selectRevealed = async (): Promise<void> => {
       let locator: CanvasElementLocator = { tid: targetId };
       if (!(await bridge.revealElement(locator))) {
+        // Another thread can be open by now, and its element stays in view.
         const place =
-          activeThreadId === null ? null : locateWithoutId(activeThreadId);
+          !active || activeThreadId === null
+            ? null
+            : locateWithoutId(activeThreadId);
         if (place === null) return;
         locator = place;
         await bridge.revealElement(locator);

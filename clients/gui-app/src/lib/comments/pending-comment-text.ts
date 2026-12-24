@@ -50,6 +50,15 @@ export function pendingCommentText(
   }
 }
 
+/** What the pin of several comments on one element says of their saves. */
+export function mostSeriousStatus(
+  statuses: readonly (PendingCommentStatus | undefined)[],
+): PendingCommentStatus | undefined {
+  return (["failed", "checking", "saving"] as const)
+    .map((state) => statuses.find((status) => status?.state === state))
+    .find((status) => status !== undefined);
+}
+
 /** A pin's accessible name, ending in what a pending comment says. */
 export function commentPinLabel(name: string, saveText: string | null): string {
   return saveText === null ? name : `${name}. ${saveText}`;
@@ -63,8 +72,6 @@ export function markDocumentPin(
   failed: boolean,
 ): void {
   pin.setAttribute("aria-label", commentPinLabel(name, saveText));
-  if (failed) {
-    delete pin.dataset.saving;
-    pin.dataset.failed = "";
-  } else if (saveText !== null) pin.dataset.saving = saveText;
+  if (failed) pin.dataset.failed = "";
+  else if (saveText !== null) pin.dataset.saving = saveText;
 }

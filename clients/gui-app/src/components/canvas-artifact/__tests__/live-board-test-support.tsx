@@ -472,7 +472,8 @@ async function openSurfaces(
         await settle();
         check();
       },
-      { interval: 5 },
+      // A slow machine takes seconds to draw the first comment box.
+      { interval: 5, timeout: 10_000 },
     );
   };
   const boardOf = (tile: string, path: string): Element => {

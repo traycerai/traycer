@@ -25,6 +25,7 @@ import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   clearCommentIds,
+  noteSavedTid,
   noteStampedTid,
 } from "@/lib/comments/board-file-order";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -905,6 +906,32 @@ describe("the editing stack over a real canvas document", () => {
         await view.replaceBoard(NEXT);
         await boardIsRead(NEXT);
         expect(texts()).toEqual(["Plain mixed word"]);
+      });
+
+      it("stays for an id only the live page has until the file is known to have it", async () => {
+        noteStampedTid("p1");
+        onTestFinished(clearCommentIds);
+        const { view } = await unanswered(
+          "no answer",
+          { ...paragraph(), tid: "p1" },
+          "Plain mixed word",
+        );
+        // Another paragraph with that text, where the element was.
+        boardAt.set(NEXT, HTML.replace("</b> text", "</b> word"));
+        await view.replaceBoard(NEXT);
+        await boardIsRead(NEXT);
+        expect(texts()).toEqual(["Plain mixed word"]);
+
+        noteSavedTid("p1");
+        // The id takes room from the style, so the file keeps its length.
+        boardAt.set(
+          OTHER,
+          HTML.replace("--accent:#ff0000;--gap:12px", " ".repeat(13))
+            .replace("<p>", '<p data-tid="p1">')
+            .replace("</b> text", "</b> word"),
+        );
+        await view.replaceBoard(OTHER);
+        await waitFor(() => expect(texts()).toEqual([]));
       });
 
       it("stays with its message on a board without the text, and can be sent again", async () => {

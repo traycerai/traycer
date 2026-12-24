@@ -355,6 +355,38 @@ describe("the PDF preview", () => {
     expect(properties).toMatchObject({ press_to_pin_ms: 100 });
   });
 
+  it.each([
+    { page: "never comes", after: null, time: null },
+    { page: "comes later", after: 50, time: 150 },
+  ])(
+    "times the pin only once it is on its page, when the page $page",
+    async ({ after, time }) => {
+      const properties = await reportedPinTime(
+        async () =>
+          (await pressComment(fileDraft(PDF_ELEMENT))).request.ids.threadId,
+        async () => {
+          renderInTask(<Pdf ready />);
+          const page = document.querySelector(".page");
+          const container = page?.parentElement;
+          if (!page || !container) throw new Error("there is no page");
+          page.remove();
+          fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+          if (after === null) return;
+          await advance(after);
+          container.append(page);
+          await advance(0);
+          expect(
+            screen.getByRole("button", {
+              name: "Show comment on Area. Saving",
+            }),
+          ).toBeDefined();
+        },
+      );
+
+      expect(properties).toMatchObject({ press_to_pin_ms: time });
+    },
+  );
+
   it.each([true, false])(
     "keeps the box of a draft written on a replaced file (ready: %s)",
     async (ready) => {
@@ -455,20 +487,77 @@ describe("the PowerPoint preview", () => {
     expect(slidePinName()).toBe("Show comments on Title. Saving");
   });
 
-  it("keeps a failed comment's words on a shared pin", async () => {
-    session.answer = answerError("FORBIDDEN");
-    await pressOnSlide();
-    await advance(0);
-    session.answer = () => new Promise(() => undefined);
-    await pressOnSlide();
-    renderDeck();
-    await advance(0);
-    openDeckComments();
+  const unanswered: CommentSession["answer"] = () =>
+    new Promise(() => undefined);
+  const saved: CommentSession["answer"] = (request) => answerSaved(request);
+  const refused = answerError("FORBIDDEN");
+  const REFUSED = "You can't comment on this task.";
 
-    expect(slidePinName()).toBe(
-      "Show comments on Title. You can't comment on this task.",
-    );
-  });
+  // An unanswered comment says "Saving", and "Still saving" after 30 s.
+  it.each([
+    {
+      pair: "one still saving, then one saving",
+      first: unanswered,
+      wait: 30_000,
+      second: unanswered,
+      says: "Still saving",
+    },
+    {
+      pair: "one still saving, then one saved",
+      first: unanswered,
+      wait: 30_000,
+      second: saved,
+      says: "Still saving",
+    },
+    {
+      pair: "one failed, then one saving",
+      first: refused,
+      wait: 0,
+      second: unanswered,
+      says: REFUSED,
+    },
+    {
+      pair: "one saving, then one failed",
+      first: unanswered,
+      wait: 0,
+      second: refused,
+      says: REFUSED,
+    },
+    {
+      pair: "one still saving, then one failed",
+      first: unanswered,
+      wait: 30_000,
+      second: refused,
+      says: REFUSED,
+    },
+  ])(
+    "says the most serious state on a shared pin: $pair",
+    async ({ first, wait, second, says }) => {
+      session.answer = first;
+      const threadId = await pressOnSlide();
+      await advance(wait);
+      session.answer = second;
+      await pressOnSlide();
+      await advance(0);
+      renderDeck();
+      await advance(0);
+      openDeckComments();
+
+      const failed = says === REFUSED;
+      const pin = document.querySelector(".pptx-pin");
+      expect(slidePinName()).toBe(`Show comments on Title. ${says}`);
+      expect(pin?.getAttribute("data-saving")).toBe(failed ? null : says);
+      expect(pin?.hasAttribute("data-failed")).toBe(failed);
+      expect(pin?.getAttribute("data-count")).toBe("2");
+
+      if (pin === null) throw new Error("there is no pin");
+      fireEvent.click(pin);
+
+      expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
+        threadId,
+      );
+    },
+  );
 });
 
 describe("the hover preview", () => {

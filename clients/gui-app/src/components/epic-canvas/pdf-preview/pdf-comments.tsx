@@ -316,8 +316,11 @@ export function PdfComments({
   useEffect(() => {
     const container = containerRef.current;
     if (!commenting || container === null) return;
-    const owned: { readonly page: number; readonly element: HTMLElement }[] =
-      [];
+    const owned: {
+      readonly page: number;
+      readonly threadId: string | null;
+      readonly element: HTMLElement;
+    }[] = [];
     function addMark(mark: PdfCommentMark) {
       const element = document.createElement("div");
       element.className = "pdf-comment-mark";
@@ -333,7 +336,6 @@ export function PdfComments({
         pin.className = "pdf-comment-pin";
         pin.textContent = "•";
         pin.onclick = () => activate(threadId);
-        notePendingPinDrawn(threadId);
         markDocumentPin(
           pin,
           "Show comment on " + mark.label,
@@ -344,7 +346,7 @@ export function PdfComments({
       } else {
         setDraftElement(element);
       }
-      owned.push({ page: mark.anchor.page, element });
+      owned.push({ page: mark.anchor.page, threadId, element });
     }
     for (const mark of marks) addMark(mark);
     const selected =
@@ -366,9 +368,12 @@ export function PdfComments({
       });
     if (owned.length === 0) return;
     const mountMarks = () => {
-      for (const { page, element } of owned) {
-        if (!container.contains(element))
-          findPage(container, page)?.append(element);
+      for (const { page, threadId, element } of owned) {
+        if (container.contains(element)) continue;
+        const target = findPage(container, page);
+        if (target === null) continue;
+        target.append(element);
+        if (threadId !== null) notePendingPinDrawn(threadId);
       }
     };
     mountMarks();

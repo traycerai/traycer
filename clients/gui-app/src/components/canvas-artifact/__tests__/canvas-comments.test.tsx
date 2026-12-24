@@ -57,6 +57,7 @@ import {
 import { createAppQueryClient } from "@/lib/query-client";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
@@ -479,11 +480,8 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     },
   );
 
-  it("reveals and selects a failed comment's element by its place once the page lost its id", async () => {
-    const board = answeringBoard(BOARD);
-    board.revealElement.mockImplementation((locator) =>
-      Promise.resolve("marker" in locator),
-    );
+  /** A failed comment on the element `boardThread` is on, its pick kept. */
+  function addFailedComment(): void {
     usePendingCommentStore.getState().add({
       request: {
         epicId: EPIC_ID,
@@ -505,6 +503,14 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
       status: { state: "failed", reason: "page-unreadable" },
     });
     onTestFinished(() => usePendingCommentStore.getState().clear());
+  }
+
+  it("reveals and selects a failed comment's element by its place once the page lost its id", async () => {
+    const board = answeringBoard(BOARD);
+    board.revealElement.mockImplementation((locator) =>
+      Promise.resolve("marker" in locator),
+    );
+    addFailedComment();
     act(() => registry.setView(viewOf(() => true, true, {})));
     render(wrap(pinsFor(BOARD)));
 
@@ -520,6 +526,44 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
       [{ marker: 12 }],
     ]);
     expect(board.describeElement).toHaveBeenLastCalledWith({ marker: 12 });
+  });
+
+  it("does not scroll back by place when another thread was opened before the id was missed", async () => {
+    const board = answeringBoard(BOARD);
+    const byId = createDeferred<boolean>();
+    board.revealElement.mockImplementation((locator) =>
+      "tid" in locator && locator.tid === "hero"
+        ? byId.promise
+        : board.revealed,
+    );
+    board.describeElement.mockResolvedValue(canvasElement({ tid: "cta" }));
+    mocks.threads = [
+      boardThread,
+      {
+        ...boardThread,
+        threadId: "thread-cta",
+        data: { ...boardThread.data, elementId: "cta" },
+      },
+    ];
+    addFailedComment();
+    act(() => registry.setView(viewOf(() => true, true, {})));
+    render(wrap(pinsFor(BOARD)));
+    openThread(THREAD_ID);
+    openThread("thread-cta");
+    const selected = () =>
+      useCanvasSelectionStore.getState().selection?.element.tid;
+    await vi.waitFor(() => expect(selected()).toBe("cta"));
+
+    await act(async () => {
+      byId.resolve(false);
+      await byId.promise;
+    });
+
+    expect(board.revealElement.mock.calls).toEqual([
+      [{ tid: "hero" }],
+      [{ tid: "cta" }],
+    ]);
+    expect(selected()).toBe("cta");
   });
 
   it("in board full view shows and reveals only the played board's pins", async () => {

@@ -998,17 +998,18 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   );
   // `null` until SOME source resolves the thread list so we don't transiently
   // treat every anchor as orphan during initial load - and a lane that has said
-  // nothing about this artifact is not such a source, which is why this reads
-  // the resolved value rather than the lane slice. Once loaded, anchors whose
-  // `threadId` is missing from this set get filtered out of the decoration
-  // layer - a defense against historical orphan marks left in production docs
-  // before the host-side strip shipped.
+  // nothing about this artifact is not such a source, nor is a pending comment,
+  // which is why this reads the resolved value rather than the lane slice or
+  // the shown list alone. Once loaded, anchors whose `threadId` is missing from
+  // this set get filtered out of the decoration layer - a defense against
+  // historical orphan marks left in production docs before the host-side strip
+  // shipped.
   const liveThreadIds = useMemo<ReadonlySet<string> | null>(
     () =>
-      shownThreads === null
+      commentThreads.threads === null || shownThreads === null
         ? null
         : new Set(shownThreads.map((thread) => thread.threadId)),
-    [shownThreads],
+    [commentThreads.threads, shownThreads],
   );
   // Stable callback for the keymap extension. Reads via closure; the
   // extension caches it on `this.options` so a callback identity flip

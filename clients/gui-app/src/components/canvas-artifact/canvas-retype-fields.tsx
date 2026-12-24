@@ -40,10 +40,11 @@ interface KeptField extends RetypeField {
 }
 
 /**
- * Whether the board has a text that was sent and never answered. Only an id
- * finds the same element in another version: at the place of one without, there
- * can be a different element by now, and the typed text would go with the field.
- * The version it was sent on says nothing: a text typed back is in it already.
+ * Whether the board has a text that was sent and never answered. Only an id the
+ * file has finds the same element in another version: at the place of one
+ * without, there can be a different element by now, and the typed text would go
+ * with the field. The version it was sent on says nothing: a text typed back is
+ * in it already.
  */
 function hasUnansweredText(
   { selection, unanswered, sentOn }: KeptField,
@@ -53,7 +54,7 @@ function hasUnansweredText(
     unanswered === null ||
     document === undefined ||
     document.sha256 === sentOn ||
-    selection.element.tid === null
+    savedTid(selection.element.tid) === null
   )
     return false;
   const element = canvasSourceElement(document, selection.element);
