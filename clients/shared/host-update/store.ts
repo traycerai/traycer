@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
+import { currentBootId } from "@traycer/protocol/config/boot-id";
 import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs";
 // The READ side of this record moved to `@traycer/protocol/config`, so
 // `traycer-host` can project it into `host.status` without importing this
@@ -1055,7 +1056,8 @@ function sameRecord(
     sameNullableError(a.error, b.error) &&
     sameRecovery(a.recovery, b.recovery) &&
     sameClaimBaseline(a.claim, b.claim) &&
-    sameVerification(a.verification, b.verification)
+    sameVerification(a.verification, b.verification) &&
+    a.bootId === b.bootId
   );
 }
 
@@ -1155,7 +1157,10 @@ async function commitAttemptMutationInternal(options: {
     // the rename. The bytes subsequently fsynced and renamed are therefore
     // exactly the record the transition authorized, not a second invocation
     // of a caller-controlled serializer.
-    const encoded = encodeValidatedRecord(next, null);
+    const encoded = encodeValidatedRecord(
+      writtenInBoot(next, await currentBootId()),
+      null,
+    );
     if (encoded === null) {
       return { kind: "rejected", reason: "intent-invalid", canonical };
     }
@@ -1169,6 +1174,15 @@ async function commitAttemptMutationInternal(options: {
   } finally {
     lease.release();
   }
+}
+
+/** `record` as this boot writes it, whichever boot the one before it was from. */
+function writtenInBoot(
+  record: HostUpdateAttemptRecord,
+  bootId: string | null,
+): HostUpdateAttemptRecord {
+  const { bootId: _previous, ...rest } = record;
+  return bootId === null ? rest : { ...rest, bootId };
 }
 
 async function commitEncodedRecord(
