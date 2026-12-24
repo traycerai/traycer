@@ -81,6 +81,7 @@ import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { suspendAskedSessions } from "@/lib/sandboxes/suspend-asked-sessions";
 import {
   KEEP_THIS_SANDBOX,
+  WAKE_STRING_MEMORY,
   alreadyDestroyedLine,
   configurationLabel,
   keepPreviewLine,
@@ -358,11 +359,18 @@ export function SuspendAnywayButton(props: {
   );
 }
 
-function suspendAnywayCopy(sandbox: SandboxSummary, storage: string | null) {
+function suspendAnywayCopy(
+  sandbox: SandboxSummary,
+  storage: string | null,
+  wake: string | null,
+) {
   return {
     title: `Suspend ${sandbox.displayName} anyway?`,
+    // Sessions carry on only where a Suspend keeps their memory.
     outcome:
-      "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.",
+      wake === WAKE_STRING_MEMORY
+        ? "Agents and terminals pause and carry on after Resume. If their memory can't be restored, they stop and unsaved work is lost."
+        : "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.",
     caption:
       storage === null
         ? "Storage charges continue while suspended."
@@ -375,13 +383,14 @@ export function SandboxSuspendAnywayDialog(
   props: SandboxDialogProps,
 ): ReactNode {
   const { sandbox } = props;
+  const wake = useSandboxWakeString(sandbox);
   const storage = storageCredits(useDialogConfiguration(sandbox));
   return (
     <VerbConfirmDialog
       {...props}
       name={sandbox.displayName}
       verb="force-suspend"
-      {...suspendAnywayCopy(sandbox, storage)}
+      {...suspendAnywayCopy(sandbox, storage, wake)}
     />
   );
 }
@@ -410,7 +419,7 @@ export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
         name={props.sandbox.displayName}
         verb="suspend"
         askedSessions={askedSessions}
-        {...suspendAnywayCopy(props.sandbox, storage)}
+        {...suspendAnywayCopy(props.sandbox, storage, wake)}
       />
     );
   }

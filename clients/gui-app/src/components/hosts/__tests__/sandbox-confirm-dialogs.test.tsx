@@ -32,6 +32,10 @@ import {
   sandboxSummaryFixture,
   terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  WAKE_STRING_DISK,
+  WAKE_STRING_MEMORY,
+} from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
@@ -40,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   report: { kind: "unknown" } as SandboxSessionReport,
   configuration: { kind: "personal" } as SandboxPageConfiguration | null,
   focusModel: null as FocusModel | null,
+  wake: null as string | null,
   handles: [] as TerminalSessionStoreHandle[],
   handleHosts: new WeakMap<TerminalSessionStoreHandle, string>(),
   openTile: vi.fn<(intent: TileOpenIntent) => NestedFocusTarget | null>(),
@@ -93,7 +98,7 @@ vi.mock(
         personalEnvironmentId:
           mocks.configuration?.kind === "personal" ? "env-personal" : null,
       }),
-      useSandboxWakeString: () => null,
+      useSandboxWakeString: () => mocks.wake,
     };
   },
 );
@@ -142,6 +147,7 @@ import {
   SandboxIdleSettingsDialog,
   SandboxKeepDialog,
   SandboxStopDialog,
+  SandboxSuspendAnywayDialog,
   SandboxSuspendDialog,
 } from "@/components/hosts/sandbox-confirm-dialogs";
 
@@ -184,6 +190,7 @@ describe("sandbox confirm dialogs", () => {
     mocks.report = { kind: "unknown" };
     mocks.configuration = { kind: "personal" };
     mocks.focusModel = EMPTY_FOCUS_MODEL;
+    mocks.wake = null;
     mocks.handles = [];
     mocks.handleHosts = new WeakMap();
     mocks.openTile.mockReset();
@@ -269,6 +276,41 @@ describe("sandbox confirm dialogs", () => {
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Suspend anyway" })).toBeTruthy();
   });
+
+  const SESSIONS_CARRY_ON =
+    "Agents and terminals pause and carry on after Resume. If their memory can't be restored, they stop and unsaved work is lost.";
+  const SESSIONS_MAY_STOP =
+    "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.";
+
+  it.each([
+    ["keeps memory", WAKE_STRING_MEMORY, SESSIONS_CARRY_ON, SESSIONS_MAY_STOP],
+    [
+      "keeps only the disk",
+      WAKE_STRING_DISK,
+      SESSIONS_MAY_STOP,
+      SESSIONS_CARRY_ON,
+    ],
+    [
+      "keeps something the app does not know",
+      null,
+      SESSIONS_MAY_STOP,
+      SESSIONS_CARRY_ON,
+    ],
+  ])(
+    "says what happens to open sessions in both Suspend anyway questions when a Suspend %s",
+    (_label, wake, shown, hidden) => {
+      mocks.wake = wake;
+      mocks.report = liveSessionReport(ONE_TERMINAL, true);
+
+      for (const Dialog of [SandboxSuspendDialog, SandboxSuspendAnywayDialog]) {
+        render(<Dialog sandbox={SANDBOX} open onOpenChange={vi.fn()} />);
+
+        expect(screen.getByText(shown)).toBeTruthy();
+        expect(screen.queryByText(hidden)).toBeNull();
+        cleanup();
+      }
+    },
+  );
 
   it.each<readonly [string, SandboxSessionReport, SandboxSummary]>([
     [
