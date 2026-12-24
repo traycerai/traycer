@@ -1,5 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { Toaster } from "sonner";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +9,7 @@ import {
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { AddSkillDialog } from "@/components/settings/skill-store/add-skill-dialog";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { ScannedRepositorySkill } from "@/lib/skill-store/skill-store-answers";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
@@ -19,6 +21,7 @@ import {
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
+  SIGNED_IN_USER,
   SkillStoreShell,
   answered,
   botRow,
@@ -35,6 +38,7 @@ import {
   searchBoxText,
   signInAsPerson,
   unmountSkillsPage,
+  whenQueryState,
   type RepositoryRow,
 } from "./skill-store-test-support";
 
@@ -239,6 +243,59 @@ describe("Follow or Import", () => {
     expect(
       (await findListRow("notes")).className.includes("skill-row-added"),
     ).toBe(false);
+  });
+
+  it("stays on Follow until it closes, though the repository already reads as followed", async () => {
+    const shell = shellFinding([scanned("deploy", {})], true);
+    const held = { list: () => {}, repositories: () => {} };
+    shell.onRepositoryFollow = () => {
+      shell.repositories = [{ follow: {}, skills: [] }];
+      held.list = shell.hold("list");
+      held.repositories = shell.hold("repository/list");
+      return answered({ added: 0, sourceId: "source-1" });
+    };
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await findAcmeSkills(user);
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    const readBefore = shell.callsTo("repository/list").length;
+
+    await user.click(addButton(dialog, 1));
+    await waitFor(() => {
+      expect(shell.callsTo("repository/list").length).toBeGreaterThan(
+        readBefore,
+      );
+    });
+    const key = skillStoreQueryKeys.repositories(
+      SIGNED_IN_USER,
+      ENVIRONMENT_ID,
+    );
+    // The act ends once the dialog has drawn what the repositories now say: it
+    // hears of the answer in a batch of its own, which runs before this one.
+    await act(async () => {
+      held.repositories();
+      await whenQueryState(
+        harness,
+        key,
+        () => harness.queryClient.getQueryState(key)?.fetchStatus === "idle",
+      );
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    });
+
+    expect(checked(choice(dialog, "Follow"))).toBe(true);
+    expect(
+      within(within(dialog).getByLabelText("Skills found")).queryByRole(
+        "checkbox",
+      ),
+    ).toBeNull();
+    expect(within(dialog).queryByText(FOLLOWED_ALREADY)).toBeNull();
+
+    held.list();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
   });
 
   it("follows more skills than one import takes", async () => {
