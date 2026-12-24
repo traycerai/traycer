@@ -15,7 +15,7 @@ import {
   barAxisLabels,
   barLabel,
   buildDashboardBarOption,
-  dashboardChartHeight,
+  dashboardBarsHeight,
   type DashboardChartSize,
 } from "@/lib/factory-dashboard/dashboard-bar-chart";
 import type { UsageChartColumn } from "@/lib/usage-analytics/usage-chart-data";
@@ -47,6 +47,9 @@ export function DashboardBarChart(props: {
   const { day, onPick } = use(DashboardPickContext);
   const asTable = use(ChartAsTableContext);
   const [plot, setPlot] = useState<PlotBox | null>(null);
+  const [fontFamily] = useState(
+    () => getComputedStyle(document.body).fontFamily,
+  );
   const onGridRect = useCallback((rect: PlotBox) => {
     const next = { x: Math.round(rect.x), width: Math.round(rect.width) };
     setPlot((current) =>
@@ -66,8 +69,9 @@ export function DashboardBarChart(props: {
           weekly,
         ),
         formatValue,
+        fontFamily,
       }),
-    [columns, scale, slotWidth, weekly, formatValue],
+    [columns, scale, slotWidth, weekly, formatValue, fontFamily],
   );
   const picked = columns.findIndex((column) => column.day === day);
   const pick = (index: number | null): void => {
@@ -116,7 +120,7 @@ export function DashboardBarChart(props: {
         <div aria-hidden className="relative">
           <EChartsContainer
             option={option}
-            className={cn(dashboardChartHeight(props.size), "w-full")}
+            className={cn(dashboardBarsHeight(props.size), "w-full")}
             ariaLabel={props.caption}
             testId="dashboard-chart-canvas"
             onGridRect={onGridRect}
@@ -238,7 +242,7 @@ function barValueText(
 }
 
 const LEGEND_ROW =
-  "col-start-1 row-start-1 flex flex-wrap gap-x-3.5 gap-y-1 self-start";
+  "col-start-1 row-start-1 flex flex-wrap gap-x-2.5 gap-y-1 self-start";
 
 /**
  * The colours by name with their values. The period's row keeps its place

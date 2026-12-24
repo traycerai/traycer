@@ -61,6 +61,8 @@ export function DashboardTab(props: {
     labelFilter,
     enabled: open,
   });
+  // Work is where the list itself is what a person came to narrow.
+  const offersFilter = tab.tabId === "work" && props.labelFilter === null;
   const scope = useMemo(
     (): DashboardTabScope => ({
       epicId,
@@ -70,6 +72,7 @@ export function DashboardTab(props: {
       open,
       range,
       labelFilter,
+      onFilterByLabel: offersFilter ? () => onLabelFilterChange([]) : null,
       onAddLabel:
         labelFilter.length >= FACTORY_WORK_LABEL_FILTER_MAX
           ? null
@@ -89,6 +92,7 @@ export function DashboardTab(props: {
       hostId,
       labelFilter,
       metrics,
+      offersFilter,
       onLabelFilterChange,
       onLeave,
       open,

@@ -57,7 +57,7 @@ export function FactoryWidgetCard(props: {
     >
       <PickChart widgetId={props.widgetId} title={props.title} />
       <div inert={picking} className="contents">
-        <div className="flex min-h-6 min-w-0 items-start justify-between gap-2">
+        <div className="flex min-h-6 min-w-0 items-start justify-between gap-2 text-muted-foreground">
           <h3
             id={titleId}
             className="min-w-0 truncate pt-0.5 text-ui-sm font-medium text-foreground"
@@ -92,12 +92,16 @@ export function FactoryWidgetCard(props: {
  * while the rest of its tab stays.
  */
 export function FactoryWidgetFailed(props: {
+  readonly height: string;
   readonly onRetry: () => void;
 }): ReactNode {
   return (
     <div
       role="alert"
-      className="flex min-h-24 flex-1 flex-col items-start justify-center gap-1.5"
+      className={cn(
+        "flex flex-col items-start justify-center gap-1.5",
+        props.height,
+      )}
       data-testid="factory-widget-failed"
     >
       <p className="text-ui-sm font-medium">This chart did not load</p>
@@ -151,7 +155,7 @@ export function FactoryStatBody(props: {
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <span
-        className="truncate text-title-lg font-semibold text-foreground tabular-nums"
+        className="truncate text-title-lg font-semibold text-foreground"
         data-testid="factory-stat-value"
       >
         {props.value}

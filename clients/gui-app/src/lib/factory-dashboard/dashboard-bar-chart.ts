@@ -9,11 +9,21 @@ export type DashboardBarOption = ComposeOption<
   BarSeriesOption | GridComponentOption
 >;
 
-const CHART_HEIGHTS = { half: "h-28", wide: "h-44" } as const;
+/** What stands in a figure's place, as `dashboardChartHeight` is a chart's. */
+export const STAT_HEIGHT = "min-h-13";
+
+const BAR_HEIGHTS = { half: "h-24", wide: "h-42" } as const;
+
+/** The bars with a one-line legend under them. */
+const CHART_HEIGHTS = { half: "h-30", wide: "h-48" } as const;
 
 export type DashboardChartSize = keyof typeof CHART_HEIGHTS;
 
-/** The chart's box, which what stands in its place while it loads keeps. */
+export function dashboardBarsHeight(size: DashboardChartSize): string {
+  return BAR_HEIGHTS[size];
+}
+
+/** What stands in a chart's place, while it loads or when it did not. */
 export function dashboardChartHeight(size: DashboardChartSize): string {
   return CHART_HEIGHTS[size];
 }
@@ -58,9 +68,12 @@ export function barLabel(day: string, weekly: boolean): string {
 const FULL_LABEL_WIDTH = 48;
 const DAY_LABEL_WIDTH = 24;
 
+/** About as many weeks as the axis names. */
+const WEEK_LABELS = 5;
+
 /**
  * The axis under the bars. Narrow bars name the month once and then the day
- * alone; bars narrower than a label name every few. An empty string is a bar
+ * alone; weeks, and bars narrower than a label, name every few. An empty string is a bar
  * with no label. `slotWidth` is `null` until the chart is laid out.
  */
 export function barAxisLabels(
@@ -71,7 +84,10 @@ export function barAxisLabels(
   if (slotWidth === null || slotWidth <= 0) return days.map(formatDayLabel);
   const dayAlone = !weekly && slotWidth < FULL_LABEL_WIDTH;
   const room = dayAlone ? DAY_LABEL_WIDTH : FULL_LABEL_WIDTH;
-  const step = Math.max(1, Math.ceil(room / slotWidth));
+  const step = Math.max(
+    Math.ceil(room / slotWidth),
+    weekly ? Math.ceil(days.length / WEEK_LABELS) : 1,
+  );
   let month: string | null = null;
   return days.map((day, index) => {
     if (index % step !== 0) return "";
@@ -80,6 +96,21 @@ export function barAxisLabels(
     month = named;
     return full ? formatDayLabel(day) : String(Number(day.slice(8)));
   });
+}
+
+const TICK_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] as const;
+
+/**
+ * Half the axis, which has three lines: none, this and twice this. The
+ * smallest round step the tallest bar fits under, in whole `unit`s.
+ */
+function halfAxis(tallest: number, unit: number): number {
+  const units = Math.max(1, tallest / 2 / unit);
+  const scale = 10 ** Math.floor(Math.log10(units));
+  const step = TICK_STEPS.map((round) => round * scale).find(
+    (round) => round >= units && Number.isInteger(round),
+  );
+  return (step ?? Math.ceil(units)) * unit;
 }
 
 /**
@@ -92,10 +123,16 @@ export function buildDashboardBarOption(input: {
   readonly scale: UsageSeriesScale;
   readonly labels: readonly string[];
   readonly formatValue: (value: number) => string;
+  /** By name, not as a CSS variable: the chart measures its labels with it. */
+  readonly fontFamily: string;
 }): DashboardBarOption {
   const { columns, scale, labels } = input;
   const whole = columns.every((column) =>
     column.segments.every((segment) => Number.isInteger(segment.value)),
+  );
+  const half = halfAxis(
+    Math.max(0, ...columns.map((column) => column.total)),
+    whole ? 1 : 0.01,
   );
   const tops = columns.map(
     (column) =>
@@ -103,7 +140,8 @@ export function buildDashboardBarOption(input: {
   );
   return {
     animationDuration: 300,
-    grid: { left: 0, right: 0, top: 8, bottom: 0, containLabel: true },
+    textStyle: { fontFamily: input.fontFamily },
+    grid: { left: 0, right: 0, top: 6, bottom: 2, containLabel: true },
     xAxis: {
       type: "category",
       data: [...labels],
@@ -118,13 +156,15 @@ export function buildDashboardBarOption(input: {
     },
     yAxis: {
       type: "value",
-      splitNumber: 2,
-      minInterval: whole ? 1 : 0,
+      min: 0,
+      max: half * 2,
+      interval: half,
       axisLabel: {
         color: "var(--muted-foreground)",
         fontSize: 12,
+        // The figures carry the asterisk; a scale is no figure.
         formatter: (value: number) =>
-          input.formatValue(value).replace(/\.00$/, ""),
+          input.formatValue(value).replace(/(\.00)?\*?$/, ""),
       },
       splitLine: { lineStyle: { color: "var(--border)" } },
     },
@@ -137,9 +177,10 @@ export function buildDashboardBarOption(input: {
       barMaxWidth: 40,
       color: scale.colorVar(seriesKey),
       data: columns.map((column, index) => ({
+        // Nothing is no bar: a bar of zero would still draw its edge.
         value:
           column.segments.find((segment) => segment.seriesKey === seriesKey)
-            ?.value ?? null,
+            ?.value || null,
         itemStyle: {
           borderColor: "var(--dashboard-surface)",
           borderWidth: 1,

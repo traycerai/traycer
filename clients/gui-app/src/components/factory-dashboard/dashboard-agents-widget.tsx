@@ -8,6 +8,7 @@ import {
   LIST_CELL,
   LIST_HEAD,
   LIST_HEAD_CELL,
+  LIST_HEIGHT,
   LIST_ONLY_NARROW,
   LIST_ONLY_WIDE,
   LIST_ROW,
@@ -35,6 +36,7 @@ import {
   workingTime,
   sortAgentRows,
   USAGE_AGENT_COLUMNS,
+  type AgentCell,
   type AgentFigures,
   type AgentList,
   type AgentRow,
@@ -179,9 +181,9 @@ function AgentsState(props: {
     return <p className={MUTED_TEXT}>Not available by label</p>;
   if (list === null) {
     return props.failed ? (
-      <FactoryWidgetFailed onRetry={props.onRetry} />
+      <FactoryWidgetFailed height={LIST_HEIGHT} onRetry={props.onRetry} />
     ) : (
-      <DashboardListLoading rows={3} />
+      <DashboardListLoading lines="one" />
     );
   }
   if (shown.length === 0) {
@@ -252,10 +254,7 @@ function AgentFiguresRow(props: {
       className={cn(LIST_ROW, strong && "font-semibold")}
       data-testid={props.testId}
     >
-      <th
-        scope="row"
-        className={cn(LIST_CELL, "w-full", !strong && "font-normal")}
-      >
+      <th scope="row" className={cn(LIST_CELL, !strong && "font-normal")}>
         <span className="flex min-w-0 flex-col gap-0.5">
           {props.name}
           <span
@@ -305,10 +304,15 @@ function AgentFigure(props: {
       <CostByDay costs={dayCosts(figures, dayBars.days)} dayBars={dayBars} />
     );
   }
-  const cell = agentCell(figures, column);
+  return <FigureText cell={agentCell(figures, column)} />;
+}
+
+function FigureText(props: { readonly cell: AgentCell }): ReactNode {
+  const { quiet, spoken, text } = props.cell;
   return (
-    <span className={cn(cell.quiet && "text-muted-foreground")}>
-      {cell.text}
+    <span className={cn(quiet && "text-muted-foreground")}>
+      <span aria-hidden={spoken !== null}>{text}</span>
+      {spoken === null ? null : <span className="sr-only">{spoken}</span>}
     </span>
   );
 }
@@ -325,11 +329,12 @@ function NarrowFigures(props: {
   return (
     <span className="flex flex-col gap-0.5">
       {columns.includes("cost") ? (
-        <span>{agentCell(figures, "cost").text}</span>
+        <FigureText cell={agentCell(figures, "cost")} />
       ) : null}
       {each === null ? null : (
         <span className="text-ui-xs text-muted-foreground">
-          {each.quiet ? each.text : `${each.text} each`}
+          <FigureText cell={each} />
+          {each.quiet ? null : " each"}
         </span>
       )}
     </span>
@@ -406,6 +411,7 @@ function AgentIdentity(props: {
         <DashboardAgentName
           agentId={row.agentId}
           fallback={row.kind === "thread" ? "Thread" : "Agent"}
+          size="inline"
         />
         <AgentStatusMark status={props.status} />
       </span>
@@ -433,6 +439,7 @@ function AgentStatusMark(props: {
         type="button"
         variant="warning"
         size="pill"
+        className="-my-0.5"
         data-testid="dashboard-needs-you"
         data-usage-export-exclude=""
         onClick={() => openChat(needsYou.chatId)}

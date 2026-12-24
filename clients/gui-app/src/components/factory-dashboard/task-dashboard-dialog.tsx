@@ -137,7 +137,7 @@ export function TaskDashboardDialog(props: {
           selection.cancel();
         }}
       >
-        <div className="min-w-0 pr-8">
+        <div className="-mb-2 min-w-0 pr-8">
           <DialogTitle className="truncate">{title ?? "Dashboard"}</DialogTitle>
         </div>
         <DialogDescription className="sr-only">
