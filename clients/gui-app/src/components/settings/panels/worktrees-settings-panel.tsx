@@ -69,8 +69,13 @@ import {
   withMemberRemoved,
   withMemberToggled,
 } from "@/lib/immutable-set";
-import { type HostRpcRegistry } from "@/lib/host";
+import {
+  HostRuntimeContext,
+  useHostBinding,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   DropdownMenu,
@@ -107,6 +112,7 @@ import {
 } from "@/hooks/agent/use-host-reachability";
 import {
   HostReadFailure,
+  HostScopeConnecting,
   HostScopeGate,
 } from "@/components/settings/host-scope/host-scope-gate";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
@@ -114,6 +120,8 @@ import {
   useHostScope,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
+import { WorktreesHostPicker } from "@/components/settings/host-scope/worktrees-host-picker";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
   useWorktreeDeleteStreamTransportFactory,
@@ -258,36 +266,52 @@ function useObservedHeight(): {
  * owning chat/agent was deleted still appear) and lets the user delete ones
  * they no longer need. The branch-prefix default lives in General settings;
  * a per-repository override lives in that repo's Environment dialog - this
- * page carries neither, so the inventory's own host/search/filter toolbar is
- * the only chrome above the list.
+ * page carries neither.
  *
- * The scoped host comes from the ONE picker in the sidebar (`useHostScope`),
- * which reaches a non-active host through a transient client, so viewing
- * another host's worktrees never swaps the app-wide active host or reloads the
- * Epic list. This panel used to carry its own host `<Select>` in the
- * toolbar; that slot is gone entirely — the sidebar names the scoped host,
- * and the toolbar keeps only the refresh control and its own filters.
+ * One host at a time, chosen in the header (`WorktreesHostPicker`). The choice
+ * is Settings' host scope (`useHostScope`), shared with Hosts, which reaches a
+ * non-active host through a transient client, so viewing another host's
+ * worktrees never swaps the app-wide active host or reloads the Epic list.
  */
 export function WorktreesSettingsPanel(): ReactNode {
   const scope = useHostScope();
+  const scopedBinding = useScopedHostBinding(scope);
+  const ambientBinding = useHostBinding();
   return (
     <SettingsPanelShell
       title="Worktrees"
+      description={
+        scope.host === null
+          ? "Worktrees Traycer created on the selected host."
+          : `Worktrees Traycer created on ${scope.host.name}.`
+      }
+      headerAction={<WorktreesHostPicker scope={scope} />}
       fillHeight
+      growWithContent
       bodyClassName="relative rounded-none border-none bg-transparent"
     >
-      <HostWorktreesTab scope={scope} />
+      {scope.host === null ? (
+        // Nothing of the page mounts until a host is known: a cleanup
+        // notification's run is a one-shot hint that history spends when it
+        // unmounts, as it would on the switch from no host to the named one.
+        <HostScopeGate
+          scope={scope}
+          loading={<SettingsPageLoading>Loading hosts…</SettingsPageLoading>}
+          skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
+        >
+          {null}
+        </HostScopeGate>
+      ) : (
+        <HostRuntimeContext.Provider value={scopedBinding ?? ambientBinding}>
+          {/* Keyed by host: the page's local state belongs to one host. */}
+          <HostWorktrees key={scope.host.hostId} scope={scope} />
+        </HostRuntimeContext.Provider>
+      )}
     </SettingsPanelShell>
   );
 }
 
-/**
- * Hosts ▸ Worktrees tab body: lists and manages worktrees on `scope` without a
- * nested `SettingsPanelShell`.
- */
-export function HostWorktreesTab(props: {
-  readonly scope: HostScope;
-}): ReactNode {
+function HostWorktrees(props: { readonly scope: HostScope }): ReactNode {
   const { scope } = props;
   const cleanupView = useWorktreeCleanupViewStore((state) => state.view);
   const openCleanupHistory = useWorktreeCleanupViewStore(
@@ -303,7 +327,7 @@ export function HostWorktreesTab(props: {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border/60 bg-card/40">
+      <div className="min-h-0 flex-auto overflow-hidden rounded-lg border border-border/60 bg-card/40">
         {cleanupView === "cleanupHistory" ? (
           <WorktreeCleanupHistory scope={scope} onBack={closeCleanupHistory} />
         ) : (
@@ -371,10 +395,8 @@ function WorktreesToolbar(props: {
   // and sort are the grid under that row.
   return (
     <div className="@container/worktrees-toolbar flex min-w-0 max-w-full flex-col gap-2 border-b border-border/40 px-5 py-2.5">
-      {/* The slot on the left held first a host `<Select>`, then a readout of
-          the scoped host. Both are gone - the sidebar names that host one row
-          away and never scrolls - and it now carries the host's policy chips,
-          which wrap onto their own line with the row at narrow widths. */}
+      {/* The host's policy chips lead, and wrap onto their own line with the
+          row at narrow widths. */}
       <div className="flex max-w-full flex-wrap items-center gap-2">
         {policies}
         <div
@@ -1226,6 +1248,7 @@ export function WorktreesList(props: {
     () => new Set(tierFilterValues),
     [tierFilterValues],
   );
+  const hasFilters = tierFilters.size > 0 || inactiveDays !== null;
   const searchHaystackByPath = useMemo(
     () => buildWorktreeSearchHaystackByPath(worktrees, taskTitlesByEpicId),
     [worktrees, taskTitlesByEpicId],
@@ -1916,7 +1939,7 @@ export function WorktreesList(props: {
           onDismiss={dismissTerminalBackgrounded}
         />
         {shouldShowWorktreeFilterResolutionStatus(
-          tierFilters.size > 0 || inactiveDays !== null,
+          hasFilters,
           stillCheckingCount,
           unavailableStatusCount,
         ) ? (
@@ -1941,8 +1964,8 @@ export function WorktreesList(props: {
          * selection state.
          */}
         {/* The absolute scroller contributes no height. This starting height
-            is what the list keeps where nothing above it sets one: a phone's
-            scrolling page, or a window too short for the whole tab. */}
+            is the least the list keeps: in a window too short for the whole
+            page, the page grows by it and scrolls. */}
         <div className="relative h-[40svh] min-h-0 grow">
           <div
             ref={scrollParentRef}
@@ -1972,6 +1995,15 @@ export function WorktreesList(props: {
                       tierFilters.size > 0,
                       inactiveDays,
                     )}
+                <WorktreesClearNarrowing
+                  searching={deferredSearchText.trim().length > 0}
+                  filtering={hasFilters}
+                  onClear={() => {
+                    setSearchText("");
+                    clearTierFilters();
+                    setInactiveDays(null);
+                  }}
+                />
               </WorktreesStateMessage>
             ) : (
               <div
@@ -3404,6 +3436,34 @@ function WorktreeScriptReviewDialog(props: {
       onEscapeKeyDown={() => {}}
       onOpenChange={props.onOpenChange}
     />
+  );
+}
+
+/**
+ * The way out of a search or filter that hides every worktree. Both are
+ * remembered between visits, so the page can open on an empty list.
+ */
+function WorktreesClearNarrowing(props: {
+  readonly searching: boolean;
+  readonly filtering: boolean;
+  readonly onClear: () => void;
+}): ReactNode {
+  if (!props.searching && !props.filtering) return null;
+  let label = "Clear search";
+  if (props.filtering)
+    label = props.searching ? "Clear search and filters" : "Clear filters";
+  return (
+    <span className="mt-3 block">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={props.onClear}
+        data-testid="worktrees-clear-narrowing"
+      >
+        {label}
+      </Button>
+    </span>
   );
 }
 

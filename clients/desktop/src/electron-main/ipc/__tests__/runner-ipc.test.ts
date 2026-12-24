@@ -2905,6 +2905,98 @@ exit 1
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "shows a refused config save by its code, whatever team the line names",
+    async () => {
+      const { RunnerIpcBridge } = await import("../register-runner-ipc");
+      const discovery = await import("../../cli/cli-discovery");
+      const dir = await mkdtemp(join(tmpdir(), "traycer-save-refusal-"));
+      const command = join(dir, "traycer");
+      const stderrLine = join(dir, "stderr-line");
+      const discover = vi.spyOn(discovery, "discoverCli").mockResolvedValue({
+        kind: "bundled",
+        binaryPath: command,
+      });
+      const bridge = new RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        window: buildWindow(),
+      });
+      try {
+        await writeFile(
+          command,
+          `#!/bin/sh
+cat '${stderrLine}' >&2
+exit 1
+`,
+          { mode: 0o700 },
+        );
+        bridge.install();
+        const saves = [
+          {
+            channel: RunnerHostInvoke.traycerConfigShellSet,
+            payload: { path: "/bin/sh", args: null },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellAdd,
+            payload: { path: "/bin/sh" },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellRemove,
+            payload: { path: "/bin/sh" },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellReset,
+            payload: undefined,
+          },
+        ].map(({ channel, payload }) => {
+          const handler = ipcMainState.handlers.get(channel);
+          if (handler === undefined)
+            throw new Error("CLI config handler missing");
+          return () => handler(bareEvent(), payload);
+        });
+        const refusals = [
+          {
+            line: "error: This computer belongs to Acme. Change this in Settings \u25B8 Acme. [code=E_CONFIG_TEAM_HOST]",
+            code: "E_CONFIG_TEAM_HOST",
+            displayMessage:
+              "This computer belongs to a team. Change this in Settings \u25B8 your team.",
+          },
+          {
+            line: "error: Sign in first. [code=E_AUTH_NO_CREDENTIALS]",
+            code: "E_AUTH_NO_CREDENTIALS",
+            displayMessage: "Sign in to change this.",
+          },
+        ];
+        for (const { line, code, displayMessage } of refusals) {
+          await writeFile(stderrLine, `${line}\n`);
+          for (const save of saves) {
+            await expect(save()).resolves.toEqual({
+              runnerHostFault: { code, name: "ConfigCliDisplayError" },
+              displayMessage,
+            });
+          }
+          await writeFile(stderrLine, `error: [code=${code}] was not it\n`);
+          for (const save of saves) {
+            await expect(save()).resolves.toEqual({
+              ...INVOKE_FAILURE,
+              displayMessage: "The Traycer CLI exited with status 1.",
+            });
+          }
+        }
+      } finally {
+        discover.mockRestore();
+        bridge.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("opens only files the native save dialog wrote, and surfaces OS open failures", async () => {
     const mod = await import("../register-runner-ipc");
     const electron = await import("electron");

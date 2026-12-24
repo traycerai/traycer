@@ -66,7 +66,10 @@ describe("settings cloud sweep, the scope gate's notice on an account with no co
       await settle();
 
       expect(refusalReport()).toEqual([]);
-      expect(screen.getByTestId("hosts-add-host-button")).toBeTruthy();
+      // Add a host is the Hosts page's own action.
+      expect(screen.queryByTestId("hosts-add-host-button") === null).toBe(
+        section === "worktrees",
+      );
       expect(screen.queryByTestId("hosts-list-pane")).toBeNull();
       expect(visibleSurfaces(view.container)).toEqual(
         expectedSurfaces(section, "an account with no computer"),

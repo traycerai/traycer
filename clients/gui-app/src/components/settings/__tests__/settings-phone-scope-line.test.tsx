@@ -286,7 +286,7 @@ describe("SettingsPanelForSection phone scope line", () => {
     expect(environmentList()?.getObserversCount()).toBe(1);
   });
 
-  it("shows the environment and host on Hosts, and on a remembered Worktrees page, in phone layout", () => {
+  it("shows the environment and host on Hosts and Worktrees in phone layout", () => {
     const localPick: EnvironmentPick = {
       kind: "local",
       hostId: "host-local",
@@ -323,7 +323,7 @@ describe("SettingsPanelForSection phone scope line", () => {
       value: 390,
     });
     renderSection("worktrees");
-    expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
+    expect(screen.getByRole("heading", { name: "Worktrees" })).not.toBeNull();
     expect(scopeLine().textContent).toBe("Acme › tgill-mbp · Computer");
   });
 

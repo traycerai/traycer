@@ -784,6 +784,7 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["delete-account", "account"],
   ["environments", "personal"],
   ["host", "personal"],
+  ["worktrees", "personal"],
   ["providers", "personal"],
   ["mcp-servers", "personal"],
   ["skills", "personal"],
@@ -799,7 +800,6 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["members", "personal"],
   ["agent-definitions", "personal"],
   ["machine-setup", "personal"],
-  ["worktrees", "personal"],
   ["diagnostics", "personal"],
   // Dev-only proof pages: offered whenever `import.meta.env.DEV` holds, which
   // is every vitest run, and withheld from production builds.
@@ -956,7 +956,6 @@ describe("<SettingsSidebar /> scope groups", () => {
         "notifications",
         "members",
         "message-review",
-        "worktrees",
         "diagnostics",
       ]);
       const expected = new Map<string, Array<string>>();
@@ -990,11 +989,10 @@ describe("<SettingsSidebar /> scope groups", () => {
     expect(screen.getByTestId("settings-sidebar-item-alerts")).toBeTruthy();
   });
 
-  it("replaces the retired host switcher and Worktrees/Diagnostics items with Hosts at the top of Environment", async () => {
+  it("lists Hosts then Worktrees at the top of Environment, with no host switcher or Diagnostics item", async () => {
     await renderRail();
 
     expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
-    expect(screen.queryByTestId("settings-sidebar-item-worktrees")).toBeNull();
     expect(
       screen.queryByTestId("settings-sidebar-item-diagnostics"),
     ).toBeNull();
@@ -1005,8 +1003,10 @@ describe("<SettingsSidebar /> scope groups", () => {
         Node.DOCUMENT_POSITION_FOLLOWING) !==
       0;
     const hostItem = screen.getByTestId("settings-sidebar-item-host");
+    const worktreesItem = screen.getByTestId("settings-sidebar-item-worktrees");
     const providersItem = screen.getByTestId("settings-sidebar-item-providers");
-    expect(follows(hostItem, providersItem)).toBe(true);
+    expect(follows(hostItem, worktreesItem)).toBe(true);
+    expect(follows(worktreesItem, providersItem)).toBe(true);
   });
 });
 
@@ -1049,6 +1049,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   const PERSONAL_ROWS = [
     "Hosts",
+    "Worktrees",
     "Providers",
     "Connectors",
     "Skills",
@@ -1063,6 +1064,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   const LOCAL_ROWS = [
     "Host",
+    "Worktrees",
     "Providers",
     "Connectors",
     "Skills",
@@ -1126,9 +1128,9 @@ describe("<SettingsSidebar /> Environment pick", () => {
     await renderRail();
 
     expect(environmentRows()).toEqual([
-      ...PERSONAL_ROWS.slice(0, 5),
+      ...PERSONAL_ROWS.slice(0, 6),
       "Message review",
-      ...PERSONAL_ROWS.slice(5),
+      ...PERSONAL_ROWS.slice(6),
       "Members",
     ]);
     fireEvent.change(screen.getByRole("combobox"), {

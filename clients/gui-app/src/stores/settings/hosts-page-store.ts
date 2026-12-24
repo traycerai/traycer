@@ -4,13 +4,12 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
-/** A host's nine tabs, in the order the Hosts page draws them. */
+/** A host's eight tabs, in the order the Hosts page draws them. */
 export type HostPageTab =
   | "overview"
   | "updates"
   | "providers"
   | "variables"
-  | "worktrees"
   | "ports"
   | "simulators"
   | "data"
@@ -21,7 +20,6 @@ export const HOST_PAGE_TABS: readonly HostPageTab[] = [
   "updates",
   "providers",
   "variables",
-  "worktrees",
   "ports",
   "simulators",
   "data",
