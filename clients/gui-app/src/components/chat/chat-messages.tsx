@@ -7762,8 +7762,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
     // The destination now is the one this navigation names: a New line found
-    // further up afterwards does not take the view from it.
+    // further up afterwards does not take the view from it, and neither does
+    // an open still waiting for its rows. The chip that open would have
+    // placed is placed from where the navigation leaves the view.
     unreadLinePlaceRef.current = null;
+    if (unreadOpenLandingRef.current !== null) {
+      unreadOpenLandingRef.current = null;
+      scheduleUnreadChipSync(undefined);
+    }
     releaseParkedRow();
     cancelUnissuedScrollRequest();
     forgetPendingHydrationRestore(identity);
@@ -7778,6 +7784,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     cancelUnissuedScrollRequest,
     identity,
     releaseParkedRow,
+    scheduleUnreadChipSync,
   ]);
 
   // Numbered below zero, apart from every owner's request.
