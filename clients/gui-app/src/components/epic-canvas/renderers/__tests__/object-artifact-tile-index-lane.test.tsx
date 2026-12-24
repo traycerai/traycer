@@ -1,3 +1,8 @@
+import {
+  ArtifactIndexDisplaySessionContext,
+  ArtifactIndexSessionContext,
+  useArtifactIndexDisplaySession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 /**
  * The real `ObjectArtifactTile` on a task read through the index lane. The
  * `SandboxSource` it hands the frame is fed to a real `ArtifactServer`: a
@@ -503,6 +508,33 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     cleanup();
     disposeIndexLaneRig();
     mocks.sessionClient = null;
+  });
+
+  it("keeps the mounted page when only its display index remains", async () => {
+    rig.lane.upsert([pageEntry(confirmedHead(HEAD_WITH_SCRIPT, 1), {})]);
+    function Page(props: { readonly held: boolean }) {
+      const display = useArtifactIndexDisplaySession();
+      return (
+        <ArtifactIndexDisplaySessionContext.Provider value={display}>
+          <ArtifactIndexSessionContext.Provider
+            value={props.held ? null : display}
+          >
+            <WhenSessionOpen>
+              <TabHostContext.Provider value="host-tile">
+                <ObjectArtifactTile node={NODE} epicId={EPIC_ID} />
+              </TabHostContext.Provider>
+            </WhenSessionOpen>
+          </ArtifactIndexSessionContext.Provider>
+        </ArtifactIndexDisplaySessionContext.Provider>
+      );
+    }
+    const { rerender } = render(<Page held={false} />, {
+      wrapper: rig.Wrapper,
+    });
+    const frame = await screen.findByTestId("sandbox-frame");
+    rerender(<Page held />);
+    expect(screen.getByTestId("sandbox-frame")).toBe(frame);
+    expect(mocks.frameMounts).toBe(1);
   });
 
   it("serves a file outside the page from the task peer, through the session's requester and not the tile's reader", async () => {

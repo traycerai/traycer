@@ -181,6 +181,8 @@ export interface ArtifactIndexSessionOptions {
 }
 
 export interface ArtifactIndexSession {
+  /** A held task can draw cached rows, but their index proof is withdrawn. */
+  setTaskSelectionHeld(held: boolean): void;
   readonly epicId: string;
   readonly store: StoreApi<ArtifactIndexState>;
   holdLevel(key: EpicIndexLevelKey): IndexLevelHold;
@@ -416,6 +418,8 @@ export function createArtifactIndexSession(
   let nextShownOrder = 0;
   let flushScheduled = false;
   let disposed = false;
+  let taskSelectionHeld = false;
+  let laneConfirmed = false;
   /** This connection's reply time, for read-ahead; `null` before any reply. */
   let replyTime: ReplyTime | null = null;
   /**
@@ -1108,6 +1112,8 @@ export function createArtifactIndexSession(
   function onStanding(
     event: Extract<EpicIndexLaneEvent, { readonly kind: "standing" }>,
   ): void {
+    laneConfirmed = event.indexConfirmed;
+    const confirmed = laneConfirmed && !taskSelectionHeld;
     const before = store.getState();
     const newEpoch =
       before.authorityEpoch !== null &&
@@ -1118,10 +1124,10 @@ export function createArtifactIndexSession(
         ...(newEpoch
           ? voidIndexForEpoch(state, event.authorityEpoch)
           : { ...state, authorityEpoch: event.authorityEpoch }),
-        indexConfirmed: event.indexConfirmed,
+        indexConfirmed: confirmed,
         indexConfirmations:
           state.indexConfirmations +
-          (event.indexConfirmed && !state.indexConfirmed ? 1 : 0),
+          (confirmed && !state.indexConfirmed ? 1 : 0),
       };
       // The new epoch voided every row: the levels left with none go now.
       return newEpoch ? boundCache(next) : next;
@@ -1136,6 +1142,7 @@ export function createArtifactIndexSession(
 
   /** What the ended subscription answered or was told is not in force any more. */
   function onSubscriptionEnded(): void {
+    laneConfirmed = false;
     // The next subscription answers every level it declares afresh, so a
     // re-read the ended one asked for is owed by nobody.
     for (const level of holds.values()) level.dirty = false;
@@ -1320,6 +1327,23 @@ export function createArtifactIndexSession(
   return {
     epicId,
     store,
+    setTaskSelectionHeld(held) {
+      if (taskSelectionHeld === held) return;
+      taskSelectionHeld = held;
+      if (held) {
+        update((state) =>
+          state.indexConfirmed ? { ...state, indexConfirmed: false } : state,
+        );
+      } else if (laneConfirmed) {
+        update((state) => ({
+          ...state,
+          indexConfirmed: true,
+          indexConfirmations: state.indexConfirmations + 1,
+        }));
+        for (const artifactId of wirePins.keys()) reanswers.add(artifactId);
+        scheduleFlush();
+      }
+    },
     holdLevel,
     acquirePin,
     pinAnswerConfirmed(artifactId) {

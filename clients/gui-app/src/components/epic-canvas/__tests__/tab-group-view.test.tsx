@@ -188,7 +188,10 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
-import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  ArtifactIndexDisplaySessionContext,
+  ArtifactIndexSessionContext,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
   getTileSurfaceMembership,
@@ -629,6 +632,20 @@ vi.mock(
       error: null,
       refetch: () => Promise.resolve(),
     }),
+  }),
+);
+
+const taskSelection = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED() {
+      return taskSelection.enabled;
+    },
   }),
 );
 
@@ -7537,6 +7554,129 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
         container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
       ).not.toBeNull(),
     );
+  });
+
+  it.each(["live", "deleted"] as const)(
+    "waits for confirmed paged records before showing a %s artifact",
+    async (indexAnswer) => {
+      taskSelection.enabled = true;
+      const task = openStoreForTest({
+        epicId: "epic-1",
+        userId: "user-1",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => {
+        taskSelection.enabled = false;
+        task.dispose();
+      });
+      task.store.setState({
+        snapshotLoaded: true,
+        artifactRecordMode: {
+          pair: "state2Index1",
+          authorityEpoch: "epoch-1",
+          replicaGeneration: 1,
+          cycle: 1,
+        },
+      });
+      testState.missingArtifactIds.add(SPEC.id);
+      seedCanvas([SPEC], SPEC.instanceId);
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.setIndexConfirmed(false);
+      const session = laneSession(lane);
+      const tree = (
+        confirmed: ArtifactIndexSession | null,
+        retained: ArtifactIndexSession | null,
+      ) => (
+        <EpicSessionContext.Provider value={task}>
+          <ArtifactIndexSessionContext.Provider value={confirmed}>
+            <ArtifactIndexDisplaySessionContext.Provider value={retained}>
+              {groupView([SPEC], SPEC.instanceId, true)}
+            </ArtifactIndexDisplaySessionContext.Provider>
+          </ArtifactIndexSessionContext.Provider>
+        </EpicSessionContext.Provider>
+      );
+      const { rerender } = render(tree(null, null));
+
+      expect(screen.getByRole("status").textContent).toBe("Loading…");
+      expect(screen.queryByTestId("deleted-node-body")).toBeNull();
+      expect(screen.queryByTestId(`tile-${SPEC.id}`)).toBeNull();
+
+      act(() => {
+        if (indexAnswer === "live") lane.upsert([entryOf(SPEC.id, {})]);
+        else lane.remove([markerOf(SPEC.id)]);
+        lane.setIndexConfirmed(true);
+      });
+      rerender(tree(session, session));
+
+      const testId =
+        indexAnswer === "live" ? `tile-${SPEC.id}` : "deleted-node-body";
+      const settled = await screen.findByTestId(testId);
+      expect(screen.queryByText("Loading…")).toBeNull();
+      if (indexAnswer === "live") {
+        act(() => {
+          session.setTaskSelectionHeld(true);
+          task.store.setState({ artifactRecordMode: null });
+        });
+        rerender(tree(null, session));
+        expect(screen.getByTestId(testId)).toBe(settled);
+        expect(screen.queryByTestId("deleted-node-body")).toBeNull();
+      }
+    },
+  );
+
+  it("keeps an open document mounted when the task changes from whole-list to paged records", () => {
+    taskSelection.enabled = true;
+    const task = openStoreForTest({
+      epicId: "epic-1",
+      userId: "user-1",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      taskSelection.enabled = false;
+      task.dispose();
+    });
+    const mode = {
+      pair: "state1" as const,
+      authorityEpoch: "old-epoch",
+      replicaGeneration: 1,
+      cycle: 1,
+    };
+    task.store.setState({ snapshotLoaded: true, artifactRecordMode: mode });
+    seedCanvas([SPEC], SPEC.instanceId);
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf(SPEC.id, {})]);
+    const session = laneSession(lane);
+    const tree = (index: ArtifactIndexSession | null) => (
+      <EpicSessionContext.Provider value={task}>
+        <ArtifactIndexSessionContext.Provider value={index}>
+          {groupView([SPEC], SPEC.instanceId, true)}
+        </ArtifactIndexSessionContext.Provider>
+      </EpicSessionContext.Provider>
+    );
+    const { rerender } = render(tree(null));
+    const testId = `tile-${SPEC.id}`;
+    const mounted = screen.getByTestId(testId);
+
+    act(() => {
+      testState.missingArtifactIds.add(SPEC.id);
+      task.store.setState({
+        artifactRecordMode: {
+          ...mode,
+          pair: "state2Index1",
+          authorityEpoch: "epoch-1",
+          cycle: 2,
+        },
+      });
+    });
+    rerender(tree(null));
+    expect(screen.getByTestId(testId)).toBe(mounted);
+
+    rerender(tree(session));
+    act(() => session.flush());
+    expect(session.pinAnswerConfirmed(SPEC.id)).toBe(true);
+    expect(screen.getByTestId(testId)).toBe(mounted);
   });
 
   it("says deleted by the projection where the task has no index session", async () => {

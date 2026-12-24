@@ -41,6 +41,14 @@ import type {
 } from "@traycer/protocol/host/epic/index-subscribe";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import type { IndexArtifactPathSource } from "@/lib/host/resolve-index-artifact-path";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { indexArtifactSourcePaths } from "@/lib/artifacts/index-artifact-paths";
 import {
   readHostReadiness,
@@ -268,8 +276,10 @@ async function liveAnswerNames(
 function pairToShow(
   view: ArtifactPinView,
   last: ShownPair | null,
+  confirmed: boolean,
 ): ShownPair | null {
-  if (view.state === "deleted" || view.state === "unknownId") return null;
+  if (view.state === "deleted" || view.state === "unknownId")
+    return confirmed ? null : last;
   const answer = answerOf(view);
   const content = answer?.content ?? null;
   if (
@@ -316,14 +326,20 @@ function createIndexContentReader(input: {
   let cohort: ReaderCohort | null = null;
   // What bytes already read are served under: they stay servable through a
   // reconnect and while the pin waits or retains them.
+  const activeSession = (): boolean =>
+    getEpicSessionController().readArtifactIndexSession(session.epicId) ===
+    session;
   const authorityHolds = (sha256: string): boolean => {
     const ready = readHostReadiness(client);
     return (
       (handedOut || (cohort !== null && liveCohorts.get(scope) === cohort)) &&
       ready.hostId === binding.hostId &&
       ready.requestContextUserId === binding.userId &&
-      getEpicSessionController().readArtifactIndexSession(session.epicId) ===
-        session &&
+      (activeSession() ||
+        (TASK_STATE_SELECTION_SUPPORTED &&
+          getEpicSessionController().readArtifactIndexDisplaySession(
+            session.epicId,
+          ) === session)) &&
       session.store.getState().authorityEpoch === binding.epoch &&
       pinNames(session, artifactId, sha256)
     );
@@ -332,12 +348,16 @@ function createIndexContentReader(input: {
   const maySend = (sha256: string): boolean => {
     const view = readArtifactPin(session, artifactId, "content");
     return (
+      activeSession() &&
+      (!TASK_STATE_SELECTION_SUPPORTED ||
+        session.pinAnswerConfirmed(artifactId)) &&
       authorityHolds(sha256) &&
       view.state === "live" &&
       contentNames(view.content, sha256)
     );
   };
   const waits = (sha256: string): boolean =>
+    activeSession() &&
     awaitsAnswer(readArtifactPin(session, artifactId, "content"), sha256) &&
     authorityHolds(sha256);
   /**
@@ -356,6 +376,7 @@ function createIndexContentReader(input: {
     const { sha256 } = params;
     const holds = (): boolean => authorityHolds(sha256);
     if (
+      !activeSession() ||
       !holds() ||
       !(await liveAnswerNames(session, artifactId, sha256, signal))
     )
@@ -373,7 +394,7 @@ function createIndexContentReader(input: {
         requiredHostMethodVersion: null,
         idempotencyKey: null,
       });
-      return holds() ? response : SUPERSEDED;
+      return activeSession() && holds() ? response : SUPERSEDED;
     } catch (error) {
       if (!holds()) return SUPERSEDED;
       if (
@@ -426,8 +447,10 @@ function createIndexContentReader(input: {
 }
 
 /** The reader for `artifactId`'s objects under the task session's requester. */
-function useIndexContentReader(artifactId: string): IndexContentReader | null {
-  const source = useIndexArtifactPathSource();
+function useIndexContentReader(
+  artifactId: string,
+  source: IndexArtifactPathSource | null,
+): IndexContentReader | null {
   const session = source?.session ?? null;
   const client = source?.client ?? null;
   const hostId = source?.hostId ?? null;
@@ -465,44 +488,84 @@ function useIndexContentReader(artifactId: string): IndexContentReader | null {
 export function useIndexArtifactContent(
   artifactId: string,
 ): IndexArtifactContent | null {
-  const source = useIndexArtifactPathSource();
+  return useIndexArtifactContentFrom(
+    artifactId,
+    useIndexArtifactPathSource(),
+    true,
+  );
+}
+
+export function useDisplayedIndexArtifactContent(
+  artifactId: string,
+): IndexArtifactContent | null {
+  const session = useArtifactIndexDisplaySession();
+  const active = useArtifactIndexSession();
+  const client = useEpicSessionHostClient();
+  const hostId = useEpicSessionHostId();
+  return useIndexArtifactContentFrom(
+    artifactId,
+    session === null ? null : { session, client, hostId },
+    active === session,
+  );
+}
+
+function useIndexArtifactContentFrom(
+  artifactId: string,
+  source: IndexArtifactPathSource | null,
+  active: boolean,
+): IndexArtifactContent | null {
   const view = useArtifactPinOn(source?.session ?? null, artifactId, "content");
-  const reader = useIndexContentReader(artifactId);
+  const reader = useIndexContentReader(artifactId, source);
   const scope = reader?.scope ?? null;
   const [last, setLast] = useState<{
     readonly pair: ShownPair;
     readonly scope: string | null;
   } | null>(null);
   const kept = last !== null && last.scope === scope ? last.pair : null;
-  const pair = view === null ? null : pairToShow(view, kept);
+  const confirmed =
+    active &&
+    (!TASK_STATE_SELECTION_SUPPORTED ||
+      source?.session.pinAnswerConfirmed(artifactId) === true);
+  const pair = view === null ? null : pairToShow(view, kept, confirmed);
   if (
     last === null ? pair !== null : last.pair !== pair || last.scope !== scope
   )
     setLast(pair === null ? null : { pair, scope });
-  return useMemo((): IndexArtifactContent | null => {
-    if (view === null) return null;
-    if (view.state === "deleted" || view.state === "unknownId")
-      return { state: "closed", deleted: view.state === "deleted" };
-    const answer = answerOf(view);
-    const row = answer?.row ?? pair?.row ?? null;
-    if (row === null) return { state: "waiting" };
-    if (pair !== null && reader !== null)
-      return {
-        state: "shown",
-        row,
-        shown: {
-          row: pair.row,
-          content: pair.content,
-          answered: view.state === "live" && view.content === pair.content,
-          awaiting:
-            view.state === "pending" && answer?.content === pair.content,
-          reader,
-        },
-      };
-    return view.state === "pending"
+  return useMemo(
+    () => contentFromPin(view, pair, reader, confirmed),
+    [view, pair, reader, confirmed],
+  );
+}
+
+function contentFromPin(
+  view: ArtifactPinView | null,
+  pair: ShownPair | null,
+  reader: IndexContentReader | null,
+  confirmed: boolean,
+): IndexArtifactContent | null {
+  if (view === null) return null;
+  if (confirmed && (view.state === "deleted" || view.state === "unknownId"))
+    return { state: "closed", deleted: view.state === "deleted" };
+  const answer = answerOf(view);
+  if (pair === null || reader === null) {
+    return answer === null || view.state === "pending"
       ? { state: "waiting" }
-      : { state: "unavailable", row };
-  }, [view, pair, reader]);
+      : { state: "unavailable", row: answer.row };
+  }
+  return {
+    state: "shown",
+    row: answer?.row ?? pair.row,
+    shown: {
+      row: pair.row,
+      content: pair.content,
+      answered:
+        confirmed && view.state === "live" && view.content === pair.content,
+      awaiting:
+        !confirmed ||
+        (view.state === "pending" && answer?.content === pair.content),
+      reader,
+    },
+  };
 }
 
 /**
