@@ -93,8 +93,11 @@ export function CanvasInlineTextEditor(props: {
   ): Promise<CanvasEditResult> => {
     history?.recordText(change);
     const result = await action.attempt(change.selection, change.edit);
-    const isSaved = result !== null && typeof result !== "string";
-    history?.settleText(change, isSaved ? result.tid : null);
+    // Without an answer the text can be in the file, and stays a step.
+    if (result !== "unknown") {
+      const isSaved = result !== null && result !== "refused";
+      history?.settleText(change, isSaved ? result.tid : null);
+    }
     return result;
   };
   const commit = async (): Promise<void> => {

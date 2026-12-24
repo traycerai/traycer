@@ -12,7 +12,7 @@ import {
   openOn,
   type SentFrame,
 } from "./canvas-peer-test-support";
-import { textSelection } from "./canvas-edit-test-support";
+import { canvasElement, textSelection } from "./canvas-edit-test-support";
 
 type Store = RecordsCanvasLayoutStore;
 
@@ -235,7 +235,7 @@ describe("undo and redo", () => {
 
 /** A board's text retyped, as it is sent before the element has an id. */
 const RETYPE: CanvasRetypeChange = {
-  selection: textSelection(null, { tid: null }),
+  selection: { ...textSelection(null, { tid: null }), boardPath: "a.html" },
   edit: {
     kind: "set-text-node",
     index: 0,
@@ -247,7 +247,7 @@ const RETYPE: CanvasRetypeChange = {
 /** `RETYPE` aimed at the id its element got when it was saved. */
 const SAVED_RETYPE: CanvasRetypeChange = {
   ...RETYPE,
-  selection: textSelection(null, { tid: "saved" }),
+  selection: { ...RETYPE.selection, element: canvasElement({ tid: "saved" }) },
 };
 const UNDONE_RETYPE: CanvasRetypeChange = {
   ...SAVED_RETYPE,
@@ -332,6 +332,32 @@ describe("undo and redo of a retyped text", () => {
 
     expect(texts).toHaveLength(steps.length + 1);
     expect(texts.at(-1)).toEqual(unsent);
+  });
+
+  it("tries an unsent undo again after a later edit has ended redo", () => {
+    const { store, texts } = openWithTexts();
+    store.recordText(RETYPE);
+    store.settleText(RETYPE, "saved");
+    store.undo();
+    move(store);
+
+    store.putBackText(texts[0]);
+    store.undo();
+
+    expect(texts).toEqual([UNDONE_RETYPE, UNDONE_RETYPE]);
+  });
+
+  it("gives way to the step before it once its board is gone", () => {
+    const { store, peer, texts } = openWithTexts();
+    store.moveItems([], [{ noteId: "n", x: 7, y: 8 }]);
+    store.recordText(RETYPE);
+    store.settleText(RETYPE, "saved");
+    peer.last.snapshot({ ...store.getSnapshot().layout, boards: {} }, 11, 1);
+
+    store.undo();
+
+    expect(store.getSnapshot().layout.notes.n).toMatchObject({ x: 0, y: 0 });
+    expect(texts).toEqual([]);
   });
 
   it("ends redo", () => {

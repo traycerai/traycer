@@ -100,13 +100,16 @@ export class CanvasUndoHistory {
     this.redoSteps = this.redoSteps.flatMap(settle);
   }
 
-  /** Undo or redo could not send `sent`, and can try the same step again. */
+  /**
+   * Undo or redo could not send `sent`, and tries it again when it is pressed
+   * next, also where an edit made since has ended redo.
+   */
   putBackText(sent: CanvasRetypeChange): void {
     const step = canvasRetypeReversal(sent);
-    const isUndone = this.redoSteps.includes(sent);
-    if (step === null || !(isUndone || this.undoSteps.includes(sent))) return;
+    if (step === null) return;
+    const isRedo = this.undoSteps.includes(sent);
     this.settleText(sent, null);
-    (isUndone ? this.undoSteps : this.redoSteps).push(step);
+    (isRedo ? this.redoSteps : this.undoSteps).push(step);
   }
 
   /**
@@ -140,7 +143,8 @@ function takeBack(
   for (let step = steps.pop(); step !== undefined; step = steps.pop()) {
     if ("edit" in step) {
       const reversal = canvasRetypeReversal(step);
-      if (reversal === null) continue;
+      const isOnCanvas = Object.hasOwn(shown.boards, step.selection.boardPath);
+      if (reversal === null || !isOnCanvas) continue;
       opposite.push(reversal);
       return reversal;
     }

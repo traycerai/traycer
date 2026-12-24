@@ -18,6 +18,7 @@ export const NEEDS_NEW_PICK: ReadonlySet<string> = new Set([
 /** The refusals of an edit that can go through a moment later, as it is. */
 export const PASSES_LATER: ReadonlySet<string> = new Set([
   "stale",
+  "unavailable",
   "write-failed",
 ]);
 

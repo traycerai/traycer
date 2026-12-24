@@ -6,22 +6,14 @@ import type { LiveBoardRevisions } from "./live-board-revisions";
 import {
   canvasEditFailureMessage,
   useCanvasEditAction,
-  type CanvasEditResult,
 } from "./use-canvas-edit-action";
 
-/** What to say when undo or redo did not put a text back; null when it did. */
-function textUndoMessage(
-  { edit }: CanvasRetypeChange,
-  result: CanvasEditResult,
-): string | null {
-  if (result === "refused")
-    // An emptied element has no text in the file for a computer to change.
-    return "expectedText" in edit && edit.expectedText === ""
-      ? "This text could not be put back."
-      : "This text has changed since, so it was left as it is.";
-  if (result === null || result === "unknown")
-    return canvasEditFailureMessage(result === "unknown");
-  return null;
+/** What to say of a text that undo or redo left as it is. */
+function textLeftMessage({ edit }: CanvasRetypeChange): string {
+  // A computer can be unable to put a text back into an element without one.
+  return "expectedText" in edit && edit.expectedText === ""
+    ? "This text could not be put back."
+    : "This text has changed since, so it was left as it is.";
 }
 
 /**
@@ -40,11 +32,14 @@ export function CanvasTextUndo({
   const { attempt } = useCanvasEditAction(artifactId, revisions);
   const send = async (change: CanvasRetypeChange): Promise<void> => {
     const result = await attempt(change.selection, change.edit);
-    if (result === null) store.putBackText(change);
-    else if (result === "refused") store.settleText(change, null);
-    else if (result !== "unknown") store.settleText(change, result.tid);
-    const message = textUndoMessage(change, result);
-    if (message !== null) toast.info(message);
+    if (result === null || result === "unknown") {
+      if (result === null) store.putBackText(change);
+      toast.info(canvasEditFailureMessage(result === "unknown"));
+    } else if (result === "refused" || result.splices.length === 0) {
+      // Without splices, somebody else has written this very text there.
+      store.settleText(change, null);
+      toast.info(textLeftMessage(change));
+    } else store.settleText(change, result.tid);
   };
   useLayoutEffect(() => store.sendTextsWith((change) => void send(change)));
   return null;

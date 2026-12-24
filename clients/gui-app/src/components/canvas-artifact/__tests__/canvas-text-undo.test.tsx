@@ -19,7 +19,7 @@ import {
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import type { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
-import { FakePeer, openOn } from "./canvas-peer-test-support";
+import { FakePeer, layout, openOn } from "./canvas-peer-test-support";
 import {
   BOARD,
   BOARD_HTML,
@@ -80,7 +80,14 @@ interface Canvas {
 }
 
 async function openCanvas(html: string): Promise<Canvas> {
-  const store = openOn(new FakePeer(1, "computer"));
+  const peer = new FakePeer(1, "computer");
+  const store = openOn(peer);
+  // A text is a step to undo only while its board is on the canvas.
+  peer.last.snapshot(
+    layout({}, { [BOARD]: { x: 0, y: 0, w: 100, h: 100, pos: "V" } }),
+    11,
+    0,
+  );
   const boards = await openLiveBoardsWithHistory(
     session,
     { [BOARD]: html },
@@ -163,6 +170,45 @@ describe("undo of a retyped text", () => {
     });
   });
 
+  it("says so when somebody else has written the old text already", async () => {
+    const notice = spyOnNotice();
+    const { boards, store } = await openCanvas(BOARD_WITH_ID);
+    await retypeSaved(boards, 0, "One", "Uno");
+    boards.files.write(BOARD, boards.files.text(BOARD).replace("Uno", "One"));
+
+    act(() => store.undo());
+
+    await boards.until(() =>
+      expect(notice).toHaveBeenCalledWith(
+        "This text has changed since, so it was left as it is.",
+      ),
+    );
+    expect(store.getSnapshot()).toMatchObject({
+      canUndo: false,
+      canRedo: false,
+    });
+  });
+
+  it("undoes a retype that was saved without an answer", async () => {
+    const { boards, store } = await openCanvas(BOARD_WITH_ID);
+    session.editAnswer = async (request) => {
+      session.editAnswer = boards.files.edit;
+      await boards.files.edit(request);
+      return {
+        ok: false,
+        reason: "accepted-pending",
+        detail: "Saved, and the page is late.",
+      };
+    };
+    await retype(boards, 0, "One", "Uno");
+    await boards.until(() => expect(fileTexts(boards)).toEqual(["Uno", "Two"]));
+    await boards.settle();
+
+    act(() => store.undo());
+
+    await boards.until(() => expect(fileTexts(boards)).toEqual(["One", "Two"]));
+  });
+
   it("keeps what somebody else changed elsewhere on the board", async () => {
     const { boards, store } = await openCanvas(BOARD_WITH_ID);
     await retypeSaved(boards, 0, "One", "Uno");
@@ -196,30 +242,33 @@ describe("undo of a retyped text", () => {
     expect(store.getSnapshot().canUndo).toBe(false);
   });
 
-  it("can be pressed again after the computer could not save it", async () => {
-    const notice = spyOnNotice();
-    const { boards, store } = await openCanvas(BOARD_HTML);
-    await retypeSaved(boards, 0, "One", "Uno");
-    session.editAnswer = () => ({
-      ok: false,
-      reason: "stale",
-      detail: "The artboard changed.",
-    });
+  it.each(["stale", "unavailable"])(
+    "can be pressed again after the computer answered %s",
+    async (reason) => {
+      const notice = spyOnNotice();
+      const { boards, store } = await openCanvas(BOARD_HTML);
+      await retypeSaved(boards, 0, "One", "Uno");
+      session.editAnswer = () => ({
+        ok: false,
+        reason,
+        detail: "The artboard changed.",
+      });
 
-    act(() => store.undo());
+      act(() => store.undo());
 
-    await boards.until(() =>
-      expect(notice).toHaveBeenCalledWith(
-        "The change could not be saved. Try again.",
-      ),
-    );
-    await expectTexts(boards, ["Uno", "Two"]);
+      await boards.until(() =>
+        expect(notice).toHaveBeenCalledWith(
+          "The change could not be saved. Try again.",
+        ),
+      );
+      await expectTexts(boards, ["Uno", "Two"]);
 
-    session.editAnswer = boards.files.edit;
-    act(() => store.undo());
+      session.editAnswer = boards.files.edit;
+      act(() => store.undo());
 
-    await expectTexts(boards, ["One", "Two"]);
-  });
+      await expectTexts(boards, ["One", "Two"]);
+    },
+  );
 
   it("says an emptied text cannot be put back, and changes nothing", async () => {
     const notice = spyOnNotice();
