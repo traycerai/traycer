@@ -1,0 +1,203 @@
+import type {
+  FactoryAgentsWidgetColumn,
+  FactoryAgentsWidgetQuery,
+  HostWorkAgentsResponse,
+} from "@traycer/protocol/host/factory-dashboard";
+import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
+import {
+  formatCount,
+  NO_FIGURE,
+} from "@/lib/factory-dashboard/factory-metric-value";
+import { formatUsd } from "@/lib/usage-analytics/cost-format";
+import { formatMetricValue } from "@/lib/usage-analytics/format-metric-value";
+import { sumTokenTotals } from "@/lib/usage-analytics/usage-chart-data";
+
+type AgentDays = HostWorkAgentsResponse["totals"]["costByDay"];
+
+/** One agent's figures. `null` is a figure its computer does not answer. */
+export interface AgentFigures {
+  readonly delivered: number | null;
+  readonly revised: number | null;
+  readonly openDefects: number | null;
+  readonly turns: number | null;
+  readonly tokens: number;
+  readonly costUsd: number | null;
+  readonly costByDay: AgentDays;
+}
+
+export interface AgentRow extends AgentFigures {
+  readonly agentId: string;
+  /** `null` when the answer does not say what the agent is. */
+  readonly kind: "bot" | "thread" | null;
+  readonly workerCount: number;
+}
+
+export interface AgentList {
+  readonly rows: readonly AgentRow[];
+  readonly totals: AgentFigures;
+}
+
+export const AGENT_COLUMN_LABELS: Readonly<
+  Record<FactoryAgentsWidgetColumn, string>
+> = {
+  delivered: "Delivered",
+  revised: "Revised",
+  openDefects: "Open defects",
+  turns: "Turns",
+  tokens: "Tokens",
+  costByDay: "Cost per day",
+  cost: "Est. model cost",
+  costPerDelivery: "Per delivery",
+};
+
+/** What a computer without `host.work.agents` still answers, from its usage. */
+export const USAGE_AGENT_COLUMNS: readonly FactoryAgentsWidgetColumn[] = [
+  "tokens",
+  "cost",
+];
+
+type ChatBucket = UsageSummaryResponse["summary"]["chatBuckets"][number];
+
+/** Usage with no price is unknown, not free. */
+function chatCost(bucket: ChatBucket): number | null {
+  return bucket.costProvenance === "unpriced" && bucket.knownCostUsd === 0
+    ? null
+    : bucket.knownCostUsd;
+}
+
+const NO_WORK_FIGURES = {
+  delivered: null,
+  revised: null,
+  openDefects: null,
+  turns: null,
+  costByDay: null,
+} as const;
+
+/** The list a computer without `host.work.agents` can draw. */
+export function agentListFromUsage(response: UsageSummaryResponse): AgentList {
+  const { chatBuckets, totals } = response.summary;
+  return {
+    rows: chatBuckets.map((bucket) => {
+      const lineage = bucket.lineage ?? { kind: "unknown" as const };
+      return {
+        ...NO_WORK_FIGURES,
+        agentId: bucket.chatId,
+        kind: lineage.kind === "unknown" ? null : lineage.kind,
+        workerCount: lineage.kind === "unknown" ? 0 : lineage.workerCount,
+        tokens: sumTokenTotals(bucket.tokens),
+        costUsd: chatCost(bucket),
+      };
+    }),
+    totals: {
+      ...NO_WORK_FIGURES,
+      tokens: sumTokenTotals(totals.tokens),
+      costUsd: totals.knownCostUsd,
+    },
+  };
+}
+
+/** Model cost over deliveries; `null` with nothing delivered or no cost. */
+export function costPerDelivery(figures: AgentFigures): number | null {
+  const { costUsd, delivered } = figures;
+  return costUsd === null || delivered === null || delivered === 0
+    ? null
+    : costUsd / delivered;
+}
+
+function columnValue(
+  figures: AgentFigures,
+  column: Exclude<FactoryAgentsWidgetColumn, "costByDay">,
+): number | null {
+  switch (column) {
+    case "cost":
+      return figures.costUsd;
+    case "costPerDelivery":
+      return costPerDelivery(figures);
+    case "delivered":
+    case "revised":
+    case "openDefects":
+    case "turns":
+    case "tokens":
+      return figures[column];
+  }
+}
+
+/** Largest first; an unknown figure comes after every known one. */
+function byLargest(a: number | null, b: number | null): number {
+  return (b ?? -1) - (a ?? -1);
+}
+
+/**
+ * The rows in the order the list asks for. `attention` leads with the agents
+ * that need the person, then goes by cost.
+ */
+export function sortAgentRows(
+  rows: readonly AgentRow[],
+  sortBy: FactoryAgentsWidgetQuery["sortBy"],
+  needsYou: ReadonlySet<string>,
+): readonly AgentRow[] {
+  const column = sortBy === "attention" ? "cost" : sortBy;
+  const rank = (row: AgentRow): number =>
+    sortBy === "attention" && needsYou.has(row.agentId) ? 0 : 1;
+  return [...rows].sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      byLargest(columnValue(a, column), columnValue(b, column)) ||
+      byLargest(a.costUsd, b.costUsd) ||
+      a.agentId.localeCompare(b.agentId),
+  );
+}
+
+export interface AgentCell {
+  readonly text: string;
+  /** Nothing to report: a zero, or a figure there is none of. */
+  readonly quiet: boolean;
+}
+
+function isCost(column: FactoryAgentsWidgetColumn): boolean {
+  return column === "cost" || column === "costPerDelivery";
+}
+
+export function agentCell(
+  figures: AgentFigures,
+  column: Exclude<FactoryAgentsWidgetColumn, "costByDay">,
+): AgentCell {
+  const value = columnValue(figures, column);
+  if (value === null) return { text: NO_FIGURE, quiet: true };
+  if (isCost(column)) return { text: `${formatUsd(value)}*`, quiet: false };
+  return {
+    text:
+      column === "tokens"
+        ? formatMetricValue(value, "tokens")
+        : formatCount(value),
+    quiet: value === 0,
+  };
+}
+
+/** `3 delivered, 1 revised`: a row's counts where its columns do not fit. */
+export function agentCountsLine(
+  figures: AgentFigures,
+  columns: readonly FactoryAgentsWidgetColumn[],
+): string {
+  return columns
+    .flatMap((column) => {
+      if (column === "costByDay" || isCost(column)) return [];
+      const value = columnValue(figures, column);
+      if (value === null || (value === 0 && column !== "delivered")) return [];
+      return [countPhrase(column, value)];
+    })
+    .join(", ");
+}
+
+function countPhrase(column: FactoryAgentsWidgetColumn, value: number): string {
+  switch (column) {
+    case "openDefects":
+      return `${formatCount(value)} open ${value === 1 ? "defect" : "defects"}`;
+    case "tokens":
+      return `${formatMetricValue(value, "tokens")} tokens`;
+    case "turns":
+      return `${formatCount(value)} ${value === 1 ? "turn" : "turns"}`;
+    default:
+      return `${formatCount(value)} ${AGENT_COLUMN_LABELS[column].toLowerCase()}`;
+  }
+}

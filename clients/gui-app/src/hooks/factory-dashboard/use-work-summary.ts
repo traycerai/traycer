@@ -1,0 +1,98 @@
+import { useMemo } from "react";
+import type { DashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
+import type { HostFactoryMetricsResponse } from "@traycer/protocol/host/factory-dashboard";
+import { useFactoryMetricsQueries } from "@/hooks/factory-dashboard/use-factory-metrics-queries";
+import { useWorkItemsListQuery } from "@/hooks/factory-dashboard/use-work-items-list-query";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
+import {
+  countBefore,
+  deliveriesQuery,
+} from "@/lib/factory-dashboard/dashboard-summary";
+import { factoryWindowDays } from "@/lib/factory-dashboard/factory-dashboard-chart";
+import type { FactoryMetricsOkResult } from "@/lib/factory-dashboard/factory-dashboard-model";
+import {
+  factoryOkResult,
+  type MetricsWindow,
+} from "@/lib/factory-dashboard/factory-work-figures";
+
+/** As many items as the default recent work beside the card, to share its answer. */
+const LISTED_ITEMS = 5;
+
+export interface WorkSummary {
+  readonly deliveries: {
+    readonly result: FactoryMetricsOkResult;
+    readonly window: MetricsWindow;
+  } | null;
+  readonly failed: boolean;
+  readonly retry: () => void;
+  /** Delivered in the period before; `null` while unread or not compared. */
+  readonly before: number | null;
+  /** `null` while unread, and from a computer that does not count them. */
+  readonly revised: number | null;
+  readonly openDefects: number | null;
+}
+
+function answeredDeliveries(
+  response: HostFactoryMetricsResponse | undefined,
+): WorkSummary["deliveries"] {
+  if (response === undefined) return null;
+  const result = factoryOkResult(response.results.at(0) ?? null);
+  return result === null ? null : { result, window: response.window };
+}
+
+/** What Overview's work card shows: deliveries, what changed, and defects. */
+export function useWorkSummary(scope: DashboardTabScope): WorkSummary {
+  const { client, epicId, hostId, open, range, labelFilter } = scope;
+  const batches = useMemo(
+    () => [[deliveriesQuery(labelFilter)]],
+    [labelFilter],
+  );
+  const [current] = useFactoryMetricsQueries({
+    client,
+    epicId,
+    windowDays: range.windowDays,
+    batches,
+    enabled: open,
+  });
+  const compared = range.priorLabel !== null;
+  const [both] = useFactoryMetricsQueries({
+    client,
+    epicId,
+    windowDays: range.windowDays * 2,
+    batches,
+    enabled: open && compared,
+  });
+  const itemsSupported = useHostSupportsMethod(hostId, "host.work.items.list");
+  const items = useWorkItemsListQuery({
+    client,
+    hostId,
+    epicId,
+    windowDays: range.windowDays,
+    basis: "delivered",
+    state: null,
+    kinds: null,
+    labels: labelFilter.length === 0 ? null : labelFilter,
+    limit: LISTED_ITEMS,
+    enabled: open && itemsSupported,
+  });
+  const counts = items.data?.counts ?? null;
+  const deliveries = answeredDeliveries(current.data);
+  const withPrior = compared ? answeredDeliveries(both.data) : null;
+  return {
+    deliveries,
+    failed:
+      current.error !== null ||
+      (current.data !== undefined && deliveries === null),
+    retry: () => retryDashboardRead(hostId, current.refetch),
+    before:
+      withPrior === null || deliveries === null
+        ? null
+        : countBefore(
+            withPrior.result,
+            factoryWindowDays(deliveries.window)[0],
+          ),
+    revised: counts?.revised ?? null,
+    openDefects: counts?.openDefects ?? null,
+  };
+}

@@ -286,7 +286,9 @@ function EpicShellServices(props: EpicShellProps) {
       {props.active ? <ChatMigrationProgressWindow /> : null}
       {/* The task's one Usage dialog for a sandbox's request. The task's
           own Usage opens from its menu. */}
-      {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
+      {props.active ? (
+        <EpicUsageRequestDialog epicId={props.epicId} viewTabId={props.tabId} />
+      ) : null}
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}

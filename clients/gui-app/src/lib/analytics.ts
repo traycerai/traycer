@@ -163,7 +163,10 @@ export type AnalyticsArtifactKind =
  * (menu, palette, shortcut), while this names the surface whose region was
  * captured - an export is always a direct button press, so the gesture axis
  * carries no signal here. */
-export type AnalyticsUsageImageExportSource = "epic_dialog" | "settings";
+export type AnalyticsUsageImageExportSource =
+  | "epic_dialog"
+  | "settings"
+  | "task_dashboard";
 
 /** The images the "share on X" dialog offers. */
 export type AnalyticsShareImage = "setup" | "screen" | "usage" | "team";

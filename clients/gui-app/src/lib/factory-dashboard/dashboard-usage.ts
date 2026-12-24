@@ -1,0 +1,242 @@
+import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
+import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
+import type { ChartDays } from "@/lib/factory-dashboard/dashboard-bar-chart";
+import {
+  calendarAgeDays,
+  calendarDay,
+} from "@/lib/factory-dashboard/dashboard-period";
+import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
+import { seriesTotals } from "@/lib/factory-dashboard/factory-dashboard-chart";
+import { USAGE_METRIC_TITLES } from "@/lib/factory-dashboard/factory-dashboard-model";
+import {
+  formatCount,
+  NO_FIGURE,
+} from "@/lib/factory-dashboard/factory-metric-value";
+import {
+  formatUsd,
+  servedByScopeNote,
+  uncountedTurnsNote,
+} from "@/lib/usage-analytics/cost-format";
+import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
+import { formatMetricValue } from "@/lib/usage-analytics/format-metric-value";
+import {
+  buildUsageSeriesScaleForBuckets,
+  totalTokensForBucket,
+  type UsageBucket,
+  type UsageChartColumn,
+} from "@/lib/usage-analytics/usage-chart-data";
+import {
+  USAGE_SERIES_OTHER_KEY,
+  type UsageSeriesScale,
+} from "@/lib/usage-analytics/usage-series-scale";
+import {
+  buildUsageStatTiles,
+  usageCompletenessAbsentNote,
+} from "@/lib/usage-analytics/usage-stat-tiles";
+
+type UsageWidgetMetric = DashboardWidgetOf<"usage">["query"]["metric"];
+type UsageGroupBy = DashboardWidgetOf<"usage">["query"]["groupBy"];
+
+/** The days a usage answer covers, from its own window. */
+export function usageWindowDays(
+  window: UsageSummaryResponse["summary"]["window"],
+): readonly string[] {
+  const last = window.endAtExclusive - 1;
+  return lastNCalendarDays(
+    calendarAgeDays(
+      calendarDay(window.startAtInclusive, window.timezone),
+      calendarDay(last, window.timezone),
+    ),
+    window.timezone,
+    last,
+  );
+}
+
+/** The series a bucket belongs to, before small ones fold together. */
+function bucketSeries(bucket: UsageBucket, groupBy: UsageGroupBy): string {
+  if (groupBy === null) return TOTAL_SERIES_KEY;
+  return groupBy === "harness" ? bucket.harnessId : bucket.model;
+}
+
+function bucketValue(bucket: UsageBucket, metric: UsageWidgetMetric): number {
+  switch (metric) {
+    case "usage.cost":
+      return bucket.knownCostUsd;
+    case "usage.tokens":
+      return totalTokensForBucket(bucket);
+    case "usage.turns":
+      return bucket.factCount;
+    case "usage.output":
+      return bucket.tokens.outputTokens;
+    case "usage.cacheSavings":
+      return bucket.knownCacheSavingsUsd;
+  }
+}
+
+/** A usage value as text. Every model cost carries its asterisk. */
+export function formatUsageMetric(
+  value: number,
+  metric: UsageWidgetMetric,
+): string {
+  switch (metric) {
+    case "usage.cost":
+      return `${formatUsd(value)}*`;
+    case "usage.cacheSavings":
+      return formatUsd(value);
+    case "usage.turns":
+      return formatCount(value);
+    case "usage.tokens":
+    case "usage.output":
+      return formatMetricValue(value, "tokens");
+  }
+}
+
+const TOTAL_SERIES_KEY = "total";
+
+function usageScale(
+  buckets: readonly UsageBucket[],
+  metric: UsageWidgetMetric,
+  groupBy: UsageGroupBy,
+): UsageSeriesScale {
+  if (groupBy === null) {
+    return {
+      order: [TOTAL_SERIES_KEY],
+      colorVar: () => "var(--usage-series-1)",
+      labelFor: () => USAGE_METRIC_TITLES[metric],
+    };
+  }
+  const scale = buildUsageSeriesScaleForBuckets(buckets, groupBy);
+  if (groupBy === "model") return scale;
+  return {
+    ...scale,
+    labelFor: (seriesKey) =>
+      seriesKey === USAGE_SERIES_OTHER_KEY
+        ? scale.labelFor(seriesKey)
+        : harnessLabel(seriesKey),
+  };
+}
+
+export interface UsageBars {
+  readonly columns: readonly UsageChartColumn[];
+  readonly scale: UsageSeriesScale;
+  readonly totals: ReadonlyMap<string, number>;
+}
+
+/** Usage in bars, one series per harness or model, or one for all of it. */
+export function buildUsageBars(input: {
+  readonly buckets: readonly UsageBucket[];
+  readonly days: ChartDays;
+  readonly metric: UsageWidgetMetric;
+  readonly groupBy: UsageGroupBy;
+}): UsageBars {
+  const { buckets, days, metric, groupBy } = input;
+  const scale = usageScale(buckets, metric, groupBy);
+  const bars = new Map<string, Map<string, number>>();
+  for (const bucket of buckets) {
+    const bar = days.keyOf.get(bucket.day);
+    if (bar === undefined) continue;
+    const named = bucketSeries(bucket, groupBy);
+    const seriesKey = scale.order.includes(named)
+      ? named
+      : USAGE_SERIES_OTHER_KEY;
+    const values = bars.get(bar) ?? new Map<string, number>();
+    values.set(
+      seriesKey,
+      (values.get(seriesKey) ?? 0) + bucketValue(bucket, metric),
+    );
+    bars.set(bar, values);
+  }
+  const columns = days.keys.map((day) => {
+    const segments = scale.order.map((seriesKey) => ({
+      seriesKey,
+      value: bars.get(day)?.get(seriesKey) ?? 0,
+    }));
+    return {
+      day,
+      segments,
+      total: segments.reduce((sum, segment) => sum + segment.value, 0),
+    };
+  });
+  return { columns, scale, totals: seriesTotals(columns) };
+}
+
+export interface UsageStat {
+  readonly value: string;
+  readonly details: readonly string[];
+}
+
+/** Turns that reported no usage at all. */
+function usageGaps(response: UsageSummaryResponse): readonly string[] {
+  const absent = usageCompletenessAbsentNote(
+    response.summary.usageCompletenessBreakdown,
+  );
+  return absent === null ? [] : [absent];
+}
+
+/** The task's model cost for the period; unknown is never free. */
+export function usageCostFigure(response: UsageSummaryResponse): string {
+  const { totals } = response.summary;
+  return totals.factCount > 0 && response.coverage.pricedFactCount === 0
+    ? NO_FIGURE
+    : formatUsageMetric(totals.knownCostUsd, "usage.cost");
+}
+
+/** What a cost leaves out: unpriced turns, and other computers' usage. */
+export function usageCostGaps(
+  response: UsageSummaryResponse,
+): readonly string[] {
+  return [
+    uncountedTurnsNote(response.coverage),
+    servedByScopeNote(response.servedBy, null),
+  ].filter((note) => note !== null);
+}
+
+export function usageStat(
+  response: UsageSummaryResponse,
+  metric: UsageWidgetMetric,
+): UsageStat {
+  const { totals, buckets } = response.summary;
+  const tiles = buildUsageStatTiles(totals, buckets);
+  switch (metric) {
+    case "usage.cost":
+      return {
+        value: usageCostFigure(response),
+        details: ["* if billed at full API rate", ...usageCostGaps(response)],
+      };
+    case "usage.tokens": {
+      const cached = tiles.cachedInput.percentOfObservedInput;
+      return {
+        value: formatUsageMetric(tiles.processedTokens.totalTokens, metric),
+        details: [
+          ...(cached === null
+            ? []
+            : [`${String(Math.round(cached))}% of input cached`]),
+          ...usageGaps(response),
+        ],
+      };
+    }
+    case "usage.turns":
+      return {
+        value: formatUsageMetric(totals.factCount, metric),
+        details: [],
+      };
+    case "usage.output": {
+      const reasoning = tiles.output.reasoningTokens;
+      return {
+        value: formatUsageMetric(tiles.output.outputTokens, metric),
+        details:
+          reasoning === null
+            ? []
+            : [`${formatMetricValue(reasoning, "tokens")} reasoning`],
+      };
+    }
+    case "usage.cacheSavings":
+      return {
+        value: formatUsageMetric(
+          tiles.cacheSavings.knownCacheSavingsUsd,
+          metric,
+        ),
+        details: ["Estimated"],
+      };
+  }
+}

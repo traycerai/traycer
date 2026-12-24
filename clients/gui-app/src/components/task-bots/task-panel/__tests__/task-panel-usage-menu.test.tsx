@@ -237,6 +237,7 @@ vi.mock(
             {dashboard?.type === "dashboard" ? (
               <TabHostContext value={dashboard.hostId}>
                 <TaskDashboardTile
+                  node={dashboard}
                   epicId={dashboard.epicId}
                   viewTabId={props.tabId}
                 />

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import {
   FACTORY_WORK_LABEL_FILTER_MAX,
@@ -6,6 +6,7 @@ import {
 } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { focusWentToMenu } from "@/components/factory-dashboard/dashboard-menu-focus";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   parseWorkLabel,
@@ -23,54 +24,29 @@ import {
 export function FactoryLabelFilter(props: {
   readonly labels: readonly FactoryWorkLabel[];
   readonly onChange: (labels: readonly FactoryWorkLabel[]) => void;
+  /** Nothing is filtered and nothing is being typed. */
+  readonly onClose: () => void;
 }): ReactNode {
-  const [draft, setDraft] = useState("");
-  const [invalid, setInvalid] = useState(false);
-  const full = props.labels.length >= FACTORY_WORK_LABEL_FILTER_MAX;
+  const { labels, onChange, onClose } = props;
+  const [typing, setTyping] = useState(labels.length === 0);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const toAddButton = useRef(false);
+  useLayoutEffect(() => {
+    if (!toAddButton.current) return;
+    toAddButton.current = false;
+    addButton.current?.focus();
+  });
+  const stopTyping = (keepFocus: boolean): void => {
+    setTyping(false);
+    toAddButton.current = keepFocus;
+    if (labels.length === 0) onClose();
+  };
   return (
     <div
-      className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+      className="flex min-w-0 flex-wrap items-center gap-2"
       data-testid="factory-label-filter"
     >
-      <form
-        className="flex min-w-0 flex-1"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const label = parseWorkLabel(draft);
-          if (label === null) {
-            setInvalid(true);
-            return;
-          }
-          setDraft("");
-          setInvalid(false);
-          if (props.labels.some((entry) => sameWorkLabel(entry, label))) return;
-          props.onChange([...props.labels, label]);
-        }}
-      >
-        <Input
-          size="xs"
-          value={draft}
-          disabled={full}
-          aria-label="Filter work by label"
-          aria-invalid={invalid}
-          aria-describedby={invalid ? "factory-label-filter-hint" : undefined}
-          placeholder="Filter work by label, as key=value"
-          data-testid="factory-label-filter-input"
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setInvalid(false);
-          }}
-        />
-      </form>
-      {invalid ? (
-        <span
-          id="factory-label-filter-hint"
-          className="text-ui-xs text-destructive"
-        >
-          Use key=value.
-        </span>
-      ) : null}
-      {props.labels.map((label) => (
+      {labels.map((label) => (
         <TooltipWrapper
           key={workLabelTitle(label)}
           label={workLabelTitle(label)}
@@ -80,21 +56,113 @@ export function FactoryLabelFilter(props: {
         >
           <Button
             type="button"
-            variant="outline"
+            variant="secondary"
             size="pill"
             aria-label={`Remove filter ${workLabelTitle(label)}`}
             data-testid="factory-label-filter-chip"
-            onClick={() =>
-              props.onChange(
-                props.labels.filter((entry) => !sameWorkLabel(entry, label)),
-              )
-            }
+            onClick={() => {
+              const rest = labels.filter(
+                (entry) => !sameWorkLabel(entry, label),
+              );
+              onChange(rest);
+              if (rest.length === 0 && !typing) onClose();
+              else toAddButton.current = true;
+            }}
           >
             {workLabelDisplay(label)}
-            <X data-icon="inline-end" aria-hidden />
+            <X
+              data-icon="inline-end"
+              data-usage-export-exclude=""
+              aria-hidden
+            />
           </Button>
         </TooltipWrapper>
       ))}
+      {typing ? (
+        <LabelField
+          onAdd={(label) => {
+            setTyping(false);
+            toAddButton.current = true;
+            if (labels.some((entry) => sameWorkLabel(entry, label))) return;
+            onChange([...labels, label]);
+          }}
+          onCancel={stopTyping}
+        />
+      ) : (
+        <Button
+          ref={addButton}
+          type="button"
+          variant="underlined"
+          size="inline-xs"
+          disabled={labels.length >= FACTORY_WORK_LABEL_FILTER_MAX}
+          data-dashboard-menu-focus=""
+          data-usage-export-exclude=""
+          data-testid="factory-label-filter-add"
+          onClick={() => setTyping(true)}
+        >
+          Add a label
+        </Button>
+      )}
     </div>
+  );
+}
+
+function LabelField(props: {
+  readonly onAdd: (label: FactoryWorkLabel) => void;
+  /** Whether the focus was in the field, and needs somewhere to go. */
+  readonly onCancel: (keepFocus: boolean) => void;
+}): ReactNode {
+  const [draft, setDraft] = useState("");
+  const [invalid, setInvalid] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    field.current?.focus();
+  }, []);
+  return (
+    <form
+      className="flex min-w-0 items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const label = parseWorkLabel(draft);
+        if (label === null) setInvalid(true);
+        else props.onAdd(label);
+      }}
+    >
+      <Input
+        ref={field}
+        size="xs"
+        className="w-56"
+        value={draft}
+        aria-label="Filter work by label"
+        aria-invalid={invalid}
+        aria-describedby={invalid ? "factory-label-filter-hint" : undefined}
+        placeholder="key=value"
+        data-dashboard-menu-focus=""
+        data-usage-export-exclude=""
+        data-testid="factory-label-filter-input"
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setInvalid(false);
+        }}
+        onBlur={(event) => {
+          if (draft.trim() === "" && !focusWentToMenu(event))
+            props.onCancel(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          props.onCancel(true);
+        }}
+      />
+      {invalid ? (
+        <span
+          id="factory-label-filter-hint"
+          className="text-ui-xs text-destructive"
+        >
+          Use key=value.
+        </span>
+      ) : null}
+    </form>
   );
 }

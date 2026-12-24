@@ -1,4 +1,4 @@
-import { use, useState, type ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -33,12 +33,12 @@ export function DashboardRequest({
   readonly widget: WidgetPointer | null;
 }): ReactNode {
   const target = use(DashboardRequestContext);
-  const [note, setNote] = useState("");
   if (!target?.selecting) return null;
   const label =
     widget === null ? "Whole dashboard" : "Comment on " + widget.title;
   return (
     <Popover
+      defaultOpen={widget === null ? target.asksWhole : false}
       onOpenChange={(next) => {
         if (!next) target.cancelSelection();
       }}
@@ -76,8 +76,8 @@ export function DashboardRequest({
         </p>
         <Textarea
           aria-label="Requested changes"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
+          value={target.note}
+          onChange={(e) => target.onNoteChange(e.target.value)}
           placeholder={
             widget === null
               ? "Add a chart for reviews per day…"
@@ -90,9 +90,9 @@ export function DashboardRequest({
         <DashboardRecipient
           target={target}
           widget={widget}
-          note={note}
+          note={target.note}
           onPick={() => {
-            setNote("");
+            target.onNoteChange("");
             target.cancelSelection();
             target.onLeave?.();
           }}

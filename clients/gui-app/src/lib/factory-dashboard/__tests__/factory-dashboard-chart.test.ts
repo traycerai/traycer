@@ -3,6 +3,7 @@ import type {
   FactoryMetric,
   FactoryTraffic,
 } from "@traycer/protocol/host/factory-dashboard";
+import { chartDays } from "@/lib/factory-dashboard/dashboard-bar-chart";
 import { buildFactoryChart } from "@/lib/factory-dashboard/factory-dashboard-chart";
 import type {
   FactoryMetricsOkResult,
@@ -66,7 +67,7 @@ function build(
   return buildFactoryChart({
     widget,
     result: metricsResult,
-    days: DAYS,
+    days: chartDays(DAYS, false),
     traffic,
   });
 }
@@ -81,7 +82,6 @@ describe("buildFactoryChart", () => {
       ]),
       "all",
     );
-    expect(chart.ratio).toBe(false);
     expect(chart.columns.map((column) => column.day)).toEqual(DAYS);
     expect(chart.columns.map((column) => column.total)).toEqual([2, 0, 1]);
     expect(chart.columns[1]?.segments).toEqual([
@@ -101,7 +101,6 @@ describe("buildFactoryChart", () => {
       ]),
       "all",
     );
-    expect(chart.ratio).toBe(true);
     expect(chart.columns[0]?.segments).toEqual([
       { seriesKey: "total", value: 0.5 },
     ]);
@@ -135,7 +134,6 @@ describe("buildFactoryChart", () => {
       ]),
       "all",
     );
-    expect(chart.ratio).toBe(true);
     expect(chart.columns.map((column) => column.segments)).toEqual([
       [{ seriesKey: "total", value: 1.5 }],
       [],

@@ -1,4 +1,3 @@
-import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -36,26 +35,20 @@ import {
 import { formatDateRangeLabel } from "@/lib/usage-analytics/format-metric-value";
 import { USAGE_EXPORT_REGION_SELECTOR } from "@/lib/usage-analytics/usage-export-image";
 import { cn } from "@/lib/utils";
+import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
+import { TaskSandboxUsage } from "@/components/usage-analytics/task-sandbox-usage";
 import {
-  SandboxUsageDetail,
-  type SandboxDailyCharges,
-} from "@/components/sandboxes/sandbox-usage-detail";
-import {
-  SandboxUsageSummary,
-  type SandboxUsagePaging,
-} from "@/components/usage-analytics/sandbox-usage-summary";
-import {
-  useSandboxUsageSummary,
-  useTaskSandboxUsage,
-} from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+  taskSandboxOverviewRows,
+  taskSandboxReporting,
+  useTaskSandboxList,
+  type SandboxReporting,
+} from "@/hooks/usage-analytics/use-task-sandbox-list";
 import {
   useTaskSandboxRows,
   type TaskSandboxRows,
 } from "@/hooks/sandboxes/use-task-sandbox-rows";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { openSandboxUsage } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { UsageCostFigure } from "@/components/usage-analytics/usage-cost-figure";
-import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import { UsageMetricToggle } from "@/components/usage-analytics/usage-metric-toggle";
 import { UsageChartGroupByToggle } from "@/components/usage-analytics/usage-chart-groupby-toggle";
 import { UsageDailyChart } from "@/components/usage-analytics/usage-daily-chart";
@@ -111,58 +104,9 @@ const COARSE_POINTER_TRIGGER =
  * surface (Settings' `UsageSummaryPanel`).
  */
 export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
+  const { epicId, client, open, onOpenChange, chatTitles } = props;
   const [windowDays, setWindowDays] =
     useState<UsageSummaryWindowDays>(DEFAULT_WINDOW_DAYS);
-  return (
-    <UsageReport
-      {...props}
-      embedded={false}
-      windowDays={windowDays}
-      setWindowDays={setWindowDays}
-    />
-  );
-}
-
-interface UsageWindow {
-  readonly windowDays: UsageSummaryWindowDays;
-  readonly setWindowDays: (days: UsageSummaryWindowDays) => void;
-}
-
-export function TaskUsageTab(
-  props: UsageWindow &
-    Pick<EpicUsageDialogProps, "epicId" | "client" | "open"> & {
-      readonly onOpenChange: ((next: boolean) => void) | null;
-      readonly keepSandbox: boolean;
-    },
-): ReactNode {
-  const { selectedSandboxId, clearOwnRequest } = useTaskUsageNavigation(
-    props.epicId,
-    props.open || props.keepSandbox,
-  );
-  return (
-    <UsageReport
-      {...props}
-      embedded
-      chatTitles={null}
-      selectedSandboxId={selectedSandboxId}
-      onSandboxOverview={clearOwnRequest}
-      onOpenChange={(next) => props.onOpenChange?.(next)}
-    />
-  );
-}
-
-function UsageReport(
-  props: EpicUsageDialogProps & UsageWindow & { readonly embedded: boolean },
-): ReactNode {
-  const {
-    epicId,
-    client,
-    open,
-    onOpenChange,
-    chatTitles,
-    windowDays,
-    setWindowDays,
-  } = props;
   const hostId = client?.getActiveHostId() ?? null;
   const selectedSandboxId = props.selectedSandboxId ?? null;
   // Keep chart preferences across sandbox navigation and dialog reopens.
@@ -212,13 +156,12 @@ function UsageReport(
           USAGE_EXPORT_REGION_SELECTOR,
         ) ?? null,
       fileName: `traycer-usage-${String(windowDays)}d.png`,
+      subject: "usage",
       heading: "Usage",
       subheading: "Cost and token usage for this task.",
       errorSource: "Task usage dialog",
       analyticsSource: "epic_dialog",
     });
-
-  if (props.embedded && !open) return null;
 
   const footer = (
     <>
@@ -282,13 +225,6 @@ function UsageReport(
       chatTitles={chatTitles}
     />
   );
-  if (props.embedded)
-    return (
-      <div ref={contentRef} className="flex min-w-0 flex-col gap-4">
-        {report}
-        <div className="flex flex-wrap items-center gap-2">{footer}</div>
-      </div>
-    );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -361,13 +297,6 @@ function EpicUsageContent(props: EpicUsageContentProps): ReactNode {
   );
 }
 
-/** Whether the task's sandbox charges may be read, and for which hosts. */
-interface SandboxReporting {
-  readonly enabled: boolean;
-  readonly membershipKey: string | null;
-  readonly membershipPending: boolean;
-}
-
 const REPORT_ONLY: SandboxReporting = {
   enabled: true,
   membershipKey: null,
@@ -382,21 +311,11 @@ function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
 
 function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
   const taskData = useTaskSandboxRows(props.epicId);
-  const hosts = taskData.hosts;
-  const membershipFresh =
-    taskData.membershipResolved &&
-    !(hosts.kind === "hosts" && hosts.stale === true);
-  const hostIds =
-    hosts.kind === "hosts" ? hosts.hosts.map((host) => host.hostId).sort() : [];
   return (
     <EpicUsageContentBody
       {...props}
       taskData={taskData}
-      reporting={{
-        enabled: membershipFresh,
-        membershipKey: membershipFresh ? JSON.stringify(hostIds) : null,
-        membershipPending: hosts.kind === "none" && hosts.pending === true,
-      }}
+      reporting={taskSandboxReporting(taskData)}
     />
   );
 }
@@ -406,40 +325,16 @@ interface EpicUsageContentBodyProps extends EpicUsageContentProps {
   readonly reporting: SandboxReporting;
 }
 
-/** The task's list of charged sandboxes, as its section draws it. */
-function useSandboxListSection(props: EpicUsageContentBodyProps): {
-  readonly summary: HostSandboxUsageSummaryResponse | null;
-  readonly loading: boolean;
-  readonly paging: SandboxUsagePaging;
-} {
-  const { reporting } = props;
-  // Read under a sandbox's detail too, so its row is there to take the focus,
-  // and the pages read so far are still listed, when the detail closes.
-  const query = useTaskSandboxUsage({
+function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
+  const id = props.selectedSandboxId;
+  const list = useTaskSandboxList({
     client: props.client,
     epicId: props.epicId,
     windowDays: props.windowDays,
-    enabled: props.open && reporting.enabled,
-    membershipKey: reporting.membershipKey,
+    sortBy: "charge",
+    enabled: props.open,
+    reporting: props.reporting,
   });
-  const { isEnabled, isFetchingNextPage, isFetchNextPageError } = query;
-  const reloading = query.isFetching && !isFetchingNextPage;
-  const unread = query.isError && !isFetchNextPageError;
-  return {
-    summary: isEnabled && !reloading && !unread ? (query.data ?? null) : null,
-    loading: reporting.membershipPending || (isEnabled && reloading),
-    paging: {
-      hasMore: isEnabled && query.hasNextPage,
-      loadingMore: isFetchingNextPage,
-      failed: isFetchNextPageError,
-      onMore: () => void query.fetchNextPage(),
-    },
-  };
-}
-
-function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
-  const id = props.selectedSandboxId;
-  const list = useSandboxListSection(props);
   const root = useRef<HTMLDivElement | null>(null);
   const leftSandboxId = useRef<string | null>(null);
   // "All usage" unmounts with the detail it leaves, so focus moves to the
@@ -473,7 +368,7 @@ function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
             All usage
           </Button>
         )}
-        <SelectedSandboxUsage key={id} {...props} sandboxId={id} />
+        <TaskSandboxUsage key={id} {...props} sandboxId={id} />
       </div>
     );
   }
@@ -509,88 +404,6 @@ function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
       />
     </div>
   );
-}
-
-function SelectedSandboxUsage(
-  props: EpicUsageContentBodyProps & { readonly sandboxId: string },
-): ReactNode {
-  const { reporting, sandboxId } = props;
-  const query = useSandboxUsageSummary({
-    client: props.client,
-    epicId: props.epicId,
-    sandboxId,
-    owner: null,
-    windowDays: props.windowDays,
-    enabled: props.open && reporting.enabled,
-    membershipKey: reporting.membershipKey,
-  });
-  const summary =
-    query.isError || query.isFetching ? null : (query.data ?? null);
-  return (
-    <SandboxUsageDetail
-      epicId={props.epicId}
-      sandboxId={sandboxId}
-      reportLoading={
-        reporting.membershipPending || (query.isEnabled && query.isFetching)
-      }
-      {...(props.taskData === null ? {} : { taskData: props.taskData })}
-      dailyCharges={selectedDailyCharges(
-        summary,
-        sandboxId,
-        props.windowDays,
-        query.timezone,
-      )}
-      lifetimeAwakeMinutes={selectedLifetimeAwake(summary, sandboxId)}
-    />
-  );
-}
-
-function taskSandboxOverviewRows(taskData: TaskSandboxRows | null): {
-  readonly taskRows?: readonly SandboxSummary[] | null;
-  readonly taskHosts?: TaskSandboxRows["hosts"];
-  readonly sandboxRows?: readonly SandboxSummary[];
-} {
-  if (taskData === null) return {};
-  const listKnown = taskData.membershipResolved && taskData.listAvailable;
-  return {
-    taskRows: listKnown ? taskData.taskRows : null,
-    taskHosts: taskData.hosts,
-    sandboxRows: taskData.listAvailable ? taskData.rows : undefined,
-  };
-}
-
-function selectedLifetimeAwake(
-  summary: HostSandboxUsageSummaryResponse | null,
-  sandboxId: string,
-): number | null {
-  if (summary === null || summary.coverage === "unavailable") return null;
-  return (
-    summary.sandboxes.find((row) => row.sandboxId === sandboxId)
-      ?.lifetimeAwakeMinutes ?? null
-  );
-}
-
-function selectedDailyCharges(
-  summary: HostSandboxUsageSummaryResponse | null,
-  sandboxId: string,
-  windowDays: number,
-  timezone: string,
-): SandboxDailyCharges | null {
-  if (summary === null || summary.coverage === "unavailable") return null;
-  const row = summary.sandboxes.find((entry) => entry.sandboxId === sandboxId);
-  if (
-    summary.coverage === "complete" &&
-    (row === undefined || row.settledAmountMc === null)
-  )
-    return null;
-  return {
-    coverage: summary.coverage,
-    days: row?.days ?? null,
-    windowDays,
-    timezone,
-    fromAtMs: summary.window.fromAtMs,
-    toAtMs: summary.window.toAtMs,
-  };
 }
 
 /**
