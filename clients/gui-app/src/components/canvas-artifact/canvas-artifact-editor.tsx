@@ -719,6 +719,9 @@ function buildNoteFlowNode(input: {
     zIndex: input.zIndex,
     style: {
       visibility: input.activeFullscreen === null ? "visible" : "hidden",
+      // React Flow gives a node's whole box the pointer. A mark's box covers
+      // what it was drawn around, so only its ink takes it back.
+      ...(isInkNote(input.note) ? { pointerEvents: "none" as const } : {}),
     },
     data: {
       path: input.path,
@@ -1877,6 +1880,9 @@ function CanvasEditorSurface({
                     noPanClassName="canvas-nopan"
                     noWheelClassName="canvas-nowheel"
                     nodesConnectable={false}
+                    // React Flow lifts a selected item above every other, and
+                    // a board picked through a drawing would cover it.
+                    elevateNodesOnSelect={false}
                     nodesDraggable={selectEnabled}
                     elementsSelectable={selectEnabled}
                     selectionOnDrag={selectEnabled}

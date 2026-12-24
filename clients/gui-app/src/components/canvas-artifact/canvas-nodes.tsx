@@ -31,7 +31,15 @@ import {
   type CanvasFlowNode,
   type CanvasNodeActions,
 } from "./canvas-node-context";
-import { BOARD_HEADER_HEIGHT, boardFrame, boardName } from "./canvas-model";
+import {
+  BOARD_HEADER_HEIGHT,
+  boardFrame,
+  boardName,
+  isInkNote,
+} from "./canvas-model";
+
+/** How wide the band over a mark's line that takes the pointer is, on screen. */
+const INK_GRAB_SCREEN_WIDTH = 12;
 
 /**
  * `source` where a frame can open it: `null` for a board whose address under
@@ -434,6 +442,10 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const onResizeEnd = useResizeEnd(id, actions.resize);
   const { sourceForBoard } = actions;
   const note = data.note;
+  // Only an ink mark's band is sized against the zoom, so only it follows it.
+  const zoom = useStore((state) =>
+    note !== null && isInkNote(note) ? state.transform[2] : 1,
+  );
   const imagePath = note?.type === "image" ? note.src : undefined;
   const imageSource = useMemo(
     () => (imagePath ? sourceForBoard(imagePath) : null),
@@ -464,7 +476,10 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         visible={!readOnly && (selected || editing)}
       />
       <NodeResizer
-        handleClassName="z-10"
+        // An ink mark's box lets the pointer through. Its corners take it
+        // back; its edges do not, as they lie on a rectangle's own line,
+        // and a press on that line moves it.
+        handleClassName="pointer-events-auto z-10"
         lineClassName="z-10"
         isVisible={!actions.viewOnly && selected}
         minWidth={12}
@@ -474,6 +489,12 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
       <CanvasNoteContent
         note={note}
         imageSource={imageSource}
+        // The select tool picks a mark; no other press does anything to it.
+        inkGrabWidth={
+          actions.selectionEnabled && !actions.commentMode
+            ? INK_GRAB_SCREEN_WIDTH / zoom
+            : null
+        }
         viewOnly={readOnly}
         editing={editing}
         onEdit={() => actions.setEditingNote(data.path)}
