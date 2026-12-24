@@ -57,6 +57,7 @@ import {
   sandboxStatusTimer,
   type SandboxCardOffer,
 } from "@/lib/sandboxes/sandbox-status-row";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 
 interface LiveSandboxStatusRowProps {
   readonly summary: SandboxSummary;
@@ -403,6 +404,7 @@ function SandboxCardNotice(props: {
       configuration={configuration ?? undefined}
       operation={operation}
       busy={verb.isPending || destroy.isPending}
+      onDetails={() => requestSandboxPage(summary.id, null)}
       onRetry={(pressed) => {
         const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
         if (confirmation !== null) {

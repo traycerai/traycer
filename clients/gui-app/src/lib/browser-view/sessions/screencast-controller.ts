@@ -5356,7 +5356,7 @@ export function createScreencastController(options: {
       if (!openForLateTap()) undoGestureFocus(tap);
       return;
     }
-    if (frame.editable === false) {
+    if (!frame.editable) {
       releaseLocalTextFocus(tap.focus);
       const now = performance.now();
       if (now - tap.at > BUSY_ANSWER_MS)
