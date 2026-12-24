@@ -38,7 +38,10 @@ import {
 } from "@/components/chat/segments/__tests__/connector-proposal-live-wire-test-support";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { GITHUB_CONNECT_COPY } from "@traycer/protocol/environment/connector-installs";
+import {
+  CONNECTOR_RETRY_LINK_CAPABILITY,
+  GITHUB_CONNECT_COPY,
+} from "@traycer/protocol/environment/connector-installs";
 import { type UnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import {
   GITHUB_AUTHORIZE_URL,
@@ -117,12 +120,12 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(start.path).toBe(GITHUB_RETURN_PATHS.start);
     for (const call of [prepare, start]) {
       expect(call.headers.get(GITHUB_CAPABILITY_HEADER.name)).toBe(
-        GITHUB_CAPABILITY_HEADER.value,
+        `${GITHUB_CAPABILITY_HEADER.value},${CONNECTOR_RETRY_LINK_CAPABILITY}`,
       );
     }
     expect(prepare.body).toMatchObject({
       purpose: "install",
-      selection: githubSelection(renderedGithubRow(), "events"),
+      selection: githubSelection(renderedGithubRow()),
     });
     expect(start.body.attemptId).toBe(prepare.body.attemptId);
     // Only the launcher opens: the GitHub page itself never reaches the app.

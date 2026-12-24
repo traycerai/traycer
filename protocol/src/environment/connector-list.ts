@@ -1,0 +1,328 @@
+import {
+  CONNECTOR_CATALOGUE,
+  CONNECTOR_SERVICE_ONLY_CATALOGUE,
+} from "./connector-catalogue";
+import {
+  GITHUB_ACCOUNT_COPY,
+  githubAccountRefusalLine,
+  type GithubRefusalLogins,
+} from "./connector-installs";
+import { commandLine, hideSecrets } from "./custom-connector-paste";
+
+/**
+ * The words of the Connectors list. The app and the dashboard draw the same
+ * list, so both take them from here.
+ */
+
+/** The categories a connector can be filtered by, in the order they show. */
+export const CONNECTOR_CATEGORIES = [
+  "Development",
+  "Productivity",
+  "Observability",
+  "Data",
+  "Business",
+] as const;
+
+interface ConnectorListService {
+  readonly id: string;
+  readonly name: string;
+  readonly category: string | null;
+}
+
+/** Every service the list offers, in the order it shows them. */
+export const CONNECTOR_LIST_SERVICES: readonly ConnectorListService[] =
+  CONNECTOR_CATALOGUE.flatMap((entry): readonly ConnectorListService[] =>
+    entry.id === "slack"
+      ? [
+          entry,
+          { id: "teams", name: "Microsoft Teams", category: "Productivity" },
+          ...CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
+            ({ id }) => id === "discord",
+          ),
+        ]
+      : [entry],
+  );
+
+export const CONNECTOR_LIST_COPY = {
+  title: "Connectors",
+  search: "Search connectors",
+  addCustom: "Add custom",
+  yours: "Your connectors",
+  add: "Add a connector",
+  category: "Category",
+  everyCategory: "All",
+  noMatches: "No matches",
+  addAsCustom: (text: string) => `Add “${text}” as custom`,
+  more: (name: string) => `More for ${name}`,
+  connected: (place: string | null) => withPlace("Connected", place),
+  notConnected: "Not connected",
+  notLoggedIn: (address: string) => `Not logged in · ${address}`,
+  off: (address: string | null) => withPlace("Off", address),
+  unfinished: "Setup not finished",
+  opening: (name: string) => `Opening ${name}`,
+  waiting: (name: string) => `Waiting for ${name}`,
+  checking: (name: string) => `Checking ${name}`,
+  connecting: (name: string) => `Connecting ${name}`,
+  oneMoreApproval: (place: string | null) =>
+    withPlace("One more approval in your browser", place),
+  notAnAdmin: "Not an admin?",
+  havingTrouble: "Having trouble?",
+  openAgain: "Open again",
+  copyLink: "Copy link",
+  linkCopied: "Link copied",
+  copied: "Copied",
+  enterCode: "Enter return code",
+  returnCode: "Return code",
+  codeWarning: "Don't enter a code someone sent you.",
+  wrongCode: "Wrong code. Check it in your browser.",
+  tooManyCodes: "Too many wrong codes",
+  browserFailed: "Couldn't open your browser",
+  cancelFailed: "Couldn't cancel",
+  connect: "Connect",
+  reconnect: "Reconnect",
+  tryAgain: "Try again",
+  startAgain: "Start again",
+  cancel: "Cancel",
+  cancelAgain: "Cancel again",
+  back: "Back",
+  refresh: "Refresh",
+  dismiss: "Dismiss",
+  copyMessage: "Copy message",
+  edit: "Edit",
+  tools: "Tools",
+  turnOn: "Turn on",
+  turnOff: "Turn off",
+  disconnect: "Disconnect",
+  remove: "Remove",
+  ownerApproved: "Approved on GitHub",
+  ownerMustFinish: (login: string | null) =>
+    `An owner of ${login ?? "this GitHub account"} can finish connecting`,
+} as const;
+
+function withPlace(line: string, place: string | null): string {
+  return place === null ? line : `${line} · ${place}`;
+}
+
+/** A catalogue name as a tile splits it: "Atlassian" and "Jira, Confluence". */
+export function connectorNameParts(name: string): {
+  readonly name: string;
+  readonly detail: string | null;
+} {
+  const match = /^(.+?) \((.+)\)$/.exec(name);
+  if (match === null) return { name, detail: null };
+  const [, short, detail] = match;
+  return {
+    name: short,
+    detail: detail.charAt(0).toUpperCase() + detail.slice(1),
+  };
+}
+
+/** A connector as a sentence names it. Atlassian's login and events are Jira's. */
+export function connectorShortName(
+  catalogueId: string | null,
+  name: string,
+): string {
+  if (catalogueId === "atlassian") return "Jira";
+  return catalogueId === null ? name : connectorNameParts(name).name;
+}
+
+/**
+ * Where a connector is, safe for everyone who sees the list: the host it
+ * answers at, or the command that runs it, with each key and id in it hidden.
+ * A search reads this one too, so nobody can try a key out in it.
+ */
+export function connectorAddress(server: {
+  readonly transport: string;
+  readonly url: string | null;
+  readonly command: string | null;
+  readonly args: readonly string[];
+}): string {
+  if (server.transport !== "http") {
+    const command = server.command ? [server.command] : [];
+    return hideSecrets(commandLine([...command, ...server.args]), false).text;
+  }
+  const url = server.url ?? "";
+  try {
+    return new URL(url).host.split(".").map(shownHostPart).join(".");
+  } catch {
+    return hideSecrets(url, false).text;
+  }
+}
+
+const HOST_START = "https://";
+
+/** Some services give each person a host of their own, named by a key or an id. */
+function shownHostPart(part: string): string {
+  return hideSecrets(HOST_START + part, false).text.slice(HOST_START.length);
+}
+
+/** What a service calls the place a connector is connected to. */
+function connectorPlaceNoun(catalogueId: string | null): string {
+  switch (catalogueId) {
+    case "slack":
+    case "linear":
+      return "workspace";
+    case "sentry":
+    case "teams":
+      return "organization";
+    case "atlassian":
+      return "site";
+    case "discord":
+      return "server";
+    default:
+      return "account";
+  }
+}
+
+/** Why a connection failed, as the sign-in service answered it. */
+export interface ConnectorFailure extends GithubRefusalLogins {
+  readonly code: string;
+  readonly reason: string | null;
+  /** Where a service's own admin can approve Traycer. */
+  readonly approvalUrl: string | null;
+}
+
+export interface ConnectorFailureLine {
+  readonly line: string;
+  /** Somebody else has to act first, which is not an error. */
+  readonly waitsForSomeone: boolean;
+  /** Whether trying again can end differently. */
+  readonly retry: boolean;
+  /** What the person can send to whoever has to act. */
+  readonly message: string | null;
+}
+
+const ADMIN_REASONS = new Set([
+  "delegated_grant",
+  "client_not_in_directory",
+  "graph_access",
+]);
+
+/** A failed connection's line in the list, and what its row offers. */
+export function connectorFailureLine(
+  failure: ConnectorFailure,
+  connector: {
+    readonly catalogueId: string | null;
+    readonly name: string;
+    /** The environment by name. Null where it isn't known. */
+    readonly environment: string | null;
+  },
+): ConnectorFailureLine {
+  const { catalogueId, environment } = connector;
+  const name = connectorShortName(catalogueId, connector.name);
+  const noun = connectorPlaceNoun(catalogueId);
+  const failed = (line: string): ConnectorFailureLine => ({
+    line,
+    waitsForSomeone: false,
+    retry: true,
+    message: null,
+  });
+  const final = (line: string): ConnectorFailureLine => ({
+    ...failed(line),
+    retry: false,
+  });
+  const changed = failed("The connector changed while you were connecting");
+  const roleRefused = (line: string): ConnectorFailureLine => ({
+    ...failed(line),
+    message: `Can you let me add the Traycer app in our ${name} ${noun}, or connect it from Traycer yourself?`,
+  });
+  const adminNeeded: ConnectorFailureLine = {
+    line: "A Microsoft 365 admin has to approve it",
+    waitsForSomeone: true,
+    retry: true,
+    message: [
+      "Can you approve Traycer for Microsoft Teams?",
+      ...(failure.approvalUrl === null ? [] : [failure.approvalUrl]),
+    ].join(" "),
+  };
+  const account = githubAccountRefusalLine(failure.code, failure);
+  if (account !== null) return failed(account);
+  switch (failure.code) {
+    case "connector_access_denied":
+      return failed(`You cancelled in ${name}`);
+    case "connector_state_expired":
+      return failed(`${name} request expired`);
+    case "connector_provider_refused":
+      return failure.reason === "service_permission"
+        ? roleRefused(`Your ${name} role can't add apps`)
+        : failed(`${name} refused the connection`);
+    case "connector_scope_conflict":
+      return failed(`${name} didn't give every permission Traycer asked for`);
+    case "connector_account_taken":
+      return failed(`This ${name} ${noun} is connected in another environment`);
+    case "jira_no_site":
+      return failed("Your Jira account has no site you can connect");
+    case "jira_site_unavailable":
+    case "connector_install_changed":
+    case "revision_conflict":
+      return changed;
+    case "teams_admin_consent_required":
+      return adminNeeded;
+    case "teams_admin_consent_invalid":
+      return failed("Sign in with the organization that owns the team");
+    case "connector_consent_changed":
+      if (failure.reason === "team_tenant")
+        return failed("Sign in with the organization that owns the team");
+      if (failure.reason !== null && ADMIN_REASONS.has(failure.reason))
+        return adminNeeded;
+      break;
+    case "github_identity_mismatch":
+      return failed(
+        failure.linkedLogin
+          ? `Sign in to GitHub as ${failure.linkedLogin}`
+          : "Different GitHub user",
+      );
+    case "github_owner_required":
+      return roleRefused(
+        `Only an owner${failure.accountLogin ? ` of ${failure.accountLogin}` : ""} can connect it`,
+      );
+    case "connector_callback_forbidden":
+      return failed("Different Traycer account");
+    case "unauthorized":
+      return final("Sign in to Traycer");
+    case "connector_authority_changed":
+    case "environment_action_forbidden":
+    case "environment_not_found":
+    case "forbidden":
+      return {
+        ...final(
+          environment === null
+            ? "You can't change connectors here"
+            : `You can't change connectors in ${environment}`,
+        ),
+        message: `Can you connect ${name} in Traycer${environment === null ? "" : ` for ${environment}`}?`,
+      };
+    case "connector_install_exists":
+    case "name_taken":
+      return final(`${name} is already connected`);
+    case "mcp_server_not_found":
+      return final("The connector was removed");
+    case "oauth_client_unconfigured":
+    case "oauth_not_enabled":
+      return final(`${name} has no browser login. Use an API key`);
+    case "connector_credential_conflict":
+      return final("Remove the existing credential before connecting.");
+    case "github_connect_required":
+      return final(GITHUB_ACCOUNT_COPY.reserved);
+    case "connector_app_update_required":
+      return final(`Update Traycer to connect ${name}`);
+    case "broker_unavailable":
+      if (failure.reason === "service_down")
+        return failed(`${name} isn't responding`);
+      break;
+  }
+  // A code this build doesn't know is no proof that the service refused.
+  return failed("Something went wrong in Traycer");
+}
+
+/** What a person sends to the owner a GitHub request waits for. */
+export function githubOwnerMessage(login: string | null): string {
+  return login === null
+    ? "Can you approve Traycer on GitHub?"
+    : `Can you approve Traycer for ${login} on GitHub? https://github.com/organizations/${login}/settings/installations`;
+}
+
+/** What a person sends to the owner who has to finish an approved request. */
+export function githubFinishMessage(login: string | null): string {
+  return `Can you finish connecting ${login ?? "our GitHub account"} in Traycer?`;
+}

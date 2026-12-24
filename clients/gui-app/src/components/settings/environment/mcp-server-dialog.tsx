@@ -1,5 +1,26 @@
-import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Check, Clock } from "lucide-react";
+import {
+  openAddForm,
+  openEditForm,
+  openKeyOnlyForm,
+  pasteIntoBox,
+  type SavedCustomConnector,
+} from "@traycer/protocol/environment/custom-connector-form";
+import type { CustomConnectorOutcome } from "@traycer/protocol/environment/custom-connector-form-body";
+import {
+  CUSTOM_CONNECTOR_WORDS as WORDS,
+  anywayLabel,
+  formTitle,
+  nextServerLabel,
+  outcomeWords,
+  submitLabel,
+  submitOpensBrowser,
+  waitingForBrowser,
+} from "@traycer/protocol/environment/custom-connector-form-words";
+import type { McpServerEnableOutcome } from "@traycer-clients/shared/environment/configuration-custom-connectors";
+import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -8,497 +29,409 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  AgentSpinningDots,
-  MutedAgentSpinner,
-} from "@/components/ui/agent-spinning-dots";
-import {
-  useConfigurationMcpServerSave,
-  useConnectorSecrets,
-  type EnvironmentMcpServer,
-  type GuardedConnectorFence,
-  type McpServerEnableOutcome,
-} from "@/hooks/environment/team/use-mcp-servers";
-import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
-import type { EnvironmentMcpServerCredentialV11 } from "@traycer/protocol/host/environment/configuration-contracts";
-import {
-  useConfigurationIsPersonal,
-  useConfigurationSource,
-} from "./configuration-source";
-import {
-  initialMcpServerForm,
-  connectorCredential,
-  type ConnectorSecret,
-  isGithubMcpUrl,
-  mcpServerCredential,
-  mcpServerSave,
-  mcpServerReady,
-  pickableSecrets,
-  refusedSecret,
-  type McpServerForm,
-} from "./mcp-server-form";
-import { useConfigurationName } from "./mcp-servers-model";
+import { useCustomConnectorSignIn } from "@/hooks/environment/team/use-custom-connector";
+import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
+import { cn } from "@/lib/utils";
+import { AttemptActions, ReturnCodeEntry } from "./connector-attempt";
+import { attemptPhase, attemptStatus } from "./connector-attempt-status";
+import { ConnectorLine } from "./connector-list-row";
+import { returnNotice, type ReturnView } from "./connector-return-broker";
+import { ConnectorFormFields } from "./custom-connector-fields";
 import { TeamReadFailed } from "./team-read-failed";
 import {
-  custodySentence,
-  editServerTitle,
-  serverRefusal,
-  stdioSecretRefusal,
-  SECRET_OPTION_LINE,
-} from "./mcp-skills-copy";
+  connectorTitle,
+  useCustomConnectorForm,
+  type ConnectorFormTarget,
+  type CustomConnectorFormWork,
+} from "./use-custom-connector-form";
 
-type FormUpdate = (patch: Partial<McpServerForm>) => void;
+interface ConnectorDialogProps {
+  /** Why the page opened it, or null for a person who did. */
+  readonly notice: string | null;
+  /** The control that opened it, where focus returns. */
+  readonly returnFocusTo: HTMLElement | null;
+  /** "pending": the read on screen predates this connector, so Save waits for a fresh render. */
+  readonly fence: GuardedConnectorFence | "pending" | null;
+  readonly onClose: () => void;
+}
 
-/**
- * Add or edit one server. A remote server's Secret is one picked from the
- * configuration's (on a host that binds one) or a value typed here, both sent
- * only to the server's address; a command server is refused one.
- */
-export function McpServerDialog(props: {
-  readonly server: EnvironmentMcpServer | null;
-  readonly initialEntry?: {
+/** Adds a custom connector. */
+export function AddConnectorDialog(
+  props: ConnectorDialogProps & {
+    /** Goes into the box as if it was pasted there. */
+    readonly text: string;
+    /** The services Traycer can connect itself here, offered in place of a custom one. */
+    readonly services: readonly string[];
+    readonly onConnect: (target: ConnectorFormTarget) => void;
+    readonly onSaved: () => void;
+  },
+): ReactNode {
+  const { text, services } = props;
+  const work = useCustomConnectorForm({
+    open: () => {
+      const form = openAddForm(services);
+      return text === "" ? form : (pasteIntoBox(form, text, true) ?? form);
+    },
+    ready: true,
+    saved: null,
+    fence: props.fence,
+    onClose: props.onClose,
+    onConnect: props.onConnect,
+    onSaved: props.onSaved,
+  });
+  return (
+    <ConnectorDialog dialog={props}>
+      <ConnectorForm work={work} notice={props.notice} />
+    </ConnectorDialog>
+  );
+}
+
+/** Asks for the key of a service that takes nothing else. */
+export function ConnectorKeyDialog(
+  props: ConnectorDialogProps & {
+    readonly service: string;
+    /** The connector's own name. */
     readonly name: string;
     readonly url: string;
-  } | null;
-  readonly lockName?: boolean;
-  readonly displayName?: string;
-  readonly tokenOnly?: boolean;
-  readonly enableAfterSave?: boolean;
-  readonly notice?: string | null;
-  /** "pending": the read on screen predates this server, so Save waits for a fresh render. */
-  readonly fence: GuardedConnectorFence | "pending" | null;
-  readonly onSaved?: (enableOutcome: McpServerEnableOutcome) => void;
-  readonly onClose: () => void;
-}): ReactNode {
+    /** The connector that gets the key, null for a new one. */
+    readonly server: ConfigurationConnectorServer | null;
+    readonly onSaved: (switchedOn: McpServerEnableOutcome) => void;
+  },
+): ReactNode {
+  const { service, name, url } = props;
+  const work = useCustomConnectorForm({
+    open: () => openKeyOnlyForm({ service, name, url }),
+    ready: true,
+    saved: props.server,
+    fence: props.fence,
+    onClose: props.onClose,
+    onConnect: neverConnects,
+    onSaved: props.onSaved,
+  });
+  return (
+    <ConnectorDialog dialog={props}>
+      <ConnectorForm work={work} notice={props.notice} />
+    </ConnectorDialog>
+  );
+}
+
+/** Only a new connector connects from its form. */
+function neverConnects(): void {}
+
+/** Edits a custom connector, once it is read how it signs in. */
+export function EditConnectorDialog(
+  props: ConnectorDialogProps & {
+    readonly server: ConfigurationConnectorServer;
+    readonly onSaved: (
+      switchedOn: McpServerEnableOutcome,
+      name: string,
+    ) => void;
+  },
+): ReactNode {
   const { server } = props;
-  const source = useConfigurationSource();
-  const personal = useConfigurationIsPersonal();
-  const name = useConfigurationName();
-  const [form, setForm] = useState<McpServerForm>(() =>
-    initialDialogForm(server, props.initialEntry, props.tokenOnly === true),
+  // The list may be read again meanwhile, and the form shows what it opened with.
+  const [saved] = useState<Omit<SavedCustomConnector, "signIn">>(() => ({
+    name: server.name,
+    url: server.url,
+    command: server.command,
+    args: server.args,
+    connected: server.oauthConnected,
+  }));
+  const signIn = useCustomConnectorSignIn(
+    server.url === null ? null : server.serverId,
   );
-  const [problem, setProblem] = useState<string | null>(null);
-  const update: FormUpdate = (patch) =>
-    setForm((current) => ({ ...current, ...patch }));
-  const reserved = reservedGithub(server, form);
-  const secrets = useConnectorSecrets(showsSecretPicker(form, reserved), null);
-  const secretList = secrets.data ?? [];
-  const secretsRead = (
-    <SecretsReadStatus
-      isError={secrets.isError}
-      isFetching={secrets.isFetching}
-      isLoading={secrets.isLoading}
-      onRetry={() => void secrets.refetch()}
-    />
+  // An answer from an earlier opening may be out of date.
+  const read = signIn.isFetchedAfterMount ? signIn.data : undefined;
+  const ready = server.url === null || read !== undefined;
+  const work = useCustomConnectorForm({
+    open: () => openEditForm({ ...saved, signIn: read ?? null }),
+    ready,
+    saved: server,
+    fence: props.fence,
+    onClose: props.onClose,
+    onConnect: neverConnects,
+    onSaved: props.onSaved,
+  });
+  return (
+    <ConnectorDialog dialog={props}>
+      {ready ? (
+        <ConnectorForm work={work} notice={props.notice} />
+      ) : (
+        <>
+          <DialogHeader>
+            <DialogTitle>{formTitle(work.form)}</DialogTitle>
+          </DialogHeader>
+          {signIn.isError && !signIn.isFetching ? (
+            <TeamReadFailed
+              message="Couldn't read this connector."
+              onRetry={() => void signIn.refetch()}
+            />
+          ) : (
+            <MutedAgentSpinner />
+          )}
+          <FormButtons>
+            <Button type="button" variant="outline" onClick={props.onClose}>
+              {WORDS.cancel}
+            </Button>
+          </FormButtons>
+        </>
+      )}
+    </ConnectorDialog>
   );
-  const credential = reserved ? null : mcpServerCredential(form, server);
-  const { validSelection, validToken } = credentialValidity(
-    credential,
-    secretList,
-    form,
-    props.tokenOnly === true,
-  );
-  const nameLocked = isNameLocked(props.lockName, props.initialEntry);
-  // Handed over once at send, so a typed value is never the mutation's variables.
-  const submittedCredential =
-    useSubmittedSecretInput<EnvironmentMcpServerCredentialV11>(
-      "MCP server input is unavailable.",
-    );
-  const put = useConfigurationMcpServerSave(
-    submittedCredential.read,
-    props.enableAfterSave === true,
-  );
-  const ready = canSubmitMcp(
-    form,
-    credential,
-    validToken && validSelection,
-    props.fence === "pending" || put.isPending,
-  );
-  const submit = (): void => {
-    if (
-      source.kind !== "pool" ||
-      props.fence === "pending" ||
-      credential === null ||
-      !ready
-    )
-      return;
-    setProblem(null);
-    const serverName = props.displayName ?? form.name.trim();
-    const refusalSecret = refusedSecret(form, server, secretList);
-    submittedCredential.set(credential);
-    put.mutate(mcpServerSave(form, server, source.environmentId, props.fence), {
-      onSettled: submittedCredential.clear,
-      onSuccess: (result) => {
-        if (result.outcome === "saved") {
-          props.onSaved?.(result.enableOutcome);
-          props.onClose();
-        } else if (result.outcome === "forbidden")
-          setProblem("You no longer have access to change these settings.");
-        else
-          setProblem(
-            serverRefusal(result.reason, {
-              configuration: name,
-              server: serverName,
-              secret: refusalSecret,
-            }),
-          );
-      },
-    });
-  };
+}
+
+/**
+ * The dialog around a form. What the form holds lives above it: the app
+ * unmounts the inside of an open dialog while its page is out of sight.
+ */
+function ConnectorDialog(props: {
+  readonly dialog: ConnectorDialogProps;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { onClose, returnFocusTo } = props.dialog;
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) props.onClose();
+        if (!open) onClose();
       }}
     >
-      <DialogContent className="flex flex-col" aria-describedby={undefined}>
-        <ServerDialogHeader
-          title={
-            server === null
-              ? "Add custom connector"
-              : editServerTitle(props.displayName ?? server.name)
-          }
-          notice={props.notice}
-        />
-        <div className="-m-1 flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto p-1">
-          <Label htmlFor="mcp-server-name">Name</Label>
-          <Input
-            id="mcp-server-name"
-            maxLength={128}
-            disabled={nameLocked}
-            value={nameLocked ? (props.displayName ?? form.name) : form.name}
-            onChange={(event) => update({ name: event.target.value })}
-          />
-          <McpServerTransportFields form={form} update={update} />
-          {reserved ? (
-            <p role="status" className="text-ui-xs">
-              {GITHUB_ACCOUNT_COPY.reserved}
-            </p>
-          ) : (
-            <McpServerCredentialFields
-              form={form}
-              update={update}
-              secrets={secretList}
-              secretsRead={secretsRead}
-              custody={custodySentence(personal, "This environment")}
-              currentSecret={
-                server === null ? null : connectorCredential(server, secretList)
-              }
-              tokenOnly={props.tokenOnly === true}
-            />
-          )}
-          {problem === null ? null : (
-            <p role="status" className="text-ui-xs text-warning-foreground">
-              {problem}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button type="button" variant="ghost" onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button type="button" disabled={!ready} onClick={submit}>
-            {server === null ? "Add" : "Save"}
-            {put.isPending ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-                tone="muted"
-              />
-            ) : null}
-          </Button>
-        </DialogFooter>
+      <DialogContent
+        className="flex flex-col sm:max-w-md"
+        showCloseButton={false}
+        aria-describedby={undefined}
+        returnFocusTo={returnFocusTo}
+      >
+        {props.children}
       </DialogContent>
     </Dialog>
   );
 }
 
-function ServerDialogHeader(props: {
-  readonly title: string;
-  readonly notice: string | null | undefined;
+function ConnectorForm(props: {
+  readonly work: CustomConnectorFormWork;
+  readonly notice: string | null;
 }): ReactNode {
+  const { work, notice } = props;
+  switch (work.screen.kind) {
+    case "browser":
+      return <WaitingForBrowser work={work} />;
+    case "done":
+      return <Outcome work={work} outcome={work.screen.outcome} />;
+    case "form":
+      return <FormScreen work={work} notice={notice} />;
+  }
+}
+
+/** The buttons stay side by side where a dialog's own would stack. */
+function FormButtons(props: { readonly children: ReactNode }): ReactNode {
   return (
-    <DialogHeader>
-      <DialogTitle>{props.title}</DialogTitle>
-      {props.notice ? (
-        <p className="text-ui-sm text-muted-foreground">{props.notice}</p>
-      ) : null}
-    </DialogHeader>
+    <DialogFooter className="flex-row flex-wrap items-center justify-end">
+      {props.children}
+    </DialogFooter>
   );
 }
 
-function SecretsReadStatus(props: {
-  readonly isError: boolean;
-  readonly isFetching: boolean;
-  readonly isLoading: boolean;
-  readonly onRetry: () => void;
+function FormScreen(props: {
+  readonly work: CustomConnectorFormWork;
+  readonly notice: string | null;
 }): ReactNode {
-  if (props.isError && !props.isFetching)
-    return (
-      <TeamReadFailed
-        message="Couldn't read the secrets to pick from."
-        onRetry={props.onRetry}
-      />
-    );
-  if (props.isLoading) return <MutedAgentSpinner />;
-  return null;
-}
-
-function isNameLocked(
-  locked: boolean | undefined,
-  entry: { readonly name: string; readonly url: string } | null | undefined,
-): boolean {
-  return locked === true || (entry !== null && entry !== undefined);
-}
-
-function initialDialogForm(
-  server: EnvironmentMcpServer | null,
-  entry: { readonly name: string; readonly url: string } | null | undefined,
-  tokenOnly: boolean,
-): McpServerForm {
-  const initial =
-    entry === null || entry === undefined
-      ? initialMcpServerForm(server)
-      : {
-          ...initialMcpServerForm(null),
-          name: entry.name,
-          url: entry.url,
-          auth: "secret" as const,
-          authTouched: true,
-        };
-  return tokenOnly
-    ? {
-        ...initial,
-        auth: "secret",
-        authTouched: true,
-        secretChoice: "new",
-        secretValue: "",
-      }
-    : initial;
-}
-
-function credentialValidity(
-  credential: EnvironmentMcpServerCredentialV11 | null,
-  secrets: readonly ConnectorSecret[],
-  form: McpServerForm,
-  tokenOnly: boolean,
-): { validSelection: boolean; validToken: boolean } {
-  const selected = secrets.find(
-    (secret) => secret.secretId === form.secretChoice,
+  const { work, notice } = props;
+  const { form, cursor } = work;
+  const root = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (cursor !== null)
+      root.current
+        ?.querySelector<HTMLElement>(`[data-control="${cursor.at}"]`)
+        ?.focus();
+  }, [cursor]);
+  const anyway = anywayLabel(form);
+  const waits = work.busy !== null || work.held;
+  return (
+    <form
+      ref={root}
+      noValidate
+      autoComplete="off"
+      className="contents"
+      onSubmit={(event) => {
+        event.preventDefault();
+        work.submit(false);
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>{formTitle(form)}</DialogTitle>
+        {notice === null ? null : (
+          <p className="text-ui-sm text-muted-foreground">{notice}</p>
+        )}
+      </DialogHeader>
+      {/* The margin keeps the focus rings inside what scrolls. */}
+      <div className="-m-1 flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto p-1">
+        <ConnectorFormFields work={work} />
+      </div>
+      <FormButtons>
+        {form.formError === null ? null : (
+          <p
+            role="alert"
+            className="w-full text-ui-xs text-destructive wrap-anywhere"
+          >
+            {form.formError}
+          </p>
+        )}
+        {anyway === null ? null : (
+          <Button
+            type="button"
+            variant="quiet-link"
+            size="inline"
+            className="mr-auto"
+            aria-disabled={waits ? true : undefined}
+            onClick={() => work.submit(true)}
+          >
+            {anyway}
+          </Button>
+        )}
+        <Button type="button" variant="outline" onClick={work.close}>
+          {WORDS.cancel}
+        </Button>
+        <Button
+          type="submit"
+          data-control="submit"
+          // Pending, it keeps the cursor; the press itself is ignored.
+          aria-disabled={waits ? true : undefined}
+          className={cn(waits && "opacity-50")}
+        >
+          {work.busy === null ? null : <MutedAgentSpinner />}
+          {work.busy ?? submitLabel(form)}
+          {work.busy === null && submitOpensBrowser(form) ? (
+            <ArrowUpRight aria-hidden />
+          ) : null}
+        </Button>
+      </FormButtons>
+    </form>
   );
-  const validSelection =
-    credential?.kind !== "secret" ||
-    (selected !== undefined &&
-      selected.kind !== "mcp_credential" &&
-      pickableSecrets(secrets, form.url).some(
-        (secret) => secret.secretId === credential.secretId,
-      ));
-  const validToken =
-    !tokenOnly ||
-    (credential !== null &&
-      ((credential.kind === "pat" && credential.pat.trim().length > 0) ||
-        (credential.kind === "secret" && validSelection)));
-  return { validSelection, validToken };
 }
 
-function McpServerTransportFields(props: {
-  readonly form: McpServerForm;
-  readonly update: FormUpdate;
+/** The form while its connector signs in, with what the connector's row offers then. */
+function WaitingForBrowser(props: {
+  readonly work: CustomConnectorFormWork;
 }): ReactNode {
-  const { form, update } = props;
+  const { form, signIn } = props.work;
+  const { attempt } = signIn;
+  /** The approval whose code is being typed. The next one starts without. */
+  const [typing, setTyping] = useState<number | null>(null);
+  const phase = attempt === null ? null : attemptPhase(attempt);
+  const entering =
+    attempt !== null && phase === "waiting" && typing === attempt.phase;
+  const notice = attempt === null || entering ? null : returnNotice(attempt);
   return (
     <>
-      <Label htmlFor="mcp-server-transport">Server type</Label>
-      <Select
-        value={form.transport}
-        onValueChange={(value) => {
-          if (value === "http" || value === "stdio")
-            update({ transport: value });
-        }}
-      >
-        <SelectTrigger id="mcp-server-transport" aria-label="Server type">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="http">Remote (URL)</SelectItem>
-          <SelectItem value="stdio">Command</SelectItem>
-        </SelectContent>
-      </Select>
-      {form.transport === "http" ? (
-        <>
-          <Label htmlFor="mcp-server-url">Web address</Label>
-          <Input
-            id="mcp-server-url"
-            inputMode="url"
-            value={form.url}
-            onChange={(event) => update({ url: event.target.value })}
-          />
-        </>
+      <DialogHeader>
+        <DialogTitle>{formTitle(form)}</DialogTitle>
+      </DialogHeader>
+      <WaitingLine name={form.name} attempt={attempt} />
+      {notice === null ? null : (
+        <span role="alert">
+          <ConnectorLine tone="failed">{notice}</ConnectorLine>
+        </span>
+      )}
+      {entering ? (
+        <ReturnCodeEntry
+          view={attempt}
+          name={form.name}
+          onBack={() => setTyping(null)}
+        />
       ) : (
-        <>
-          <Label htmlFor="mcp-server-command">Command</Label>
-          <Input
-            id="mcp-server-command"
-            value={form.command}
-            onChange={(event) => update({ command: event.target.value })}
-          />
-          <Label htmlFor="mcp-server-args">Arguments, one per line</Label>
-          <Textarea
-            id="mcp-server-args"
-            value={form.args}
-            onChange={(event) => update({ args: event.target.value })}
-          />
-        </>
+        <FormButtons>
+          {attempt === null ? (
+            <Button type="button" variant="ghost" onClick={signIn.stop}>
+              {WORDS.cancel}
+            </Button>
+          ) : (
+            <AttemptActions
+              view={attempt}
+              onEnterCode={() => setTyping(attempt.phase)}
+            />
+          )}
+        </FormButtons>
       )}
     </>
   );
 }
 
-/**
- * A remote server's Secret: the line, the pick, the value when added here, then the custody sentence. A command server's
- * Secret is refused by the field it names.
- */
-function McpServerCredentialFields(props: {
-  readonly form: McpServerForm;
-  readonly update: FormUpdate;
-  readonly secrets: readonly ConnectorSecret[];
-  readonly secretsRead: ReactNode;
-  readonly custody: string;
-  readonly currentSecret: EnvironmentMcpServer["credential"] | null;
-  readonly tokenOnly: boolean;
+function WaitingLine(props: {
+  readonly name: string;
+  readonly attempt: ReturnView | null;
 }): ReactNode {
+  const { name, attempt } = props;
+  const waiting = waitingForBrowser(name);
+  const phase = attempt === null ? "opening" : attemptPhase(attempt);
+  // An attempt that failed is on its way back to the form.
+  const status =
+    attempt === null || phase === "opening" || phase === "failed"
+      ? null
+      : attemptStatus(attempt, phase, name, waiting);
+  const busy = status === null || status.tone === "busy";
   return (
-    <>
-      <Label htmlFor="mcp-server-auth">Credential</Label>
-      <Select
-        value={props.form.auth}
-        onValueChange={(value) => {
-          if (value === "none" || value === "secret")
-            props.update({ auth: value, authTouched: true });
-        }}
-      >
-        <SelectTrigger id="mcp-server-auth" aria-label="Credential">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {props.tokenOnly ? null : <SelectItem value="none">None</SelectItem>}
-          <SelectItem value="secret">Secret</SelectItem>
-        </SelectContent>
-      </Select>
-      {props.form.auth === "secret" ? (
-        <McpServerSecretFields {...props} />
-      ) : null}
-    </>
+    <div
+      role="status"
+      className={cn(
+        "flex min-w-0 items-center gap-2.5 rounded-md border border-input px-3 py-2.5 wrap-anywhere",
+        !busy && "text-destructive",
+      )}
+    >
+      {busy ? <MutedAgentSpinner /> : null}
+      {status?.line ?? waiting}
+    </div>
   );
 }
 
-function McpServerSecretFields(props: {
-  readonly form: McpServerForm;
-  readonly update: FormUpdate;
-  readonly secrets: readonly ConnectorSecret[];
-  /** Where the secrets read is, while it is read or once it fails. */
-  readonly secretsRead: ReactNode;
-  readonly custody: string;
-  readonly currentSecret: EnvironmentMcpServer["credential"] | null;
-  readonly tokenOnly: boolean;
+function Outcome(props: {
+  readonly work: CustomConnectorFormWork;
+  readonly outcome: CustomConnectorOutcome;
 }): ReactNode {
-  const { form, update } = props;
-  if (form.transport === "stdio") {
-    const field = form.variable.trim();
-    return (
-      <>
-        <Label htmlFor="mcp-server-variable">Variable name</Label>
-        <Input
-          id="mcp-server-variable"
-          value={form.variable}
-          onChange={(event) => update({ variable: event.target.value })}
-        />
-        <p role="status" className="text-ui-xs text-warning-foreground">
-          {stdioSecretRefusal(field.length > 0 ? field : null)}
-        </p>
-      </>
-    );
-  }
-  const adding = form.secretChoice === "new";
+  const { work, outcome } = props;
+  const { title, detail, settled } = outcomeWords(
+    connectorTitle(work.form),
+    outcome,
+  );
+  const next = nextServerLabel(work.form);
   return (
-    <>
-      <p className="text-ui-xs text-muted-foreground">{SECRET_OPTION_LINE}</p>
-      <Select
-        value={form.secretChoice}
-        onValueChange={(value) =>
-          update({ secretChoice: value, authTouched: true })
-        }
+    <div className="flex min-w-0 flex-col items-center gap-2 py-5 text-center">
+      <span
+        aria-hidden
+        className={cn(
+          "grid size-11 place-items-center rounded-full",
+          settled
+            ? "bg-success/15 text-success-foreground"
+            : "bg-warning/15 text-warning-foreground",
+        )}
       >
-        <SelectTrigger aria-label="Secret">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {!props.tokenOnly &&
-          props.currentSecret?.owned === true &&
-          props.currentSecret.secretId !== null &&
-          props.currentSecret.secretName !== null ? (
-            <SelectItem value={props.currentSecret.secretId}>
-              {props.currentSecret.secretName}
-            </SelectItem>
-          ) : null}
-          {pickableSecrets(props.secrets, form.url)
-            .filter((secret) => secret.kind !== "mcp_credential")
-            .map((secret) => (
-              <SelectItem key={secret.secretId} value={secret.secretId}>
-                {secret.name}
-              </SelectItem>
-            ))}
-          <SelectItem value="new">Add a secret</SelectItem>
-        </SelectContent>
-      </Select>
-      {props.secretsRead}
-      {adding ? (
-        <Input
-          aria-label="Secret value"
-          type="password"
-          autoComplete="off"
-          value={form.secretValue}
-          onChange={(event) =>
-            update({ secretValue: event.target.value, authTouched: true })
-          }
-        />
-      ) : null}
-      <p className="text-ui-xs text-muted-foreground">{props.custody}</p>
-    </>
+        {settled ? (
+          <Check className="size-5.5" />
+        ) : (
+          <Clock className="size-5.5" />
+        )}
+      </span>
+      <div role="status" className="flex min-w-0 flex-col gap-2">
+        <DialogTitle size="lg" className="wrap-anywhere">
+          {title}
+        </DialogTitle>
+        {detail === null ? null : (
+          <p className="text-ui-sm text-muted-foreground">{detail}</p>
+        )}
+      </div>
+      {next === null ? null : (
+        <Button type="button" className="mt-2" onClick={work.addNext}>
+          {next}
+        </Button>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        className="mt-2"
+        onClick={work.close}
+      >
+        {WORDS.done}
+      </Button>
+    </div>
   );
-}
-
-function showsSecretPicker(form: McpServerForm, reserved: boolean): boolean {
-  return !reserved && form.auth === "secret" && form.transport === "http";
-}
-
-function reservedGithub(
-  server: EnvironmentMcpServer | null,
-  form: McpServerForm,
-): boolean {
-  return (
-    isGithubMcpUrl(server?.url ?? null) ||
-    (form.transport === "http" && isGithubMcpUrl(form.url))
-  );
-}
-
-function canSubmitMcp(
-  form: McpServerForm,
-  credential: EnvironmentMcpServerCredentialV11 | null,
-  valid: boolean,
-  pending: boolean,
-) {
-  return !pending && valid && mcpServerReady(form, credential);
 }

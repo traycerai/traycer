@@ -8,6 +8,13 @@ import {
   serverRow,
 } from "./environment-mcp-servers-test-support";
 import {
+  checked,
+  field,
+  KEY,
+  press as pressInForm,
+  type,
+} from "./custom-connector-form-test-support";
+import {
   act,
   cleanup,
   fireEvent,
@@ -45,9 +52,8 @@ import {
 } from "./mcp-skills-test-support";
 import {
   HELD_INSTALL_SNAPSHOT,
-  headingOver,
   mountHeldServiceRow,
-  rowActions,
+  press,
   settled,
 } from "./environment-connectors-plain-row-support";
 import {
@@ -80,13 +86,24 @@ import {
   type ConnectorReturnWire,
   type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
+import {
+  choose,
+  connectorNamed,
+  connectorsNamed,
+  expectTile,
+  isTile,
+  offeredBy,
+  standingOf,
+  waitForOffer,
+} from "./connector-list-test-support";
 
 const BASE = "/api/v3/environments/env-a";
 const BROWSER_SIGN_IN_UNAVAILABLE =
   "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
-const REVISION_CONFLICT_LINE = "This connector changed. Try again.";
-const UNAVAILABLE_LINE =
-  "Connecting is temporarily unavailable. Try again in a few minutes.";
+const REVISION_CONFLICT_LINE =
+  "The connector changed while you were connecting";
+const UNAVAILABLE_LINE = "Something went wrong in Traycer";
+/** What the line at the top says while the list can't be read. */
 const VERIFIER_SHAPE = /^[A-Za-z0-9_-]{43}$/u;
 const verifierShape: unknown = expect.stringMatching(VERIFIER_SHAPE);
 
@@ -132,10 +149,12 @@ function connectedServer(
 }
 
 async function rowFor(name: string): Promise<HTMLElement> {
-  const text = await screen.findByText(name, { exact: true });
-  const row = text.closest("li");
-  if (row === null) throw new Error(`${name} row was not rendered.`);
-  return row;
+  return waitFor(() => connectorNamed(name));
+}
+
+/** A service as the list names it, which for Teams says whose. */
+function listName(entry: { readonly id: string; readonly name: string }) {
+  return entry.id === "teams" ? "Microsoft Teams" : entry.name;
 }
 
 const botConnectorReadCount = { value: 0 };
@@ -168,7 +187,7 @@ function mountBotConnectorReads(): BotConnectorReads {
 async function waitForReturnIdle(row: HTMLElement): Promise<void> {
   await waitFor(() =>
     expect(
-      within(row).getByRole("button", { name: "Copy link" }),
+      within(row).getByRole("button", { name: "Having trouble?" }),
     ).toHaveProperty("disabled", false),
   );
 }
@@ -304,6 +323,24 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
   }
 
+  /** The try of a key before it is saved. */
+  function acceptKeys(harness: TeamPageHarness): void {
+    harness.cloudResponses.set(`POST ${base}/mcp-servers/check`, () =>
+      checked({ accepted: true }),
+    );
+  }
+
+  /** The held button keeps the cursor, so only its state says it is held. */
+  function addIsHeld(held: boolean): Promise<void> {
+    return waitFor(() =>
+      expect(
+        within(screen.getByRole("dialog"))
+          .getByRole("button", { name: "Add" })
+          .getAttribute("aria-disabled"),
+      ).toBe(held ? "true" : null),
+    );
+  }
+
   it("disconnects a connected non-owned catalogue row with its rendered snapshot, then reads the combined list again", async () => {
     const harness = mountLinear({
       status: "connected",
@@ -323,7 +360,7 @@ describe("Guarded catalogue writes from the combined list", () => {
       "li",
     );
     if (row === null) throw new Error("The Linear row was not rendered.");
-    fireEvent.click(within(row).getByRole("button", { name: "Disconnect" }));
+    choose(row, "Disconnect");
     confirmDisconnect();
 
     await waitFor(() =>
@@ -367,11 +404,7 @@ describe("Guarded catalogue writes from the combined list", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await screen.findByText("Linear", { exact: true });
-    fireEvent.click(
-      within(serverRow("Work Linear custom")).getByRole("button", {
-        name: "Disconnect",
-      }),
-    );
+    choose(serverRow("Work Linear custom"), "Disconnect");
     confirmDisconnect();
 
     await waitFor(() => expect(postsTo(harness, customPath)).toHaveLength(1));
@@ -402,12 +435,8 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await within(await rowFor("Linear")).findByRole("button", {
-      name: "Connect",
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    await waitForOffer(() => expectTile("Linear"));
+    choose(serverRow("Linear"), "Connect");
 
     expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
     expect(combinedReadFollows(harness, "POST", prepareMcpPath)).toBe(true);
@@ -415,9 +444,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(wire.starts()).toEqual([]);
     await renderedConnectorsCache(harness, FRESH.tools.updatedAt);
 
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    choose(serverRow("Linear"), "Try again");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(preparedSelections(wire)).toMatchObject([
       { actionSnapshot: FIRST },
@@ -436,13 +463,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     const { wire, runtime } = await mountConnectorReturns(harness, {});
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await within(await rowFor("Linear")).findByRole("button", {
-      name: "Connect",
-    });
+    await waitForOffer(() => expectTile("Linear"));
     const requestStart = harness.cloudRequests.length;
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    choose(serverRow("Linear"), "Connect");
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(runtime.launchPaths).toEqual([LAUNCH_PATH]);
@@ -474,14 +497,18 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(
       within(serverRow("Linear")).getByText("Waiting for Linear"),
     ).toBeTruthy();
-    await waitFor(() =>
-      expect(
-        within(serverRow("Linear")).getByRole("button", { name: "Copy link" }),
-      ).toHaveProperty("disabled", false),
+    fireEvent.keyDown(
+      within(serverRow("Linear")).getByRole("button", {
+        name: "Having trouble?",
+      }),
+      { key: "Enter" },
     );
+    const copyLink = screen.getByRole("menuitem", { name: "Copy link" });
+    expect(copyLink.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.keyDown(copyLink, { key: "Escape" });
     // Only the bot's approval needs an admin.
     expect(
-      within(serverRow("Linear")).queryByText(/Not a Linear admin/u),
+      within(serverRow("Linear")).queryByText(/Not an admin\?/u),
     ).toBeNull();
     const [saved] = runtime.saved();
     expect(saved).toMatchObject({
@@ -497,13 +524,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     [
       403,
       "environment_action_forbidden",
-      "You don’t have permission to connect here. Ask an environment admin for access or choose another environment.",
+      "You can't change connectors in Acme",
     ],
-    [
-      404,
-      "environment_not_found",
-      "This environment is unavailable to you. Open an environment you can access and try again.",
-    ],
+    [404, "environment_not_found", "You can't change connectors in Acme"],
   ] as const)(
     "shows Settings guidance for a refused tools prepare (%s %s) while connector reads succeed",
     async (status, code, message) => {
@@ -517,17 +540,15 @@ describe("Guarded catalogue writes from the combined list", () => {
       });
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await within(await rowFor("Linear")).findByRole("button", {
-        name: "Connect",
-      });
-      await userEvent.click(
-        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-      );
+      await waitForOffer(() => expectTile("Linear"));
+      choose(serverRow("Linear"), "Connect");
 
       expect(await screen.findByText(message)).toBeTruthy();
-      expect(
-        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-      ).toBeTruthy();
+      // Another try can't end differently, so none is offered.
+      expect(offeredBy(serverRow("Linear"))).toEqual([
+        "Copy message",
+        "Dismiss",
+      ]);
       expect(wire.prepares()).toHaveLength(1);
       expect(wire.starts()).toEqual([]);
       expect(runtime.opened).toEqual([]);
@@ -576,27 +597,21 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await within(await rowFor("Linear")).findByRole("button", {
-      name: "Connect",
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    await waitForOffer(() => expectTile("Linear"));
+    choose(serverRow("Linear"), "Connect");
     expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
     await renderedConnectorsCache(harness, FRESH.tools.updatedAt);
 
-    await waitFor(() => {
-      expect(
-        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-      ).toBeTruthy();
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    await waitForOffer(() =>
+      expect(offeredBy(serverRow("Linear"))).toEqual(["Try again", "Dismiss"]),
     );
+    // The failed row offers only Try again; a new Connect press is the tile's.
+    choose(serverRow("Linear"), "Dismiss");
+    choose(serverRow("Linear"), "Connect");
     // The refusal and the failed reload meet in the list's gate: one line.
     await retryFailed;
     expect(
-      await screen.findByText(/Couldn't read .*MCP servers\./u),
+      await screen.findByText(/Couldn't read .*connectors\./u),
     ).toBeTruthy();
     expect(reload.failures).toBe(2);
     expect(screen.getByText(UNAVAILABLE_LINE)).toBeTruthy();
@@ -608,14 +623,15 @@ describe("Guarded catalogue writes from the combined list", () => {
     // After a successful read only the row keeps the line.
     reload.readable = true;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => {
-      expect(
-        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-      ).toBeTruthy();
-    });
-    expect(screen.getByText(UNAVAILABLE_LINE)).toBeTruthy();
+    await waitForOffer(() =>
+      expect(offeredBy(serverRow("Linear"))).toEqual(["Try again", "Dismiss"]),
+    );
+    expect(screen.getAllByText(UNAVAILABLE_LINE)).toHaveLength(1);
+    expect(
+      within(serverRow("Linear")).getByText(UNAVAILABLE_LINE),
+    ).toBeTruthy();
     expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
-    expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull();
+    expect(screen.queryByText(/Couldn't read .*connectors\./u)).toBeNull();
     expect(wire.prepares()).toHaveLength(2);
     expect(preparedSelections(wire)).toMatchObject([
       { actionSnapshot: FIRST },
@@ -636,12 +652,8 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await within(await rowFor("Linear")).findByRole("button", {
-      name: "Connect",
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    await waitForOffer(() => expectTile("Linear"));
+    choose(serverRow("Linear"), "Connect");
     await retryFailed;
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     expect(reload.failures).toBe(2);
@@ -715,39 +727,20 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await within(await rowFor("Linear")).findByRole("button", {
-      name: "Connect",
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    await waitForOffer(() => expectTile("Linear"));
+    choose(serverRow("Linear"), "Connect");
     expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
     const slack = await rowFor("Slack");
-    fireEvent.click(within(slack).getByRole("button", { name: "Connect" }));
-    expect(
-      await screen.findByText(
-        "A connector already uses this name. Check the existing connection.",
-      ),
-    ).toBeTruthy();
+    choose(slack, "Connect");
+    expect(await screen.findByText("Slack is already connected")).toBeTruthy();
     // The unrelated connector's failure is still on its own row.
     expect(screen.getByText(REVISION_CONFLICT_LINE)).toBeTruthy();
 
-    await waitFor(() =>
-      expect(
-        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-      ).toBeTruthy(),
-    );
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    choose(serverRow("Linear"), "Try again");
     await waitFor(() => expect(wire.prepares()).toHaveLength(3));
     // A new press owns its row: the old line is gone while it is in flight.
     expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
-    expect(
-      screen.getByText(
-        "A connector already uses this name. Check the existing connection.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("Slack is already connected")).toBeTruthy();
     secondPrepare.resolve(wireRefusal(409, "revision_conflict", null));
     // The held press settles on its own row before the test ends.
     expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
@@ -773,23 +766,13 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await within(await rowFor("Linear")).findByRole("button", {
-      name: "Connect",
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    await waitForOffer(() => expectTile("Linear"));
+    choose(serverRow("Linear"), "Connect");
     expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
 
     await renderedConnectorsCache(harness, FRESH.tools.updatedAt);
-    await waitFor(() => {
-      expect(
-        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-      ).toBeTruthy();
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+
+    choose(serverRow("Linear"), "Try again");
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
     // The editor carries the guidance: the row no longer repeats it.
@@ -851,12 +834,8 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await within(await rowFor("Linear")).findByRole("button", {
-      name: "Connect",
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    await waitForOffer(() => expectTile("Linear"));
+    choose(serverRow("Linear"), "Connect");
     await waitFor(() => expect(wire.prepares()).toHaveLength(1));
 
     // Every later read fails, so nothing but the answer published below can be
@@ -889,7 +868,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     // The refused press spent the answer it carried, not the one that replaced
     // it: the newer answer is unspent, so the row stays readable.
     expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
-    expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull();
+    expect(screen.queryByText(/Couldn't read .*connectors\./u)).toBeNull();
     expect(wire.prepares()).toHaveLength(1);
 
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
@@ -908,9 +887,7 @@ describe("Guarded catalogue writes from the combined list", () => {
         ],
       }),
     }));
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    choose(serverRow("Linear"), "Try again");
     await waitFor(() => expect(wire.prepares()).toHaveLength(2));
     expect(preparedSelections(wire)).toMatchObject([
       { actionSnapshot: FIRST },
@@ -951,33 +928,24 @@ describe("Guarded catalogue writes from the combined list", () => {
       status: 200,
       text: "{}",
     }));
+    acceptKeys(harness);
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await within(await rowFor("Linear")).findByRole("button", {
-      name: "Connect",
-    });
-    fireEvent.click(
-      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
-    );
+    await waitForOffer(() => expectTile("Linear"));
+    choose(serverRow("Linear"), "Connect");
     const dialog = await screen.findByRole("dialog");
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "test-token",
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    type(field("API key"), KEY);
+    pressInForm("Add");
 
-    await within(dialog).findByRole("status");
-    expect(within(dialog).getByLabelText("Secret value")).toHaveProperty(
-      "value",
-      "test-token",
-    );
+    expect(
+      await within(dialog).findByText(
+        "Couldn’t add this connector. Try again.",
+      ),
+    ).toBeTruthy();
+    expect(field("API key").value).toBe(KEY);
     await renderedConnectorsCache(harness, FRESH.tools.updatedAt);
-    await waitFor(() =>
-      expect(
-        within(dialog).getByRole("button", { name: "Save" }),
-      ).toHaveProperty("disabled", false),
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await addIsHeld(false);
+    pressInForm("Add");
 
     await waitFor(() =>
       expect(
@@ -992,9 +960,12 @@ describe("Guarded catalogue writes from the combined list", () => {
       actionSnapshot: FIRST,
     });
     expect(patches[1]?.body).toMatchObject({
+      pat: KEY,
       catalogueId: "linear",
       actionSnapshot: FRESH,
     });
+    expect(await screen.findByText("Linear connected")).toBeTruthy();
+    pressInForm("Done");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
   });
@@ -1028,17 +999,10 @@ describe("Guarded catalogue writes from the combined list", () => {
     }));
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    const row = await waitFor(() => serverRow("Linear"));
-    await waitFor(() =>
-      expect(
-        within(row).getByRole("button", { name: "Connect" }),
-      ).toHaveProperty("disabled", true),
-    );
-    expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(1);
-    expect(within(row).queryByRole("switch")).toBeNull();
-    expect(
-      within(row).queryByRole("button", { name: "Remove Linear" }),
-    ).toBeNull();
+    // Its unfinished sign-in is the service's tile, which can't be pressed.
+    await waitFor(() => expect(isTile(connectorNamed("Linear"))).toBe(true));
+    expect(connectorsNamed("Linear")).toHaveLength(1);
+    expect(offeredBy(connectorNamed("Linear"))).toEqual([]);
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
     ).toEqual([]);
@@ -1082,14 +1046,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => serverRow("linear-dup"));
 
-    expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    expect(within(row).queryByRole("switch")).toBeNull();
-    expect(
-      within(row).queryByRole("button", { name: "Remove linear-dup" }),
-    ).toBeNull();
+    expect(offeredBy(row)).toEqual([]);
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
     ).toEqual([]);
@@ -1145,14 +1102,7 @@ describe("Guarded catalogue writes from the combined list", () => {
 
     // An unfenced write sent here is resolved by address, so it would reach
     // the row the combined read still calls canonical.
-    expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    expect(within(row).queryByRole("switch")).toBeNull();
-    expect(
-      within(row).queryByRole("button", { name: "Remove linear-dup" }),
-    ).toBeNull();
+    expect(offeredBy(row)).toEqual([]);
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
     ).toEqual([]);
@@ -1200,14 +1150,12 @@ describe("Guarded catalogue writes from the combined list", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => serverRow("linear-dup"));
 
-    expect(within(row).getByRole("switch")).toBeTruthy();
-    expect(
-      within(row).getByRole("button", { name: "Remove linear-dup" }),
-    ).toBeTruthy();
-    await waitFor(() =>
-      expect(
-        within(row).getByRole("button", { name: "Connect" }),
-      ).toHaveProperty("disabled", false),
+    await waitForOffer(() =>
+      expect(offeredBy(row)).toEqual(["Connect", "Edit", "Remove"]),
+    );
+    expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      false,
     );
   });
 
@@ -1243,29 +1191,28 @@ describe("Guarded catalogue writes from the combined list", () => {
       text: "{}",
     }));
 
+    acceptKeys(harness);
+
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    const row = (await screen.findAllByRole("listitem")).find((item) =>
-      item.textContent.includes(entry.name),
-    );
-    if (row === undefined) throw new Error("Square row was not rendered.");
-    fireEvent.click(within(row).getByRole("button", { name: "Add" }));
-    const dialog = await screen.findByRole("dialog");
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "square-token",
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitForOffer(() => expectTile("Square"));
+    choose(connectorNamed("Square"), "Connect");
+    await screen.findByRole("dialog");
+    type(field("API key"), KEY);
+    pressInForm("Add");
 
     await waitFor(() =>
       expect(postsTo(harness, `${base}/mcp-servers`)).toHaveLength(1),
     );
     expect(postsTo(harness, `${base}/mcp-servers`)[0]?.body).toMatchObject({
+      name: entry.id,
+      url: entry.url,
+      pat: KEY,
       catalogueId: "square",
       actionSnapshot: EMPTY_ACTION_SNAPSHOT,
     });
   });
 
-  it("opens the token editor, carrying the combined row's fence, for a listed Square server", async () => {
+  it("asks for the key, carrying the combined row's fence, for a listed Square server", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = catalogueEntry("square");
     const squareId = "33333333-3333-4333-8333-333333333333";
@@ -1299,22 +1246,19 @@ describe("Guarded catalogue writes from the combined list", () => {
         server: oauthAuthnServer(square, "DISCONNECTED", false),
       }),
     }));
+    acceptKeys(harness);
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => serverRow(entry.name));
-    fireEvent.click(within(row).getByRole("button", { name: "Add token" }));
+    choose(row, "Connect");
 
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("button", { name: "Save" })).toBeTruthy();
+    await screen.findByRole("dialog");
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
     ).toEqual([]);
 
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "square-token",
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    type(field("API key"), KEY);
+    pressInForm("Add");
     await waitFor(() =>
       expect(
         harness.cloudRequests.some(
@@ -1330,12 +1274,13 @@ describe("Guarded catalogue writes from the combined list", () => {
         new URL(request.url).pathname === `${base}/mcp-servers/${squareId}`,
     );
     expect(patch?.body).toMatchObject({
+      pat: KEY,
       catalogueId: entry.id,
       actionSnapshot: squareSnapshot(squareId),
     });
   });
 
-  it("holds Save on a listed Square server while the combined read disagrees with the server list", async () => {
+  it("holds Add on a listed Square server while the combined read disagrees with the server list, and frees it once they agree", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = catalogueEntry("square");
     const squareId = "33333333-3333-4333-8333-333333333333";
@@ -1367,38 +1312,53 @@ describe("Guarded catalogue writes from the combined list", () => {
         }),
       };
     });
+    harness.cloudResponses.set(`PATCH ${base}/mcp-servers/${squareId}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        server: oauthAuthnServer(square, "DISCONNECTED", false),
+      }),
+    }));
+    acceptKeys(harness);
+    const readAgain = () =>
+      act(() =>
+        harness.queryClient.invalidateQueries({
+          queryKey: ["environment", "connector-services"],
+        }),
+      );
+    const written = () =>
+      harness.cloudRequests.filter((request) => request.method !== "GET");
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => serverRow(entry.name));
-    fireEvent.click(within(row).getByRole("button", { name: "Add token" }));
-    const dialog = await screen.findByRole("dialog");
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "square-token",
-    );
-    expect(within(dialog).getByRole("button", { name: "Save" })).toHaveProperty(
-      "disabled",
-      false,
-    );
+    choose(row, "Connect");
+    await screen.findByRole("dialog");
+    type(field("API key"), KEY);
+    await addIsHeld(false);
 
     agree = false;
-    await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        queryKey: ["environment", "connector-services"],
-      });
-    });
+    await readAgain();
+    await addIsHeld(true);
+    pressInForm("Add");
+    expect(harness.queryClient.isMutating()).toBe(0);
+    expect(written()).toEqual([]);
+
+    agree = true;
+    await readAgain();
+    await addIsHeld(false);
+    pressInForm("Add");
     await waitFor(() =>
       expect(
-        within(screen.getByRole("dialog")).getByRole("button", {
-          name: "Save",
-        }),
-      ).toHaveProperty("disabled", true),
+        written().find((request) => request.method === "PATCH")?.body,
+      ).toMatchObject({
+        pat: KEY,
+        actionSnapshot: squareSnapshot(squareId),
+      }),
     );
   });
 });
 
 describe("environment-scoped service-only connector rows", () => {
-  it("hides absent event providers and gives a connected Notion row Disconnect alone, its name still opening its tools", async () => {
+  it("hides absent event providers and gives a connected Notion row its tools and Disconnect alone", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
       (candidate) => candidate.id === "notion",
@@ -1443,16 +1403,16 @@ describe("environment-scoped service-only connector rows", () => {
       }),
     }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await waitFor(() =>
-      expect(rowActions(serverRow("Notion"))).toEqual(["Disconnect"]),
+    await waitForOffer(() =>
+      expect(offeredBy(serverRow("Notion"))).toEqual(["Tools", "Disconnect"]),
     );
     expect(screen.queryByText("Discord", { exact: true })).toBeNull();
-    expect(screen.queryByText("Teams", { exact: true })).toBeNull();
+    expect(connectorsNamed("Microsoft Teams")).toEqual([]);
     const row = serverRow("Notion");
     expect(within(row).queryByRole("switch")).toBeNull();
     expect(within(row).queryByText(/Enabled ·/u)).toBeNull();
 
-    await userEvent.click(within(row).getByRole("button", { expanded: false }));
+    choose(row, "Tools");
     expect(
       await within(row).findByRole("switch", { name: "Notion search" }),
     ).toBeTruthy();
@@ -1542,11 +1502,10 @@ describe("environment-scoped service-only connector rows", () => {
       );
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      const row = await rowFor(entry.name);
+      const name = listName(entry);
+      const row = await rowFor(name);
       const requestStart = harness.cloudRequests.length;
-      await userEvent.click(
-        within(row).getByRole("button", { name: "Connect" }),
-      );
+      choose(row, "Connect");
 
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
       expect(connectorReturnSteps(harness, requestStart)).toEqual([
@@ -1564,8 +1523,10 @@ describe("environment-scoped service-only connector rows", () => {
           actionSnapshot: EMPTY_ACTION_SNAPSHOT,
         },
       });
-      expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
-      await waitForReturnIdle(row);
+      await waitFor(() =>
+        expect(standingOf(connectorNamed(name))).toMatch(/^Waiting for /u),
+      );
+      await waitForReturnIdle(connectorNamed(name));
 
       // The connected answer comes from a status read; the row only turns
       // Connected once a fresh list names the install.
@@ -1573,9 +1534,7 @@ describe("environment-scoped service-only connector rows", () => {
       act(() => {
         refreshConnectorReturns();
       });
-      await userEvent.click(
-        await within(row).findByRole("button", { name: "Disconnect" }),
-      );
+      await press(name, "Disconnect");
       confirmDisconnect();
       await waitFor(() =>
         expect(
@@ -1657,15 +1616,9 @@ describe("environment-scoped service-only connector rows", () => {
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const listItem = await rowFor("Discord");
-    await userEvent.click(
-      within(listItem).getByRole("button", { name: "Disconnect" }),
-    );
+    choose(listItem, "Disconnect");
     confirmDisconnect();
-    await waitFor(() =>
-      expect(
-        within(listItem).getByRole("button", { name: "Connect" }),
-      ).toBeTruthy(),
-    );
+    await waitForOffer(() => expectTile("Discord"));
     expect(
       harness.cloudRequests.filter(
         (request) =>
@@ -1699,9 +1652,9 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    const row = await rowFor("Teams");
-    expect(rowActions(row)).toEqual(PENDING_ACTIONS);
-    expect(headingOver(row)).toMatch(/^Connected/u);
+    const row = await rowFor("Microsoft Teams");
+    expect(offeredBy(row)).toEqual(PENDING_ACTIONS);
+    expect(isTile(row)).toBe(false);
     const requestStart = harness.cloudRequests.length;
 
     await userEvent.click(
@@ -1713,11 +1666,9 @@ describe("the Teams row's add-to-team link", () => {
     ]);
     expect(authnWritesSince(harness, requestStart)).toEqual([]);
 
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Disconnect" }),
-    );
+    choose(row, "Disconnect");
     confirmDisconnect();
-    await waitFor(() => expect(rowActions(row)).toEqual(["Connect"]));
+    await waitForOffer(() => expectTile("Microsoft Teams"));
     expect(authnWritesSince(harness, requestStart)).toEqual([
       {
         method: "POST",
@@ -1735,12 +1686,10 @@ describe("the Teams row's add-to-team link", () => {
       role: "editor",
     });
     const { wire, runtime } = await mountConnectorReturns(harness, {});
-    const row = await rowFor("Teams");
+    const row = await rowFor("Microsoft Teams");
     const requestStart = harness.cloudRequests.length;
 
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Reconnect" }),
-    );
+    choose(row, "Reconnect");
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(connectorReturnSteps(harness, requestStart)).toEqual([
@@ -1767,7 +1716,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    const row = await rowFor("Teams");
+    const row = await rowFor("Microsoft Teams");
     await userEvent.click(
       within(row).getByRole("button", { name: "Add to a team" }),
     );
@@ -1779,18 +1728,18 @@ describe("the Teams row's add-to-team link", () => {
     expect(harness.queryClient.isFetching()).toBe(1);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads + 1);
-    expect(rowActions(await rowFor("Teams"))).toEqual(PENDING_ACTIONS);
+    expect(offeredBy(await rowFor("Microsoft Teams"))).toEqual(PENDING_ACTIONS);
 
     connect();
     fireEvent.focus(window);
-    await waitFor(async () =>
-      expect(rowActions(await rowFor("Teams"))).toEqual([
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("Microsoft Teams"))).toEqual([
         "Add to a team",
         "Disconnect",
       ]),
     );
     await settled(harness);
-    expect(headingOver(await rowFor("Teams"))).toMatch(/^Connected/u);
+    expect(isTile(await rowFor("Microsoft Teams"))).toBe(false);
     expect(serviceReads(harness)).toBe(reads + 2);
 
     fireEvent.focus(window);
@@ -1806,7 +1755,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    const row = await rowFor("Teams");
+    const row = await rowFor("Microsoft Teams");
     await settled(harness);
     const onSystemResumed = vi.spyOn(harness.runnerHost, "onSystemResumed");
     const resume = (screenLocked: boolean) => {
@@ -1835,7 +1784,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    await rowFor("Teams");
+    await rowFor("Microsoft Teams");
     await settled(harness);
     const reads = serviceReads(harness);
 
@@ -1853,7 +1802,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    const row = await rowFor("Teams");
+    const row = await rowFor("Microsoft Teams");
     await userEvent.click(
       within(row).getByRole("button", { name: "Add to a team" }),
     );
@@ -1875,7 +1824,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    expect(rowActions(await rowFor("Teams"))).toEqual([
+    expect(offeredBy(await rowFor("Microsoft Teams"))).toEqual([
       "Add to a team",
       "Disconnect",
     ]);
@@ -1888,9 +1837,9 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: null,
       role: "editor",
     });
-    const row = await rowFor("Teams");
-    expect(rowActions(row)).toEqual(["Reconnect", "Disconnect"]);
-    expect(headingOver(row)).toMatch(/^Connected/u);
+    const row = await rowFor("Microsoft Teams");
+    expect(offeredBy(row)).toEqual(["Reconnect", "Disconnect"]);
+    expect(isTile(row)).toBe(false);
   });
 
   it("offers a viewer neither the link nor Disconnect", async () => {
@@ -1900,7 +1849,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "viewer",
     });
-    expect(rowActions(await rowFor("Teams"))).toEqual([]);
+    expect(offeredBy(await rowFor("Microsoft Teams"))).toEqual([]);
   });
 });
 
@@ -1975,9 +1924,7 @@ describe("mapped direct connector starts from an environment row", () => {
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
       const row = await rowFor(name);
       const requestStart = harness.cloudRequests.length;
-      await userEvent.click(
-        within(row).getByRole("button", { name: "Reconnect" }),
-      );
+      choose(row, "Reconnect");
 
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
       expect(connectorReturnSteps(harness, requestStart)).toEqual([
@@ -2017,9 +1964,7 @@ describe("mapped direct connector starts from an environment row", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor(name);
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Reconnect" }),
-    );
+    choose(row, "Reconnect");
 
     expect(await screen.findByText(UNAVAILABLE_LINE)).toBeTruthy();
     expect(wire.capabilityReads()).toBe(1);
@@ -2048,24 +1993,21 @@ describe("mapped direct connector starts from an environment row", () => {
       provider: "linear",
       code: "connector_account_taken",
       status: 409,
-      message:
-        "This Linear workspace is already connected to another Traycer environment. Use that environment or choose another workspace.",
+      message: "This Linear workspace is connected in another environment",
       stage: "start",
     },
     {
       provider: "slack",
       code: "name_taken",
       status: 409,
-      message:
-        "A connector already uses this name. Check the existing connection.",
+      message: "Slack is already connected",
       stage: "prepare",
     },
     {
       provider: "linear",
       code: "environment_action_forbidden",
       status: 403,
-      message:
-        "You don’t have permission to connect here. Ask an environment admin for access or choose another environment.",
+      message: "You can't change connectors in Acme",
       stage: "prepare",
     },
   ] as const)(
@@ -2087,9 +2029,7 @@ describe("mapped direct connector starts from an environment row", () => {
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
       const row = await rowFor(name);
       const requestStart = harness.cloudRequests.length;
-      await userEvent.click(
-        within(row).getByRole("button", { name: "Reconnect" }),
-      );
+      choose(row, "Reconnect");
 
       expect(await screen.findByText(message)).toBeTruthy();
       expect(screen.queryByText("synthetic refusal detail")).toBeNull();
@@ -2121,9 +2061,7 @@ describe("mapped direct connector starts from an environment row", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor(name);
     const requestStart = harness.cloudRequests.length;
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Reconnect" }),
-    );
+    choose(row, "Reconnect");
 
     await waitFor(() =>
       expect(connectorReturnSteps(harness, requestStart)).toEqual([
@@ -2134,10 +2072,8 @@ describe("mapped direct connector starts from an environment row", () => {
         "POST cancel",
       ]),
     );
-    await waitFor(() =>
-      expect(
-        within(row).getByRole("button", { name: "Reconnect" }),
-      ).toBeTruthy(),
+    await waitForOffer(() =>
+      expect(offeredBy(row)).toEqual(["Try again", "Dismiss"]),
     );
     expect(runtime.opened).toEqual([]);
     expect(wire.starts()).toHaveLength(1);
@@ -2242,16 +2178,14 @@ describe("explicit retry of pending direct installs", () => {
       const { wire, runtime } = await mountConnectorReturns(harness, {});
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      const row = await rowFor(entry.name);
+      const row = await rowFor(listName(entry));
       expect(
         within(row).getByRole("button", { name: "Reconnect" }),
       ).toBeTruthy();
-      expect(within(row).queryByText("Connected")).toBeNull();
+      expect(standingOf(row)).toBe("Setup not finished");
       expect(wire.prepares()).toEqual([]);
       const requestStart = harness.cloudRequests.length;
-      await userEvent.click(
-        within(row).getByRole("button", { name: "Reconnect" }),
-      );
+      choose(row, "Reconnect");
 
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
       expect(wire.prepares()).toHaveLength(1);
@@ -2321,9 +2255,7 @@ describe("Slack consent for incomplete direct service rows", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor("Slack");
     expect(within(row).getByRole("button", { name: "Reconnect" })).toBeTruthy();
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Reconnect" }),
-    );
+    choose(row, "Reconnect");
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(wire.prepares()).toHaveLength(1);
@@ -2435,9 +2367,9 @@ describe("Slack return refreshes", () => {
   ): Promise<void> {
     const row = await rowFor("Slack");
     const opened = runtimeOpened.length;
-    fireEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    choose(row, "Connect");
     await waitFor(() => expect(runtimeOpened).toHaveLength(opened + 1));
-    await waitForReturnIdle(row);
+    await waitForReturnIdle(connectorNamed("Slack"));
   }
 
   function returnToWindow(): void {
@@ -2477,12 +2409,9 @@ describe("Slack return refreshes", () => {
     connect();
     returnToWindow();
     await waitFor(() => expect(bot.reads()).toBe(2));
-    await waitFor(() =>
-      expect(
-        within(serverRow("Slack")).getByRole("button", { name: "Disconnect" }),
-      ).toBeTruthy(),
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("Slack"))).toContain("Disconnect"),
     );
-
     // The attempt is gone: a further return reads nothing and refreshes nothing.
     // No owner is left to read: a return to the window has nothing to send.
     expect(returnView(connectorKey("env-a", "slack", null))).toBeNull();
@@ -2551,12 +2480,10 @@ describe("Slack with tools only", () => {
       }),
     }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await waitFor(() =>
-      expect(rowActions(serverRow("Slack"))).toEqual(["Disconnect"]),
+    await waitForOffer(() =>
+      expect(offeredBy(serverRow("Slack"))).toEqual(["Tools", "Disconnect"]),
     );
-    await userEvent.click(
-      within(serverRow("Slack")).getByRole("button", { name: "Disconnect" }),
-    );
+    choose(serverRow("Slack"), "Disconnect");
     confirmDisconnect();
     await waitFor(() =>
       expect(
@@ -2644,24 +2571,13 @@ describe("direct provider write conflicts", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor("Atlassian (Jira, Confluence)");
-    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    choose(row, "Connect");
     await screen.findByText(REVISION_CONFLICT_LINE);
     expect(wire.prepares()).toHaveLength(1);
     expect(wire.starts()).toEqual([]);
     expect(runtime.opened).toEqual([]);
 
-    await waitFor(() => {
-      expect(
-        within(serverRow("Atlassian (Jira, Confluence)")).getByRole("button", {
-          name: "Reconnect",
-        }),
-      ).toBeTruthy();
-    });
-    await userEvent.click(
-      within(serverRow("Atlassian (Jira, Confluence)")).getByRole("button", {
-        name: "Reconnect",
-      }),
-    );
+    await press("Atlassian (Jira, Confluence)", "Try again");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     await waitFor(() =>
       expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull(),
@@ -2761,9 +2677,7 @@ describe("direct provider continuation after tools OAuth", () => {
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
       const row = await rowFor("Atlassian (Jira, Confluence)");
-      await userEvent.click(
-        within(row).getByRole("button", { name: "Connect" }),
-      );
+      choose(row, "Connect");
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
       expect(wire.prepares().at(0)).toMatchObject({
         provider: "mcp",
@@ -2778,7 +2692,7 @@ describe("direct provider continuation after tools OAuth", () => {
         },
       });
 
-      await waitForReturnIdle(row);
+      await waitForReturnIdle(connectorNamed("Atlassian (Jira, Confluence)"));
       toolsConnected = true;
       act(() => {
         refreshConnectorReturns();
@@ -2863,13 +2777,11 @@ describe("GitHub beside the generic direct connectors", () => {
     expect(
       await within(github).findByText(GITHUB_ACCOUNT_COPY.unavailable),
     ).toBeTruthy();
-    for (const name of [
-      GITHUB_ACCOUNT_COPY.connect,
-      GITHUB_ACCOUNT_COPY.add,
-      GITHUB_ACCOUNT_COPY.link,
-    ]) {
+    for (const name of [GITHUB_ACCOUNT_COPY.connect, GITHUB_ACCOUNT_COPY.add]) {
       expect(within(github).queryByRole("button", { name })).toBeNull();
     }
+    // Nor in its "⋯", which it doesn't have.
+    expect(offeredBy(github)).toEqual([]);
     expect(servicesReads(harness)).toBeGreaterThan(0);
     expect(wire.capabilityReads()).toBe(0);
     expect(wire.prepares()).toEqual([]);
@@ -2890,9 +2802,11 @@ describe("GitHub beside the generic direct connectors", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const github = await githubItem();
-    await userEvent.click(
-      within(github).getByRole("button", { name: "Disconnect octo-1" }),
-    );
+    const line = within(github)
+      .getByRole("button", { name: "More for octo-1" })
+      .closest("li");
+    if (line === null) throw new Error("octo-1 has no line.");
+    choose(line, "Disconnect");
     confirmDisconnect();
 
     const posts = () =>
@@ -2913,7 +2827,7 @@ describe("GitHub beside the generic direct connectors", () => {
 
 describe("Settings gate while a connection attempt is active", () => {
   const LIST_PATH = `${BASE}/mcp-servers`;
-  const FAILED_READ = /Couldn't read .*MCP servers\./u;
+  const FAILED_READ = /Couldn't read .*connectors\./u;
   const SIGN_IN_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/u;
 
   function SettingsAs(props: { readonly source: ConfigurationSource }) {
@@ -2951,9 +2865,7 @@ describe("Settings gate while a connection attempt is active", () => {
       wrapper: harness.Wrapper,
     });
     const row = await rowFor(name);
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Reconnect" }),
-    );
+    choose(row, "Reconnect");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
     await waitForReturnIdle(row);
@@ -2990,7 +2902,9 @@ describe("Settings gate while a connection attempt is active", () => {
   function expectGateWithoutAttemptDetails(): void {
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByText(/^Waiting for /u)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Having trouble?" }),
+    ).toBeNull();
     expect(document.body.textContent).not.toMatch(SIGN_IN_CODE);
     expect(screen.queryByText("Linear", { exact: true })).toBeNull();
   }
@@ -3155,14 +3069,17 @@ describe("Settings gate while a connection attempt is active", () => {
 
     // The cancel never answered, so the row is not waiting yet: it checks.
     const row = await rowFor(name);
-    expect(
-      await within(row).findByText(/^We.re checking whether .+ connected\./u),
-    ).toBeTruthy();
+    await waitFor(() => expect(standingOf(row)).toBe("Checking Linear"));
     expect(screen.queryByText(FAILED_READ)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    const idle = within(row).getByRole("button", { name: "Cancel" });
+    expect(idle).toHaveProperty("disabled", true);
+    fireEvent.click(idle);
+    expect(cancelPosts(harness)).toHaveLength(1);
     await userEvent.click(within(row).getByRole("button", { name: "Refresh" }));
-    expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    await waitFor(() => expect(standingOf(row)).toBe("Couldn't cancel"));
+    expect(
+      within(row).getByRole("button", { name: "Cancel again" }),
+    ).toBeTruthy();
     expect(
       wire.attemptCalls().filter((call) => call.operation === "cancel"),
     ).toHaveLength(1);
@@ -3245,9 +3162,7 @@ describe("Settings gate while a connection attempt is active", () => {
     });
     for (const [index, row] of entries.entries()) {
       const item = await rowFor(row.entry.name);
-      await userEvent.click(
-        within(item).getByRole("button", { name: "Reconnect" }),
-      );
+      choose(item, "Reconnect");
       await waitFor(() => expect(runtime.opened).toHaveLength(index + 1));
       expect(await within(item).findByText(/^Waiting for /u)).toBeTruthy();
       await waitForReturnIdle(item);
@@ -3339,18 +3254,17 @@ describe("Jira site choice while its request is pending", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor(name);
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Reconnect" }),
-    );
+    choose(row, "Reconnect");
     expect(await within(row).findByText("Choose a Jira site")).toBeTruthy();
-    expect(row.querySelector(SPINNER)).toBeNull();
+    // The row's own line spins while it waits for the choice.
+    expect(row.querySelectorAll(SPINNER)).toHaveLength(1);
 
     await userEvent.click(
       within(row).getByRole("button", { name: "Example Jira" }),
     );
     await waitFor(() => expect(chooseRequests()).toHaveLength(1));
 
-    expect(row.querySelector(SPINNER)).not.toBeNull();
+    expect(row.querySelectorAll(SPINNER)).toHaveLength(2);
     expect(
       within(row).getByRole("button", { name: "Example Jira" }),
     ).toHaveProperty("disabled", true);
