@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { GitChangedFile } from "@traycer/protocol/host";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { FileList } from "./file-list";
 
 // Mirrors the file-tree explorer panel: the controlled input updates
@@ -28,6 +29,8 @@ export function GitChangedFilesView(
   const [searchQuery, setSearchQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const debounceTimerRef = useRef<number | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const mobile = useIsMobileViewport();
 
   const clearPendingDebounce = useCallback(() => {
     if (debounceTimerRef.current === null) return;
@@ -71,10 +74,13 @@ export function GitChangedFilesView(
         <PanelSearchField
           value={searchQuery}
           onValueChange={handleSearchChange}
-          onClear={handleClear}
+          onClear={() => {
+            handleClear();
+            if (!mobile) searchRef.current?.focus();
+          }}
           onClose={null}
           onKeyDown={handleKeyDown}
-          ref={null}
+          ref={searchRef}
           combobox={null}
           placeholder="Filter changed files…"
           label="Filter changed files"

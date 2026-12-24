@@ -1,9 +1,10 @@
 import { useMemo } from "react";
-import { formatRgb, oklch, parse } from "culori";
+import { formatRgb, oklch, parse, rgb, wcagContrast } from "culori";
 import type { ITheme } from "@xterm/xterm";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
 import { useThemeRevision } from "@/providers/use-theme-revision";
 import { readCssVar, resolveCssColor, rgbify } from "@/lib/css-color";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 const ANSI_NAMES = [
   "black",
@@ -39,7 +40,33 @@ function withAlpha(color: string, alpha: number): string {
   const formatted = formatRgb({ ...parsed, alpha });
   return formatted.length > 0 ? formatted : color;
 }
-function buildTerminalTheme(doc: Document): ITheme {
+// An opaque selection keeps text legible over ANSI cell backgrounds as well as
+// the terminal background. It matches the old tint over the default surface.
+function accessibleSelection(
+  selection: string,
+  background: string,
+): { readonly background: string; readonly foreground: string } {
+  const layer = rgb(selection);
+  const base = rgb(background);
+  if (layer === undefined || base === undefined)
+    return { background: "#000000", foreground: "#ffffff" };
+  const alpha = layer.alpha ?? 1;
+  const composite = {
+    mode: "rgb" as const,
+    r: layer.r * alpha + base.r * (1 - alpha),
+    g: layer.g * alpha + base.g * (1 - alpha),
+    b: layer.b * alpha + base.b * (1 - alpha),
+  };
+  return {
+    background: formatRgb(composite),
+    foreground:
+      wcagContrast(composite, "#ffffff") >= wcagContrast(composite, "#000000")
+        ? "#ffffff"
+        : "#000000",
+  };
+}
+
+function buildTerminalTheme(doc: Document, mobile: boolean): ITheme {
   const foreground = resolveCssColor(
     doc,
     "--term-foreground",
@@ -51,6 +78,14 @@ function buildTerminalTheme(doc: Document): ITheme {
     resolveCssColor(doc, "--canvas", "#ffffff"),
   );
   const primary = resolveCssColor(doc, "--primary", "#3b82f6");
+  const selectionBackground = resolveCssColor(
+    doc,
+    "--term-selection",
+    withAlpha(primary, 0.3),
+  );
+  const desktopSelection = mobile
+    ? null
+    : accessibleSelection(selectionBackground, background);
   // xterm 6 draws its own scrollbar (a VS Code-derived slider div), so it never
   // sees the app-wide `::-webkit-scrollbar` theme in index.css and would keep
   // its default `foreground @ 20%` slider. Feed it the same `--muted-foreground`
@@ -85,11 +120,10 @@ function buildTerminalTheme(doc: Document): ITheme {
     background,
     cursor: resolveCssColor(doc, "--term-cursor", foreground),
     cursorAccent: background,
-    selectionBackground: resolveCssColor(
-      doc,
-      "--term-selection",
-      withAlpha(primary, 0.3),
-    ),
+    selectionBackground: desktopSelection?.background ?? selectionBackground,
+    ...(desktopSelection === null
+      ? {}
+      : { selectionForeground: desktopSelection.foreground }),
     scrollbarSliderBackground: withAlpha(scrollbarSlider, 0.35),
     scrollbarSliderHoverBackground: withAlpha(scrollbarSlider, 0.6),
     scrollbarSliderActiveBackground: withAlpha(scrollbarSlider, 0.75),
@@ -127,6 +161,7 @@ function buildTerminalTheme(doc: Document): ITheme {
 export function useTerminalTheme(): ITheme {
   const themeRevision = useThemeRevision();
   const { resolvedTheme, themePreset } = useResolvedTheme();
+  const mobile = useIsMobileViewport();
   return useMemo(() => {
     // `resolvedTheme` and `themePreset` are part of the memo's cache identity
     // but their values flow in through the CSS cascade (the `.dark` and
@@ -136,6 +171,6 @@ export function useTerminalTheme(): ITheme {
     resolvedTheme;
     themePreset;
     themeRevision;
-    return buildTerminalTheme(document);
-  }, [resolvedTheme, themePreset, themeRevision]);
+    return buildTerminalTheme(document, mobile);
+  }, [resolvedTheme, themePreset, themeRevision, mobile]);
 }

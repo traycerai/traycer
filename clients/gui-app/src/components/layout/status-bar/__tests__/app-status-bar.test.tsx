@@ -692,15 +692,18 @@ describe("<AppStatusBar /> right-click visibility menu", () => {
     ];
   }
 
-  it("opens on the bar's own surface with provider visibility controls", () => {
+  it("opens on the bar's own surface with provider visibility controls", async () => {
     windowedProviders = twoWindowedProviders();
     render(<AppStatusBar />);
 
     fireEvent.contextMenu(screen.getByTestId("app-status-bar"));
 
     expect(screen.getByRole("menu")).toBeTruthy();
+    const providers = screen.getByRole("menuitem", { name: "Providers" });
+    providers.focus();
+    fireEvent.keyDown(providers, { key: "ArrowRight" });
     expect(
-      screen.getByRole("menuitemcheckbox", { name: "Codex" }),
+      await screen.findByRole("menuitemcheckbox", { name: "Codex" }),
     ).not.toBeNull();
     expect(
       screen.getByRole("menuitemcheckbox", { name: "Claude Code" }),

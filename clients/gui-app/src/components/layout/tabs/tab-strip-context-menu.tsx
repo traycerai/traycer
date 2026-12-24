@@ -859,6 +859,7 @@ function TabSplitMenuItems(props: {
           onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.pair.id, tab)}
           data-testid={`tab-pair-current-${tab.kind}-${tab.id}`}
         >
+          <SplitSquareHorizontal />
           {TAB_SPLIT_COMMANDS.pair.label}
         </ContextMenuItem>
       ) : null}

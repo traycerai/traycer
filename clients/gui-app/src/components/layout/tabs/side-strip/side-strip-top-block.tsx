@@ -73,9 +73,9 @@ export interface SideStripTopBlockProps {
  * lights, whose empty start is where the window is dragged. While Home is on,
  * its fixed row is under that row, above the list.
  *
- * Collapsed, one centred column: the expand toggle, the bell and History,
- * then, while Home is on, a divider and Home's tile. Task titles are not drawn
- * here. The arrows are not drawn either; their shortcuts still work. Settings
+ * Collapsed, one centred column: the expand toggle, the bell, History and New
+ * task, then, while Home is on, a divider and Home's tile. Task titles are
+ * not drawn here. The arrows are not drawn either; their shortcuts still work. Settings
  * stays in the account menu.
  *
  * Over the phone shell's open tabs it draws {@link OpenTabsControls} instead.
@@ -124,6 +124,7 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
           collapsed={collapsed}
           ownsTitleBar={props.ownsTitleBar}
           toggle={toggle}
+          onNewTab={props.onNewTab}
         />
       )}
       {props.openTabRows ? null : <TaskListHome {...props} />}
@@ -146,6 +147,7 @@ function TaskListControls(props: {
   readonly collapsed: boolean;
   readonly ownsTitleBar: boolean;
   readonly toggle: ReactNode;
+  readonly onNewTab: () => void;
 }): ReactNode {
   if (props.collapsed) {
     return (
@@ -159,6 +161,11 @@ function TaskListControls(props: {
         {props.toggle}
         <HeaderNotificationsBell />
         <HistoryButton />
+        <SideStripNewTask
+          variant="collapsed"
+          onNewTab={props.onNewTab}
+          label="New task"
+        />
       </div>
     );
   }
@@ -194,7 +201,11 @@ function OpenTabsControls(
   // them from New Task where Home does not.
   const sectionedRail = sectioned && collapsed;
   const newTask = (
-    <SideStripNewTask variant={props.variant} onNewTab={props.onNewTab} />
+    <SideStripNewTask
+      variant={props.variant}
+      onNewTab={props.onNewTab}
+      label={undefined}
+    />
   );
   const home = sideFixedRows(props, "nav-rows");
   if (collapsed) {

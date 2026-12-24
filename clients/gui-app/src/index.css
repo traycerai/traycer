@@ -1726,7 +1726,7 @@ html[data-chips-as-twins]
     var(--muted-foreground) 82%,
     transparent
   );
-  --row-cue: color-mix(in srgb, var(--foreground) 65%, transparent);
+  --row-cue: color-mix(in srgb, var(--foreground) 68%, transparent);
   /* A solid mark: a tint of the accent that shows on every dark theme takes the
      text on it under 4.5:1. */
   --search-match: color-mix(in srgb, var(--foreground) 80%, transparent);

@@ -124,7 +124,7 @@ it("saves task and thread overrides across scope changes and preserves retry foc
     .getAttribute("aria-describedby");
   expect(levelDescription).not.toBeNull();
   expect(document.getElementById(levelDescription ?? "")?.textContent).toBe(
-    "Mute silences mentions too.",
+    "Use your automatic notification settings.",
   );
   await user.click(
     await screen.findByRole("combobox", { name: "Notification level" }),
@@ -144,8 +144,8 @@ it("saves task and thread overrides across scope changes and preserves retry foc
     await screen.findByRole("combobox", { name: "Notification level" }),
   );
   expect(
-    screen.getAllByText("Mute silences mentions too.").length,
-  ).toBeGreaterThan(0);
+    screen.getByText("Use your automatic notification settings."),
+  ).toBeTruthy();
   await user.click(screen.getByRole("option", { name: "Mute" }));
   await screen.findByText("Couldn’t save your notification settings.");
   const retry = screen.getByRole("button", { name: "Retry" });

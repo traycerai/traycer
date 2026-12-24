@@ -5,6 +5,9 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { CustomizeLayoutMenuItem } from "@/components/layout-editor/customize-layout-menu-item";
@@ -108,6 +111,16 @@ export function StatusBarVisibilityMenu(
     </ContextMenuCheckboxItem>
   ));
 
+  const providerGroup =
+    narrowViewport || providerItems.length < 2 ? (
+      providerItems
+    ) : (
+      <ContextMenuSub>
+        <ContextMenuSubTrigger>Providers</ContextMenuSubTrigger>
+        <ContextMenuSubContent>{providerItems}</ContextMenuSubContent>
+      </ContextMenuSub>
+    );
+
   return (
     <ContextMenu>
       <ContextMenuTrigger
@@ -134,8 +147,9 @@ export function StatusBarVisibilityMenu(
             hide from here. Only a reading in THIS bar: a switch here over one
             drawn in the top bar would make something disappear up there
             because of a right-click down here (L-159). */}
-        {regions.map((regionId) => (
+        {regions.map((regionId, index) => (
           <Fragment key={regionId}>
+            {!narrowViewport && index > 0 ? <ContextMenuSeparator /> : null}
             <ContextMenuCheckboxItem
               checked={shown[regionId]}
               onCheckedChange={(checked) => {
@@ -144,12 +158,15 @@ export function StatusBarVisibilityMenu(
             >
               {regionFacts(regionId).name}
             </ContextMenuCheckboxItem>
-            {regionId === "usageLimits" ? providerItems : null}
+            {regionId === "usageLimits" ? providerGroup : null}
           </Fragment>
         ))}
         {narrowViewport && !regions.includes("usageLimits")
           ? providerItems
           : null}
+        {!narrowViewport && regions.length > 0 ? (
+          <ContextMenuSeparator />
+        ) : null}
         {narrowViewport ? null : (
           <ContextMenuItem
             onSelect={() => {

@@ -1195,6 +1195,108 @@ describe("<NewTerminalPicker />", () => {
     ).toBeUndefined();
   });
 
+  it("blocks Launch and its shortcut while the folder search has no matches", async () => {
+    const tabId = openPicker();
+    const search = screen.getByRole("combobox");
+    fireEvent.change(search, { target: { value: "zz-no-matching-folder" } });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Launch" })).toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    expect(screen.getByText("Choose a matching folder.")).toBeDefined();
+    fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+    expect(
+      tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+    ).toHaveLength(0);
+    fireEvent.change(search, { target: { value: "" } });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Launch" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+  });
+
+  it("does not launch a hidden selection when only a checking folder matches", async () => {
+    bindingsQuery.current = {
+      data: {
+        rows: [
+          makeRow("host-1", "/work/traycer", "main", null),
+          {
+            ...makeRow(
+              "host-2",
+              "/work/checking",
+              "checking",
+              "missing_worktree_path",
+            ),
+            isGitResolvePending: true,
+          },
+        ],
+        folderlessCwd: "/Users/tgill",
+      },
+      isPending: false,
+      isError: false,
+      isFetching: false,
+      refetch: retryBindings,
+    };
+    const tabId = openPicker();
+    const search = screen.getByRole("combobox");
+    fireEvent.change(search, { target: { value: "checking" } });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Launch" })).toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    expect(
+      screen
+        .getByRole("option", { name: /checking/i })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen.getByText("Choose a matching folder.").getAttribute("role"),
+    ).toBe("status");
+    fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+    expect(
+      tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+    ).toHaveLength(0);
+    fireEvent.change(search, { target: { value: "" } });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Launch" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+  });
+
+  it("requires choosing an available search result before launching it", async () => {
+    const tabId = openPicker();
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "feature-x" },
+    });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Launch" })).toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    fireEvent.click(screen.getByRole("option", { name: /feature-x/i }));
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Launch" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
+    expect(
+      tabTiles(tabId)
+        .filter((tile) => tile.type === "terminal")
+        .map(launchedTerminalCwd),
+    ).toEqual(["/work/traycer-wt/feature-x"]);
+  });
+
   it("gates Launch and offers a manual Retry after directory availability fails", () => {
     const loadedBindings = bindingsQuery.current;
     if (loadedBindings === null) throw new Error("expected loaded bindings");

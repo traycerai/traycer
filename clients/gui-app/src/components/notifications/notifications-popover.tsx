@@ -1011,7 +1011,11 @@ export function NotificationsPopover(
 
         <div
           ref={assignFeedScroll}
-          className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]",
+            !mobile &&
+              "pb-4 [mask-image:linear-gradient(to_bottom,#000_calc(100%_-_16px),transparent)]",
+          )}
           style={{ marginTop: "var(--notification-filter-space, 0px)" }}
           data-testid="notifications-feed-scrollport"
         >
@@ -1305,6 +1309,10 @@ function NotificationsPopoverHeader({
                   <span className="hidden md:inline">Clear all…</span>
                 </Button>
               </TooltipWrapper>
+              <span
+                aria-hidden
+                className="mx-1 hidden h-4 w-px bg-border md:block"
+              />
             </>
           ) : null}
           <TooltipWrapper

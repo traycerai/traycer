@@ -1,3 +1,4 @@
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { StatusBarUsageRefreshSlot } from "@/components/layout/status-bar/status-bar-usage-refresh-slot";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
@@ -983,6 +984,16 @@ function RateLimitPopoverScopedBody({
     retryHostId: null,
   });
   const limitedProviders = limitedProviderIds(cluster);
+  const failedProviders = new Set(
+    cluster.kind === "segments"
+      ? cluster.segments
+          .filter(
+            (segment) =>
+              segment.state === "transient" || segment.state === "degraded",
+          )
+          .map((segment) => segment.providerId)
+      : [],
+  );
   const activeTab = useRateLimitPopoverStore((state) => state.activeTab);
   const setActiveTab = useRateLimitPopoverStore((state) => state.setActiveTab);
   const { openSettings } = useSystemTabModalActions();
@@ -1111,12 +1122,13 @@ function RateLimitPopoverScopedBody({
           traycerRefreshTarget={traycerRefreshTarget}
           checkingProviders={checkingProviders}
           limitedProviders={limitedProviders}
+          failedProviders={failedProviders}
           activeTab={resolvedTab}
           onSelect={setActiveTab}
           onClose={onClose}
         />
         <div className="min-h-0 min-w-0 overflow-y-auto p-3">
-          <StatusBarUsageRefreshSlot />
+          {resolvedTab === "overview" ? <StatusBarUsageRefreshSlot /> : null}
           {resolvedTab === "overview" ? (
             <RateLimitOverview
               railTabs={railTabs}
@@ -1377,6 +1389,7 @@ function RateLimitRail({
   traycerRefreshTarget,
   checkingProviders,
   limitedProviders,
+  failedProviders,
   activeTab,
   onSelect,
   onClose,
@@ -1387,11 +1400,13 @@ function RateLimitRail({
   readonly checkingProviders: ReadonlySet<ProviderId>;
   /** Providers with a limited profile, which get a destructive dot. */
   readonly limitedProviders: ReadonlySet<RateLimitProviderId>;
+  readonly failedProviders: ReadonlySet<RateLimitProviderId>;
   readonly activeTab: RateLimitPopoverTab;
   readonly onSelect: (tab: RateLimitPopoverTab) => void;
   readonly onClose: () => void;
 }): ReactNode {
   const { openSettings } = useSystemTabModalActions();
+  const mobile = useIsMobileViewport();
   const { fetchingProviders, refreshAll } = useRateLimitRefreshAll(
     providers,
     traycerRefreshTarget,
@@ -1432,6 +1447,7 @@ function RateLimitRail({
           selected={activeTab === "overview"}
           onSelect={() => onSelect("overview")}
           limited={false}
+          failed={false}
           busy={false}
           icon={<Gauge className="size-4" />}
         />
@@ -1452,6 +1468,11 @@ function RateLimitRail({
                 isRateLimitCapableProvider(providerId) &&
                 limitedProviders.has(providerId)
               }
+              failed={
+                !mobile &&
+                isRateLimitCapableProvider(providerId) &&
+                failedProviders.has(providerId)
+              }
               busy={busy}
               icon={
                 busy ? (
@@ -1466,6 +1487,7 @@ function RateLimitRail({
       </div>
       {refreshAll === null ? null : (
         <RefreshIconButton
+          desktopCircularSpinner
           onRefresh={refreshAll}
           label="Refresh all providers"
           refreshing={fetchingProviders.size > 0}
@@ -1496,6 +1518,7 @@ function RailTab({
   selected,
   onSelect,
   limited,
+  failed,
   busy,
   icon,
 }: {
@@ -1504,6 +1527,7 @@ function RailTab({
   readonly onSelect: () => void;
   /** The provider has a profile at its limit: a small destructive dot. */
   readonly limited: boolean;
+  readonly failed: boolean;
   readonly busy: boolean;
   readonly icon: ReactNode;
 }): ReactNode {
@@ -1514,7 +1538,7 @@ function RailTab({
         role="tab"
         aria-selected={selected}
         aria-busy={busy}
-        aria-label={limited ? `${label}, limit reached` : label}
+        aria-label={`${label}${limited ? ", limit reached" : ""}${failed ? ", usage couldn’t load" : ""}`}
         onClick={onSelect}
         // The same active recipe as the model picker's `ProviderRail`. A plain
         // `bg-accent` fill vanished here: the rail is itself washed
@@ -1531,6 +1555,13 @@ function RailTab({
         )}
       >
         {icon}
+        {failed && !limited ? (
+          <span
+            aria-hidden
+            data-testid="rate-limit-rail-failed-dot"
+            className="absolute top-1 right-1 size-1.5 rounded-full border border-warning-foreground bg-warning-foreground"
+          />
+        ) : null}
         {limited ? (
           <span
             aria-hidden
@@ -2252,6 +2283,7 @@ function SingleProfileRateLimitProviderBlock({
               detail tab keeps this one. */}
           {variant === "popover-detail" && fetchEligible ? (
             <RefreshIconButton
+              desktopCircularSpinner
               onRefresh={refresh}
               label={`Refresh ${providerDisplayName(providerId)}`}
               // `isRefreshing` (from useProviderRateLimitRefresh) is THIS
@@ -2551,6 +2583,7 @@ function ProviderGroupHeader({
       </div>
       {variant === "popover-detail" && refreshEligible ? (
         <RefreshIconButton
+          desktopCircularSpinner
           onRefresh={refresh}
           label={`Refresh ${providerDisplayName(providerId)}`}
           refreshing={isRefreshing}
@@ -2841,6 +2874,7 @@ function RateLimitProviderProfileActions({
     <div className="flex shrink-0 items-center gap-1">
       {!profile.enabled ? (
         <RefreshIconButton
+          desktopCircularSpinner
           onRefresh={refresh}
           label={`Refresh ${profileDisplayLabel(profile)} status and usage limits`}
           refreshing={refreshing}
@@ -3577,6 +3611,7 @@ function TraycerRateLimitBlock({
               only the single-provider detail tab keeps this one. */}
           {!overview ? (
             <RefreshIconButton
+              desktopCircularSpinner
               onRefresh={refresh}
               label={`Refresh ${providerDisplayName("traycer")}`}
               refreshing={isRefreshing}

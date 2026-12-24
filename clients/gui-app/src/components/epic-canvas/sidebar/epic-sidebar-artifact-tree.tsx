@@ -2533,6 +2533,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
   if (!mounted) return trigger;
   return (
     <AddNodeDropdown
+      panelHeader={false}
       open={open}
       onOpenChange={setOpen}
       menuTestId={`epic-sidebar-add-menu-${nodeId}`}

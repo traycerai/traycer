@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useMemo, useState, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   chatProjection,
@@ -261,6 +262,37 @@ describe("the threads under each bot in the Bots tab", () => {
     setStarters({});
     expect(listed("Started by me")).toBe(true);
   });
+
+  it("explains hidden threads and can show them without changing the default", () => {
+    renderBotsTab();
+    expect(screen.getByText("2 threads hidden.")).toBeTruthy();
+    expect(
+      useTaskPanelStore.getState().threadFilterByTabId[TAB],
+    ).toBeUndefined();
+    act(() => screen.getByRole("button", { name: "Show all threads" }).click());
+    expect(listed("Replied in, started by a teammate")).toBe(true);
+    expect(listed("Started by the system")).toBe(true);
+    expect(screen.queryByText("2 threads hidden.")).toBeNull();
+  });
+
+  it.each(["{Enter}", " "])(
+    "returns keyboard focus to the filter after %s shows all threads",
+    async (key) => {
+      const user = userEvent.setup();
+      renderBotsTab();
+      const showAll = screen.getByRole("button", { name: "Show all threads" });
+      showAll.focus();
+      await user.keyboard(key);
+      expect(screen.queryByText("2 threads hidden.")).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByTestId("task-panel-bots-filter"),
+      );
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Add a bot" }),
+      );
+    },
+  );
 
   it("lists nothing as the person's while the person is not known", () => {
     profile(null);

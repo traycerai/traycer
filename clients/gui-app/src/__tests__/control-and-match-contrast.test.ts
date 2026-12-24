@@ -73,6 +73,17 @@ function darkGrounds(
   ];
 }
 
+function destructiveShareForPreset(
+  preset: string,
+  shares: readonly number[],
+): number {
+  if (preset === "nord") return shares[4];
+  if (preset === "everforest") return shares[3];
+  if (preset === "dracula") return shares[2];
+  if (preset === "catppuccin" || preset === "gruvbox") return shares[1];
+  return shares[0];
+}
+
 /** `--input` over `under`; the default dark theme's is itself see-through. */
 function inputFill(
   tokens: ReadonlyMap<string, string>,
@@ -90,27 +101,151 @@ function inputFill(
 }
 
 describe("colours index.css mixes from every built-in theme", () => {
+  it.each(MODES)(
+    "keeps picker details and unavailable choices readable, mode=%s",
+    (mode) => {
+      const lightInkShares = [
+        ...surfaceCss.matchAll(
+          /color-mix\(in srgb, var\(--popover-foreground\) (\d+)%, black\)/g,
+        ),
+      ].map((match) => Number(match[1]) / 100);
+      expect(lightInkShares).toHaveLength(3);
+      const rowShares = [
+        ...surfaceCss.matchAll(
+          /--menu-row-fill:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/g,
+        ),
+      ].map((match) => Number(match[1]) / 100);
+      const edgeShares = [
+        ...surfaceCss.matchAll(
+          /--menu-row-edge:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/g,
+        ),
+      ].map((match) => Number(match[1]) / 100);
+      const mutedShare =
+        /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
+          css,
+        );
+      const draculaShare =
+        /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
+          surfaceCss,
+        );
+      const surfaceShare =
+        /--raised-surface:\s*color-mix\(in srgb,\s*var\(--popover\)\s*(\d+)%/.exec(
+          css,
+        );
+      if (
+        rowShares.length !== 3 ||
+        edgeShares.length !== 2 ||
+        mutedShare === null ||
+        draculaShare === null ||
+        surfaceShare === null
+      )
+        throw new Error("Missing picker contrast rules");
+      for (const preset of themePresets()) {
+        const tokens = resolveThemeTokens(preset, mode);
+        const foreground = themeToken(tokens, "--foreground");
+        const popover = themeToken(tokens, "--popover");
+        const plate =
+          mode === "light"
+            ? popover
+            : compositeOverBackground(
+                foreground,
+                1 - Number(surfaceShare[1]) / 100,
+                popover,
+              );
+        const fill = compositeOverBackground(
+          foreground,
+          mode === "light"
+            ? rowShares[0]
+            : rowShares[preset === "everforest" ? 2 : 1],
+          plate,
+        );
+        const inks =
+          mode === "light"
+            ? lightInkShares.map((share) =>
+                compositeOverBackground(
+                  themeToken(tokens, "--popover-foreground"),
+                  share,
+                  "#000000",
+                ),
+              )
+            : [
+                compositeOverBackground(
+                  "#ffffff",
+                  1 -
+                    Number(
+                      preset === "dracula" ? draculaShare[1] : mutedShare[1],
+                    ) /
+                      100,
+                  themeToken(tokens, "--muted-foreground"),
+                ),
+                themeToken(tokens, "--popover-foreground"),
+              ];
+        for (const ink of inks) {
+          expect(
+            contrastRatio(ink, plate),
+            `${preset} unavailable`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(ink, fill),
+            `${preset} picker detail`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+        const edge = compositeOverBackground(
+          foreground,
+          edgeShares[mode === "light" ? 0 : 1],
+          fill,
+        );
+        expect(
+          contrastRatio(edge, fill),
+          `${preset} row edge inside`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(edge, plate),
+          `${preset} row edge outside`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+
   it("keeps desktop dark menu text readable on raised and highlighted surfaces", () => {
     const surface =
       /--raised-surface:\s*color-mix\(in srgb,\s*var\(--popover\)\s*(\d+)%/.exec(
         css,
       );
-    const row =
-      /--raised-row-highlight:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/.exec(
-        css,
-      );
+    const rows = [
+      ...surfaceCss.matchAll(
+        /--menu-row-fill:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/g,
+      ),
+    ];
+    const row = rows.at(1);
+    const everforestRow = rows.at(2);
+    const cue = [
+      ...surfaceCss.matchAll(
+        /--menu-row-edge:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/g,
+      ),
+    ].at(-1);
     const muted =
       /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
         css,
       );
-    if (surface === null || row === null || muted === null)
-      throw new Error("Missing raised surface tokens");
-    const destructiveMix =
-      /color:\s*color-mix\(in srgb,\s*var\(--destructive\)\s*(\d+)%,\s*white\)/.exec(
+    const draculaMuted =
+      /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
         surfaceCss,
       );
-    if (destructiveMix === null)
-      throw new Error("Missing raised destructive ink");
+    if (
+      surface === null ||
+      row === undefined ||
+      everforestRow === undefined ||
+      muted === null ||
+      cue === undefined ||
+      draculaMuted === null
+    )
+      throw new Error("Missing raised surface tokens");
+    const destructiveShares = [
+      ...surfaceCss.matchAll(/--raised-danger-share:\s*(\d+)%/g),
+    ].map((match) => Number(match[1]) / 100);
+    if (destructiveShares.length !== 5)
+      throw new Error("Missing raised destructive shares");
     for (const preset of themePresets()) {
       const tokens = resolveThemeTokens(preset, "dark");
       const dialog = themeToken(tokens, "--popover");
@@ -122,12 +257,12 @@ describe("colours index.css mixes from every built-in theme", () => {
       );
       const highlighted = compositeOverBackground(
         foreground,
-        Number(row[1]) / 100,
+        Number(preset === "everforest" ? everforestRow[1] : row[1]) / 100,
         raised,
       );
       const raisedMuted = compositeOverBackground(
         "#ffffff",
-        1 - Number(muted[1]) / 100,
+        1 - Number(preset === "dracula" ? draculaMuted[1] : muted[1]) / 100,
         themeToken(tokens, "--muted-foreground"),
       );
       expect(contrastRatio(raised, dialog), preset).toBeGreaterThanOrEqual(
@@ -148,16 +283,16 @@ describe("colours index.css mixes from every built-in theme", () => {
         preset,
       ).toBeGreaterThanOrEqual(4.5);
       const destructive = themeToken(tokens, "--destructive");
+      const destructiveShare = destructiveShareForPreset(
+        preset,
+        destructiveShares,
+      );
       const destructiveInk = compositeOverBackground(
         destructive,
-        Number(destructiveMix[1]) / 100,
+        destructiveShare,
         "#ffffff",
       );
-      const destructiveFocus = compositeOverBackground(
-        destructive,
-        0.2,
-        raised,
-      );
+      const destructiveFocus = highlighted;
       expect(
         contrastRatio(destructiveInk, raised),
         `${preset} destructive`,
@@ -167,8 +302,11 @@ describe("colours index.css mixes from every built-in theme", () => {
         `${preset} destructive focused`,
       ).toBeGreaterThanOrEqual(4.5);
       expect(
-        contrastRatio(themeToken(tokens, "--popover-foreground"), raised),
-        `${preset} focus outline`,
+        contrastRatio(
+          compositeOverBackground(foreground, Number(cue[1]) / 100, raised),
+          raised,
+        ),
+        `${preset} row edge`,
       ).toBeGreaterThanOrEqual(3);
     }
   });

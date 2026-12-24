@@ -7,6 +7,5 @@ export function formatGitWorktreeLabel(row: {
   readonly branch: string | null;
 }): string {
   const repo = row.repoIdentifier?.repo ?? getBasename(row.runningDir);
-  const branch = row.branch ?? "detached";
-  return `${repo} · ${branch}`;
+  return row.branch === null ? repo : `${repo} · ${row.branch}`;
 }

@@ -9,6 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type {
   GitChangedFileV11,
   GitListChangedFilesResponseV11,
@@ -404,8 +405,7 @@ describe("<SelectedRepoChanges /> module section state", () => {
     rectSpy.mockRestore();
   });
 
-  it("expands a collapsed module while search reveals a matching file", () => {
-    vi.useFakeTimers();
+  it("expands a collapsed module while search reveals a matching file", async () => {
     renderSelectedChanges(
       response({
         files: [gitlink("traycer")],
@@ -427,9 +427,9 @@ describe("<SelectedRepoChanges /> module section state", () => {
       }),
       { target: { value: "needle" } },
     );
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
+    await waitFor(() =>
+      expect(screen.getByText("src/needle.ts")).toBeDefined(),
+    );
 
     expect(
       screen
@@ -438,7 +438,12 @@ describe("<SelectedRepoChanges /> module section state", () => {
     ).toBe("true");
     expect(screen.getByText("src/needle.ts")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    const user = userEvent.setup();
+    screen.getByRole("button", { name: "Clear search" }).focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: "Search submodules and files" }),
+    );
 
     expect(
       screen
@@ -512,8 +517,7 @@ describe("<SelectedRepoChanges /> module section state", () => {
     expect(screen.getByText("src/banana.ts")).toBeDefined();
   });
 
-  it("clears the changed-file filter immediately from the clear button", () => {
-    vi.useFakeTimers();
+  it("clears the changed-file filter immediately from the clear button", async () => {
     renderWithClient(
       <GitChangedFilesView
         epicId="epic-clear"
@@ -528,16 +532,19 @@ describe("<SelectedRepoChanges /> module section state", () => {
       screen.getByRole("textbox", { name: "Filter changed files" }),
       { target: { value: "banana" } },
     );
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
+    await waitFor(() => expect(screen.queryByText("src/apple.ts")).toBeNull());
     expect(screen.queryByText("src/apple.ts")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    const user = userEvent.setup();
+    screen.getByRole("button", { name: "Clear filter" }).focus();
+    await user.keyboard("{Enter}");
 
     expectInputValue(
       screen.getByRole("textbox", { name: "Filter changed files" }),
       "",
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: "Filter changed files" }),
     );
     expect(screen.getByText("src/apple.ts")).toBeDefined();
     expect(screen.getByText("src/banana.ts")).toBeDefined();

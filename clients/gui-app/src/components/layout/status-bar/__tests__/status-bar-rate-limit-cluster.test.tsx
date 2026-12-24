@@ -443,7 +443,7 @@ describe("desktop usage", () => {
       profileId: null,
     });
     const warning = screen.getByRole("button", {
-      name: "Review usage failures",
+      name: "Review usage failures · 1 issue",
     });
     warning.focus();
     expect(document.activeElement).toBe(warning);
@@ -496,7 +496,7 @@ describe("desktop usage", () => {
     };
     view.rerenderCluster();
     const warning = screen.getByRole("button", {
-      name: "Review usage failures",
+      name: "Review usage failures · 2 issues",
     });
     expect(warning.getAttribute("aria-description")).toContain(
       "2 failed profiles",

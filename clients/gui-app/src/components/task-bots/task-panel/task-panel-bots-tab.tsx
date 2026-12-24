@@ -194,6 +194,7 @@ import {
 import {
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
+  TaskPanelScrollerContext,
 } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
@@ -364,6 +365,7 @@ function TaskBotsList(
   },
 ): ReactNode {
   const { epicId, tabId } = props;
+  const scroller = use(TaskPanelScrollerContext);
   const pressOpensMenu = useCoarsePointer();
   const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
@@ -379,6 +381,7 @@ function TaskBotsList(
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
+  const mobile = useIsMobileViewport();
   const loaded = useEpicSnapshotLoaded();
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
@@ -516,6 +519,18 @@ function TaskBotsList(
       ),
     [filter, listId, live, order, teammateBlocks],
   );
+  const hiddenThreadCount =
+    threadFilter === "mine" && filter === null
+      ? visibleBots.reduce(
+          (total, bot) =>
+            total +
+            bot.threads.filter(
+              (thread) =>
+                !inMyThreads(thread, viewerId) && !chats.has(thread.chat.id),
+            ).length,
+          0,
+        ) + teammateBots.reduce((total, bot) => total + bot.threads.length, 0)
+      : 0;
   const hidden = useMemo(() => {
     if (chats.size === 0) return [];
     const listed = new Set(bots.rows.map((row) => row.nodeId));
@@ -602,6 +617,36 @@ function TaskBotsList(
   );
   return (
     <PendingRestoresContext value={pendingRestores}>
+      {!mobile && hiddenThreadCount > 0 ? (
+        <div className="flex flex-wrap items-center gap-x-1 px-3 py-1 text-ui-xs text-muted-foreground">
+          <span>
+            {hiddenThreadCount} {hiddenThreadCount === 1 ? "thread" : "threads"}{" "}
+            hidden.
+          </span>
+          <button
+            type="button"
+            className="text-foreground underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={(event) => {
+              if (
+                event.currentTarget ===
+                event.currentTarget.ownerDocument.activeElement
+              ) {
+                const scope =
+                  event.currentTarget.closest("[data-epic-sidebar-panel]") ??
+                  scroller;
+                scope
+                  ?.querySelector<HTMLButtonElement>(
+                    '[data-testid="task-panel-bots-filter"]',
+                  )
+                  ?.focus();
+              }
+              useTaskPanelStore.getState().setThreadFilter(tabId, "all");
+            }}
+          >
+            Show all threads
+          </button>
+        </div>
+      ) : null}
       <BotOrderListContext value={listValue}>
         <RowPressMenuContext value={pressOpensMenu}>
           <TaskPanelVirtualList

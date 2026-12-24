@@ -1,3 +1,5 @@
+import { LoaderCircle } from "lucide-react";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
 import { RefreshIcon } from "@/components/refresh-icon";
@@ -18,6 +20,7 @@ interface RefreshIconButtonProps {
   readonly refreshing?: boolean;
   /** When present, disables refresh and explains why in the tooltip/name. */
   readonly disabledReason?: string;
+  readonly desktopCircularSpinner?: boolean;
 }
 
 /**
@@ -61,9 +64,26 @@ export function RefreshIconButton(props: RefreshIconButtonProps) {
             className,
           )}
         >
-          <RefreshIcon refreshing={refreshing} />
+          {refreshing && props.desktopCircularSpinner ? (
+            <UsageRefreshSpinner />
+          ) : (
+            <RefreshIcon refreshing={refreshing} />
+          )}
         </button>
       </span>
     </TooltipWrapper>
+  );
+}
+
+/** Usage uses a recognisable ring on desktop; the phone keeps its spinner. */
+function UsageRefreshSpinner() {
+  const mobile = useIsMobileViewport();
+  return mobile ? (
+    <RefreshIcon refreshing />
+  ) : (
+    <LoaderCircle
+      aria-hidden
+      className="size-4 animate-spin motion-reduce:animate-none"
+    />
   );
 }

@@ -1,6 +1,66 @@
 import { expect, test } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
+test("terminal row and Git menus clear either task-panel edge", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const edge of ["left", "right"] as const) {
+    for (const panelId of ["terminals", "git-diff"] as const) {
+      await page.goto(
+        `${fixture("task-panel-tabs")}?panel=${panelId}&edge=${edge}`,
+      );
+      await page.waitForFunction(() => window.__taskPanelProbe?.ready === true);
+      const panel = page.getByTestId("task-panel-column");
+      const trigger =
+        panelId === "terminals"
+          ? page.locator('[data-testid^="epic-terminal-sidebar-more-"]').first()
+          : page.getByTestId("git-diff-panel-more");
+      if (panelId === "terminals")
+        await page.locator('[data-terminal-status="running"]').first().hover();
+      await trigger.click();
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+      const [bounds, menuBounds] = await Promise.all([
+        panel.boundingBox(),
+        menu.boundingBox(),
+      ]);
+      if (bounds === null || menuBounds === null)
+        throw new Error("Missing panel or menu bounds");
+      if (edge === "right")
+        expect(menuBounds.x + menuBounds.width).toBeLessThanOrEqual(
+          bounds.x + 1,
+        );
+      else
+        expect(menuBounds.x).toBeGreaterThanOrEqual(
+          bounds.x + bounds.width - 1,
+        );
+      expect(menuBounds.x).toBeGreaterThanOrEqual(0);
+      expect(menuBounds.x + menuBounds.width).toBeLessThanOrEqual(1440);
+      if (panelId === "terminals") {
+        await page.keyboard.press("Escape");
+        await page
+          .locator('[data-terminal-status="running"]')
+          .first()
+          .click({ button: "right" });
+        const context = page.getByRole("menu");
+        await expect(context).toBeVisible();
+        if (edge === "right")
+          await expect
+            .poll(async () => {
+              const box = await context.boundingBox();
+              return box === null ? Infinity : box.x + box.width;
+            })
+            .toBeLessThanOrEqual(bounds.x + 1);
+        else
+          await expect
+            .poll(async () => (await context.boundingBox())?.x ?? -Infinity)
+            .toBeGreaterThanOrEqual(bounds.x + bounds.width - 1);
+      }
+    }
+  }
+});
+
 test("bot actions clear either edge of the task panel and return focus", async ({
   page,
 }) => {
@@ -351,4 +411,49 @@ test("open panel and notification menus stop measuring when idle", async ({
     Math.max(panelReads, filterReads),
     `panel ${panelReads}, filter ${filterReads}`,
   ).toBeLessThan(8);
+});
+
+test("panel header menus leave their lists visible on both edges", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const side of ["left", "right"] as const) {
+    await page.goto(`${fixture("task-column")}?side=${side}`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(280);
+      window.__taskColumnProbe?.setActivePanel("artifacts");
+    });
+    const panel = page.getByTestId("epic-sidebar-column");
+    for (const label of ["Add artifact", "Filter artifacts", "Filter bots"]) {
+      if (label === "Filter bots") {
+        await page.evaluate(() =>
+          window.__taskColumnProbe?.setActivePanel("bots"),
+        );
+      }
+      const trigger = page
+        .getByRole("button", { name: label, exact: true })
+        .first();
+      await trigger.click();
+      const menu = page.getByRole("menu").first();
+      await expect(menu).toBeVisible();
+      await expect
+        .poll(
+          async () => {
+            const [column, box] = await Promise.all([
+              panel.boundingBox(),
+              menu.boundingBox(),
+            ]);
+            if (column === null || box === null) return false;
+            return side === "left"
+              ? box.x >= column.x + column.width - 1
+              : box.x + box.width <= column.x + 1;
+          },
+          { message: `${side}: ${label}` },
+        )
+        .toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+    }
+  }
 });

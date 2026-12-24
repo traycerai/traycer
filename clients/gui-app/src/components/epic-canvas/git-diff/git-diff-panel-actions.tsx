@@ -1,4 +1,4 @@
-import { use, useCallback, useState, type ReactNode } from "react";
+import { use, useCallback, useRef, useState, type ReactNode } from "react";
 import { FolderTree, List, MoreHorizontal } from "lucide-react";
 import type { LeftPanelHeaderSlotProps } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,11 @@ import {
   usePanelHeaderMenuOpen,
   usePanelHeaderMenuStore,
 } from "@/stores/epics/panel-header-menu-store";
+import {
+  useColumnOverlayGeometry,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 // The header and body are siblings. Each section owns its own refresh action
 // because two tabs of one task may be looking at different hosts.
@@ -86,6 +91,17 @@ function GitDiffPanelMenuItems(props: { readonly epicId: string }): ReactNode {
 export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
   const menuOpen = usePanelHeaderMenuOpen(props.tabId, "git-diff", "more");
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const placement = useColumnOverlayPlacement("top");
+  const mobile = useIsMobileViewport();
+  const geometry = useColumnOverlayGeometry({
+    trigger: triggerRef,
+    content: contentRef,
+    preferred: mobile ? undefined : placement?.side,
+    open: menuOpen,
+    minimumWidthRem: 8,
+  });
   const handleMenuOpenChange = useCallback(
     (open: boolean) => {
       setMenuOpen(props.tabId, "git-diff", "more", open);
@@ -103,6 +119,7 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
       >
         <DropdownMenuTrigger asChild>
           <Button
+            ref={triggerRef}
             type="button"
             variant="muted"
             size="icon-sm"
@@ -114,7 +131,17 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
           </Button>
         </DropdownMenuTrigger>
       </TooltipWrapper>
-      <DropdownMenuContent align="end" className="w-max">
+      <DropdownMenuContent
+        ref={contentRef}
+        side={mobile ? undefined : geometry.side}
+        sideOffset={geometry.offset}
+        align={
+          mobile || geometry.side === "bottom"
+            ? "end"
+            : (placement?.align ?? "start")
+        }
+        className="w-max"
+      >
         <GitDiffPanelMenuItems epicId={props.epicId} />
       </DropdownMenuContent>
     </DropdownMenu>

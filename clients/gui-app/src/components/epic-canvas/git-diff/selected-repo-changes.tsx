@@ -38,6 +38,7 @@ import {
   filterGitChangedFiles,
 } from "@/lib/git/git-changed-file-search";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   HOVER_CARD_OPEN_DELAY_MS,
   HoverCard,
@@ -861,15 +862,20 @@ function GitModuleSearch(props: {
   readonly onSearchKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   readonly onClearSearch: () => void;
 }): ReactNode {
+  const searchRef = useRef<HTMLInputElement>(null);
+  const mobile = useIsMobileViewport();
   return (
     <div className="shrink-0 bg-background/50 px-2 py-1.5">
       <PanelSearchField
         value={props.searchQuery}
         onValueChange={props.onSearchQueryChange}
-        onClear={props.onClearSearch}
+        onClear={() => {
+          props.onClearSearch();
+          if (!mobile) searchRef.current?.focus();
+        }}
         onClose={null}
         onKeyDown={props.onSearchKeyDown}
-        ref={null}
+        ref={searchRef}
         combobox={null}
         placeholder={props.placeholder}
         label={props.ariaLabel}

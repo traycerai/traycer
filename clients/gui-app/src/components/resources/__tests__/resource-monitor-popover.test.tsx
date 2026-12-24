@@ -1711,6 +1711,8 @@ describe("ResourceMonitorPopover", () => {
     // inline Confirm/Cancel pair rather than opening a modal.
     resourcesKillMock.mutate.mockClear();
     const killButton = screen.getByRole("button", { name: /^Kill / });
+    expect(killButton.className).toContain("opacity-0");
+    expect(killButton.className).toContain("group-focus-within:opacity-100");
     fireEvent.click(killButton);
     expect(
       screen.getByRole("button", { name: /^Keep .* running$/ }),

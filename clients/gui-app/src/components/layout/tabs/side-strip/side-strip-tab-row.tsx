@@ -45,6 +45,7 @@ import { useMobileStripForm } from "../mobile-strip-form-context";
 import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
 import { TaskFailedRead } from "./task-summary-bots";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
+import { cn } from "@/lib/utils";
 
 /**
  * One task tab's row over its `useStripTabItem` result, inside the tab's own
@@ -58,6 +59,8 @@ export function SideStripTabRow(props: {
   readonly variant: SideTabRowVariant;
   /** A row of its own, or a half of a split pair's row. */
   readonly shape: SideTabRowShape;
+  /** Extend a stacked split member's pointer target across the gap. */
+  readonly splitGap: "above" | "below" | null;
   readonly dropIndicator: DropIndicator;
   /** How this row joins its task's sheet; `null` for a plain row. */
   readonly joined: SheetJoin | null;
@@ -77,6 +80,7 @@ export function SideStripTabRow(props: {
   // The phone's rows draw the amber flag; the desktop list draws only a
   // counted number, so the desktop rail's tile does too.
   const phone = useMobileStripForm() !== null;
+  const gapHitClass = splitGapHitClass(phone, props.variant, props.splitGap);
   const tileNeedsYou = phone || needsYou?.counted === true ? needsYou : null;
   // A strip listing its agents shows a task's state in the strip itself, so
   // its card is only the full title of a name the row cuts short.
@@ -138,7 +142,10 @@ export function SideStripTabRow(props: {
                   "aria-controls": stripAgentGroupId(tab.id),
                 }),
             ref: rootRef,
-            className: "cursor-pointer [-webkit-app-region:no-drag]",
+            className: cn(
+              "cursor-pointer [-webkit-app-region:no-drag]",
+              gapHitClass,
+            ),
           }}
           variant={props.variant}
           shape={props.shape}
@@ -241,6 +248,19 @@ export function SideStripTabRow(props: {
       {rowFor}
     </TaskFailedRead>
   );
+}
+
+function splitGapHitClass(
+  phone: boolean,
+  variant: SideTabRowVariant,
+  gap: "above" | "below" | null,
+): string | null {
+  if (phone || variant !== "expanded") return null;
+  if (gap === "below")
+    return "md:after:absolute md:after:inset-x-0 md:after:-bottom-1 md:after:h-1 md:after:content-['']";
+  if (gap === "above")
+    return "md:before:absolute md:before:inset-x-0 md:before:-top-1 md:before:h-1 md:before:content-['']";
+  return null;
 }
 
 /**

@@ -24,7 +24,7 @@ export const TAB_SPLIT_COMMANDS = {
   },
   pair: {
     id: "pair",
-    label: "New split view with current tab",
+    label: "Split with current tab",
   },
   swap: {
     id: "swap",
