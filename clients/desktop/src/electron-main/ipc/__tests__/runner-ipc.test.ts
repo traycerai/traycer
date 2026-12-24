@@ -3294,6 +3294,7 @@ exit 1
       ...sender(101),
       sender: {
         id: 101,
+        isDestroyed: (): boolean => false,
         getBackgroundThrottling: (): boolean => webContents.throttling,
         setBackgroundThrottling: (allowed: boolean): void => {
           webContents.setCalls += 1;
