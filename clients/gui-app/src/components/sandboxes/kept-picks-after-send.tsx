@@ -10,9 +10,8 @@ import {
 } from "@/stores/composer/kept-picks-store";
 
 /**
- * After a held message was sent, holds its chat's session until the chat shows
- * the message, and for as long as Auto is kept: the turn it starts is moved to
- * Auto also with the chat's tile closed.
+ * After a held message was sent, holds its chat's session for as long as Auto
+ * is kept: the turn it starts is moved to Auto also with the chat's tile closed.
  */
 export function KeptPicksAfterSend(): ReactNode {
   const chats = useKeptPicksStore(
@@ -20,8 +19,7 @@ export function KeptPicksAfterSend(): ReactNode {
       Object.values(state.byChat)
         .filter(
           ({ permissionMode, sentMessage }) =>
-            sentMessage !== null &&
-            (permissionMode === "auto" || !sentMessage.shown),
+            sentMessage !== null && permissionMode === "auto",
         )
         .map((kept) => kept.chat),
     ),

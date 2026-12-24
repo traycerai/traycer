@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
-import type {
-  ChatActiveTurn,
-  ChatQueuedPromptItem,
-  ChatRunSettings,
-  ChatSubscribeClientFrame,
+import {
+  CHAT_SET_ASIDE_CODE,
+  type ChatActiveTurn,
+  type ChatQueuedPromptItem,
+  type ChatRunSettings,
+  type ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import {
   createMessageSessionHarness,
+  EMPTY_CHAT_RECORD,
+  type MessageSessionChatRow,
   type MessageSessionChatView,
   type MessageSessionHarness,
 } from "@/components/sandboxes/__tests__/message-session-harness";
@@ -49,6 +52,12 @@ const ON_CURSOR: ChatRunSettings = {
   reasoningEffort: null,
 };
 
+const ON_CODEX: ChatRunSettings = {
+  ...FULL_ACCESS,
+  harnessId: "codex",
+  model: "gpt",
+};
+
 const AUTO: KeptPick = { agent: null, permissionMode: "auto" };
 
 const APPROVAL: MessageSessionChatView["pendingApprovals"][number] = {
@@ -72,6 +81,7 @@ function view(settings: ChatRunSettings): MessageSessionChatView {
     activeTurn: null,
     turnInProgress: false,
     pendingApprovals: [],
+    ...EMPTY_CHAT_RECORD,
   };
 }
 
@@ -134,6 +144,22 @@ function waiting(
 
 const PERSON = { type: "user", userId: "user-1" } as const;
 
+/** A started message's row, stamped after the chat's first record. */
+function row(messageId: string, userId: string): MessageSessionChatRow {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId },
+    message: {
+      kind: "user",
+      content: MESSAGE_CONTENT,
+      browserAnnotations: [],
+    },
+    timestamp: 10,
+    sessionAnchor: null,
+  };
+}
+
 interface HostWrite {
   readonly settings: ChatRunSettings;
   readonly answered: Promise<ChatRunSettings | null>;
@@ -146,13 +172,22 @@ interface Settling {
   /** The latest of what the settlement reported. */
   readonly settled: () => boolean | undefined;
   readonly start: () => void;
+  /** What the host's provider list says about Auto, from now on. */
+  readonly listProviders: (next: KnowsAuto) => void;
 }
+
+type KnowsAuto = (harnessId: ProviderId) => boolean | null;
+
+const LISTED: KnowsAuto = (harnessId) =>
+  harnessId === "claude" || harnessId === "codex";
 
 /** A live chat on the host, and the settlement over its session. */
 function settling(own: ChatRunSettings): Settling {
   const host = createMessageSessionHarness({ ...CHAT, settings: own });
   const writes: HostWrite[] = [];
   const reports: boolean[] = [];
+  let knows = LISTED;
+  let step: () => void = () => undefined;
   return {
     host,
     writes,
@@ -161,8 +196,7 @@ function settling(own: ChatRunSettings): Settling {
       const settlement = settleKeptPicks({
         session: host.handle.store,
         chat: CHAT,
-        knowsAuto: () => (harnessId) =>
-          harnessId === "claude" || harnessId === "codex",
+        knowsAuto: () => knows,
         writeSettings: (settings) => {
           let answer: HostWrite["answer"] = () => undefined;
           const answered = new Promise<ChatRunSettings | null>((resolve) => {
@@ -177,7 +211,12 @@ function settling(own: ChatRunSettings): Settling {
         settlement.dispose();
         host.handle.dispose();
       });
-      settlement.step();
+      step = settlement.step;
+      step();
+    },
+    listProviders: (next) => {
+      knows = next;
+      step();
     },
   };
 }
@@ -201,11 +240,9 @@ function framesOf<K extends ChatSubscribeClientFrame["kind"]>(
   );
 }
 
-function keep(pick: KeptPick): void {
-  useKeptPicksStore.getState().keep(CHAT, pick, {
-    agent: agentOf(FULL_ACCESS),
-    permissionMode: "full_access",
-  });
+/** The person's pick over a chat that has `own`. */
+function keep(pick: KeptPick, own: ChatRunSettings): void {
+  useKeptPicksStore.getState().keep(CHAT, pick, own);
 }
 
 /** A message of the person's held for this chat, so what is kept stays. */
@@ -231,7 +268,7 @@ describe("a kept Auto and the chat's own settings", () => {
     const chat = settling(FULL_ACCESS);
     const changed = { ...FULL_ACCESS, model: "sonnet" };
     chat.host.showChat(view(changed));
-    keep(AUTO);
+    keep(AUTO, changed);
     chat.start();
 
     expect(chat.writes.map((write) => write.settings)).toEqual([
@@ -250,7 +287,7 @@ describe("a kept Auto and the chat's own settings", () => {
   it("asks a refused write again on the next connection and not on the next snapshot", async () => {
     const chat = settling(FULL_ACCESS);
     chat.host.showChat(view(FULL_ACCESS));
-    keep(AUTO);
+    keep(AUTO, FULL_ACCESS);
     chat.start();
     await answerWrite(chat.writes[0], null);
 
@@ -278,7 +315,7 @@ describe("a kept Auto and the chat's own settings", () => {
       restore: null,
     });
     if (send === null) throw new Error("the message did not go out");
-    keep(AUTO);
+    keep(AUTO, FULL_ACCESS);
     chat.start();
     expect(chat.writes).toEqual([]);
 
@@ -291,30 +328,142 @@ describe("a kept Auto and the chat's own settings", () => {
     ]);
   });
 
-  it("puts Auto on the chat's own provider while the picked one has no model, and keeps that provider", async () => {
+  it("puts Auto on the chat's own model while another model is kept, and keeps that model", async () => {
     const chat = settling(FULL_ACCESS);
-    const unlisted = {
-      ...agentOf(FULL_ACCESS),
-      harnessId: "codex" as const,
-      model: "",
-    };
+    const sonnet = { ...agentOf(FULL_ACCESS), model: "sonnet" };
     chat.host.showChat(view(FULL_ACCESS));
-    keep({ agent: unlisted, permissionMode: "auto" });
+    keep({ agent: sonnet, permissionMode: "auto" }, FULL_ACCESS);
     chat.start();
 
     expect(chat.writes.map((write) => write.settings)).toEqual([ON_AUTO]);
     await answerWrite(chat.writes[0], ON_AUTO);
 
-    expect(readKeptPicks(CHAT)?.agent).toEqual(unlisted);
+    expect(readKeptPicks(CHAT)?.agent).toEqual(sonnet);
     expect(readKeptPicks(CHAT)?.permissionMode).toBeNull();
   });
+
+  it("writes once more over a newer record that still has the old mode, and nothing after that", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view({ ...FULL_ACCESS }));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+    chat.host.showChat(view({ ...FULL_ACCESS }));
+    expect(chat.writes).toHaveLength(1);
+
+    await answerWrite(chat.writes[0], ON_AUTO);
+    expect(chat.writes.map((write) => write.settings)).toEqual([
+      ON_AUTO,
+      ON_AUTO,
+    ]);
+    expect(chat.settled()).toBe(false);
+
+    await answerWrite(chat.writes[1], ON_AUTO);
+    chat.host.showChat(view({ ...ON_AUTO }));
+    expect(chat.settled()).toBe(true);
+    expect(chat.writes).toHaveLength(2);
+  });
+
+  it("writes again with the agent the chat was given during the write, which the box keeps", async () => {
+    const chat = settling(FULL_ACCESS);
+    const sonnet = { ...FULL_ACCESS, model: "sonnet" };
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+    chat.host.showChat(view(sonnet));
+
+    await answerWrite(chat.writes[0], ON_AUTO);
+
+    expect(chat.writes[1].settings).toEqual({
+      ...sonnet,
+      permissionMode: "auto",
+    });
+    expect(chat.host.handle.store.getState().currentComposerSettings).toEqual(
+      sonnet,
+    );
+  });
+
+  it("shows Auto in the box, on the chat's own agent, once the host has taken the write", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+
+    await answerWrite(chat.writes[0], ON_AUTO);
+
+    expect(chat.host.handle.store.getState().currentComposerSettings).toEqual(
+      ON_AUTO,
+    );
+  });
+
+  it("is not done while a held message waits, though the chat is on Auto", () => {
+    const chat = settling(ON_AUTO);
+    chat.host.showChat(view(ON_AUTO));
+    holdMessage();
+    keep(AUTO, ON_AUTO);
+    chat.start();
+    expect(chat.settled()).toBe(false);
+
+    usePendingSandboxSendStore.setState({ sends: {} });
+    expect(chat.settled()).toBe(true);
+  });
+
+  it("sends nothing to a host too old for Auto, and keeps the pick", () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.useHostWithoutAuto();
+    chat.listProviders(() => false);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+
+    expect(chat.writes).toEqual([]);
+    expect(chat.host.sent).toEqual([]);
+    expect(chat.settled()).toBe(false);
+    expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+  });
+
+  it.each([
+    {
+      what: "the chat's own settings",
+      shown: view(ON_CODEX),
+    },
+    {
+      what: "a waiting message",
+      shown: {
+        ...view(ON_AUTO),
+        queue: {
+          status: "idle" as const,
+          items: [waiting("mine", ON_CODEX, PERSON)],
+        },
+      },
+    },
+    {
+      what: "the running turn",
+      shown: running(ON_AUTO, turn("turn-1", "codex")),
+    },
+  ])(
+    "waits on $what until the host lists its provider, then puts it on Auto",
+    ({ shown }) => {
+      const chat = settling(shown.settings);
+      chat.listProviders((harnessId) => (harnessId === "codex" ? null : true));
+      chat.host.showChat(shown);
+      keep(AUTO, shown.settings);
+      chat.start();
+
+      expect(chat.writes).toEqual([]);
+      expect(chat.host.sent).toEqual([]);
+      expect(chat.settled()).toBe(false);
+
+      chat.listProviders(LISTED);
+      expect(chat.writes.length + chat.host.sent.length).toBe(1);
+    },
+  );
 });
 
 describe("a kept Auto and the turn that runs", () => {
   it("tells the turn once and counts it done when the host accepts", () => {
     const chat = settling(ON_AUTO);
     chat.host.showChat(running(ON_AUTO, turn("turn-1", "claude")));
-    keep(AUTO);
+    keep(AUTO, ON_AUTO);
     chat.start();
 
     chat.host.showChat({
@@ -338,7 +487,7 @@ describe("a kept Auto and the turn that runs", () => {
     const chat = settling(ON_AUTO);
     chat.host.showChat(running(ON_AUTO, turn("turn-1", "claude")));
     holdMessage();
-    keep(AUTO);
+    keep(AUTO, ON_AUTO);
     chat.start();
     chat.host.answerAction(
       framesOf(chat.host, "activePermissionModeUpdate")[0].clientActionId,
@@ -362,10 +511,11 @@ describe("a kept Auto and the turn that runs", () => {
       runStatus: "running",
       turnInProgress: true,
     });
-    keep(AUTO);
+    keep(AUTO, ON_AUTO);
     chat.start();
 
     expect(chat.host.sent).toEqual([]);
+    expect(chat.settled()).toBe(false);
     expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
 
     chat.host.showChat(running(ON_AUTO, turn("turn-1", "claude")));
@@ -400,7 +550,7 @@ describe("a kept Auto and the waiting messages", () => {
       queue: { status: "idle", items: [first, agents, already] },
     });
     chat.host.showChat(shown(mine));
-    keep(AUTO);
+    keep(AUTO, ON_AUTO);
     chat.start();
 
     const asked = framesOf(chat.host, "queueSettingsUpdate");
@@ -421,37 +571,96 @@ describe("a kept Auto and the waiting messages", () => {
     expect(framesOf(chat.host, "queueSettingsUpdate")).toHaveLength(1);
   });
 
-  it("moves a Cursor chat and its waiting message to the kept provider with Auto, and tells the Cursor turn nothing", async () => {
+  it("sends nothing for a Cursor chat with another model kept, and keeps Auto until that model is gone", () => {
     const chat = settling(ON_CURSOR);
-    const mine = waiting("mine", ON_CURSOR, PERSON);
-    const shown = (item: ChatQueuedPromptItem): MessageSessionChatView => ({
+    chat.host.showChat({
       ...running(ON_CURSOR, turn("turn-1", "cursor")),
-      queue: { status: "idle", items: [item] },
+      queue: { status: "idle", items: [waiting("mine", ON_CURSOR, PERSON)] },
     });
-    chat.host.showChat(shown(mine));
-    keep({ agent: agentOf(ON_AUTO), permissionMode: "auto" });
+    keep({ agent: agentOf(ON_AUTO), permissionMode: "auto" }, ON_CURSOR);
     chat.start();
 
-    expect(chat.writes.map((write) => write.settings)).toEqual([ON_AUTO]);
-    expect(
-      framesOf(chat.host, "queueSettingsUpdate").map((frame) => frame.settings),
-    ).toEqual([ON_AUTO]);
-
-    await answerWrite(chat.writes[0], ON_AUTO);
-    chat.host.showChat({
-      ...shown({ ...mine, settings: ON_AUTO, updatedAt: 2 }),
-      settings: ON_AUTO,
-    });
-
+    expect(chat.writes).toEqual([]);
+    expect(chat.host.sent).toEqual([]);
     expect(chat.settled()).toBe(true);
-    expect(chat.writes).toHaveLength(1);
-    expect(framesOf(chat.host, "activePermissionModeUpdate")).toEqual([]);
+    expect(readKeptPicks(CHAT)?.agent).toEqual(agentOf(ON_AUTO));
+    expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+
+    useKeptPicksStore.getState().end(CHAT, "agent");
+    expect(readKeptPicks(CHAT)).toBeNull();
+  });
+
+  it("sends no update for the person's message that only this window has queued", () => {
+    const chat = settling(ON_AUTO);
+    chat.host.showChat(running(ON_AUTO, turn("turn-1", "cursor")));
+    const send = chat.host.handle.store.getState().sendMessage({
+      content: MESSAGE_CONTENT,
+      sender: PERSON,
+      settings: FULL_ACCESS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: null,
+    });
+    if (send === null) throw new Error("the message did not go out");
+    keep(AUTO, ON_AUTO);
+    chat.start();
+
+    expect(
+      chat.host.handle.store.getState().queue.items.map((item) => item.kind),
+    ).toEqual(["prompt"]);
+    expect(framesOf(chat.host, "queueSettingsUpdate")).toEqual([]);
+  });
+
+  it("is not done at any step of a queued message's start until its turn is on Auto and a snapshot is in", () => {
+    const chat = settling(ON_AUTO);
+    const mine = waiting("mine", FULL_ACCESS, PERSON);
+    chat.host.showChat({
+      ...running(ON_AUTO, turn("turn-1", "claude")),
+      queue: { status: "idle", items: [mine] },
+    });
+    keep(AUTO, ON_AUTO);
+    chat.start();
+    expect(framesOf(chat.host, "queueSettingsUpdate")).toHaveLength(1);
+    const accept = (): void => {
+      const told = framesOf(chat.host, "activePermissionModeUpdate");
+      chat.host.answerAction(
+        told[told.length - 1].clientActionId,
+        "activePermissionModeUpdate",
+        "accepted",
+      );
+    };
+    accept();
+    expect(chat.settled()).toBe(false);
+
+    chat.host.changeTurn({
+      runStatus: "running",
+      activeTurn: null,
+      turnInProgress: true,
+    });
+    expect(chat.settled()).toBe(false);
+    chat.host.changeQueue({ status: "idle", items: [] });
+    expect(chat.settled()).toBe(false);
+    const started = row(mine.messageId, "user-1");
+    chat.host.acceptMessage(started);
+    expect(chat.settled()).toBe(false);
+    chat.host.changeTurn(running(ON_AUTO, turn("turn-2", "claude")));
+    expect(chat.settled()).toBe(false);
+    accept();
+    expect(framesOf(chat.host, "activePermissionModeUpdate")).toHaveLength(2);
+    expect(chat.settled()).toBe(false);
+
+    chat.host.showChat({
+      ...running(ON_AUTO, turn("turn-2", "claude")),
+      messages: [started],
+      updatedAt: started.timestamp,
+    });
+    expect(chat.settled()).toBe(true);
   });
 
   it("sends nothing for a chat on a provider that has no Auto, and counts it done", () => {
     const chat = settling(ON_CURSOR);
     chat.host.showChat(view(ON_CURSOR));
-    keep(AUTO);
+    keep(AUTO, ON_CURSOR);
     chat.start();
 
     expect(chat.writes).toEqual([]);
@@ -472,7 +681,7 @@ describe("what waits for the person, or for the host", () => {
       pendingApprovals: [APPROVAL],
     };
     chat.host.showChat(busy);
-    keep({ agent: null, permissionMode: "full_access" });
+    keep({ agent: null, permissionMode: "full_access" }, ON_AUTO);
     chat.start();
 
     expect(chat.writes).toEqual([]);
@@ -489,7 +698,7 @@ describe("what waits for the person, or for the host", () => {
     chat.host.showChat(busy);
     chat.host.dropConnection();
     chat.host.emitConnectionOpen();
-    keep(AUTO);
+    keep(AUTO, FULL_ACCESS);
     chat.start();
 
     expect(chat.writes).toEqual([]);
@@ -499,3 +708,324 @@ describe("what waits for the person, or for the host", () => {
     expect(chat.writes).toHaveLength(1);
   });
 });
+
+/** The host took the person's held message, pressed with these settings. */
+function takeMessage(chat: Settling, settings: ChatRunSettings): void {
+  useKeptPicksStore.getState().messageSent(CHAT, {
+    messageId: "message-held",
+    settings,
+    answeredOver: chat.host.handle.store.getState().chat,
+  });
+}
+
+const SONNET: ChatRunSettings = { ...FULL_ACCESS, model: "sonnet" };
+const HELD_ROW = row("message-held", "user-1");
+
+/** The chat after the held message started. */
+function afterStart(settings: ChatRunSettings): MessageSessionChatView {
+  return {
+    ...view(settings),
+    messages: [HELD_ROW],
+    updatedAt: HELD_ROW.timestamp,
+  };
+}
+
+describe("the person's held message, once the host has it", () => {
+  it("puts Auto on the model of the message that started, and ends the pick once its turn is on Auto too", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    takeMessage(chat, SONNET);
+    chat.host.acceptMessage(HELD_ROW);
+    chat.start();
+
+    expect(chat.writes.map((write) => write.settings)).toEqual([
+      { ...SONNET, permissionMode: "auto" },
+    ]);
+    chat.host.changeTurn(running(SONNET, turn("turn-1", "claude")));
+    expect(chat.settled()).toBe(false);
+    await answerWrite(chat.writes[0], chat.writes[0].settings);
+    expect(chat.settled()).toBe(false);
+    const told = framesOf(chat.host, "activePermissionModeUpdate");
+    chat.host.answerAction(
+      told[0].clientActionId,
+      "activePermissionModeUpdate",
+      "accepted",
+    );
+
+    expect(chat.settled()).toBe(true);
+    expect(readKeptPicks(CHAT)).toBeNull();
+  });
+
+  it("shows the started message's settings in the box", () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    takeMessage(chat, SONNET);
+    chat.start();
+
+    chat.host.acceptMessage(HELD_ROW);
+
+    expect(chat.host.handle.store.getState().currentComposerSettings).toEqual(
+      SONNET,
+    );
+  });
+
+  it("leaves the box on what the person picked in it before the message started", () => {
+    const chat = settling(FULL_ACCESS);
+    const haiku = { ...FULL_ACCESS, model: "haiku" };
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    takeMessage(chat, SONNET);
+    chat.start();
+    chat.host.handle.store.getState().setCurrentComposerSettings(haiku);
+
+    chat.host.acceptMessage(HELD_ROW);
+
+    expect(chat.host.handle.store.getState().currentComposerSettings).toEqual(
+      haiku,
+    );
+  });
+
+  it.each([
+    {
+      field: "agent" as const,
+      own: FULL_ACCESS,
+      pressed: SONNET,
+      pick: {
+        agent: { ...agentOf(FULL_ACCESS), model: "haiku" },
+        permissionMode: null,
+      },
+    },
+    {
+      field: "permissionMode" as const,
+      own: ON_AUTO,
+      pressed: { ...ON_AUTO, permissionMode: "supervised" as const },
+      pick: { agent: null, permissionMode: "full_access" as const },
+    },
+  ])(
+    "keeps the $field picked after the press when the chat takes the message's",
+    ({ field, own, pressed, pick }) => {
+      const chat = settling(own);
+      chat.host.showChat(view(own));
+      keep(pick, own);
+      takeMessage(chat, pressed);
+      chat.start();
+
+      chat.host.showChat(afterStart(pressed));
+
+      expect(readKeptPicks(CHAT)?.[field]).toEqual(pick[field]);
+    },
+  );
+
+  it("is done with a message that a later record of the chat comes without", () => {
+    const chat = settling(ON_AUTO);
+    chat.host.showChat(view(ON_AUTO));
+    keep(AUTO, ON_AUTO);
+    takeMessage(chat, FULL_ACCESS);
+    chat.start();
+    expect(chat.settled()).toBe(false);
+
+    chat.host.showChat(view(ON_AUTO));
+
+    expect(chat.settled()).toBe(true);
+    expect(readKeptPicks(CHAT)).toBeNull();
+  });
+
+  it("still waits for the message when the host starts another one on the same record", () => {
+    const chat = settling(ON_AUTO);
+    chat.host.showChat(view(ON_AUTO));
+    keep(AUTO, ON_AUTO);
+    takeMessage(chat, FULL_ACCESS);
+    chat.start();
+
+    chat.host.startDelivery("message-other");
+
+    expect(chat.settled()).toBe(false);
+    expect(readKeptPicks(CHAT)?.sentMessage?.shownIn).toBeNull();
+  });
+
+  it("still waits for a message that is being prepared, though its row is there", () => {
+    const chat = settling(ON_AUTO);
+    chat.host.showChat(view(ON_AUTO));
+    keep(AUTO, ON_AUTO);
+    takeMessage(chat, FULL_ACCESS);
+    chat.start();
+
+    chat.host.showChat({
+      ...afterStart(ON_AUTO),
+      messageDelivery: preparing("message-held"),
+    });
+
+    expect(readKeptPicks(CHAT)?.sentMessage?.shownIn).toBeNull();
+  });
+
+  it("is not done while the chat's opening message is being prepared", () => {
+    const chat = settling(ON_AUTO);
+    chat.host.showChat({
+      ...view(ON_AUTO),
+      messageDelivery: preparing("message-opening"),
+    });
+    keep(AUTO, ON_AUTO);
+    chat.start();
+
+    expect(chat.settled()).toBe(false);
+    expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+  });
+});
+
+describe("somebody else's message that starts", () => {
+  it("holds a refused write back until the next snapshot, and writes what that one says", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+    await answerWrite(chat.writes[0], null);
+    const theirs = row("message-theirs", "user-2");
+
+    chat.host.acceptMessage(theirs);
+    chat.host.changeTurn(running(FULL_ACCESS, turn("turn-1", "claude")));
+    expect(chat.writes).toHaveLength(1);
+    expect(chat.settled()).toBe(false);
+
+    chat.host.showChat({
+      ...running(SONNET, turn("turn-1", "claude")),
+      messages: [theirs],
+      updatedAt: theirs.timestamp,
+    });
+    expect(chat.writes.slice(1).map((write) => write.settings)).toEqual([
+      { ...SONNET, permissionMode: "auto" },
+    ]);
+  });
+
+  it("writes again after a refused write once the person's new message has started", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+    await answerWrite(chat.writes[0], null);
+    const mine = row("message-new", "user-1");
+
+    chat.host.acceptMessage(mine);
+    chat.host.showChat({
+      ...view(FULL_ACCESS),
+      messages: [mine],
+      updatedAt: mine.timestamp,
+    });
+
+    expect(chat.writes.map((write) => write.settings)).toEqual([
+      ON_AUTO,
+      ON_AUTO,
+    ]);
+  });
+
+  it("holds nothing up when the first record already has its row", () => {
+    const chat = settling(ON_AUTO);
+    chat.host.showChat({
+      ...view(ON_AUTO),
+      messages: [row("message-theirs", "user-2")],
+    });
+    keep(AUTO, ON_AUTO);
+    chat.start();
+
+    expect(chat.settled()).toBe(true);
+  });
+});
+
+describe("kept picks the chat has moved past", () => {
+  it("keeps the model picked again while a message held with another one waits", () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    holdMessage();
+    keep({ agent: agentOf(FULL_ACCESS), permissionMode: null }, FULL_ACCESS);
+    chat.start();
+
+    expect(readKeptPicks(CHAT)?.agent).toEqual(agentOf(FULL_ACCESS));
+  });
+
+  it("ends a kept model when the chat was given a third one", () => {
+    const chat = settling(SONNET);
+    chat.host.showChat(view(SONNET));
+    keep({ agent: agentOf(ON_CODEX), permissionMode: null }, FULL_ACCESS);
+    chat.start();
+
+    expect(readKeptPicks(CHAT)).toBeNull();
+  });
+
+  it("ends a kept Full access when the chat was given another mode, and sends nothing", () => {
+    const chat = settling(ON_AUTO);
+    chat.host.showChat(view(ON_AUTO));
+    keep(
+      { agent: null, permissionMode: "full_access" },
+      { ...FULL_ACCESS, permissionMode: "supervised" },
+    );
+    chat.start();
+
+    expect(readKeptPicks(CHAT)).toBeNull();
+    expect(chat.writes).toEqual([]);
+    expect(chat.host.sent).toEqual([]);
+  });
+
+  it("keeps the second of two picks when the chat still has what it had at that one", () => {
+    const chat = settling(SONNET);
+    chat.host.showChat(view(SONNET));
+    const haiku = { ...agentOf(FULL_ACCESS), model: "haiku" };
+    keep({ agent: haiku, permissionMode: null }, FULL_ACCESS);
+    keep({ agent: agentOf(ON_CODEX), permissionMode: null }, SONNET);
+    chat.start();
+
+    expect(readKeptPicks(CHAT)?.agent).toEqual(agentOf(ON_CODEX));
+  });
+});
+
+describe("a chat the person has lost", () => {
+  it.each([
+    "CHAT_NOT_VISIBLE",
+    "EPIC_NOT_FOUND",
+    "CHAT_STORE_UNUSABLE",
+    CHAT_SET_ASIDE_CODE,
+  ])("drops everything kept when the host refuses it with %s", (code) => {
+    const chat = settling(FULL_ACCESS);
+    keep(AUTO, FULL_ACCESS);
+    takeMessage(chat, FULL_ACCESS);
+    chat.start();
+
+    chat.host.refuse(code);
+
+    expect(readKeptPicks(CHAT)).toBeNull();
+    expect(chat.settled()).toBe(true);
+  });
+
+  it("keeps everything through a refusal that can pass", () => {
+    const chat = settling(FULL_ACCESS);
+    keep(AUTO, FULL_ACCESS);
+    takeMessage(chat, FULL_ACCESS);
+    chat.start();
+
+    chat.host.refuse("EPIC_ACCESS_DENIED");
+
+    expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+    expect(readKeptPicks(CHAT)?.sentMessage?.messageId).toBe("message-held");
+  });
+
+  it("drops everything kept when the person can now only read it", () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat({ ...view(FULL_ACCESS), canAct: false });
+    keep(AUTO, FULL_ACCESS);
+    takeMessage(chat, FULL_ACCESS);
+    chat.start();
+
+    expect(readKeptPicks(CHAT)).toBeNull();
+  });
+});
+
+function preparing(
+  messageId: string,
+): MessageSessionChatView["messageDelivery"] {
+  return {
+    messageId,
+    revision: 1,
+    worktreeIntent: null,
+    state: { phase: "pending" },
+  };
+}

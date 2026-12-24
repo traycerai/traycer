@@ -3636,7 +3636,11 @@ function settlePendingMessage(input: {
         chatId: dispatch.input.chatId,
         hostId: dispatch.input.hostId,
       },
-      message.messageId,
+      {
+        messageId: message.messageId,
+        settings: dispatch.input.settings,
+        answeredOver: state.chat,
+      },
     );
     const recorded = usePendingSandboxSendStore
       .getState()

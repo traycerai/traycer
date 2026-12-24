@@ -112,14 +112,13 @@ function settleKeptAgent(input: {
   readonly kept: KeptPicks;
   readonly keeps: boolean;
   readonly settings: ChatRunSettings;
-  readonly own: ChatRunSettings;
 }): void {
   const { keep, end } = useKeptPicksStore.getState();
   if (input.keeps && input.kept.agent !== null)
     keep(
       input.chat,
       { agent: agentOf(input.settings), permissionMode: null },
-      { agent: agentOf(input.own), permissionMode: input.own.permissionMode },
+      null,
     );
   else end(input.chat, "agent");
 }
@@ -151,11 +150,7 @@ export function useKeptPicksSettingsChange(input: {
         remember(settingsForHistory);
         // A model that was not known at the pick is now.
         if (kept !== null && kept.agent !== null)
-          keep(
-            chat,
-            { agent: agentOf(settings), permissionMode: null },
-            { agent: agentOf(own), permissionMode: own.permissionMode },
-          );
+          keep(chat, { agent: agentOf(settings), permissionMode: null }, null);
         return;
       }
       if (kept === null) {
@@ -170,11 +165,7 @@ export function useKeptPicksSettingsChange(input: {
         // is put in force with the kept one instead, in case only that knows it.
         if (mode === "auto") {
           remember(settingsForHistory);
-          keep(
-            chat,
-            { agent: null, permissionMode: mode },
-            { agent: agentOf(own), permissionMode: own.permissionMode },
-          );
+          keep(chat, { agent: null, permissionMode: mode }, own);
           return;
         }
         end(chat, "permissionMode");
@@ -185,7 +176,7 @@ export function useKeptPicksSettingsChange(input: {
         kept.permissionMode === "full_access" &&
         !modePicked &&
         providerKnowsAuto(harnesses, settings.harnessId) !== false;
-      settleKeptAgent({ chat, kept, keeps, settings, own });
+      settleKeptAgent({ chat, kept, keeps, settings });
       // A kept Auto stays until it is in force everywhere, or is picked away.
       if (
         !waitsForPress &&
@@ -227,7 +218,7 @@ export function useKeepExplicitPick(input: {
           agent: Object.keys(agent).length > 0 ? agentOf(settings) : null,
           permissionMode: permissionMode ?? null,
         },
-        { agent: agentOf(own), permissionMode: own.permissionMode },
+        own,
       );
     },
     [chat, keeps, own],

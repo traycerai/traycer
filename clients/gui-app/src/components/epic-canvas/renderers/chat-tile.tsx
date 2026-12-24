@@ -492,7 +492,11 @@ import {
   useKeepExplicitPick,
   useKeptPicksSettingsChange,
 } from "@/components/epic-canvas/renderers/use-chat-tile-kept-picks";
-import { withPick, type KeptPick } from "@/stores/composer/kept-picks-store";
+import {
+  readKeptPicks,
+  withPick,
+  type KeptPick,
+} from "@/stores/composer/kept-picks-store";
 import {
   NO_LOCAL_SLASH_COMMANDS,
   useSlashCommands,
@@ -6827,7 +6831,7 @@ function useChatTileSessionViewModel(
     queueEditWorkspace,
   });
   const agentInstallRefusal = agentInstall.refusal;
-  const { agentModelUnresolved } = keptPicks;
+  const { chat: keptPicksChat, agentModelUnresolved } = keptPicks;
   const canSendNextStep =
     canAct &&
     !inputClosed &&
@@ -6872,15 +6876,10 @@ function useChatTileSessionViewModel(
     ) {
       return "Resolve the pending approval before sending.";
     }
-    if (agentModelUnresolved)
+    if (readKeptPicks(keptPicksChat)?.agent?.model === "")
       return "The agent's model is loading — try again in a moment.";
     return agentInstallRefusal();
-  }, [
-    agentInstallRefusal,
-    agentModelUnresolved,
-    handle.store,
-    personWriteRefusal,
-  ]);
+  }, [agentInstallRefusal, handle.store, keptPicksChat, personWriteRefusal]);
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;

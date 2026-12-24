@@ -4,6 +4,7 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
 /** Provider, account, model and the model's options: picked, and kept, as one. */
 export type KeptAgent = Pick<
@@ -28,17 +29,26 @@ export interface KeptPick {
  */
 export interface KeptPicks extends KeptPick {
   readonly chat: KeptPicksChat;
+  readonly sentMessage: KeptPicksSentMessage | null;
+  /** What the chat had at each of the person's picks of a field. */
+  readonly replaced: {
+    readonly agent: ReadonlyArray<KeptAgent>;
+    readonly permissionMode: ReadonlyArray<PermissionMode>;
+  };
+}
+
+/** The held message the chat's host took while picks were kept. */
+export interface KeptPicksSentMessage {
+  readonly messageId: string;
+  /** The settings of its press: the host makes them the chat's as it starts. */
+  readonly settings: ChatRunSettings;
+  /** The chat's record when the host answered: every later one knows it. */
+  readonly answeredOver: ChatSessionState["chat"];
   /**
-   * The held message the chat's host took while these were kept, and whether
-   * the chat shows it yet: until then it can still make its own settings the
-   * chat's.
+   * Where the chat has shown it, `chat` also for one that is over. Until then
+   * it can still make its own settings the chat's.
    */
-  readonly sentMessage: {
-    readonly messageId: string;
-    readonly shown: boolean;
-  } | null;
-  /** What the chat had when the person first picked each field. */
-  readonly replaced: KeptPick;
+  readonly shownIn: "queue" | "chat" | null;
 }
 
 export interface KeptPicksChat {
@@ -50,15 +60,24 @@ export interface KeptPicksChat {
 
 interface KeptPicksState {
   readonly byChat: Readonly<Record<string, KeptPicks>>;
+  /**
+   * `chatOwn` is what the chat has at the person's pick, `null` where a kept
+   * one is only filled in.
+   */
   readonly keep: (
     chat: KeptPicksChat,
     pick: KeptPick,
-    chatOwn: KeptPick,
+    chatOwn: ChatRunSettings | null,
   ) => void;
   readonly end: (chat: KeptPicksChat, field: keyof KeptPick) => void;
+  /** For a chat the person can no longer open or act in. */
+  readonly drop: (chat: KeptPicksChat) => void;
   /** Does nothing for a chat with no pick kept. */
-  readonly messageSent: (chat: KeptPicksChat, messageId: string) => void;
-  readonly messageShown: (chat: KeptPicksChat) => void;
+  readonly messageSent: (
+    chat: KeptPicksChat,
+    message: Omit<KeptPicksSentMessage, "shownIn">,
+  ) => void;
+  readonly messageShown: (chat: KeptPicksChat, where: "queue" | "chat") => void;
 }
 
 export const useKeptPicksStore = create<KeptPicksState>()((set) => {
@@ -75,7 +94,7 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
         byChat:
           changed.agent === null &&
           changed.permissionMode === null &&
-          (changed.sentMessage === null || changed.sentMessage.shown)
+          (changed.sentMessage === null || changed.sentMessage.shownIn !== null)
             ? others
             : { ...others, [key]: changed },
       };
@@ -92,7 +111,7 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
               agent: null,
               permissionMode: null,
               sentMessage: null,
-              replaced: { agent: null, permissionMode: null },
+              replaced: { agent: [], permissionMode: [] },
             };
         return {
           byChat: {
@@ -103,12 +122,12 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
               permissionMode: pick.permissionMode ?? kept.permissionMode,
               replaced: {
                 agent:
-                  pick.agent !== null && kept.agent === null
-                    ? chatOwn.agent
+                  chatOwn !== null && pick.agent !== null
+                    ? [...kept.replaced.agent, agentOf(chatOwn)]
                     : kept.replaced.agent,
                 permissionMode:
-                  pick.permissionMode !== null && kept.permissionMode === null
-                    ? chatOwn.permissionMode
+                  chatOwn !== null && pick.permissionMode !== null
+                    ? [...kept.replaced.permissionMode, chatOwn.permissionMode]
                     : kept.replaced.permissionMode,
               },
             },
@@ -116,18 +135,25 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
         };
       }),
     end: (chat, field) => change(chat, (kept) => ({ ...kept, [field]: null })),
-    messageSent: (chat, messageId) =>
+    drop: (chat) =>
       change(chat, (kept) => ({
         ...kept,
-        sentMessage: { messageId, shown: false },
+        agent: null,
+        permissionMode: null,
+        sentMessage: null,
       })),
-    messageShown: (chat) =>
+    messageSent: (chat, message) =>
+      change(chat, (kept) => ({
+        ...kept,
+        sentMessage: { ...message, shownIn: null },
+      })),
+    messageShown: (chat, where) =>
       change(chat, (kept) => ({
         ...kept,
         sentMessage:
           kept.sentMessage === null
             ? null
-            : { ...kept.sentMessage, shown: true },
+            : { ...kept.sentMessage, shownIn: where },
       })),
   };
 });
