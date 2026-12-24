@@ -899,7 +899,11 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                     summary={row}
                     shown={shown}
                     open={open}
-                    inUse={shown || open || heldIds.has(row.id)}
+                    inUse={
+                      (shown && props.tabSelected) ||
+                      open ||
+                      heldIds.has(row.id)
+                    }
                     facts={facts}
                     turns={turns}
                     podName={pod?.name ?? null}
@@ -1414,8 +1418,8 @@ interface SandboxListRowProps {
   /** Folded out. */
   readonly open: boolean;
   /**
-   * Drawn, or the person is acting on it: its host is read live. The host of
-   * any other row takes `turns`.
+   * Drawn on the tab the page shows, or the person is acting on it: its host
+   * is read live. The host of any other row takes `turns`.
    */
   readonly inUse: boolean;
   readonly facts: SandboxRowFactsStore;

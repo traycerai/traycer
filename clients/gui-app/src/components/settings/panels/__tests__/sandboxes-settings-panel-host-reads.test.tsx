@@ -4,6 +4,7 @@ import {
   POLL_MS,
   installLongListPage,
   hostOf,
+  type World,
   longListWorld,
   advanceUntil,
   mountPanel,
@@ -44,6 +45,16 @@ const AWAY_FROM_THE_LIST = [
     comeBack: () => selectTab(/sandboxes/),
   },
 ];
+
+/** How many requests the hosts have had, whoever sent them. */
+function requestCounts(w: World) {
+  const sent = (method: string): number =>
+    w.harness.messenger.calls.filter((call) => call.method === method).length;
+  return {
+    hostStatus: sent("host.status"),
+    environmentStatus: sent("environment.status"),
+  };
+}
 
 function selectTab(name: RegExp): void {
   act(() => {
@@ -156,20 +167,31 @@ describe("Settings › Sandboxes reading its hosts", () => {
   });
 
   it.each(AWAY_FROM_THE_LIST)(
-    "asks no further host while $away, and goes on once the list is back",
+    "asks no host anything while $away, and goes on once the list is back",
     async ({ leave, comeBack }) => {
       const w = longListWorld(16, 0);
       holdAnswers(w, offFirstPage);
       await mountPanel(w);
       const first = hostRange(0, PAGE_ROWS + HOSTS_READ_AT_ONCE);
       await advanceUntil(() => hostsAsked(w).length === first.length);
+      // The drawn rows have polled, and four other hosts have yet to answer.
+      await passTime(POLL_MS);
+      const sent = requestCounts(w);
+      const drawnReads = readCounts(w, hostRange(0, PAGE_ROWS));
 
       leave();
       await passTime(3 * HOST_ANSWER_LIMIT_MS);
+      expect(requestCounts(w)).toEqual(sent);
       expect(hostsAsked(w)).toEqual(first);
 
       comeBack();
       await advanceUntil(() => hostsAsked(w).length > first.length);
+      await passTime(POLL_MS);
+      expect(
+        readCounts(w, hostRange(0, PAGE_ROWS)).every(
+          (count, index) => count > drawnReads[index],
+        ),
+      ).toBe(true);
     },
   );
 });

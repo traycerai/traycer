@@ -1142,8 +1142,8 @@ with the pager brings the top of the list into view. A link to a row clears the
 segment, the filter and the search, then goes to the row's page and folds it
 out. An Automations row that has not started yet is first on page 1.
 
-A row reads its host live only while it is in use: drawn, folded out, its menu
-or a dialog open, or an action not settled
+A row reads its host live only while it is in use: drawn with the list's tab
+selected, folded out, its menu or a dialog open, or an action not settled
 (`hooks/sandboxes/use-sandbox-row-host-read.ts`). Every other awake row takes
 turns (`lib/sandboxes/host-read-turns.ts`). Four hosts at a time are asked once
 for `host.status`, never for `environment.status`, which only a drawn row shows.
