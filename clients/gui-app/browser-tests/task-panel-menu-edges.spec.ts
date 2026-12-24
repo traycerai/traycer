@@ -2,11 +2,14 @@ import { expect, test } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 test("terminal row and Git menus clear either task-panel edge", async ({
-  page,
+  context: browserContext,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
   for (const edge of ["left", "right"] as const) {
     for (const panelId of ["terminals", "git-diff"] as const) {
+      // A tab per load: this page fetches some 870 files, and Chrome can run
+      // out of room for them by the fourth load in one tab.
+      const page = await browserContext.newPage();
+      await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(
         `${fixture("task-panel-tabs")}?panel=${panelId}&edge=${edge}`,
       );
@@ -57,6 +60,7 @@ test("terminal row and Git menus clear either task-panel edge", async ({
             .poll(async () => (await context.boundingBox())?.x ?? -Infinity)
             .toBeGreaterThanOrEqual(bounds.x + bounds.width - 1);
       }
+      await page.close();
     }
   }
 });
