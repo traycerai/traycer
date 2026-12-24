@@ -190,7 +190,7 @@ describe("a just-sent task's opening preview across an account switch", () => {
       </EpicSessionLifecycleBridge>,
     );
     field.focus();
-    handOverComposerFocus(CHAT_ID);
+    handOverComposerFocus(CHAT_ID, CHAT_ID);
 
     act(() => {
       useAuthStore.getState().setSignedOut();

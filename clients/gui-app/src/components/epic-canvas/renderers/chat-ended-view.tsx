@@ -57,7 +57,7 @@ export function ChatEndedView(props: {
   useHostListLeft(request.epicId, visible);
   const modelsOpened = useCallback(() => forgetOpeningModels(chatId), [chatId]);
   useAskedModelPicker(
-    request.epicId,
+    newConversationSurfaceKey(request.epicId),
     visible ? request.modelPickerHarnessId : undefined,
     modelsOpened,
   );

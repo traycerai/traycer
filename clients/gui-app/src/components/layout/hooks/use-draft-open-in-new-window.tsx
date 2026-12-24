@@ -3,6 +3,7 @@ import {
   prepareLandingDraftSandboxMove,
   type LandingDraftSandboxMove,
 } from "@/lib/sandboxes/staged-sandbox-close";
+import { endStartPageOpeningBeforeCopy } from "@/lib/sandboxes/start-page-opening";
 import { withoutTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -392,6 +393,7 @@ export function useDraftOpenInNewWindowFlow(
         );
       };
       if (!accountCurrent()) return;
+      if (!endStartPageOpeningBeforeCopy(draftId)) return;
       const marked = beginMarkedMoveFor(bridge, draftId, scoped);
       if (marked === "refused") {
         toast.error("Couldn't move this draft.");

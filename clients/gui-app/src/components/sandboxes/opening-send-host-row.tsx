@@ -41,6 +41,38 @@ export function OpeningSendHostRow(props: {
     row?.displayName ??
     (stagedName.length > 0 ? stagedName : stagedSandboxFallbackName(send.text));
   return (
+    <OpeningHostRow
+      name={name}
+      state={stateWord(row, stage, send.stopRequested === true)}
+    />
+  );
+}
+
+/** The computer a Start page's first message waits for, before it has a task. */
+export function StartPageHostRow(props: {
+  readonly surfaceKey: string;
+  /** The computer its task's create went to, once the stage is gone. */
+  readonly hostId: string | null;
+  readonly stopRequested: boolean;
+}): ReactNode {
+  const { surfaceKey, hostId, stopRequested } = props;
+  const stage = useStagedSandbox(surfaceKey);
+  const sandboxId = stageSandboxId(stage);
+  const staged = useSandboxRow("id", sandboxId, true);
+  const sentTo = useSandboxRow("hostId", hostId, true);
+  const row = staged ?? sentTo;
+  const name = row?.displayName ?? stage?.target.name ?? "";
+  if (name.length === 0) return null;
+  return (
+    <OpeningHostRow name={name} state={stateWord(row, stage, stopRequested)} />
+  );
+}
+
+function OpeningHostRow(props: {
+  readonly name: string;
+  readonly state: string;
+}): ReactNode {
+  return (
     <ComposerRowLead eye={null}>
       <div
         className="w-fit max-w-[min(50cqw,50vw)] min-w-0 flex-[0_1_auto] overflow-hidden"
@@ -49,10 +81,10 @@ export function OpeningSendHostRow(props: {
         <div className="flex h-auto w-fit max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-transparent px-1.5 py-1 text-ui text-muted-foreground">
           <span className="flex min-w-0 flex-1 items-center gap-2">
             <span className="min-w-0 flex-1 truncate text-ui-sm font-medium">
-              {name}
+              {props.name}
             </span>
             <span className="shrink-0 text-ui-xs whitespace-nowrap">
-              {stateWord(row, stage, send.stopRequested === true)}
+              {props.state}
             </span>
           </span>
           <ChevronDown aria-hidden className="size-3.5 shrink-0" />
