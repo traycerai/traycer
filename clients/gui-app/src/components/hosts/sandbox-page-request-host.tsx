@@ -2,6 +2,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -76,6 +77,21 @@ type SandboxPageAnswer =
 /** The sandbox, or why there is none to show. */
 type RequestedSandbox = SandboxSummary | "unread" | "failed" | "gone";
 
+/**
+ * It can still join its configuration, so the page waits for that through an
+ * account that has no place for it or could not be read: each new list asks
+ * again.
+ */
+function stillStarting(
+  sandbox: SandboxSummary,
+  startedDuringRequest: boolean,
+): boolean {
+  return (
+    sandbox.state === "creating" ||
+    (startedDuringRequest && sandbox.state !== "failed")
+  );
+}
+
 function sandboxPageAnswer(input: {
   readonly sandbox: RequestedSandbox;
   /** Created by this request, or seen starting while it waited. */
@@ -88,21 +104,19 @@ function sandboxPageAnswer(input: {
   if (sandbox === "gone" || sandbox.state === "destroyed")
     return { kind: "destroyed" };
   if (sandbox.state === "destroying") return { kind: "destroying" };
-  if (resolution.failed || resolution.retryStatus !== null)
-    return { kind: "unreadable" };
-  const waiting = input.startedDuringRequest;
-  if (resolution.outcome === null)
-    return { kind: waiting ? "starting" : "opening" };
-  if (resolution.outcome.kind === "complete")
+  const starting = stillStarting(sandbox, input.startedDuringRequest);
+  if (resolution.failed) return { kind: starting ? "starting" : "unreadable" };
+  if (resolution.outcome?.kind === "complete")
     return { kind: "open", hostId: resolution.outcome.host.hostId };
+  if (resolution.outcome === null && !resolution.account.decides)
+    return { kind: input.startedDuringRequest ? "starting" : "opening" };
+  // From here the account has no place for it.
   if (sandbox.state === "failed")
     return {
       kind: "failed",
       headline: sandboxFailedToStart(sandbox.failureCode),
     };
-  return {
-    kind: sandbox.state === "creating" || waiting ? "starting" : "unreadable",
-  };
+  return { kind: starting ? "starting" : "unreadable" };
 }
 
 function wholeList(
@@ -137,7 +151,8 @@ function useRequestedSandbox(
   else if (answerSequence !== null && answerSequence > listBoundary)
     sandbox = "gone";
   else if (created !== null) sandbox = created.summary;
-  else if (reread === "answered" && !list.isFetching) sandbox = "failed";
+  else if ((list.isError || reread === "answered") && !list.isFetching)
+    sandbox = "failed";
   else sandbox = "unread";
   // An older list without the sandbox is read again, once: a sandbox an agent
   // or another window has just created is in the next one.
@@ -152,9 +167,10 @@ function useRequestedSandbox(
 
 /**
  * The resolution, with nothing decided on answers the account gave before the
- * request: they can miss a sandbox that has just joined its configuration. An
- * outcome that rests on them waits while they are read again, once for each
- * configuration they name, and a page opens on them only if they answered.
+ * request: they can miss a sandbox that has just joined its configuration.
+ * What rests on them, a machine that failed to answer included, waits while
+ * they are read again, once for each configuration they name. A page they
+ * place opens only if they answered.
  */
 function useCurrentResolution(hostId: string | null): {
   readonly resolution: HostEntryResolution;
@@ -166,25 +182,41 @@ function useCurrentResolution(hostId: string | null): {
     readonly listEntryHash: string | null;
     readonly answered: boolean;
   } | null>(null);
-  const askAgain = (): Promise<void> =>
-    reread().then((answered) => setAnswer({ listEntryHash, answered }));
+  const lastAsk = useRef<{ readonly listEntryHash: string | null } | null>(
+    null,
+  );
+  const askAgain = (): Promise<void> => {
+    const ask = { listEntryHash };
+    lastAsk.current = ask;
+    return reread().then((answered) => {
+      // An answer for a configuration the sandbox has left must not undo a
+      // later one: nothing would ask again.
+      if (lastAsk.current === ask) setAnswer({ ...ask, answered });
+    });
+  };
   const current = answer !== null && answer.listEntryHash === listEntryHash;
   const outdated = decides && !current;
   const askOutdated = useEffectEvent(() => void askAgain());
   useEffect(() => {
-    if (outdated) askOutdated();
+    // Asking also dials the machine, whose refusal must not ask once more.
+    if (outdated && lastAsk.current?.listEntryHash !== listEntryHash)
+      askOutdated();
   }, [outdated, listEntryHash]);
   if (outdated)
-    return { resolution: { ...resolution, outcome: null }, askAgain };
+    return {
+      resolution: {
+        ...resolution,
+        outcome: null,
+        account: { ...resolution.account, decides: false },
+      },
+      askAgain,
+    };
   if (
     decides &&
     answer?.answered === false &&
     resolution.outcome?.kind === "complete"
   )
-    return {
-      resolution: { ...resolution, outcome: null, failed: true },
-      askAgain,
-    };
+    return { resolution: { ...resolution, failed: true }, askAgain };
   return { resolution, askAgain };
 }
 

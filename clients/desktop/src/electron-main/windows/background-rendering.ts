@@ -44,11 +44,16 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  * Two Electron facts shape the code below.
  *
  * - `setBackgroundThrottling(false)` re-shows a hidden widget. So a call that
- *   changes nothing is never made.
+ *   changes nothing is made only when a page, or a frame in it, arrives
+ *   (below).
  * - Allowing throttling again hides the page of a window that is hidden or
- *   occluded by then. It reaches only the page's current host: one made while
- *   throttling was off, as for a reload still on its way, draws unseen until
- *   the next hold or reload.
+ *   occluded by then. Either value reaches only the hosts of what the window
+ *   shows now. A load's own host, an iframe's too, takes the value it is made
+ *   with, starts hidden, and becomes a current one as its page arrives. So the
+ *   value is said again then: otherwise a page would draw unseen after a hold
+ *   that ended while it was on its way, and not draw under one that did not.
+ *   An iframe that arrives in a hidden window under a hold still does not draw:
+ *   `false` shows iframes only when the page itself was hidden.
  *   When the last reader of a guest (a screenshot, pointer move or wheel, its
  *   deadline included, a remote device's capture or PiP) hands its throttling
  *   back, the guest is put back to sleep the way Chromium holds the window:
@@ -73,6 +78,7 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 
 /** The slice of `WebContents` this module drives; narrow so tests can fake it. */
 export interface BackgroundRenderingTarget {
+  isDestroyed(): boolean;
   getBackgroundThrottling(): boolean;
   setBackgroundThrottling(allowed: boolean): void;
 }
@@ -93,6 +99,16 @@ export interface BackgroundRenderingIpc {
 
 export interface BackgroundRenderingWindow extends BackgroundRenderingTarget {
   on(event: "did-navigate", listener: () => void): unknown;
+  on(
+    event: "did-frame-navigate",
+    listener: (
+      event: unknown,
+      url: string,
+      httpResponseCode: number,
+      httpStatusText: string,
+      isMainFrame: boolean,
+    ) => void,
+  ): unknown;
   on(
     event: "did-fail-load",
     listener: (
@@ -130,7 +146,9 @@ function demandFor(
   return demand;
 }
 
+/** A closing window's page is destroyed before the window: it needs nothing. */
 function applyDemand(target: BackgroundRenderingTarget): void {
+  if (target.isDestroyed()) return;
   const allowed = !isBackgroundRenderingRequired(target);
   if (target.getBackgroundThrottling() === allowed) return;
   target.setBackgroundThrottling(allowed);
@@ -179,17 +197,27 @@ export function holdBackgroundRendering(target: BackgroundRenderingTarget): {
 export function installBackgroundRenderingReset(
   target: BackgroundRenderingWindow,
 ): void {
-  const reset = (): void => {
-    setDocumentDemand(target, false);
+  const sayAgain = (): void => {
+    target.setBackgroundThrottling(!isBackgroundRenderingRequired(target));
   };
-  target.on("did-navigate", reset);
+  const pageArrived = (): void => {
+    demandFor(target).document = false;
+    sayAgain();
+  };
+  target.on("did-navigate", pageArrived);
+  target.on(
+    "did-frame-navigate",
+    (_event, _url, _httpResponseCode, _httpStatusText, isMainFrame) => {
+      if (!isMainFrame) sayAgain();
+    },
+  );
   target.on(
     "did-fail-load",
     (_event, _errorCode, _errorDescription, _validatedURL, isMainFrame) => {
-      if (isMainFrame) reset();
+      if (isMainFrame) pageArrived();
     },
   );
-  target.on("render-process-gone", reset);
+  target.on("render-process-gone", () => setDocumentDemand(target, false));
 }
 
 /**

@@ -127,7 +127,28 @@ describe("flushRename", () => {
   it("fails nothing where the folder cannot be written through", async () => {
     disk.syncFailure = "EIO";
 
-    await expect(flushDirectory(root)).rejects.toThrow();
     await expect(flushRename(root)).resolves.toBeUndefined();
+  });
+});
+
+describe("flushDirectory", () => {
+  // Windows opens no folder, so there it has nothing to refuse.
+  it.skipIf(platform === "win32")(
+    "throws where the folder cannot be written through",
+    async () => {
+      disk.syncFailure = "EIO";
+
+      await expect(flushDirectory(root)).rejects.toThrow(
+        "simulated sync failure",
+      );
+    },
+  );
+
+  it("does not open a folder on Windows", async () => {
+    runAs("win32");
+    disk.syncFailure = "EIO";
+
+    await expect(flushDirectory(root)).resolves.toBeUndefined();
+    expect(disk.opened).toEqual([]);
   });
 });

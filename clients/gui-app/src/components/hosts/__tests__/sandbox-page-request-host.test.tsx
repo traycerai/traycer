@@ -30,11 +30,14 @@ import {
   TEAM_ID,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   sandboxListQueryOptions,
   sandboxListReadBoundary,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
@@ -49,6 +52,15 @@ import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
+vi.mock("@/lib/host/session-connectivity", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/session-connectivity")>();
+  return {
+    ...actual,
+    redialHostForRetry: vi.fn(actual.redialHostForRetry),
+  };
+});
+
 const SANDBOX_ID = "sbx_1";
 const SANDBOX_NAME = "build-box";
 const LISTED = [{ hostId: SANDBOX_HOST, kind: "sandbox" as const }];
@@ -60,6 +72,7 @@ const settingsStandIn = systemTabModalApiFixture(openSettings);
 
 beforeEach(() => {
   openSettings.mockReset();
+  vi.mocked(redialHostForRetry).mockClear();
 });
 
 afterEach(() => {
@@ -97,6 +110,20 @@ function renderAlone(harness: TeamPageHarness): void {
       <SandboxPageRequestHost />
     </harness.Wrapper>,
   );
+}
+
+/** How often a configuration's hosts were asked for. */
+function memberReads(harness: TeamPageHarness): number {
+  return harness.paramsOf("environment.host.list").length;
+}
+
+/** How often the sandbox's own machine was asked where its settings live. */
+function machineReads(harness: TeamPageHarness): number {
+  return harness.messenger.calls.filter(
+    ({ method, authority }) =>
+      method === "environment.status" &&
+      authority.endpoint.hostId === SANDBOX_HOST,
+  ).length;
 }
 
 function dialog(): HTMLElement | null {
@@ -269,35 +296,60 @@ describe("a sandbox's page, asked for by its id", () => {
     await showsSandboxOverview(SANDBOX_NAME);
   });
 
-  it("stays on Opening while a list read before the sandbox joined it is read again", async () => {
-    const harness = mountAccount();
-    listSandboxHost(null);
-    account.sandboxes = [row({})];
-    renderWithSettings(harness);
-    // Settings has read Personal's hosts, and the sandbox is not among them.
-    await waitFor(() =>
-      expect(harness.paramsOf("environment.host.list")).toContainEqual({
-        environmentId: PERSONAL_ENV,
-      }),
-    );
-    await screen.findByTestId("host-identity-card");
-    account.personalMembers = LISTED;
+  it.each([
+    { state: "awake", its: "answers", silent: false },
+    { state: "awake", its: "refuses", silent: true },
+    { state: "creating", its: "refuses", silent: true },
+  ] as const)(
+    "opens a sandbox still $state from a list read before it joined, once that is read again, when its machine $its",
+    async ({ state, silent }) => {
+      const harness = mountAccount();
+      listSandboxHost(null);
+      account.sandboxes = [row({ state })];
+      machine.statusFails = silent;
+      renderWithSettings(harness);
+      // Settings has read Personal's hosts, and the sandbox is not among them.
+      await waitFor(() =>
+        expect(harness.paramsOf("environment.host.list")).toContainEqual({
+          environmentId: PERSONAL_ENV,
+        }),
+      );
+      await screen.findByTestId("host-identity-card");
+      account.personalMembers = LISTED;
 
-    const said = watchDialog();
-    act(() => requestSandboxPage(SANDBOX_ID, null));
+      const said = watchDialog();
+      act(() => requestSandboxPage(SANDBOX_ID, null));
 
-    await showsSandboxOverview("Sandbox");
-    expect(said()).not.toContain("Couldn't open");
-  });
+      await showsSandboxOverview("Sandbox");
+      expect(said()).not.toContain("Couldn't open");
+    },
+  );
 
   it.each([
-    { from: "the create that just answered", created: true },
-    { from: "a row that is still starting", created: false },
+    {
+      from: "the create that just answered",
+      created: true,
+      its: "answers",
+      silent: false,
+    },
+    {
+      from: "a row that is still starting",
+      created: false,
+      its: "answers",
+      silent: false,
+    },
+    {
+      from: "a row that is still starting",
+      created: false,
+      its: "refuses",
+      silent: true,
+    },
   ])(
-    "waits out a sandbox asked for from $from, and opens its page by itself once the team runs it",
-    async ({ created }) => {
+    "waits out a sandbox asked for from $from whose machine $its, and opens its page by itself once the team runs it",
+    async ({ created, silent }) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const harness = mountAccount();
+      machine.statusFails = silent;
       listSandboxHost(TEAM);
       const creating = row({ state: "creating", environmentId: TEAM_ID });
       const awake = row({ environmentId: TEAM_ID });
@@ -333,15 +385,77 @@ describe("a sandbox's page, asked for by its id", () => {
   );
 
   it.each([
+    { its: "refuses", silent: true, joins: "personal" },
+    { its: "answers", silent: false, joins: "team" },
+  ] as const)(
+    "stays on still starting through a failed read of the hosts it joins, and then opens by itself, when its machine $its",
+    async ({ silent, joins }) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const harness = mountAccount();
+      listSandboxHost(null);
+      account.sandboxes = [row({ state: "creating" })];
+      machine.statusFails = silent;
+      renderAlone(harness);
+      act(() => requestSandboxPage(SANDBOX_ID, null));
+      await findDialog("This sandbox is still starting");
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+
+      const said = watchDialog();
+      account.binding = joins;
+      account.membersFail = true;
+      const reads = memberReads(harness);
+      await act(() => vi.advanceTimersByTimeAsync(STARTING_POLL_MS));
+      await waitFor(() => {
+        expect(memberReads(harness)).toBeGreaterThan(reads);
+        expect(harness.queryClient.isFetching()).toBe(0);
+      });
+      await findDialog("This sandbox is still starting");
+
+      account.membersFail = false;
+      account.personalMembers = LISTED;
+      account.teamMembers = LISTED;
+      await act(() => vi.advanceTimersByTimeAsync(STARTING_POLL_MS));
+
+      await opensSandboxOverview();
+      expect(said()).not.toContain("Couldn't open");
+    },
+  );
+
+  it("stops saying still starting once the sandbox has failed and the hosts it joined cannot be read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const harness = mountAccount();
+    listSandboxHost(null);
+    account.sandboxes = [row({ state: "creating" })];
+    account.binding = "team";
+    account.membersFail = true;
+    renderAlone(harness);
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    await findDialog("This sandbox is still starting");
+
+    account.sandboxes = [row({ state: "failed", failureCode: "boot-timeout" })];
+    await act(() => vi.advanceTimersByTimeAsync(STARTING_POLL_MS));
+
+    await findDialog("Couldn't open this sandbox");
+  });
+
+  it.each([
     {
       unread: "which configuration it belongs to",
       fail: () => (account.bindingFails = true),
       recover: () => (account.bindingFails = false),
+      dialsMachine: false,
     },
     {
       unread: "that configuration's hosts",
       fail: () => (account.membersFail = true),
       recover: () => (account.membersFail = false),
+      dialsMachine: false,
+    },
+    {
+      unread: "the account's configurations",
+      fail: () => (account.environmentsFail = true),
+      recover: () => (account.environmentsFail = false),
+      dialsMachine: false,
     },
     {
       unread: "its machine, and the account does not place it",
@@ -350,10 +464,11 @@ describe("a sandbox's page, asked for by its id", () => {
         account.personalMembers = [];
       },
       recover: () => (account.personalMembers = LISTED),
+      dialsMachine: true,
     },
   ])(
     "says so when it cannot read $unread, and Try again opens the page",
-    async ({ fail, recover }) => {
+    async ({ fail, recover, dialsMachine }) => {
       const harness = mountAccount();
       listSandboxHost(null);
       account.sandboxes = [row({})];
@@ -369,10 +484,109 @@ describe("a sandbox's page, asked for by its id", () => {
       expect(openSettings).not.toHaveBeenCalled();
 
       recover();
+      vi.mocked(redialHostForRetry).mockClear();
       fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
       await opensSandboxOverview();
+      expect(
+        vi
+          .mocked(redialHostForRetry)
+          .mock.calls.some(([hostId]) => hostId === SANDBOX_HOST),
+      ).toBe(dialsMachine);
     },
   );
+
+  it("says it couldn't open as soon as the account has answered, while the machine it asked again still hangs", async () => {
+    const harness = mountAccount();
+    listSandboxHost(null);
+    account.sandboxes = [row({})];
+    const firstRead = deferred();
+    machine.holdStatus = firstRead;
+    machine.statusFails = true;
+    renderAlone(harness);
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    await waitFor(() => expect(machineReads(harness)).toBe(1));
+    await findDialog("Opening this sandbox");
+
+    machine.holdStatus = deferred();
+    firstRead.resolve();
+
+    await findDialog("Couldn't open this sandbox");
+    expect(machineReads(harness)).toBe(2);
+  });
+
+  it("dials a machine that refuses at once only once more while the account is read again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const harness = mountAccount();
+    listSandboxHost(null);
+    account.sandboxes = [row({})];
+    machine.statusFails = true;
+    renderWithSettings(harness);
+    await screen.findByTestId("host-identity-card");
+    account.personalMembers = LISTED;
+    account.holdMembers = deferred();
+
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+
+    await waitFor(() => expect(redialHostForRetry).toHaveBeenCalled());
+    // Its refusals arrive meanwhile.
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(redialHostForRetry).toHaveBeenCalledTimes(1);
+    account.holdMembers.resolve();
+    await showsSandboxOverview("Sandbox");
+  });
+
+  it("reads the other configuration's hosts again when the account now names that one", async () => {
+    const harness = mountAccount();
+    listSandboxHost(null);
+    account.sandboxes = [row({})];
+    renderAlone(harness);
+    // Both lists were read before the sandbox joined the team.
+    for (const binding of ["team", "personal"] as const) {
+      account.binding = binding;
+      await harness.queryClient.refetchQueries({
+        queryKey: hostEnvironmentBindingQueryKey(SANDBOX_HOST, "user-me"),
+      });
+      act(() => requestSandboxPage(SANDBOX_ID, null));
+      const shown = await findDialog("Couldn't open this sandbox");
+      fireEvent.click(within(shown).getByRole("button", { name: "Close" }));
+    }
+    account.binding = "team";
+    account.teamMembers = LISTED;
+
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+
+    await opensSandboxOverview();
+  });
+
+  it("does not go back to Opening when the hosts of the configuration it left answer last", async () => {
+    const harness = mountAccount();
+    listSandboxHost(null);
+    account.sandboxes = [row({})];
+    renderAlone(harness);
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    const first = await findDialog("Couldn't open this sandbox");
+    fireEvent.click(within(first).getByRole("button", { name: "Close" }));
+    const readBefore = memberReads(harness);
+    account.binding = "team";
+    const personalHosts = deferred();
+    account.holdMembers = personalHosts;
+    account.holdBinding = deferred();
+
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    await waitFor(() =>
+      expect(memberReads(harness)).toBeGreaterThan(readBefore),
+    );
+    account.holdMembers = null;
+    account.holdBinding.resolve();
+    await findDialog("Couldn't open this sandbox");
+    await act(async () => {
+      personalHosts.resolve();
+      await personalHosts.promise;
+    });
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+
+    expect(dialog()?.textContent).toContain("Couldn't open this sandbox");
+  });
 
   it("shows Opening from Try again until the account has answered", async () => {
     const harness = mountAccount();
@@ -388,6 +602,7 @@ describe("a sandbox's page, asked for by its id", () => {
 
     const opening = await findDialog("Opening this sandbox");
     expect(opening.textContent).toContain("One moment.");
+    expect(within(opening).queryByText(SANDBOX_ID)).toBeNull();
     const said = watchDialog();
     account.holdMembers.resolve();
     await opensSandboxOverview();
@@ -430,6 +645,46 @@ describe("a sandbox's page, asked for by its id", () => {
     fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
 
     await opensSandboxOverview();
+  });
+
+  it("gives up on the first list that cannot be read, without asking for another", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const harness = mountAccount();
+    const listSandboxes = vi.spyOn(harness.auth, "listSandboxes");
+    listSandboxes.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve(refusal(503, "unavailable")), 3_000);
+        }),
+    );
+    renderAlone(harness);
+
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    await act(() => vi.advanceTimersByTimeAsync(2_900));
+    await findDialog("Opening this sandbox");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+
+    expect(dialog()?.textContent).toContain("Couldn't open this sandbox");
+    await act(() => vi.advanceTimersByTimeAsync(2 * STARTING_POLL_MS));
+    expect(listSandboxes).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for the list again when the last read before the request failed", async () => {
+    const harness = mountAccount();
+    listSandboxHost(null);
+    account.personalMembers = LISTED;
+    const list = sandboxListQueryOptions(harness.auth, "user-me", true);
+    await harness.queryClient.fetchQuery(list);
+    account.sandboxes = null;
+    await harness.queryClient.refetchQueries({ queryKey: list.queryKey });
+    account.sandboxes = [row({})];
+    renderAlone(harness);
+
+    const said = watchDialog();
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+
+    await opensSandboxOverview();
+    expect(said()).not.toContain("Couldn't open");
   });
 
   it("reads an older list again before deciding, and never calls the sandbox destroyed", async () => {
@@ -519,6 +774,8 @@ describe("a sandbox's page, asked for by its id", () => {
         guestConfigured: false,
       }),
       line: "Failed to start · The sandbox took too long to start. · SBX-0414",
+      silent: false,
+      membersFail: false,
     },
     {
       failure: "a failed sandbox whose host record was removed",
@@ -529,20 +786,42 @@ describe("a sandbox's page, asked for by its id", () => {
         lastActivityAt: 1_791_000_020_000,
       }),
       line: "Failed to start",
+      silent: false,
+      membersFail: false,
     },
-  ])("heads $failure with its own failure line", async ({ sandbox, line }) => {
-    const harness = mountAccount();
-    account.sandboxes = [sandbox];
-    renderAlone(harness);
+    {
+      failure: "a failed sandbox whose machine does not answer",
+      sandbox: row({ state: "failed", failureCode: "boot-timeout" }),
+      line: "Failed to start · The sandbox took too long to start. · SBX-0414",
+      silent: true,
+      membersFail: false,
+    },
+    {
+      failure: "a failed sandbox whose machine and configuration do not answer",
+      sandbox: row({ state: "failed", failureCode: "boot-timeout" }),
+      line: "Failed to start · The sandbox took too long to start. · SBX-0414",
+      silent: true,
+      membersFail: true,
+    },
+  ])(
+    "heads $failure with its own failure line",
+    async ({ sandbox, line, silent, membersFail }) => {
+      const harness = mountAccount();
+      if (silent) listSandboxHost(null);
+      machine.statusFails = silent;
+      account.membersFail = membersFail;
+      account.sandboxes = [sandbox];
+      renderAlone(harness);
 
-    act(() => requestSandboxPage(SANDBOX_ID, null));
+      act(() => requestSandboxPage(SANDBOX_ID, null));
 
-    const shown = await findDialog(line);
-    expectReferenceCloseOnly(shown);
-    // The title says it all: no sentence under it.
-    expect(shown.getAttribute("aria-describedby")).toBeNull();
-    expect(openSettings).not.toHaveBeenCalled();
-  });
+      const shown = await findDialog(line);
+      expectReferenceCloseOnly(shown);
+      // The title says it all: no sentence under it.
+      expect(shown.getAttribute("aria-describedby")).toBeNull();
+      expect(openSettings).not.toHaveBeenCalled();
+    },
+  );
 
   it("starts over for a second sandbox asked for while the first still waits", async () => {
     const harness = mountAccount();

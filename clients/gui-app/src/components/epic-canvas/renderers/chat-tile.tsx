@@ -647,7 +647,12 @@ import {
   composerHasBlockingApprovals,
 } from "./chat-approval-visibility";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
-import { useSurfaceViewStore } from "@/stores/chats/surface-view-store";
+import type { StoreApi } from "zustand/vanilla";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import {
+  useSurfaceViewStore,
+  type SurfaceReveal,
+} from "@/stores/chats/surface-view-store";
 import { displayChatStore } from "@/lib/perf/open-timing";
 import { useChatTileRevealPaintHold } from "./chat-tile-reveal-paint-hold";
 import {
@@ -2717,7 +2722,7 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
           <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
             <ChatRetirementHoldContext value={retirementHeld}>
               <ChatTitleKindContext value={tileChatKind}>
-                <ChatTileSessionViewBody {...props} />
+                <ChatTileTranscriptView {...props} />
               </ChatTitleKindContext>
             </ChatRetirementHoldContext>
           </ChatOpencodeLineHeldContext.Provider>
@@ -2851,7 +2856,30 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   );
 }
 
-function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
+// Hiding and revealing switch the transcript store during render. Let React
+// retry this small owner before it starts the session body.
+function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
+  const visible = useTileBodyVisible();
+  const { store, reveal } = useSurfaceViewStore(
+    props.handle.store,
+    visible,
+    TRANSCRIPT_VIEW_POLICY,
+  );
+  return (
+    <ChatTileSessionViewBody
+      {...props}
+      transcriptStore={store}
+      transcriptReveal={reveal}
+    />
+  );
+}
+
+interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
+  readonly transcriptStore: StoreApi<ChatSessionState>;
+  readonly transcriptReveal: SurfaceReveal | null;
+}
+
+function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   const {
     blockId: composerHighlightBlockId,
     generation: composerHighlightGeneration,
@@ -4644,7 +4672,7 @@ function useStartSideChatFromComposer(tile: {
 
 // eslint-disable-next-line complexity
 function useChatTileSessionViewModel(
-  props: ChatTileSessionViewProps,
+  props: ChatTileSessionViewBodyProps,
   composerHighlightBlockId: string | null,
   composerHighlightGeneration: number,
 ) {
@@ -4897,11 +4925,6 @@ function useChatTileSessionViewModel(
   // The handoff state is owned by `useInitialChatHandoffDriver` below;
   // this component does not subscribe to the handoff store to avoid
   // re-rendering the entire tile whenever the handoff transitions.
-  const surfaceView = useSurfaceViewStore(
-    handle.store,
-    surfaceVisible,
-    TRANSCRIPT_VIEW_POLICY,
-  );
   const transcriptLayoutHandleRef = useRef<ChatTranscriptLayoutHandle | null>(
     null,
   );
@@ -4910,7 +4933,7 @@ function useChatTileSessionViewModel(
     epicId: currentEpicId,
     chatId: node.id,
     visible: surfaceVisible,
-    reveal: surfaceView.reveal,
+    reveal: props.transcriptReveal,
     layoutHandleRef: transcriptLayoutHandleRef,
   });
   const state = useStore(
@@ -4998,7 +5021,7 @@ function useChatTileSessionViewModel(
       opening.awaitingDispatch,
     );
   const sessionTranscript = useStore(
-    surfaceView.store,
+    props.transcriptStore,
     useShallow(selectTranscriptFields),
   );
   const transcript = transcriptWithCarriedMove(

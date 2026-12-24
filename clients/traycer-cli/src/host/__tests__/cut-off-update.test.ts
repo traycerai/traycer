@@ -8,9 +8,18 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import type { PathLike } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
 import {
   withUpdateContender,
@@ -31,6 +40,45 @@ import {
   dropStageOfCutOffUpdate,
   restoreInstallOfCutOffUpdate,
 } from "../cut-off-update";
+
+// What happens around the restore: reads of one path refused a number of
+// times, as by a program that holds it for a moment, and something done once
+// the update lock is won.
+const meanwhile = vi.hoisted(() => ({
+  refusedPath: "",
+  refusals: 0,
+  onLockWon: null as (() => Promise<void>) | null,
+}));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    createReadStream: (path: PathLike) => {
+      const stream = actual.createReadStream(path);
+      if (String(path) === meanwhile.refusedPath && meanwhile.refusals > 0) {
+        meanwhile.refusals -= 1;
+        stream.destroy(
+          Object.assign(new Error("simulated read refusal"), {
+            code: "EBUSY",
+          }),
+        );
+      }
+      return stream;
+    },
+  };
+});
+vi.mock("../update-contender", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../update-contender")>();
+  const withCliUpdateContender: typeof actual.withCliUpdateContender = (
+    options,
+    run,
+  ) =>
+    actual.withCliUpdateContender(options, async (...held) => {
+      await meanwhile.onLockWon?.();
+      return run(...held);
+    });
+  return { ...actual, withCliUpdateContender };
+});
 
 const ENV = "production";
 const TARGET = "2.0.0";
@@ -67,6 +115,9 @@ beforeEach(() => {
 
 afterEach(() => {
   __setBootIdForTest(undefined);
+  meanwhile.refusedPath = "";
+  meanwhile.refusals = 0;
+  meanwhile.onLockWon = null;
   rmSync(hostHomeDir(ENV), { recursive: true, force: true });
 });
 
@@ -219,6 +270,69 @@ describe("restoreInstallOfCutOffUpdate", () => {
         fields: { environment: ENV, targetVersion: TARGET },
       },
     ]);
+  });
+
+  /** An aside, and an install whose executable is refused `times` reads. */
+  async function refusedInstall(times: number): Promise<void> {
+    await writeAside("1.0.0");
+    await writeInstall(TARGET);
+    writeRecord({});
+    meanwhile.refusedPath = join(hostInstallDir(ENV), "traycer-host");
+    meanwhile.refusals = times;
+  }
+
+  it("moves nothing and says so where the executable cannot be read", async () => {
+    await refusedInstall(Number.POSITIVE_INFINITY);
+    const before = installTrees();
+
+    await restoreInstallOfCutOffUpdate(ENV, logger);
+
+    expect(installTrees()).toEqual(before);
+    expect(lines).toEqual([
+      {
+        level: "warn",
+        message: expect.stringContaining("could not be read"),
+        fields: { environment: ENV, targetVersion: TARGET },
+      },
+    ]);
+  });
+
+  // Refused before the lock and again under it, read by the restore itself.
+  it("says nothing where the executable reads whole by the time of the restore", async () => {
+    await refusedInstall(2);
+    const before = installTrees();
+
+    await restoreInstallOfCutOffUpdate(ENV, logger);
+
+    expect(meanwhile.refusals).toBe(0);
+    expect(installTrees()).toEqual(before);
+    expect(lines).toEqual([]);
+  });
+
+  it.each<[string, () => Promise<void>]>([
+    [
+      "the record turns out to be of this boot",
+      async () => {
+        writeRecord({ bootId: "boot-b" });
+      },
+    ],
+    ["the lock's holder finished the install", () => writeInstall(TARGET)],
+  ])("does nothing when, once the lock is won, %s", async (_label, change) => {
+    await writeAside("1.0.0");
+    await writeInstall(TARGET);
+    truncateExecutable(hostInstallDir(ENV));
+    writeRecord({});
+    let changed: Record<string, string> = {};
+    meanwhile.onLockWon = async () => {
+      await change();
+      changed = installTrees();
+    };
+
+    await restoreInstallOfCutOffUpdate(ENV, logger);
+
+    expect(Object.keys(changed)).not.toEqual([]);
+    expect(installTrees()).toEqual(changed);
+    expect(lines).toEqual([]);
   });
 
   // Whoever started this supervisor may hold the lock and be waiting for it.

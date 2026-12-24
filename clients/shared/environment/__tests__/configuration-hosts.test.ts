@@ -218,6 +218,31 @@ describe("readConfigurationHostList", () => {
     ]);
   });
 
+  it("reads a pending item as received on an offline sandbox, as on a computer", async () => {
+    const pending = [
+      { kind: "variable", key: "TOKEN", status: "pending", code: "ok" },
+    ];
+    const cloud = authnHosts({
+      status: 200,
+      text: JSON.stringify({
+        hosts: [
+          hostRow(A, { online: false, items: pending }),
+          hostRow(SANDBOX, {
+            hostKind: "sandbox",
+            online: false,
+            items: pending,
+          }),
+        ],
+      }),
+    });
+
+    const answer = await readConfigurationHostList(cloud, ENVIRONMENT_ID);
+
+    expect(
+      answer.hosts.map((host) => host.applied.map((item) => item.state)),
+    ).toEqual([["received"], ["received"]]);
+  });
+
   it("leaves out a host being purged", async () => {
     const cloud = authnHosts({
       status: 200,
