@@ -17,7 +17,9 @@ export const SKILLS_ROUTES = [
   "files",
   "write",
   "new-skills",
+  "switch",
   "traycer-skill",
+  "later-traycer-skills",
   "traycer-files",
   "places",
   "activity",
@@ -27,7 +29,6 @@ export const SKILLS_ROUTES = [
   "repository/check",
   "repository/list",
   "repository/follow",
-  "repository/change",
   "repository/stop",
 ] as const;
 

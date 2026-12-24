@@ -8,25 +8,23 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type {
-  SkillMode,
-  SkillSource,
-} from "@/lib/skill-store/skill-store-answers";
+import type { SkillSetting } from "@/lib/skill-store/skill-store-answers";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
-import { LOCK_TOOLTIP_MEMBER, skillModeOptions } from "./skill-dialog-words";
+import {
+  LOCK_TOOLTIP_MEMBER,
+  type SkillSettingOption,
+} from "./skill-dialog-words";
 
-/** Dropdown for a skill's change setting, offering what {@link skillModeOptions} lists for it. */
-export function SkillModeSelect(props: {
-  readonly value: SkillMode;
-  readonly source: SkillSource | null;
-  readonly personal: boolean;
+/** Dropdown for a skill's setting. */
+export function SkillModeSelect<Setting extends SkillSetting>(props: {
+  readonly value: Setting;
+  readonly options: readonly SkillSettingOption<Setting>[];
   readonly disabled: boolean;
   readonly memberReadOnly: boolean;
   readonly pending: boolean;
   readonly ariaLabel: string;
-  readonly onChange: (mode: SkillMode) => void;
+  readonly onChange: (setting: Setting) => void;
 }): ReactNode {
-  const options = skillModeOptions(props.source, props.personal);
   const triggerDisabled = props.memberReadOnly || props.disabled;
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
@@ -34,9 +32,11 @@ export function SkillModeSelect(props: {
         value={props.value}
         disabled={triggerDisabled}
         onValueChange={(value) => {
-          const picked = options.find((option) => option.mode === value);
-          if (picked !== undefined && picked.mode !== props.value)
-            props.onChange(picked.mode);
+          const picked = props.options.find(
+            (option) => option.setting === value,
+          );
+          if (picked !== undefined && picked.setting !== props.value)
+            props.onChange(picked.setting);
         }}
       >
         <TooltipWrapper
@@ -52,24 +52,22 @@ export function SkillModeSelect(props: {
               aria-label={props.ariaLabel}
               data-testid="skill-mode-select"
             >
-              <SelectValue>
-                {skillModeLabel(props.value, props.source)}
-              </SelectValue>
+              <SelectValue>{skillModeLabel(props.value)}</SelectValue>
             </SelectTrigger>
           </span>
         </TooltipWrapper>
         <SelectContent align="end" className="w-[min(90vw,24rem)]">
-          {options.map((option) => (
+          {props.options.map(({ setting, description }) => (
             <SelectItem
-              key={option.mode}
-              value={option.mode}
-              textValue={option.label}
-              data-testid={`skill-mode-option-${option.mode}`}
+              key={setting}
+              value={setting}
+              textValue={skillModeLabel(setting)}
+              data-testid={`skill-mode-option-${setting}`}
             >
               <span className="flex min-w-0 flex-col gap-0.5 py-1">
-                <span className="font-medium">{option.label}</span>
+                <span className="font-medium">{skillModeLabel(setting)}</span>
                 <span className="text-ui-xs whitespace-normal text-muted-foreground">
-                  {option.description}
+                  {description}
                 </span>
               </span>
             </SelectItem>

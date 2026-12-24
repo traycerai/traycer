@@ -5,10 +5,10 @@ import {
   type Author,
   type ListedSkill,
   type SkillInUse,
-  type SkillMode,
+  type SkillNotRaised,
   type SkillOwner,
   type SkillPlace,
-  type SkillSource,
+  type SkillSetting,
   type WaitingChange,
 } from "./skill-store-answers";
 
@@ -26,21 +26,49 @@ export function sayChangedWhileLooking(): void {
 /** The frozen lock's tooltip, on a row. */
 export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents can't change it.";
 
-/** What the page calls each mode: the one place that names them. */
-export function skillModeLabel(
-  mode: SkillMode,
-  source: SkillSource | null,
-): string {
-  switch (mode) {
+/** What the page calls each setting: the one place that names them. */
+export function skillModeLabel(setting: SkillSetting): string {
+  switch (setting) {
     case "auto_update":
-      // A skill with no repository to follow keeps what it has, as Supervised does.
-      return source === null ? "Supervised" : `Follows ${source.label}`;
+      return "Auto-update";
+    case "auto_update_proposing":
+      return "Auto-update, agents propose";
     case "self_evolving":
       return "Self-evolving";
     case "supervised":
       return "Supervised";
     case "frozen":
       return "Frozen";
+  }
+}
+
+/** A skill's name that another skill in the environment has, in Add skill. */
+export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
+
+/** Why the pull request for the skill `name`, added by hand, was not opened. */
+export function whyNotRaised(
+  { repository, problem }: SkillNotRaised,
+  name: string,
+): string {
+  switch (problem.kind) {
+    case "github":
+      return `GitHub didn't take the pull request: ${problem.cause}.`;
+    case "no_write_access":
+      return `Traycer can't write to ${repository}.`;
+    case "changed_there":
+      return `Someone else changed ${problem.file} in pull request #${String(problem.number)}. Change it there.`;
+    case "file_refused":
+      return `A pull request can't change ${problem.file}. Remove it from the skill.`;
+    case "name_taken":
+      return problem.in === "environment"
+        ? NAME_ALREADY_HERE
+        : `${repository} already has a skill named ${name}. Rename it in the file.`;
+    case "already_proposed":
+      return `Your pull request #${String(problem.number)} in ${repository} already adds ${name}. Change it there.`;
+    case "already_merged":
+      return `Your pull request #${String(problem.number)} was merged. ${name} will be here soon.`;
+    case "busy":
+      return `A pull request for ${name} is being opened. Try again in a moment.`;
   }
 }
 

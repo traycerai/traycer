@@ -28,10 +28,13 @@ import {
   labeledModeSelectOf,
   listedSkill,
   minutesAgo,
+  modeTooltipTriggerOf,
   modeValue,
   mountSkillsPage,
   mountSkillsPageInApp,
   mountSkillsPageWithHandlers,
+  noticeIsShown,
+  tooltipOf,
   unmountSkillsPage,
 } from "./skill-store-test-support";
 
@@ -129,6 +132,52 @@ describe("Add skill dialog", () => {
     expect(
       within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
     ).toBeTruthy();
+  });
+
+  it("starts Applies to on the whole environment and sends create with what is chosen", async () => {
+    const shell = new SkillStoreShell();
+    shell.places = [
+      environmentRow(ACME_PLACE),
+      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+    ];
+    shell.onWrite = () => answered({ outcome: "live", skillId: "skill-bot-1" });
+    mountSkillsPageInApp(shell, "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    const md = skillMarkdown("release-check", "Verify release artifacts.");
+    dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
+
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Applies to All of Acme",
+      }),
+    );
+    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    await user.click(
+      await within(panel).findByRole("checkbox", { name: "Release bot" }),
+    );
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+    expect(
+      await within(dialog).findByRole("button", {
+        name: "Applies to Only Release bot",
+      }),
+    ).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    expect(await findNotice("Added")).toBeTruthy();
+    expect(shell.writes()).toEqual([
+      {
+        kind: "create",
+        places: [
+          { kind: "bot", taskId: "task-release", chatId: "chat-release" },
+        ],
+        files: [{ path: "SKILL.md", content: btoa(md) }],
+        reason: "Added",
+        mode: "self_evolving",
+      },
+    ]);
   });
 
   it("blocks adding a name the environment already uses", async () => {
@@ -303,13 +352,15 @@ describe("Add skill dialog", () => {
     ]);
     await within(dialog).findByText("deploy-notes");
     await waitFor(() => {
-      expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
+      expect(modeValue(labeledModeSelectOf(dialog, "Skill setting"))).toBe(
         "Supervised",
       );
     });
-    expect(
-      labeledModeSelectOf(dialog, "Changes").hasAttribute("disabled"),
-    ).toBe(true);
+    const setting = labeledModeSelectOf(dialog, "Skill setting");
+    expect(setting.hasAttribute("disabled")).toBe(true);
+    const tip = modeTooltipTriggerOf(setting);
+    if (tip === null) throw new Error("expected the member's tooltip");
+    expect(await tooltipOf(tip)).toBe("Only admins change this.");
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
@@ -336,12 +387,13 @@ describe("Add skill dialog", () => {
     ]);
     await within(dialog).findByText("deploy-notes");
     await waitFor(() => {
-      expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
+      expect(modeValue(labeledModeSelectOf(dialog, "Skill setting"))).toBe(
         "Supervised",
       );
     });
+    expect(within(dialog).queryByText("Changes")).toBeNull();
 
-    await user.click(labeledModeSelectOf(dialog, "Changes"));
+    await user.click(labeledModeSelectOf(dialog, "Skill setting"));
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
     ).toEqual([
@@ -350,7 +402,7 @@ describe("Add skill dialog", () => {
       expect.stringMatching(/^Frozen/),
     ]);
     await user.keyboard("{Escape}");
-    await chooseMode(user, dialog, "Changes", "Frozen");
+    await chooseMode(user, dialog, "Skill setting", "Frozen");
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
     expect(await findNotice("Added")).toBeTruthy();
@@ -524,4 +576,258 @@ describe("Add skill dialog", () => {
       ),
     ).toBeTruthy();
   });
+});
+
+/** Acme with new skills raised as pull requests in acme/skills. */
+function shellRaisingNewSkills(): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.newSkillsIn = { sourceId: "source-1" };
+  shell.repositories = [{ mayPropose: true, skills: [] }];
+  return shell;
+}
+
+async function giveDeployNotes(user: UserEvent): Promise<HTMLElement> {
+  const dialog = await openAddDialog(user);
+  dropFiles(dialog, [
+    makeFile(
+      "SKILL.md",
+      encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+    ),
+  ]);
+  await within(dialog).findByText("deploy-notes");
+  return dialog;
+}
+
+/** "Open pull request", once the list and the repository's name are read. */
+async function openPullRequestButton(
+  dialog: HTMLElement,
+): Promise<HTMLElement> {
+  const button = await within(dialog).findByRole("button", {
+    name: "Open pull request",
+  });
+  await waitFor(() => {
+    expect(button.hasAttribute("disabled")).toBe(false);
+  });
+  return button;
+}
+
+describe("Add skill while new skills become pull requests", () => {
+  it.each(["admin", "editor"] as const)(
+    "tells an %s it becomes a pull request, waits for the repository's name, and after opening it says its number and shows Activity with nothing added",
+    async (role) => {
+      const shell = shellRaisingNewSkills();
+      shell.reviewer = role === "admin";
+      shell.onWrite = () =>
+        answered({
+          outcome: "raised",
+          skillId: null,
+          repository: "acme/skills",
+          number: 7,
+          url: "https://github.com/acme/skills/pull/7",
+          joined: false,
+          stillOpen: null,
+        });
+      const releaseList = shell.hold("list");
+      const releaseRepositories = shell.hold("repository/list");
+      mountSkillsPage(shell, "team", role);
+      const user = userEvent.setup();
+      const dialog = await giveDeployNotes(user);
+
+      // Not yet known to be a pull request, so nothing can be pressed.
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Add" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+
+      releaseList();
+      const waiting = await within(dialog).findByRole("button", {
+        name: "Open pull request",
+      });
+      expect(waiting.hasAttribute("disabled")).toBe(true);
+      expect(within(dialog).queryByRole("button", { name: "Add" })).toBeNull();
+      expect(
+        within(dialog).queryByRole("combobox", { name: "Skill setting" }),
+      ).toBeNull();
+
+      releaseRepositories();
+      expect(
+        await within(dialog).findByText(
+          "Becomes a pull request in acme/skills.",
+        ),
+      ).toBeTruthy();
+      const button = await openPullRequestButton(dialog);
+
+      const releaseWrite = shell.hold("write");
+      await user.click(button);
+      expect(within(button).getByTestId("pending-spinner")).toBeTruthy();
+      expect(button.hasAttribute("disabled")).toBe(true);
+      releaseWrite();
+
+      expect(await findNotice("Pull request #7 opened.")).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+      });
+      expect(
+        screen
+          .getByRole("tab", { name: /^Activity/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
+      expect(shell.writes()).toMatchObject([{ kind: "create" }]);
+    },
+  );
+
+  it.each([
+    {
+      why: "Traycer may not write there",
+      problem: { kind: "no_write_access" },
+      told: "Traycer can't write to acme/skills.",
+    },
+    {
+      why: "the repository has the name",
+      problem: {
+        kind: "name_taken",
+        name: "deploy-notes",
+        in: "repository",
+      },
+      told: "acme/skills already has a skill named deploy-notes. Rename it in the file.",
+    },
+    {
+      why: "the environment has the name",
+      problem: {
+        kind: "name_taken",
+        name: "deploy-notes",
+        in: "environment",
+      },
+      told: "Already here. Rename it in the file.",
+    },
+    {
+      why: "their own pull request adds it",
+      problem: { kind: "already_proposed", name: "deploy-notes", number: 4 },
+      told: "Your pull request #4 in acme/skills already adds deploy-notes. Change it there.",
+    },
+    {
+      why: "their pull request was merged",
+      problem: { kind: "already_merged", name: "deploy-notes", number: 4 },
+      told: "Your pull request #4 was merged. deploy-notes will be here soon.",
+    },
+    {
+      why: "a file cannot be changed there",
+      problem: { kind: "file_refused", file: ".github/workflows/ci.yml" },
+      told: "A pull request can't change .github/workflows/ci.yml. Remove it from the skill.",
+    },
+    {
+      why: "it is being opened already",
+      problem: { kind: "busy" },
+      told: "A pull request for deploy-notes is being opened. Try again in a moment.",
+    },
+    {
+      why: "GitHub refuses",
+      problem: { kind: "github", cause: "Repository is archived" },
+      // The server sends a cause with no full stop.
+      told: /^GitHub didn't take the pull request: Repository is archived\.?$/,
+    },
+    {
+      why: "someone else changed the pull request",
+      problem: { kind: "changed_there", file: "SKILL.md", number: 4 },
+      // The ticket words no sentence for this one.
+      told: /SKILL\.md.*#4/,
+    },
+  ])(
+    "stays open and says why the pull request was not opened when $why",
+    async ({ problem, told }) => {
+      const shell = shellRaisingNewSkills();
+      shell.onWrite = () =>
+        answered({
+          outcome: "not_raised",
+          repository: "acme/skills",
+          problem,
+        });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await giveDeployNotes(user);
+
+      await user.click(await openPullRequestButton(dialog));
+
+      const notice = await findNotice("Couldn't open the pull request.");
+      expect(within(notice).getByText(told)).toBeTruthy();
+      expect(noticeIsShown("Couldn't add deploy-notes.")).toBe(false);
+      expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
+      expect(await openPullRequestButton(dialog)).toBeTruthy();
+    },
+  );
+
+  it("says the pull request could not be opened when the store fails", async () => {
+    const shell = shellRaisingNewSkills();
+    shell.onWrite = () => ({
+      status: 500,
+      body: { code: "internal_error", error: "Internal server error" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+
+    await user.click(await openPullRequestButton(dialog));
+
+    expect(await findNotice("Couldn't open the pull request.")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Add skill" })).toBeTruthy();
+  });
+});
+
+describe("Add skill, whatever the store answers to Add", () => {
+  it("says Sent for approval, closes and marks a skill that is live here only", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () =>
+      answered({ outcome: "live_here", skillId: "here-1", version: "v1" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    expect(await findNotice("Sent for approval")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
+    expect(useJustAddedSkillStore.getState().skillIds).toEqual(
+      new Set(["here-1"]),
+    );
+  });
+
+  it.each([
+    {
+      answer: "that it came too late",
+      written: {
+        status: 409,
+        body: { outcome: "stale", skillId: "s-1", version: "v2" },
+      },
+      told: "This changed while you were looking.",
+    },
+    {
+      answer: "a refusal",
+      written: { status: 409, body: { code: "skill_name_held" } },
+      told: "Couldn't add deploy-notes.",
+    },
+  ])(
+    "stays open and says so when the store answers $answer",
+    async ({ written, told }) => {
+      const shell = new SkillStoreShell();
+      shell.onWrite = () => written;
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await giveDeployNotes(user);
+
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+      expect(await findNotice(told)).toBeTruthy();
+      await waitFor(() => {
+        expect(
+          within(dialog)
+            .getByRole("button", { name: "Add" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+    },
+  );
 });

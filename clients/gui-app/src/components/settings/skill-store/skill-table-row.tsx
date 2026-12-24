@@ -134,7 +134,7 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
           >
             <Lock
               role="img"
-              aria-label={skillModeLabel("frozen", null)}
+              aria-label={skillModeLabel("frozen")}
               className="size-3 shrink-0 text-muted-foreground"
             />
           </TooltipWrapper>

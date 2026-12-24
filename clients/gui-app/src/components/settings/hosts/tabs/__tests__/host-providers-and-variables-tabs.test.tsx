@@ -168,12 +168,17 @@ function storeSkillList(): SkillList {
     reviewer: false,
     newSkillsMode: "self_evolving",
     newSkillsIn: null,
+    followedSkillsPropose: false,
+    skillsOn: true,
+    laterTraycerSkillsOn: true,
     traycerSkills: [],
     skills: [
       {
         skillId: "skill-1",
         owner: { kind: "team", name: "Acme", environmentId: "env-a" },
         mode: "self_evolving",
+        agentsPropose: false,
+        pullRequests: [],
         source: null,
         reviewer: false,
         shared: null,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Bot, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -32,11 +32,14 @@ import {
   derivedFromLine,
   restoreStopsFollowingDescription,
 } from "./skill-dialog-words";
-import type {
-  ListedSkill,
-  SavedByAgent,
-  SkillOwner,
+import {
+  skillIsFollowed,
+  type ListedSkill,
+  type SavedByAgent,
+  type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
+import { authorName } from "@/lib/skill-store/skill-store-words";
+import { AuthorPicture } from "./author-picture";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
@@ -54,7 +57,8 @@ export function SkillHistoryTab(props: {
   readonly openedAt: string | null;
 }): ReactNode {
   const { skill } = props;
-  const changeable = changeableSkill(skill);
+  // A followed skill goes back to an earlier text in its repository.
+  const changeable = skillIsFollowed(skill) ? null : changeableSkill(skill);
   return (
     <SkillHistory
       environmentId={props.environmentId}
@@ -229,13 +233,8 @@ function HistoryEntryButton(props: {
     >
       <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium">
         <span className="flex min-w-0 items-center gap-1">
-          {props.entry.byAgent ? (
-            <Bot
-              aria-hidden
-              className="size-3 shrink-0 text-muted-foreground"
-            />
-          ) : null}
-          <span className="truncate">{props.entry.who}</span>
+          <AuthorPicture author={props.entry.by} />
+          <span className="truncate">{authorName(props.entry.by)}</span>
           <span className="shrink-0"> · {age}</span>
         </span>
         {/* The marks wrap as one, so Created never sits alone under Current. */}

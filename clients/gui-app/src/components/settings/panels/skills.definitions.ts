@@ -1,11 +1,105 @@
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
+// Everything but the page sits on its Settings tab, over what the store
+// answers, so nothing of it is there to land on when the page opens: each
+// folds into the page.
 export const SKILLS = defineSettingsSection("skills", {
   page: {
     availableWhen: alwaysAvailable,
     label: "Skills",
     description: "The skills each coding agent can use.",
     keywords: ["skill", "skills", "playbook", "install"],
+  },
+  use: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Skills",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: [],
+  },
+  skillsOn: {
+    kind: "row",
+    group: "use",
+    search: { contributesTo: "page" },
+    label: "Skills",
+    description: "Off: agents get no skill tools, only Traycer's skills.",
+    availableWhen: alwaysAvailable,
+    keywords: ["turn off skills"],
+  },
+  newSkills: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "New skills",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["approval", "pull request"],
+  },
+  madeHere: {
+    kind: "row",
+    group: "newSkills",
+    search: { contributesTo: "page" },
+    label: "Made here",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: [],
+  },
+  newSkillsFolder: {
+    kind: "row",
+    group: "newSkills",
+    search: { contributesTo: "page" },
+    label: "Folder",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: [],
+  },
+  fromFollowed: {
+    kind: "row",
+    group: "newSkills",
+    search: { contributesTo: "page" },
+    label: "From a followed repository",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["auto-update"],
+  },
+  traycerSkills: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Traycer's skills",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["built-in skills"],
+  },
+  laterTraycerSkills: {
+    kind: "row",
+    group: "traycerSkills",
+    search: { contributesTo: "page" },
+    label: "When Traycer adds a skill",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: [],
+  },
+  repositories: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Repositories",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["github", "git", "follow", "import"],
+  },
+  /** Each repository's row shows its own name in place of this label. */
+  repository: {
+    kind: "row",
+    group: "repositories",
+    search: { contributesTo: "page" },
+    label: "Repository",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: [],
   },
 });
