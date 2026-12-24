@@ -478,11 +478,6 @@ export class DesktopTouchZoom {
     this.settleAllPendingTaps();
   }
 
-  /** The page has lost its fingers already: what they do next is a pinch's. */
-  takeGesture(): void {
-    this.pinchConsumedGesture = true;
-  }
-
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
