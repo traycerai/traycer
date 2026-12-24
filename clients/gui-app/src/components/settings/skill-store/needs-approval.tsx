@@ -539,14 +539,18 @@ function AdminNeedsApprovalHeader(props: {
           sideOffset={undefined}
           align="start"
         >
-          <Checkbox
-            checked={headerChecked}
-            disabled={props.bulkBusy}
-            aria-label={
-              hasSelection ? "Clear selection" : "Select all waiting changes"
-            }
-            onCheckedChange={props.onHeaderCheckbox}
-          />
+          {/* The tooltip sets a `data-state` of its own, which on the box itself
+              would replace the one its fill is drawn by. */}
+          <span className="flex">
+            <Checkbox
+              checked={headerChecked}
+              disabled={props.bulkBusy}
+              aria-label={
+                hasSelection ? "Clear selection" : "Select all waiting changes"
+              }
+              onCheckedChange={props.onHeaderCheckbox}
+            />
+          </span>
         </TooltipWrapper>
         {hasSelection ? (
           <span className="text-ui-sm font-semibold tabular-nums">
