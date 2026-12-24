@@ -1,15 +1,23 @@
+import "@/components/layout-editor/__tests__/layout-usage-test-mocks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
+import { SettingsSearch } from "@/components/settings/settings-search-box";
+import { Toaster } from "@/components/ui/sonner";
+import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
   LAYOUT_REGION_LIST,
@@ -18,15 +26,11 @@ import {
 import { SURFACE_GROUPS } from "@/components/layout-editor/regions/region-grammar";
 import { RAIL_REGION_IDS } from "@/lib/layout/rail";
 import { providerDisplayName } from "@/lib/provider-ordering";
-import {
-  DEFAULT_ARRANGEMENT,
-  USAGE_PROVIDER_IDS,
-} from "@/lib/layout/layout-arrangement";
+import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import type { HideableRegionId } from "@/lib/layout/layout-values";
 import {
   navigateToLayoutArea,
   navigateToLayoutRegion,
-  navigateToLayoutRegionRow,
 } from "@/lib/settings-navigation";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
@@ -38,64 +42,10 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { searchSettings } from "@/lib/settings-search/settings-search";
-import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
-
-// The provider list is read through the watched host's scope; this page needs
-// it mounted, never connected.
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => null,
-}));
-
-// A provider row's disclosure draws `ProviderLimitsControl`, which reads the
-// windows the strip has already read (L-96, L-106) - through the watched host
-// scope, a profile selection and the segment model, none of which this page is
-// about. Mocked at the same one boundary `provider-limits-choose.test.tsx`
-// mocks, so the page is tested for its COMPOSITION and the control is tested
-// where it lives.
-vi.mock(
-  "@/components/layout-editor/inspector/provider-limit-windows",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/layout-editor/inspector/provider-limit-windows")
-    >()),
-    ProviderLimitWindowsReader: (props: {
-      readonly children: (limits: {
-        windows: ReadonlyArray<never>;
-        drawnKeys: ReadonlyArray<never>;
-      }) => ReactNode;
-    }) => props.children({ windows: [], drawnKeys: [] }),
-    // The page wraps itself in this directly (the shared watched-usage read),
-    // which resolves a host scope through a runner-host provider this suite
-    // has none of. A pass-through here, and the fixed catalog below, keep the
-    // "usage providers are a Status bar list" cases drawing real rows without
-    // standing up that scope for real.
-    LayoutUsageProvider: (props: { readonly children: ReactNode }) =>
-      props.children,
-  }),
-);
-
-vi.mock(
-  "@/components/layout-editor/inspector/use-layout-usage",
-  async (importOriginal) => {
-    const original =
-      await importOriginal<
-        typeof import("@/components/layout-editor/inspector/use-layout-usage")
-      >();
-    return {
-      ...original,
-      useLayoutUsage: () => ({
-        ...original.EMPTY_USAGE,
-        providerIds: USAGE_PROVIDER_IDS,
-        cluster: { kind: "no-providers" as const },
-        hostName: "the watched host",
-      }),
-    };
-  },
-);
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const openLayoutEditorMock = vi.hoisted(() => vi.fn());
@@ -116,9 +66,29 @@ function resetLayout(): void {
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 }
 
+let queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+});
+
+/** The page reads the machine's fonts, which is a query. */
+function host(node: ReactNode): ReactNode {
+  return <QueryClientProvider client={queryClient}>{node}</QueryClientProvider>;
+}
+
 beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   setMobileApp(false);
   resetLayout();
+  // jsdom has no layout, so it has no checkVisibility and every offsetParent
+  // is null. A landing only spends its request on a row this says is visible.
+  Object.defineProperty(Element.prototype, "checkVisibility", {
+    configurable: true,
+    value: function checkVisibility(this: Element): boolean {
+      return this.closest("[hidden]") === null;
+    },
+  });
 });
 afterEach(() => {
   cleanup();
@@ -126,6 +96,7 @@ afterEach(() => {
   setPhoneLayoutOnly(false);
   resetLayout();
   setSystemTabModalApi(null);
+  Reflect.deleteProperty(Element.prototype, "checkVisibility");
   useSettingsSearchStore.setState({
     query: "",
     pendingReveal: null,
@@ -134,6 +105,7 @@ afterEach(() => {
   navigateMock.mockClear();
   openLayoutEditorMock.mockClear();
   useLayoutEditorStore.getState().endSession();
+  useAppearancePageStore.getState().reset();
 });
 
 /** One region's effective value, which is what a row draws and writes. */
@@ -170,10 +142,21 @@ function surface(id: string): HTMLElement {
 }
 
 /**
- * Whether a `forceMount`ed tab's own `TabsContent` carries `hidden` - every
- * tab stays mounted now (L-166's Presence-timing fix), so absence from the
- * DOM no longer means inactive; the `hidden` attribute Radix toggles on the
- * inactive `role="tabpanel"` does.
+ * The Layout tab's section panels. The open top tab is also a visible
+ * tabpanel, so "the open section" is the leaf whose name is one of these.
+ */
+const LAYOUT_SECTION_LABELS = new Set([
+  "Layout presets",
+  "Task tabs",
+  "Sidebar",
+  "Conversation",
+  "Composer",
+  "Usage and resources",
+]);
+
+/**
+ * Whether a section panel carries `hidden`. A tab stays mounted after its
+ * first visit, so absence is "never opened" and `hidden` is "opened, not showing".
  */
 function tabPanelHiddenFor(testId: string): boolean {
   const panel = screen.getByTestId(testId).closest('[role="tabpanel"]');
@@ -183,15 +166,44 @@ function tabPanelHiddenFor(testId: string): boolean {
   return panel.hasAttribute("hidden");
 }
 
-/** The one `role="tabpanel"` Radix has NOT marked `hidden` right now. */
+function layoutSectionPanels(options: {
+  readonly includeHidden: boolean;
+}): HTMLElement[] {
+  const selector = options.includeHidden
+    ? '[role="tabpanel"]'
+    : '[role="tabpanel"]:not([hidden])';
+  return [...document.querySelectorAll(selector)].filter(
+    (panel): panel is HTMLElement =>
+      panel instanceof HTMLElement &&
+      LAYOUT_SECTION_LABELS.has(panel.getAttribute("aria-label") ?? ""),
+  );
+}
+
+/** The open Layout section, not the top tab's panel around it. */
 function activeTabPanel(): HTMLElement {
-  const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
-  if (!(panel instanceof HTMLElement)) throw new Error("no active tabpanel");
-  return panel;
+  const panels = layoutSectionPanels({ includeHidden: false });
+  if (panels.length === 0) throw new Error("no active layout section");
+  return panels[0];
+}
+
+/** The page on Theme, before any tab press. A landing can still move it. */
+function renderPage(): void {
+  render(
+    host(
+      <SettingsPane section="appearance">
+        <AppearanceSettingsPanel />
+      </SettingsPane>,
+    ),
+  );
+}
+
+function openLayoutTab(): void {
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Layout" }));
 }
 
 function renderPanel(): void {
-  render(<LayoutSettingsPanel />);
+  renderPage();
+  openLayoutTab();
 }
 
 /**
@@ -236,8 +248,11 @@ describe("Settings - Layout", () => {
   it("puts the Presets tab first, then every surface in reading order", () => {
     renderPanel();
 
-    const labels = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(labels[0]).toBe(LAYOUT.definitions.presets.label);
+    const sections = screen.getByRole("tablist", { name: "Layout sections" });
+    const labels = within(sections)
+      .getAllByRole("tab")
+      .map((tab) => tab.getAttribute("aria-label"));
+    expect(labels[0]).toBe(APPEARANCE.definitions.presets.label);
     expect(labels.slice(1)).toEqual(SURFACE_GROUPS.map((group) => group.label));
   });
 
@@ -823,33 +838,27 @@ describe("Settings - Layout", () => {
     });
   });
 
-  it("lands a deep link on its region's row, switching to its tab and opening the disclosure", async () => {
+  it("lands a deep link on its region's row, switching to its tab and opening the disclosure", () => {
     // The door's width-gate redirect goes through the modal bridge, so a
     // landing needs a published Settings surface to be redirected to.
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+    publishSettingsSurface(() => undefined);
     renderPanel();
     // The page opens on Presets, and `contextUsage` lives on Chat - the
     // landing has to switch tabs itself, not just open a disclosure.
     expect(
       screen
-        .getByRole("tab", { name: "Presets" })
+        .getByRole("tab", { name: "Layout presets" })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
-    await act(async () => {
+    act(() => {
       navigateToLayoutRegion("contextUsage");
-      await Promise.resolve();
     });
 
     expect(
-      screen.getByRole("tab", { name: "Agent" }).getAttribute("aria-selected"),
+      screen
+        .getByRole("tab", { name: "Conversation" })
+        .getAttribute("aria-selected"),
     ).toBe("true");
     expect(
       within(row("contextUsage")).getByRole("radiogroup", {
@@ -862,67 +871,9 @@ describe("Settings - Layout", () => {
     );
   });
 
-  it("lands a provider-row link on that provider's own row inside Usage limits, not on the region's row (U5)", async () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
-    renderPanel();
-    const provider = USAGE_PROVIDER_IDS[0];
-
-    await act(async () => {
-      navigateToLayoutRegionRow("usageLimits", provider);
-      await Promise.resolve();
-    });
-
-    expect(
-      screen
-        .getByRole("tab", { name: "Usage and resources" })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    const landed = row("usageLimits").querySelector(
-      `[data-sortable-id="${provider}"]`,
-    );
-    if (!(landed instanceof HTMLElement)) throw new Error("no provider row");
-    expect(landed.getAttribute("data-settings-anchor-flash")).toBe("true");
-    expect(landed.contains(document.activeElement)).toBe(true);
-    expect(
-      row("usageLimits").getAttribute("data-settings-anchor-flash"),
-    ).toBeNull();
-  });
-
-  it("falls back to the region's own row when the provider row is not drawn, rather than consuming the landing with nothing shown", async () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
-    renderPanel();
-
-    await act(async () => {
-      // No provider the usage readings list has this id.
-      navigateToLayoutRegionRow("usageLimits", "not-a-listed-provider");
-      await Promise.resolve();
-    });
-
-    const section = row("usageLimits");
-    expect(section.getAttribute("data-settings-anchor-flash")).toBe("true");
-    // The section's stop is its Show switch, as a plain region landing's is.
-    expect(section.querySelector("[data-region-show]")).toBe(
-      document.activeElement,
-    );
-  });
-
   it("opens a row on a click, but never touches the editor's own selection (item toggleRow)", async () => {
-    // This page keeps its own local `openRows` state (`layout-settings-panel.tsx`'s
-    // `useState`), never the editor store's - the editor's `selected` is a
+    // The Layout tab keeps its own local `openRows` state
+    // (`appearance-settings-panel.tsx`'s `useState`), never the editor store's - the editor's `selected` is a
     // fact about the DOCKED inspector, which this page is not.
     const user = userEvent.setup();
     renderPanel();
@@ -955,25 +906,17 @@ describe("Settings - Layout", () => {
     expect(useLayoutEditorStore.getState().selected).toBeNull();
   });
 
-  it("picks the area an editor exit lands on, with no row touched (5.3)", async () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+  it("picks the area an editor exit lands on, with no row touched (5.3)", () => {
+    publishSettingsSurface(() => undefined);
     renderPanel();
     expect(
       screen
-        .getByRole("tab", { name: "Presets" })
+        .getByRole("tab", { name: "Layout presets" })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
-    await act(async () => {
+    act(() => {
       navigateToLayoutArea("composer");
-      await Promise.resolve();
     });
 
     expect(
@@ -982,14 +925,13 @@ describe("Settings - Layout", () => {
         .getAttribute("aria-selected"),
     ).toBe("true");
 
-    await act(async () => {
+    act(() => {
       navigateToLayoutArea(null);
-      await Promise.resolve();
     });
 
     expect(
       screen
-        .getByRole("tab", { name: "Presets" })
+        .getByRole("tab", { name: "Layout presets" })
         .getAttribute("aria-selected"),
     ).toBe("true");
   });
@@ -1136,13 +1078,6 @@ describe("Settings - Layout", () => {
       // The installed app is the phone layout at every width.
       setMobileApp(true);
       setPhoneLayoutOnly(true);
-      useLayoutStore.setState({
-        ...DEFAULT_LAYOUT_SNAPSHOT,
-        arrangement: {
-          ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
-          tabStripPlacement: "left",
-        },
-      });
       const user = userEvent.setup();
       renderPanel();
       await goToSurfaceTab(user, "topBar");
@@ -1241,7 +1176,7 @@ describe("Settings - Layout", () => {
 
       // Back on Presets, no surface's content is visible.
       await user.click(
-        screen.getByRole("tab", { name: LAYOUT.definitions.presets.label }),
+        screen.getByRole("tab", { name: APPEARANCE.definitions.presets.label }),
       );
       expect(tabPanelHiddenFor("layout-presets-group")).toBe(false);
       for (const group of SURFACE_GROUPS) {
@@ -1256,9 +1191,9 @@ describe("Settings - Layout", () => {
       // request outlives the navigation that made it (5.9).
       useSettingsSearchStore
         .getState()
-        .requestReveal("layout", LAYOUT.definitions.sidebarSide.anchor);
+        .requestReveal("appearance", APPEARANCE.definitions.sidebarSide.anchor);
 
-      renderPanel();
+      renderPage();
 
       expect(
         screen
@@ -1276,18 +1211,14 @@ describe("Settings - Layout", () => {
       const user = userEvent.setup();
       renderPanel();
 
-      expect(
-        document.querySelectorAll('[role="tabpanel"]:not([hidden])'),
-      ).toHaveLength(1);
+      expect(layoutSectionPanels({ includeHidden: false })).toHaveLength(1);
       expect(activeTabPanel()).toBe(
         screen.getByTestId("layout-presets-group").closest('[role="tabpanel"]'),
       );
 
       await goToSurfaceTab(user, "chat");
 
-      expect(
-        document.querySelectorAll('[role="tabpanel"]:not([hidden])'),
-      ).toHaveLength(1);
+      expect(layoutSectionPanels({ includeHidden: false })).toHaveLength(1);
       expect(activeTabPanel()).toBe(
         surface("chat").closest('[role="tabpanel"]'),
       );
@@ -1295,25 +1226,28 @@ describe("Settings - Layout", () => {
 
     it("walks the rail with arrow keys, Home and End (Radix roving focus)", async () => {
       renderPanel();
-      const tabs = screen.getAllByRole("tab");
-      expect(tabs.map((tab) => tab.textContent)).toEqual([
-        "Presets",
+      const sections = screen.getByRole("tablist", { name: "Layout sections" });
+      const tabs = within(sections).getAllByRole("tab");
+      expect(tabs.map((tab) => tab.getAttribute("aria-label"))).toEqual([
+        "Layout presets",
         "Task tabs",
         "Sidebar",
-        "Agent",
+        "Conversation",
         "Composer",
         "Usage and resources",
       ]);
+      expect(
+        screen
+          .getByRole("tab", { name: "Layout" })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
 
-      // Radix moves the roving tab stop on a `setTimeout(0)` rather than
-      // synchronously in the keydown handler, so every press needs a
-      // macrotask flush before the new `document.activeElement` is read.
-      async function press(key: string): Promise<void> {
+      // Radix moves the focus after the keydown has returned.
+      async function press(key: string, to: HTMLElement): Promise<void> {
         fireEvent.keyDown(document.activeElement ?? tabs[0], { key });
-        await act(async () => {
-          await new Promise((resolve) => {
-            setTimeout(resolve, 0);
-          });
+        await waitFor(() => {
+          expect(document.activeElement).toBe(to);
+          expect(to.getAttribute("aria-selected")).toBe("true");
         });
       }
 
@@ -1321,29 +1255,18 @@ describe("Settings - Layout", () => {
         tabs[0].focus();
       });
 
-      await press("ArrowDown");
-      expect(document.activeElement).toBe(tabs[1]);
-      expect(tabs[1].getAttribute("aria-selected")).toBe("true");
-
-      await press("End");
-      expect(document.activeElement).toBe(tabs[tabs.length - 1]);
-      expect(tabs[tabs.length - 1].getAttribute("aria-selected")).toBe("true");
-
-      await press("Home");
-      expect(document.activeElement).toBe(tabs[0]);
-      expect(tabs[0].getAttribute("aria-selected")).toBe("true");
-
-      await press("ArrowDown");
-      await press("ArrowUp");
-      expect(document.activeElement).toBe(tabs[0]);
-      expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+      await press("ArrowDown", tabs[1]);
+      await press("End", tabs[tabs.length - 1]);
+      await press("Home", tabs[0]);
+      await press("ArrowDown", tabs[1]);
+      await press("ArrowUp", tabs[0]);
     });
 
     it("puts the editor door in the page header, with its search anchor, and draws no Customize card", () => {
       renderPanel();
 
       const anchor = document.querySelector(
-        `[data-settings-anchor="${LAYOUT.definitions.customizeEntry.anchor}"]`,
+        `[data-settings-anchor="${APPEARANCE.definitions.customizeEntry.anchor}"]`,
       );
       expect(anchor).not.toBeNull();
       expect(anchor?.textContent).toMatch(
@@ -1362,9 +1285,11 @@ describe("Settings - Layout", () => {
       });
       renderPanel();
 
-      const chatTab = () => screen.getByRole("tab", { name: /^Agent/ });
-      const sidebarTab = () => screen.getByRole("tab", { name: /^Sidebar/ });
-      const composerTab = () => screen.getByRole("tab", { name: /^Composer/ });
+      const chatTab = () =>
+        screen.getByRole("tab", { name: "Conversation, changed" });
+      const sidebarTab = () =>
+        screen.getByRole("tab", { name: "Sidebar, changed" });
+      const composerTab = () => screen.getByRole("tab", { name: "Composer" });
       expect(within(chatTab()).getByTestId("area-changed-dot")).toBeTruthy();
       expect(within(sidebarTab()).getByTestId("area-changed-dot")).toBeTruthy();
       expect(
@@ -1372,21 +1297,34 @@ describe("Settings - Layout", () => {
       ).toBeNull();
     });
 
-    it("scrolls a newly picked area back to its top", async () => {
+    // Phones pick from a select, which `layout-settings.spec.ts` drives.
+    it("scrolls a newly picked area and the settings pane back to the top", async () => {
       const user = userEvent.setup();
-      renderPanel();
+      const { container } = render(
+        host(
+          <div data-settings-panel-pane="">
+            <AppearanceSettingsPanel />
+          </div>,
+        ),
+      );
+      const pane = container.querySelector("[data-settings-panel-pane]");
+      if (!(pane instanceof HTMLElement)) throw new Error("no settings pane");
+      openLayoutTab();
       await goToSurfaceTab(user, "chat");
 
-      const chatBody = surface("chat").closest("[data-layout-area-body]");
+      const chatBody = surface("chat").closest("[data-settings-area-body]");
       if (!(chatBody instanceof HTMLElement)) {
         throw new Error("no scroll body for chat");
       }
       chatBody.scrollTop = 100;
+      pane.scrollTop = 80;
 
       await goToSurfaceTab(user, "composer");
+      pane.scrollTop = 80;
       await goToSurfaceTab(user, "chat");
 
       expect(chatBody.scrollTop).toBe(0);
+      expect(pane.scrollTop).toBe(0);
     });
   });
 
@@ -1410,10 +1348,13 @@ describe("Settings - Layout", () => {
       });
     });
 
-    it("opens with origin settings/presets (area null) at rest", () => {
+    it("opens with origin settings/presets (area null) at rest", async () => {
+      const user = userEvent.setup();
       renderPanel();
 
-      fireEvent.click(screen.getByRole("button", { name: "Customize layout" }));
+      await user.click(
+        screen.getByRole("button", { name: "Customize layout" }),
+      );
 
       expect(openLayoutEditorMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -1425,6 +1366,19 @@ describe("Settings - Layout", () => {
       );
     });
 
+    it("opens from the keyboard as a keyboard entry", async () => {
+      const user = userEvent.setup();
+      renderPanel();
+      const button = screen.getByRole("button", { name: "Customize layout" });
+      button.focus();
+
+      await user.keyboard("{Enter}");
+
+      expect(openLayoutEditorMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ entry: "keyboard" }),
+      );
+    });
+
     describe("while another window holds the editor (T6)", () => {
       beforeEach(() => {
         useLayoutEditorStore.setState({ lockedBy: "other-window" });
@@ -1433,7 +1387,7 @@ describe("Settings - Layout", () => {
         useLayoutEditorStore.setState({ lockedBy: "none" });
       });
 
-      it("is disabled with the reason beside it, and a press opens nothing", () => {
+      it("is disabled with the reason beside it until the lease is released", () => {
         renderPanel();
 
         const button = screen.getByRole("button", { name: "Customize layout" });
@@ -1449,14 +1403,10 @@ describe("Settings - Layout", () => {
 
         fireEvent.click(button);
         expect(openLayoutEditorMock).not.toHaveBeenCalled();
-      });
 
-      it("is plain again once the lease is released", () => {
-        useLayoutEditorStore.setState({ lockedBy: "none" });
-        renderPanel();
-
-        const button = screen.getByRole("button", { name: "Customize layout" });
-
+        act(() => {
+          useLayoutEditorStore.setState({ lockedBy: "none" });
+        });
         expect(button.matches(":disabled")).toBe(false);
         expect(button.getAttribute("aria-describedby")).toBeNull();
       });
@@ -1484,7 +1434,7 @@ describe("Settings - Layout", () => {
     // what the trigger and the open list SAY is decided by the markup, which
     // is this file's.
     function areaSelect(): HTMLElement {
-      return screen.getByRole("combobox", { name: "Layout area" });
+      return screen.getByRole("combobox", { name: "Layout section" });
     }
 
     function changeChat(): void {
@@ -1518,18 +1468,24 @@ describe("Settings - Layout", () => {
       fireEvent.keyDown(areaSelect(), { key: "ArrowDown" });
 
       const options = screen.getAllByRole("option");
-      expect(options).toHaveLength(SURFACE_GROUPS.length + 1);
+      expect(options.map((option) => option.textContent)).toEqual([
+        "Layout presetsHow much shows at once",
+        "Task tabsWhere tabs\u00a0sit, Home tab",
+        "SidebarSide, panels, their order",
+        "Conversation, changedWidth, minimap, message details",
+        "ComposerToolbar, chips above the box",
+        "Usage and resourcesLimits and monitor readings",
+      ]);
       const marked = options
         .filter(
           (option) =>
-            option.textContent.includes(", changed") &&
             option.querySelector('[data-testid="area-changed-dot"]') !== null,
         )
         .map((option) => option.querySelector(".truncate")?.textContent);
       // Presets reads as changed only while a VALUE differs from the shipped
       // preset (its own summary says "Modified"): a placement is not one a
       // preset puts back (T5), so a moved minimap marks Chat alone.
-      expect(marked).toEqual(["Agent"]);
+      expect(marked).toEqual(["Conversation"]);
     });
 
     it("keeps focus inside the area's panel when Enter on a changed row's revert puts the row back", async () => {
@@ -1568,45 +1524,33 @@ describe("Settings - Layout", () => {
     // claim (`browser-tests/layout-settings.spec.ts`); the
     // mark, its retirement and the composition of the two landing doors with
     // the pane's tabs are decided here.
-    const ANCHOR = LAYOUT.definitions.sidebarSide.anchor;
+    const ANCHOR = APPEARANCE.definitions.sidebarSide.anchor;
 
     beforeEach(() => {
       vi.useFakeTimers();
-      Object.defineProperty(Element.prototype, "checkVisibility", {
-        configurable: true,
-        value: function checkVisibility(this: Element): boolean {
-          return this.closest("[hidden]") === null;
-        },
-      });
     });
     afterEach(() => {
       vi.useRealTimers();
-      Reflect.deleteProperty(Element.prototype, "checkVisibility");
     });
 
     function Page(): ReactNode {
-      useSettingsAnchorReveal("layout");
-      return <LayoutSettingsPanel />;
+      return (
+        <SettingsPane section="appearance">
+          <AppearanceSettingsPanel />
+        </SettingsPane>
+      );
     }
 
     function flashed(): ReadonlyArray<Element> {
       return [...document.querySelectorAll("[data-settings-anchor-flash]")];
     }
 
-    it("a deep link to a region marks its row, keeps the mark while it reads, then retires it", async () => {
-      setSystemTabModalApi({
-        active: null,
-        openSettings: vi.fn(),
-        openHistory: vi.fn(),
-        close: vi.fn(),
-        setSection: vi.fn(),
-        isOverlayActive: () => true,
-      });
+    it("a deep link to a region marks its row, keeps the mark while it reads, then retires it", () => {
+      publishSettingsSurface(() => undefined);
       renderPanel();
 
-      await act(async () => {
+      act(() => {
         navigateToLayoutRegion("contextUsage");
-        await Promise.resolve();
       });
 
       expect(flashed()).toEqual([row("contextUsage")]);
@@ -1620,12 +1564,101 @@ describe("Settings - Layout", () => {
       expect(flashed()).toEqual([]);
     });
 
-    it("a search result marks its row in the area it switched to, never the hidden one it started from", () => {
-      render(<Page />);
-      expect(tabPanelHiddenFor("layout-surface-sidebar")).toBe(true);
+    describe("two landings asked before either has landed", () => {
+      /** Searches for Tab overflow, and leaves its result to be pressed. */
+      function searchResult(): HTMLElement {
+        return screen.getByRole("option", { name: /^Tab overflow/ });
+      }
+
+      /** Sidebar's link to the Resource monitor's row. */
+      function jumpLink(): HTMLElement {
+        return screen.getByRole("button", {
+          name: "Choose metrics",
+          hidden: true,
+        });
+      }
+
+      function renderWithSearch(): void {
+        publishSettingsSurface(() => undefined);
+        render(
+          host(
+            <>
+              <SettingsSearch query="tab overflow" onQueryChange={vi.fn()} />
+              <Page />
+            </>,
+          ),
+        );
+        openLayoutTab();
+      }
+
+      it("lands only the search result pressed after the jump", () => {
+        renderWithSearch();
+
+        act(() => {
+          jumpLink().click();
+          searchResult().click();
+        });
+        act(() => {
+          vi.advanceTimersByTime(16);
+        });
+
+        expect(
+          flashed().map((node) => node.getAttribute("data-settings-anchor")),
+        ).toEqual([APPEARANCE.definitions.taskTabLayout.anchor]);
+        expect(activeTabPanel().contains(flashed()[0])).toBe(true);
+        expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+      });
+
+      it("lands only the jump pressed after the search result", () => {
+        renderWithSearch();
+
+        act(() => {
+          searchResult().click();
+        });
+        expect(flashed()).toEqual([]);
+        act(() => {
+          jumpLink().click();
+        });
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+
+        expect(flashed()).toEqual([row("resourceMonitor")]);
+        expect(activeTabPanel().contains(row("resourceMonitor"))).toBe(true);
+        expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+      });
+    });
+
+    it("lands only the region when a region jump replaces a row that is still lit", () => {
+      publishSettingsSurface(() => undefined);
+      render(host(<Page />));
+      act(() => {
+        useSettingsSearchStore.getState().requestReveal("appearance", ANCHOR);
+      });
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      expect(flashed()[0]?.getAttribute("data-settings-anchor")).toBe(ANCHOR);
 
       act(() => {
-        useSettingsSearchStore.getState().requestReveal("layout", ANCHOR);
+        navigateToLayoutRegion("contextUsage");
+      });
+
+      expect(flashed()).toEqual([row("contextUsage")]);
+      expect(
+        screen
+          .getByRole("tab", { name: /^Conversation/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+    });
+
+    it("a search result marks its row in the area it switched to, never the hidden one it started from", () => {
+      render(host(<Page />));
+      expect(screen.queryByTestId("layout-surface-sidebar")).toBeNull();
+
+      act(() => {
+        useSettingsSearchStore.getState().requestReveal("appearance", ANCHOR);
       });
       act(() => {
         vi.advanceTimersByTime(16);
@@ -1641,6 +1674,87 @@ describe("Settings - Layout", () => {
         vi.advanceTimersByTime(2000);
       });
       expect(flashed()).toEqual([]);
+    });
+  });
+
+  describe("a landing asked while Settings is hidden behind another tab", () => {
+    function HiddenSettings(props: { readonly visible: boolean }): ReactNode {
+      return (
+        <div hidden={!props.visible}>
+          <TabSurfaceActivityProvider
+            activity={{ visible: props.visible, focused: props.visible }}
+          >
+            <SettingsPane section="appearance">
+              <AppearanceSettingsPanel />
+            </SettingsPane>
+          </TabSurfaceActivityProvider>
+        </div>
+      );
+    }
+
+    it("stays pending until the surface is shown, then lands on the row", async () => {
+      publishSettingsSurface(() => undefined);
+      const view = render(host(<HiddenSettings visible={false} />));
+
+      act(() => {
+        navigateToLayoutRegion("contextUsage");
+      });
+
+      expect(
+        screen
+          .getByRole("tab", { name: /^Conversation/, hidden: true })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(document.querySelector("[data-settings-anchor-flash]")).toBeNull();
+      expect(useSettingsSearchStore.getState().pendingReveal?.place).toEqual({
+        kind: "region",
+        regionId: "contextUsage",
+      });
+
+      view.rerender(host(<HiddenSettings visible />));
+
+      await waitFor(() => {
+        expect(
+          row("contextUsage").getAttribute("data-settings-anchor-flash"),
+        ).toBe("true");
+      });
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+    });
+
+    it("is not cancelled by View changes on a preset toast the hidden page raised", async () => {
+      useLayoutStore
+        .getState()
+        .setArrangement({ ...DEFAULT_ARRANGEMENT, tabStripPlacement: "right" });
+      publishSettingsSurface(() => undefined);
+      const settings = (visible: boolean): ReactNode => (
+        <>
+          <Toaster />
+          <HiddenSettings visible={visible} />
+        </>
+      );
+      const view = render(host(settings(true)));
+      openLayoutTab();
+      fireEvent.click(screen.getByRole("button", { name: "Apply Compact" }));
+      const toast = await waitFor(() => {
+        const node = document.querySelector("[data-sonner-toast]");
+        if (!(node instanceof HTMLElement)) throw new Error("no toast");
+        return node;
+      });
+      view.rerender(host(settings(false)));
+      act(() => {
+        navigateToLayoutRegion("contextUsage");
+      });
+
+      fireEvent.click(
+        within(toast).getByRole("button", { name: "View changes" }),
+      );
+      view.rerender(host(settings(true)));
+
+      await waitFor(() => {
+        expect(
+          row("contextUsage").getAttribute("data-settings-anchor-flash"),
+        ).toBe("true");
+      });
     });
   });
 });

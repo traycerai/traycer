@@ -230,10 +230,13 @@ function SelectLabel({
 function SelectItem({
   className,
   children,
+  align,
   retainEnabledAppearance = false,
   roomForCheck = true,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Item> & {
+  /** `start` keeps the check beside the first line of an option that has two. */
+  align?: "center" | "start";
   /** Not dimmed while disabled, for an item that says why it is off and dims its own name. */
   retainEnabledAppearance?: boolean;
   /** False for an item that is never the chosen one, so that another can stand right beside it. */
@@ -244,13 +247,19 @@ function SelectItem({
       data-slot="select-item"
       className={cn(
         "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&>span:last-child]:flex [&>span:last-child]:items-center [&>span:last-child]:gap-2",
+        align === "start" && "items-start",
         roomForCheck ? "pr-8" : "pr-1.5",
         retainEnabledAppearance && "data-disabled:opacity-100",
         className,
       )}
       {...props}
     >
-      <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
+      <span
+        className={cn(
+          "pointer-events-none absolute right-2 flex size-4 items-center justify-center",
+          align === "start" && "h-lh",
+        )}
+      >
         <SelectPrimitive.ItemIndicator>
           <CheckIcon className="pointer-events-none" />
         </SelectPrimitive.ItemIndicator>

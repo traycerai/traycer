@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 
@@ -9,17 +9,7 @@ import type { ReactElement } from "react";
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
-import { ChatSessionMessagesSurface } from "@/components/epic-canvas/renderers/chat-tile";
-import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
-import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
-import type { ThinkingTokensSource } from "@/components/chat/thinking-tokens-source";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import {
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -32,38 +22,16 @@ import {
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  CHAT_ID,
+  EPIC_ID,
+  HOST_ID,
+  SurfaceHarness,
+} from "./chat-session-messages-surface-support";
 
-const EPIC_ID = "epic-fade";
-const CHAT_ID = "chat-fade";
 const OTHER_CHAT_ID = "chat-fade-other";
-const HOST_ID = "host-fade";
-const TAB_ID = "tab-fade";
-const EMPTY_SET: ReadonlySet<string> = new Set();
-
-const IDLE_THINKING_SOURCE: ThinkingTokensSource = {
-  getState: () => ({ activeTurn: null, thinkingTokens: null }),
-  subscribe: () => () => undefined,
-};
-
-const EMPTY_RESTORE: ChatRestoreContextValue = {
-  accessRole: "owner",
-  activeHostId: HOST_ID,
-  activeTurnStatus: null,
-  localSnapshotsClearedAt: null,
-  restore: null,
-  restoreActionPending: false,
-  restoreCheckpoint: () => null,
-  accumulatedFileChanges: [],
-  undeliveredChangeCount: 0,
-  accumulatedSetComplete: true,
-  revertFileChanges: () => null,
-};
 
 const SAMPLE_MESSAGES = [makeMessageAt(1, "user", Date.UTC(2026, 0, 1, 12, 0))];
-
-function noop(): void {
-  return undefined;
-}
 
 interface FakeAnimation {
   playState: AnimationPlayState;
@@ -144,7 +112,7 @@ function installAnimateRecorder(): AnimateRecorder {
   };
 }
 
-function SurfaceHarness(props: {
+function FadeHarness(props: {
   readonly queryClient: QueryClient;
   readonly epicHandle: OpenedStoreForTest;
   readonly chatId: string;
@@ -152,65 +120,12 @@ function SurfaceHarness(props: {
   readonly snapshotLoaded: boolean;
   readonly surfaceVisible: boolean;
 }): ReactElement {
-  const subagentDrillIn = useSubagentDrillIn(props.snapshotLoaded);
   return (
-    <QueryClientProvider client={props.queryClient}>
-      <TooltipProvider>
-        <EpicSessionContext.Provider value={props.epicHandle}>
-          <TabHostContext.Provider value={HOST_ID}>
-            <CourierSkinContext value={props.courierSkin}>
-              <ChatSessionMessagesSurface
-                oldHistory={null}
-                snapshotLoaded={props.snapshotLoaded}
-                messageInput
-                layoutHandleRef={null}
-                thinkingTokensSource={IDLE_THINKING_SOURCE}
-                connectionStatus="open"
-                fatalClose={null}
-                preSnapshotRetries={null}
-                onRetry={noop}
-                preContent={null}
-                restoreContext={EMPTY_RESTORE}
-                node={{
-                  id: props.chatId,
-                  instanceId: "instance-fade",
-                  name: "Release helper",
-                }}
-                taskTitle="Release helper"
-                epicId={EPIC_ID}
-                viewTabId={TAB_ID}
-                tabHostId={HOST_ID}
-                workspaceRoots={[]}
-                messages={SAMPLE_MESSAGES}
-                activeTurnId={null}
-                transcriptWindow={null}
-                onVisibleOrdinalRangeChange={noop}
-                onFindReadOrdinalChange={noop}
-                baselineEpoch={1}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={EMPTY_SET}
-                backgroundItems={undefined}
-                scrollRequest={null}
-                onScrollRequestSettled={noop}
-                surfaceVisible={props.surfaceVisible}
-                systemOverlayActive={false}
-                getMessageActions={() => null}
-                nextStepActions={{ canSend: false, onSend: () => false }}
-                planActions={{
-                  epicId: EPIC_ID,
-                  chatId: props.chatId,
-                  canSend: false,
-                  pending: false,
-                  onImplement: () => false,
-                }}
-                composerOverlayHeight={0}
-                subagentDrillIn={subagentDrillIn}
-              />
-            </CourierSkinContext>
-          </TabHostContext.Provider>
-        </EpicSessionContext.Provider>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <SurfaceHarness
+      {...props}
+      messages={SAMPLE_MESSAGES}
+      frame={(surface) => surface}
+    />
   );
 }
 
@@ -267,7 +182,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("does not animate on the first render", () => {
     render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -283,7 +198,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("animates the new transcript container once from opacity 0 to 1 over 150 ms on a view switch", () => {
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -296,7 +211,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     expect(recorder.calls).toHaveLength(0);
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -325,7 +240,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     });
 
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -337,7 +252,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     const initialContainer = screen.getByTestId("chat-transcript-container");
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -354,7 +269,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("does not animate when surfaceVisible is false at the switch", () => {
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -365,7 +280,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -378,7 +293,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
     // Revealing the pane afterwards must not replay the skipped switch fade.
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -392,7 +307,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("does not animate when snapshotLoaded is false at the switch or when the snapshot later arrives", () => {
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -403,7 +318,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -415,7 +330,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     expect(recorder.calls).toHaveLength(0);
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -430,7 +345,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("skips a second fade while the first is still running, then fades once it has finished", () => {
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -442,7 +357,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
     // First switch starts the fade (playState === "running").
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -457,7 +372,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
     // Second switch while still running: no new animate call.
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -471,7 +386,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     // Once the first fade finishes, the next switch starts a new fade on the new container.
     firstFade.playState = "finished";
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -488,7 +403,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("cancels the running fade when surfaceVisible becomes false mid-fade and does not replay on reveal", () => {
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -499,7 +414,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -514,7 +429,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
     // Hide mid-fade: cancels the running animation.
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -527,7 +442,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
     // Reveal again: no new animation.
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -541,7 +456,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("cancels the running fade when motion is turned off mid-fade", () => {
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -552,7 +467,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -573,7 +488,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("does not animate when a different chat takes the surface with a different view", () => {
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -585,7 +500,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     const firstContainer = screen.getByTestId("chat-transcript-container");
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={OTHER_CHAT_ID}
@@ -602,7 +517,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   it("releases the fade reference once finished settles so hiding afterwards does not cancel it", async () => {
     const view = render(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -613,7 +528,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
 
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}
@@ -633,7 +548,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     // Hiding the pane after the fade has settled must not call cancel() on it:
     // the surface already dropped its reference when `finished` resolved.
     view.rerender(
-      <SurfaceHarness
+      <FadeHarness
         queryClient={queryClient}
         epicHandle={epicHandle}
         chatId={CHAT_ID}

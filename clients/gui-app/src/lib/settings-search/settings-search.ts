@@ -68,7 +68,7 @@ export interface SettingsSearchResult {
  * because they exist precisely for the queries the label cannot answer
  * ("dark mode", "proxy") — but under the label, so a row NAMED for the query
  * always beats a row that merely lists it. Group and section names are
- * scope words: they should let "terminal cursor" and "appearance font" work as
+ * scope words: they should let "terminal cursor" and "customization font" work as
  * two-word queries without letting the section name alone drag its whole page
  * of rows into the results. The description is last: it is a sentence, and a
  * sentence shares words with almost any query.
@@ -90,7 +90,7 @@ const SEARCH_KEYS: Array<{ name: string; weight: number }> = [
  * the row is the better answer: it is what the user came to change, and it
  * still carries the page's name in its breadcrumb, so nothing is lost by
  * ranking it first. The factors are tiny on purpose. A page whose own name is
- * the query ("Appearance") outscores its rows by far more than 4%, so it stays
+ * the query ("Providers") outscores its rows by far more than 4%, so it stays
  * on top; these only decide the near-ties.
  */
 const KIND_SCORE_FACTOR: Readonly<Record<SettingsSearchEntryKind, number>> = {
@@ -187,16 +187,15 @@ export function searchSettings(
  * A stable React key / test id for one result.
  *
  * The section alone is not unique (a page contributes many entries) and the
- * label alone is not either — "Theme" is both a group and the row inside it,
- * "Diagnostics" is two different pages, and "Terminal" appears under both
- * Appearance and Opening behavior. Section + anchor is unique by construction,
- * and the label closes the remaining gap for the anchorless entries that share
- * a page (Providers' seven concept rows).
+ * label alone is not either — "Diagnostics" is two different pages, and
+ * "Terminal" is a group in both Customization and Opening behavior. Section +
+ * anchor is unique by construction, and the label closes the remaining gap for
+ * the anchorless entries that share a page (Providers' seven concept rows).
  */
 export function settingsSearchResultKey(entry: SettingsSearchEntry): string {
-  // A launch result is told apart by the setting it launches: two of them can
-  // share a label ("Usage limits" is in the status bar and the header).
-  if (entry.launch !== null) return `${entry.section}:launch:${entry.launch}`;
+  // A region's result is told apart by its region: two of them can share a
+  // label.
+  if (entry.region !== null) return `${entry.section}:region:${entry.region}`;
   return `${entry.section}:${entry.anchor ?? entry.label}`;
 }
 

@@ -399,6 +399,7 @@ describe("useHistoryQuery", () => {
           query: "task-history",
         }),
         nowMs: Date.now(),
+        filterOptions: true,
       }),
     );
     expect(result.current.localContextMatchKey).toBe('["epic-alpha","local"]');
@@ -1391,6 +1392,46 @@ describe("useHistoryQuery", () => {
     });
   });
 
+  it("answers the same rows with no filter options when the caller draws none", () => {
+    testState.response = {
+      tasks: testState.tasks,
+      hasMore: false,
+      facets: {
+        repos: [
+          { repoIdentifier: { owner: "traycer", repo: "gui-app" }, count: 1 },
+        ],
+        workspaces: [
+          {
+            workspaceIdentifier: { hostId: "host-1", workspacePath: "/repo" },
+            count: 1,
+          },
+        ],
+        ownershipScopes: [],
+      },
+    };
+    const queried = (filterOptions: boolean) =>
+      renderHook(() =>
+        useHistoryQuery({
+          search: DEFAULT_HISTORY_SEARCH,
+          nowMs: Date.now(),
+          filterOptions,
+        }),
+      ).result.current.data;
+
+    const listed = queried(true);
+    const bare = queried(false);
+
+    expect(listed?.availableRepos).toEqual(["traycer/gui-app"]);
+    expect(listed?.availableWorkspaces).toHaveLength(1);
+    expect(bare?.availableRepos).toEqual([]);
+    expect(bare?.availableWorkspaces).toEqual([]);
+    expect(bare?.items).toEqual(listed?.items);
+    expect(bare?.items.map((item) => item.epicId)).toEqual([
+      "epic-beta",
+      "epic-alpha",
+    ]);
+  });
+
   describe("chat-host filter", () => {
     const hostSearch: HistorySearchState = {
       ...DEFAULT_HISTORY_SEARCH,
@@ -1637,7 +1678,11 @@ describe("useHistoryQuery", () => {
     it("requests and returns recent when epic.listTasks is absent from the negotiated manifest", () => {
       testState.listTasksVersion = false;
       const { result } = renderHook(() =>
-        useHistoryQuery({ search: createdSearch, nowMs: null }),
+        useHistoryQuery({
+          search: createdSearch,
+          nowMs: null,
+          filterOptions: true,
+        }),
       );
 
       expect(testState.requestCalls.at(-1)?.sort).toBe("recent");
@@ -1648,7 +1693,11 @@ describe("useHistoryQuery", () => {
     it("requests created-desc on a host at epic.listTasks 1.11", () => {
       testState.listTasksVersion = { major: 1, minor: 11 };
       const { result } = renderHook(() =>
-        useHistoryQuery({ search: createdSearch, nowMs: null }),
+        useHistoryQuery({
+          search: createdSearch,
+          nowMs: null,
+          filterOptions: true,
+        }),
       );
 
       expect(testState.requestCalls.at(-1)?.sort).toBe("created-desc");
@@ -1704,6 +1753,7 @@ describe("useHistoryQuery", () => {
           query: "context-peer-branch",
         }),
         nowMs: null,
+        filterOptions: true,
       }),
     );
 
@@ -1759,6 +1809,7 @@ describe("useHistoryQuery", () => {
           query: "context-refresh-branch",
         }),
         nowMs: null,
+        filterOptions: true,
       }),
     );
     await waitFor(() => {
@@ -1883,7 +1934,11 @@ describe("useHistoryQuery", () => {
     });
     const { result, rerender } = renderHook(
       ({ nextSearch }: { readonly nextSearch: HistorySearchState }) =>
-        useHistoryQuery({ search: nextSearch, nowMs: Date.now() }),
+        useHistoryQuery({
+          search: nextSearch,
+          nowMs: Date.now(),
+          filterOptions: true,
+        }),
       { initialProps: { nextSearch: search } },
     );
 
@@ -1919,7 +1974,11 @@ describe("useHistoryQuery", () => {
     });
     const { result, rerender } = renderHook(
       ({ nextSearch }: { readonly nextSearch: HistorySearchState }) =>
-        useHistoryQuery({ search: nextSearch, nowMs: Date.now() }),
+        useHistoryQuery({
+          search: nextSearch,
+          nowMs: Date.now(),
+          filterOptions: true,
+        }),
       { initialProps: { nextSearch: search } },
     );
 
@@ -1947,7 +2006,11 @@ function joined(
 function HistoryQueryHarness(props: {
   readonly search: HistorySearchState;
 }): ReactElement {
-  const result = useHistoryQuery({ search: props.search, nowMs: null });
+  const result = useHistoryQuery({
+    search: props.search,
+    nowMs: null,
+    filterOptions: true,
+  });
   return (
     <div>
       <button
@@ -2063,7 +2126,11 @@ function HistorySurfaceHarness(props: {
   readonly search: HistorySearchState;
   readonly nowMs: number;
 }): null {
-  useHistoryQuery({ search: props.search, nowMs: props.nowMs });
+  useHistoryQuery({
+    search: props.search,
+    nowMs: props.nowMs,
+    filterOptions: true,
+  });
   return null;
 }
 

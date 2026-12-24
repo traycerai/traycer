@@ -30,6 +30,7 @@ import {
   publishModalApi,
 } from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { epicPathname } from "@/lib/routes";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 import {
   createPersistentMemoryHistory,
   getHistoryController,
@@ -44,8 +45,10 @@ import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
   readRulesEditForTests,
   resetRulesEditForTests,
@@ -255,6 +258,8 @@ describe("useSystemPageBecomesModal", () => {
     });
     expect(useSettingsSectionStore.getState().section).toBe("host");
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+    // Nothing of Appearance was on the page, so nothing of it is on its way.
+    expect(useAppearancePageStore.getState().handoffPending).toBe(false);
   });
 
   it("turns the phone's History page into the History modal once the window is widened, keeping the link's search", async () => {
@@ -576,6 +581,26 @@ describe("useSystemPageBecomesModal", () => {
         expectHandOverEnded();
       },
     );
+
+    it("keeps a landing the person asked for before the step lands", async () => {
+      const { router, epicPath } = await widenFromPhoneDetail("");
+
+      act(() => {
+        setSystemTabModalApi(hostControl.modal);
+        navigateToSettingsAnchor("appearance", "newer-row");
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(epicPath);
+      });
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+
+      expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+        section: "appearance",
+        anchor: "newer-row",
+      });
+    });
 
     it("opens Settings over an older History flag the step lands on, and keeps the Rules edit", async () => {
       const { router, epicPath } = await widenFromPhoneDetail(

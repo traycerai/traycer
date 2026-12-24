@@ -3138,6 +3138,8 @@ export default tseslint.config(
     //     card's literals and the `--background` / `--primary` / … it sets
     //     inline are the thing being previewed; a token there would preview
     //     the current theme instead of the one under the cursor.
+    //     `ThemeScope` does the same for a whole subtree: it writes a theme's
+    //     registered tokens as custom properties and nothing else.
     //   - the onboarding diorama is artwork on `StandaloneShell`'s fixed dark
     //     backdrop (see the full-bleed note in AGENTS.md), with its own node
     //     palette that is deliberately not the app's tokens.
@@ -3151,6 +3153,7 @@ export default tseslint.config(
     files: [
       "src/components/settings/themes/theme-editor-panel.tsx",
       "src/components/settings/themes/theme-inspector.tsx",
+      "src/components/settings/themes/theme-scope.tsx",
       "src/components/onboarding/onboarding-diorama.tsx",
       "src/components/epic-canvas/renderers/managed-command-output-tile.tsx",
       "src/components/settings/panels/link-phone-qr-tile.tsx",
@@ -3216,7 +3219,7 @@ export default tseslint.config(
       "src/components/notifications/notification-indicator-icon.tsx",
       "src/components/notifications/notifications-popover.tsx",
       "src/components/resources/resource-monitor-popover.tsx",
-      "src/components/settings/panels/appearance-settings-panel.tsx",
+      "src/components/settings/appearance/tools-sections.tsx",
       "src/components/simulator-tile/simulator-surface.tsx",
       "src/components/ui/hover-card.tsx",
       "src/components/ui/shimmer.tsx",

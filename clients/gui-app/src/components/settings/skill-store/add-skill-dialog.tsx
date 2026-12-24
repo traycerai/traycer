@@ -41,7 +41,11 @@ import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { readErrorMessage } from "@/lib/read-error-message";
-import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
+import {
+  newSkillAppliesTo,
+  reachesBot,
+  type AppliesTo,
+} from "@/lib/skill-store/skill-applies-to";
 import {
   isLeftOut,
   notASkill,
@@ -62,7 +66,10 @@ import {
   type SkillRepositoryScanAnswer,
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
-import { NAME_ALREADY_HERE } from "@/lib/skill-store/skill-store-words";
+import {
+  NAME_ALREADY_HERE,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
@@ -106,6 +113,8 @@ function unreadableRepositoryMessage(
  */
 export function AddSkillDialog(props: {
   readonly environment: SkillsPickEnvironment;
+  /** The bot whose table it was opened from, which a skill starts on; null from anywhere else. */
+  readonly bot: BotPlace | null;
   /**
    * A repository imported already, as a link or `owner/repo`, which the dialog
    * looks up at once to import more of; null to start with nothing given.
@@ -115,13 +124,11 @@ export function AddSkillDialog(props: {
   readonly onAdded: (shownOn: "skills" | "activity") => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { environment } = props;
+  const { environment, bot } = props;
   const { environmentId } = environment;
   const [drop, setDrop] = useState<SkillDrop | null>(null);
   // Kept while a skill given is replaced by another.
-  const [appliesTo, setAppliesTo] = useState<AppliesTo>({
-    kind: "environment",
-  });
+  const [appliesTo, setAppliesTo] = useState(() => newSkillAppliesTo(bot));
   // What was given last: a slower file read or repository scan started before
   // a later action is dropped when it ends.
   const latestReadRef = useRef(0);
@@ -208,6 +215,7 @@ export function AddSkillDialog(props: {
                 appliesTo,
                 mode: reviewer ? mode : null,
                 becomesPullRequest,
+                missedBot: missedBot(bot, appliesTo),
               })
             }
           />
@@ -216,6 +224,7 @@ export function AddSkillDialog(props: {
           <RepositoryForm
             found={found}
             environment={environment}
+            bot={bot}
             list={list}
             settings={settings}
             repositories={repositories}
@@ -271,10 +280,19 @@ function repositoryToAdd(
     : null;
 }
 
+/** The bot, if what is added so does not reach it; null if it does, or outside a bot's table. */
+function missedBot(
+  bot: BotPlace | null,
+  appliesTo: AppliesTo,
+): BotPlace | null {
+  return bot === null || reachesBot(appliesTo, bot) ? null : bot;
+}
+
 /** The form for the repository found, by whether it has skills. */
 function RepositoryForm(props: {
   readonly found: SkillRepositoryFound | SkillRepositoryEmpty;
   readonly environment: SkillsPickEnvironment;
+  readonly bot: BotPlace | null;
   /** Null until read. */
   readonly list: SkillList | null;
   readonly settings: AddSettings;
@@ -284,7 +302,7 @@ function RepositoryForm(props: {
   readonly onChangeSource: () => void;
   readonly onCancel: () => void;
 }): ReactNode {
-  const { found, list, settings, repositories, writes } = props;
+  const { found, bot, list, settings, repositories, writes } = props;
   const { source } = found;
   const shared = {
     environment: props.environment,
@@ -313,10 +331,17 @@ function RepositoryForm(props: {
     <FoundRepositoryForm
       {...shared}
       found={found}
+      bot={bot}
       reviewer={settings.reviewer}
       importsMore={props.importsMore}
       onForgetRefusal={writes.forgetRefusal}
-      onImport={(choice) => writes.importSkills({ source, ...choice })}
+      onImport={(choice) =>
+        writes.importSkills({
+          source,
+          missedBot: missedBot(bot, choice.appliesTo),
+          ...choice,
+        })
+      }
     />
   );
 }

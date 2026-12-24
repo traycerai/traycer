@@ -74,7 +74,7 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
   "providers / the team on Laptop only": [
     "needs-host-line: No host running Acme can be reached. [Retry]",
   ],
-  // With no rows, all three paths show the empty gate below Add a host.
+  // With no rows, all three paths show the empty gate.
   [`host / ${NO_COMPUTER}`]: NO_HOSTS,
   [`worktrees / ${NO_COMPUTER}`]: NO_HOSTS,
   [`diagnostics / ${NO_COMPUTER}`]: NO_HOSTS,

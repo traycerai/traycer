@@ -22,6 +22,7 @@ export const settingsDetailsMutationKeys = {
   secretValueCreate: () => ["environment.secrets.values.create"] as const,
   secretAccessSave: () => ["environment.secrets.access.put"] as const,
   secretDestroy: () => ["environment.secrets.destroy"] as const,
+  secretsRemove: () => ["environment.secrets.remove"] as const,
   // Details' Retry of a removal: the versions read, then Remove again.
   secretRemovalRetry: () =>
     ["environment.secrets.destroy", "removal-retry"] as const,

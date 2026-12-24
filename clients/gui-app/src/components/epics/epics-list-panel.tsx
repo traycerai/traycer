@@ -287,6 +287,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   const history = useHistoryQuery({
     search,
     nowMs: props.historyNowMs,
+    filterOptions: true,
   });
   const {
     data,

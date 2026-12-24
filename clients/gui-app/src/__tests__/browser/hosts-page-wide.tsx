@@ -173,10 +173,6 @@ const BODIES: HostOverviewTabBodies = {
   updates: textBody("updates", ["Updates"]),
   providers: textBody("providers", ["Providers"]),
   variables: textBody("variables", ["Variables & shell"]),
-  worktrees: textBody("worktrees", [
-    "Cleanup · On · 1d    Agent worktrees · Allow    Missing folders · Recover",
-    "No worktrees match these filters.",
-  ]),
   ports: textBody("ports", ["Ports"]),
   simulators: textBody("simulators", ["Simulators"]),
   data: textBody("data", ["Data"]),
@@ -185,7 +181,7 @@ const BODIES: HostOverviewTabBodies = {
 
 export function DetailPane(): ReactNode {
   const isMobile = useIsMobileViewport();
-  const [tab, setTab] = useState<HostOverviewTab>("worktrees");
+  const [tab, setTab] = useState<HostOverviewTab>("ports");
   return (
     <div
       data-testid="fixture-host-detail"

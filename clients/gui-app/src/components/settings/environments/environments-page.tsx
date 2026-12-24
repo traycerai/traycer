@@ -858,6 +858,7 @@ function EnvironmentsMasterDetailFrame(props: {
     <SettingsMasterDetail
       phoneDetailHidden={false}
       railLabel="Environments"
+      railSize="default"
       mobileSelect={null}
       rail={props.leftListPane}
     >
