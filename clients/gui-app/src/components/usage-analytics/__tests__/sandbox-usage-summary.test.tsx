@@ -385,4 +385,52 @@ describe("SandboxUsageSummary", () => {
     ).toBeDefined();
     expect(screen.queryByText("$1.25")).toBeNull();
   });
+
+  it("keeps a task's report-only rows in order while the report reloads, then drops a sandbox the new answer lacks", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+      sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
+    ];
+    const smaller = { ...row, sandboxId: "sandbox-b", settledAmountMc: 500 };
+    const { rerender } = render(
+      <SandboxUsageSummary
+        scope="task"
+        loading={false}
+        summary={summary({ sandboxes: [smaller, row] })}
+        onSelect={null}
+      />,
+    );
+    const bodyRows = (): (string | null)[][] =>
+      within(screen.getByTestId("task-sandbox-usage"))
+        .getAllByRole("row")
+        .slice(1)
+        .map((tableRow) =>
+          within(tableRow)
+            .getAllByRole("cell")
+            .map((cell) => cell.textContent),
+        );
+    expect(bodyRows().map((cells) => cells[0])).toEqual(["Alpha", "Beta"]);
+    rerender(
+      <SandboxUsageSummary
+        scope="task"
+        loading
+        summary={null}
+        onSelect={null}
+      />,
+    );
+    expect(bodyRows()).toEqual([
+      ["Alpha", "Loading…", "Loading…", "Loading…"],
+      ["Beta", "Loading…", "Loading…", "Loading…"],
+    ]);
+    expect(screen.getByText("Loading sandbox usage…")).toBeDefined();
+    rerender(
+      <SandboxUsageSummary
+        scope="task"
+        loading={false}
+        summary={summary({ sandboxes: [smaller] })}
+        onSelect={null}
+      />,
+    );
+    expect(bodyRows().map((cells) => cells[0])).toEqual(["Beta"]);
+  });
 });
