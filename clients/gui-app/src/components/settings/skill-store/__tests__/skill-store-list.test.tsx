@@ -281,6 +281,8 @@ describe("the columns' filters", () => {
     await user.click(within(again).getByRole("button", { name: "Clear" }));
     await showsRows("alpha");
     expect(ticked(again, "Release 2.1")).toBe("false");
+    // The button is gone, and the keyboard goes on in the filter.
+    expect(again.contains(document.activeElement)).toBe(true);
     expect(funnel("Source").textContent).toBe("1");
   });
 
@@ -592,6 +594,22 @@ describe("the table's row numbers", () => {
       expect(table().getAttribute("aria-rowcount")).toBe("8");
     });
     expect(rowIndexes()).toEqual(upTo(8));
+  });
+});
+
+describe("a heading that folds", () => {
+  it("scrolls into view, since a long group folded from its middle ends above it", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    const user = mountWorld();
+    await findListRow("gamma");
+    await groupBy(user, "Who gets it");
+    const folded = heading("Release 2.1");
+    scrolled.mockClear();
+
+    await user.click(folded);
+
+    expect(scrolled.mock.contexts).toEqual([folded]);
+    scrolled.mockRestore();
   });
 });
 
