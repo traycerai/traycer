@@ -553,6 +553,21 @@ describe("useSettingsAnchorReveal", () => {
       expect(pending()).toBeNull();
     });
 
+    it("hands the time it held a request on to the surface that takes it over", () => {
+      const view = render(covered(true));
+      armReveal(ANCHOR);
+      flushFrames(300);
+      act(() => {
+        useSettingsSearchStore.getState().beginRevealHandoff();
+      });
+      view.unmount();
+
+      render(covered(false));
+      flushFrame();
+
+      expect(flashedElement()).not.toBeNull();
+    });
+
     it("runs the deadline of a missing row only while the pane is on screen", () => {
       const missing = (isCovered: boolean): ReactNode => (
         <CoveredSurface

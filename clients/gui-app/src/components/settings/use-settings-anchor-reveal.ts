@@ -24,6 +24,9 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
  */
 const REVEAL_DEADLINE_MS = 3000;
 
+/** The time left out of a request's deadline, for a surface that takes it over. */
+const heldMsByRequest = new WeakMap<SettingsRevealRequest, number>();
+
 /**
  * How long the found element stays marked.
  *
@@ -155,18 +158,11 @@ export function useSettingsAnchorReveal(
 ): void {
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
   const clearReveal = useSettingsSearchStore((state) => state.clearReveal);
-  // How long this surface has kept the request from landing. Outside the
-  // effect below, which runs again for the same request.
-  const heldRef = useRef<{ request: SettingsRevealRequest | null; ms: number }>(
-    { request: null, ms: 0 },
-  );
 
   useEffect(() => {
     if (pendingReveal === null || pendingReveal.place !== null) return;
-    if (heldRef.current.request !== pendingReveal) {
-      heldRef.current = { request: pendingReveal, ms: 0 };
-    }
-    const held = heldRef.current;
+    // Its own count from here: a surface beside this one can be held longer.
+    let heldMs = heldMsByRequest.get(pendingReveal) ?? 0;
     let frame = 0;
     let lookedAt = Date.now();
 
@@ -174,7 +170,8 @@ export function useSettingsAnchorReveal(
       const now = Date.now();
       const pane = paneRef.current;
       if (pane !== null && !canLandIn(pane)) {
-        held.ms += now - lookedAt;
+        heldMs += now - lookedAt;
+        heldMsByRequest.set(pendingReveal, heldMs);
         lookedAt = now;
         frame = requestAnimationFrame(attempt);
         return;
@@ -184,7 +181,7 @@ export function useSettingsAnchorReveal(
       // outlived its deadline must not fire just because its element happens
       // to be on screen when a watcher finally looks.
       const expired =
-        now - pendingReveal.requestedAt - held.ms >= REVEAL_DEADLINE_MS;
+        now - pendingReveal.requestedAt - heldMs >= REVEAL_DEADLINE_MS;
       if (
         expired ||
         (pane !== null &&
