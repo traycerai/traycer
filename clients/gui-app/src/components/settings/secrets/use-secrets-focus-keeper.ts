@@ -31,15 +31,9 @@ export function pendingFocusProps(pending: boolean): {
   return { tabIndex: -1, "data-pending-focus": pending ? "" : undefined };
 }
 
-/**
- * Where a control waits out its own pending write: the form it sits in, else
- * its row's marked place (a removed key's opener).
- */
-function pendingSpot(held: HeldFocus): HTMLElement | null {
-  const spot =
-    held.control.closest("[data-pending-focus]") ??
-    held.row?.querySelector("[data-pending-focus]") ??
-    null;
+/** Where a control waits out its own pending write: the form it sits in. */
+function pendingSpot(control: Element): HTMLElement | null {
+  const spot = control.closest("[data-pending-focus]");
   return takesFocus(spot) ? spot : null;
 }
 
@@ -54,17 +48,21 @@ interface HeldFocus {
   readonly control: Element;
   readonly panel: Element | null;
   readonly row: Element | null;
-  /** In `data-selection-controls`: select-all, or the bar over the selected. */
+  /** In `data-selection-controls`: the header's, or the bar over the selected. */
   readonly selecting: boolean;
 }
 
-/** Select-all, else the first row that is not being removed; null for neither. */
+/**
+ * The header's first selection control, Select or Select all, else the first
+ * row that is not being removed; null for neither.
+ */
 function selectionFocus(
   header: HTMLElement | null,
   region: HTMLElement,
 ): HTMLElement | null {
-  const all = header?.querySelector("[data-selection-controls] button") ?? null;
-  if (takesFocus(all)) return all;
+  const first =
+    header?.querySelector("[data-selection-controls] button") ?? null;
+  if (takesFocus(first)) return first;
   const controls = region.querySelectorAll(
     "[data-secret-mode]:not([data-removing]) button:not([aria-disabled='true'])",
   );
@@ -73,7 +71,7 @@ function selectionFocus(
 
 /**
  * The open panel's focus, else the row's "⋯"; from the selection's controls,
- * select-all or a row; else Add secret, else the page.
+ * the header's or a row; else Add secret, else the page.
  */
 function focusTarget(
   held: HeldFocus,
@@ -107,16 +105,16 @@ const FOCUS_CHANGES = {
  * gives way to its rows, a button is replaced or disabled), it moves to the
  * panel it was in while that panel is still open, else to its row's "⋯"
  * while the row is still there, else to "Add secret", else to the page
- * itself. From select-all or the bar over the selected secrets it moves to
- * select-all, or to the first row left once nothing can be selected, before
- * "Add secret". It watches the page and the header's own controls, from
- * whatever among them already has focus when it starts. Only focus the page
- * lost is moved: focus the person put elsewhere, another tile included, or
- * dropped on nothing while the control still took it, stays there.
+ * itself. From the header's selection controls or the bar over the selected
+ * secrets it moves to the header's first one, or to the first row left once
+ * nothing can be selected, before "Add secret". It watches the page and the
+ * header's own controls, from whatever among them already has focus when it
+ * starts. Only focus the page lost is moved: focus the person put elsewhere,
+ * another tile included, or dropped on nothing while the control still took
+ * it, stays there.
  *
- * A control disabled for its own pending write parks the focus on its form,
- * or its row's marked place, and gets it back once enabled again, unless the
- * person has moved it since.
+ * A control disabled for its own pending write parks the focus on its form
+ * and gets it back once enabled again, unless the person has moved it since.
  * `region` takes focus last, so it has `tabIndex={-1}` while this runs.
  *
  * Returns the move from the bar, for the confirmation over it: focus is in
@@ -149,9 +147,8 @@ export function useSecretsFocusKeeper(
     };
     // Focus still parked goes back to its control once the control is
     // enabled. A write that ends without it (the control gone, or kept
-    // disabled with only Close or Cancel left) moves focus off a form or
-    // panel only script can focus, to that panel's own focus; a parked opener
-    // is a control and keeps it.
+    // disabled with only Close or Cancel left) moves focus off the form,
+    // which only script can focus, to its panel's own focus.
     const unpark = (): boolean => {
       if (parked === null) return false;
       const { from, at } = parked;
@@ -168,9 +165,7 @@ export function useSecretsFocusKeeper(
         return true;
       }
       parked = null;
-      if (at.tabIndex < 0) {
-        moveFrom(heldAt(at));
-      }
+      moveFrom(heldAt(at));
       return true;
     };
     const restore = (): void => {
@@ -183,7 +178,7 @@ export function useSecretsFocusKeeper(
         if (!left) held = null;
         return;
       }
-      const spot = held.control.isConnected ? pendingSpot(held) : null;
+      const spot = held.control.isConnected ? pendingSpot(held.control) : null;
       if (spot !== null && held.control instanceof HTMLElement) {
         parked = { from: held.control, at: spot };
         spot.focus({ preventScroll: true });

@@ -110,6 +110,7 @@ const MOCK_TEAM_SANDBOX_ENTRY = {
 };
 export const MOCK_HOST_DIRECTORY = {
   onChange: () => ({ dispose() {} }),
+  knownHostIds: () => [MOCK_HOST_ENTRY.hostId, poolEntry.hostId],
   getLocalEntry: () =>
     hostDirectoryTestState.teamSandboxForCurrentChat ? null : MOCK_HOST_ENTRY,
   getLocalHostId: () =>

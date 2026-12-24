@@ -214,8 +214,8 @@ export function introDraftMarkedAs(
 /**
  * The open new task a press of New task opens again, `null` for none. Where
  * drafts have tabs, only an untouched one (`untouched`): a press is for a
- * clean composer, so with something in the open one it opens a fresh draft,
- * and the one with text keeps its text in Drafts. The installed mobile app
+ * clean composer, so with something in the open one it opens a fresh draft
+ * beside it, and the one with text keeps its tab. The installed mobile app
  * has one composer and keeps its open new task whatever it holds.
  */
 function openNewTaskDraftId(): string | null {

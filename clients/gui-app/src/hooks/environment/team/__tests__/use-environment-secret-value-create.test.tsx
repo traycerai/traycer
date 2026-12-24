@@ -143,7 +143,7 @@ describe("useEnvironmentSecretValueCreateMutation", () => {
     const allowed = renderWriter(harness, SETTINGS_ENV_ID);
     const refused = renderWriter(harness, NAMED_ENV_ID);
     await waitFor(() => {
-      expect(allowed.result.current.environmentKeys).toBe(true);
+      expect(allowed.result.current.form).toBe("environment");
       expect(refused.result.current.enabled).toBe(false);
     });
     expect(allowed.result.current.enabled).toBe(true);
