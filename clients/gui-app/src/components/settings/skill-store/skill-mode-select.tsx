@@ -55,18 +55,16 @@ export function SkillModeSelect<Setting extends SkillSetting>({
           off: true,
         },
     ) ?? props.options;
-  // An option that turns off while it is highlighted loses the focus, and the
-  // arrows with it: the first one still on takes it over.
-  const list = useRef<HTMLDivElement>(null);
+  // An option that turns off can no longer hold the focus, so the browser has
+  // dropped it by the time this runs, and the arrows with it: the first one
+  // still on takes it over.
+  const lastFocused = useRef<HTMLElement | null>(null);
   const offNow = options.map(({ off }) => off).join();
   useLayoutEffect(() => {
-    const focused = document.activeElement;
-    if (
-      list.current?.contains(focused) === true &&
-      focused?.hasAttribute("data-disabled") === true
-    )
-      list.current
-        .querySelector<HTMLElement>('[role="option"]:not([data-disabled])')
+    if (lastFocused.current?.hasAttribute("data-disabled") === true)
+      lastFocused.current
+        .closest('[role="listbox"]')
+        ?.querySelector<HTMLElement>('[role="option"]:not([data-disabled])')
         ?.focus();
   }, [offNow]);
   return (
@@ -103,7 +101,13 @@ export function SkillModeSelect<Setting extends SkillSetting>({
             </SelectTrigger>
           </span>
         </TooltipWrapper>
-        <SelectContent ref={list} align="end" className="w-[min(90vw,24rem)]">
+        <SelectContent
+          align="end"
+          className="w-[min(90vw,24rem)]"
+          onFocus={(event) => {
+            lastFocused.current = event.target;
+          }}
+        >
           {options.map(({ setting, description, off }) => (
             <SelectItem
               key={setting}
