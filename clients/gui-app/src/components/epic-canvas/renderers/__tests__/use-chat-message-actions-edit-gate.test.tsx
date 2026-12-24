@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useReducer, type ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -11,9 +11,11 @@ import {
   useChatMessageActions,
   type ChatMessageActionsInput,
 } from "@/components/epic-canvas/renderers/use-chat-message-actions";
-import type {
-  ChatTileUiAction,
-  InlineEditState,
+import {
+  chatTileUiReducer,
+  createInitialChatTileUiState,
+  type ChatTileUiAction,
+  type InlineEditState,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
@@ -375,15 +377,78 @@ describe("an open edit while the chat's agent is being installed", () => {
     expect(editUserMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("sends nothing when the revert question is answered", () => {
-    const { editUserMessage, result } = pressSave(true);
+  /**
+   * An edit whose Save has asked the revert question while the agent was
+   * ready, over the tile's own UI state.
+   */
+  function askRevertQuestion() {
+    const { window, messages } = windowWithAGap();
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const input = inputWith({
+      messages,
+      transcriptWindow: window,
+      chatActions: fakeChatActions(editUserMessage),
+    });
+    const { result, rerender } = renderHook(
+      (props: { readonly agentInstalling: boolean }) => {
+        const [ui, dispatchUi] = useReducer(chatTileUiReducer, {
+          ...createInitialChatTileUiState(),
+          inlineEdit: editOf("m-1"),
+        });
+        return useChatMessageActions({
+          ...input,
+          agentInstalling: props.agentInstalling,
+          dispatchUi,
+          activeInlineEdit: ui.inlineEdit,
+          revertOnEditOpen: ui.revertOnEditOpen,
+          revertOnEditRevertArtifacts: ui.revertOnEditRevertArtifacts,
+        });
+      },
+      { wrapper, initialProps: { agentInstalling: false } },
+    );
+    const actions = result.current.messageActionsFor(rowFor("m-1"));
+    if (actions?.type !== "user" || actions.editing === null) {
+      throw new Error("Expected the open edit");
+    }
+    const { onSubmit } = actions.editing;
+    act(() => {
+      onSubmit();
+    });
+    expect(result.current.revertOnEdit.open).toBe(true);
+    expect(editUserMessage).not.toHaveBeenCalled();
+    return { editUserMessage, result, rerender };
+  }
+
+  interface RevertAnswers {
+    readonly onRevert: (revertArtifacts: boolean) => void;
+    readonly onDontRevert: () => void;
+  }
+
+  it.each([
+    ["Revert", (question: RevertAnswers) => question.onRevert(true)],
+    ["Don't revert", (question: RevertAnswers) => question.onDontRevert()],
+  ] as const)(
+    "sends nothing when %s answers a question asked before the install began",
+    (_name, answer) => {
+      const { editUserMessage, result, rerender } = askRevertQuestion();
+      rerender({ agentInstalling: true });
+
+      act(() => {
+        answer(result.current.revertOnEdit);
+      });
+
+      expect(editUserMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends the edit once when the revert question is answered with no install", () => {
+    const { editUserMessage, result } = askRevertQuestion();
 
     act(() => {
-      result.current.revertOnEdit.onRevert(true);
       result.current.revertOnEdit.onDontRevert();
     });
 
-    expect(editUserMessage).not.toHaveBeenCalled();
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
   });
 });
 
