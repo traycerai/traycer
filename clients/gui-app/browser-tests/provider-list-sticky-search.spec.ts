@@ -7,7 +7,9 @@ import { boxOf, fixture } from "./support/fixtures.ts";
 // The real `ProviderMcpTab` over forty servers, in the Providers page's section
 // pane. From `md` up the search stays at the pane's top while the rows pass
 // under it, filled with the colour of the surface it sits on; on a phone it
-// scrolls away with them. Sticky position and paint are layout: jsdom has none.
+// scrolls away with them, as it does in a window under 30rem tall. A row
+// focused from below stops under the bar. Sticky position, paint and focus
+// scrolling are layout: jsdom has none.
 
 async function openList(
   page: Page,
@@ -66,6 +68,36 @@ test.describe("desktop", () => {
     await expect(search).toBeInViewport({ ratio: 1 });
   });
 
+  test("stops a row focused with Shift+Tab from below under the bar, not behind it", async ({
+    page,
+  }) => {
+    await openList(page, "page");
+    const pane = page.getByTestId("pane");
+    await page.getByText("tool-39", { exact: true }).scrollIntoViewIfNeeded();
+    await pane.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      const rows = element.querySelectorAll<HTMLElement>("button");
+      rows[rows.length - 1]?.focus();
+    });
+    const bar = page.locator("[data-settings-sticky-toolbar]");
+    const hidden: string[] = [];
+    let checked = 0;
+
+    // Far enough back that the pane has had to scroll up many times over.
+    for (let press = 0; press < 40; press += 1) {
+      await page.keyboard.press("Shift+Tab");
+      const focused = page.locator(":focus");
+      const barBox = await boxOf(bar);
+      const box = await boxOf(focused);
+      checked += 1;
+      if (box.y < barBox.y + barBox.height - 0.5)
+        hidden.push(`press ${String(press)} at ${String(box.y)}`);
+    }
+
+    expect(checked).toBe(40);
+    expect(hidden).toEqual([]);
+  });
+
   for (const surface of ["page", "dialog"] as const) {
     test(`fills behind the search with the ${surface}'s own colour, light and dark`, async ({
       page,
@@ -88,6 +120,19 @@ test.describe("desktop", () => {
       expect(seen[0]).not.toBe(seen[1]);
     });
   }
+});
+
+test.describe("short desktop window", () => {
+  test.use({ viewport: { width: 1000, height: 440 } });
+
+  test("lets the search scroll away with its rows", async ({ page }) => {
+    const search = await openList(page, "page");
+    await expect(search).toBeInViewport();
+
+    await page.getByText("tool-39", { exact: true }).scrollIntoViewIfNeeded();
+
+    await expect(search).not.toBeInViewport();
+  });
 });
 
 test.describe("phone", () => {

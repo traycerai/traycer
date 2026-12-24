@@ -1083,7 +1083,7 @@ function ProviderMcpTabBody(props: {
       />
 
       {!projectNeedsWorkspace ? (
-        <div className={SETTINGS_STICKY_TOOLBAR}>
+        <div {...SETTINGS_STICKY_TOOLBAR}>
           <ProviderListSearch
             query={searchQuery}
             onQueryChange={setSearchQuery}

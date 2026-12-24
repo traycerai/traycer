@@ -14,6 +14,7 @@ import type {
 } from "@traycer/protocol/host/provider-native-schemas";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { SETTINGS_STICKY_TOOLBAR_CLEARANCE } from "@/components/settings/settings-row-layout";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -471,7 +472,7 @@ export function FixtureTab(): ReactNode {
     >
       <div
         data-testid="pane"
-        className="-mx-5 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:overflow-y-auto"
+        className={`-mx-5 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:overflow-y-auto ${SETTINGS_STICKY_TOOLBAR_CLEARANCE}`}
       >
         {tab}
       </div>

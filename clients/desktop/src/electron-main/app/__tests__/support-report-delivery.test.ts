@@ -17,6 +17,7 @@ import {
   type Transport,
   type TransportMakeRequestResponse,
 } from "@sentry/core";
+import { REPORT_WITHOUT_DIAGNOSTICS } from "../support-report-without-diagnostics";
 
 interface CapturedAttachment {
   readonly filename: string;
@@ -27,6 +28,7 @@ interface CapturedAttachment {
 
 interface CapturedHint {
   readonly event_id: string;
+  readonly data: string | undefined;
   readonly captureContext: {
     readonly tags: Record<string, string>;
     readonly contexts?: Record<string, unknown>;
@@ -1081,6 +1083,31 @@ describe("DesktopSupportService.submitReport - includeDiagnostics gate", () => {
     expect(tags.fingerprint).toBe("fp:v1:gate");
     expect(tags.correlationId).toBe("corr-gate");
   });
+
+  it.each([
+    { type: "idea" as const, includeDiagnostics: false, marked: true },
+    { type: "bug" as const, includeDiagnostics: false, marked: true },
+    { type: "idea" as const, includeDiagnostics: true, marked: false },
+  ])(
+    "marks a $type with Diagnostics $includeDiagnostics for stripping ($marked) and keeps the error's ids off an idea sent without them",
+    async ({ type, includeDiagnostics, marked }) => {
+      const service = buildService(null);
+      await service.freezeEvidence(KEY, null);
+      await service.submitReport(
+        { ...diagnosticsForm, type, includeDiagnostics },
+        KEY,
+      );
+      const hint = lastHint();
+      const wordsOnly = type === "idea" && !includeDiagnostics;
+      expect(hint.data).toBe(marked ? REPORT_WITHOUT_DIAGNOSTICS : undefined);
+      expect(hint.captureContext.tags.fingerprint).toBe(
+        wordsOnly ? undefined : "fp:v1:gate",
+      );
+      expect(hint.captureContext.tags.correlationId).toBe(
+        wordsOnly ? undefined : "corr-gate",
+      );
+    },
+  );
 
   it("includes the gated tags and a registry context when on", async () => {
     const service = buildService(null);

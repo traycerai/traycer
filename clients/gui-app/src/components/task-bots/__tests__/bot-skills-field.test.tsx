@@ -30,6 +30,13 @@ import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
 const TASK_ID = "task-roadmap";
 
+const viewport = vi.hoisted(() => ({ isMobile: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>();
+  return { ...actual, useIsMobileViewport: () => viewport.isMobile };
+});
+
 const settings = {
   active: null,
   openSettings: vi.fn(),
@@ -41,6 +48,7 @@ const settings = {
 
 afterEach(() => {
   cleanup();
+  viewport.isMobile = false;
   resetTeamPageHarness();
   setSystemTabModalApi(null);
   settings.openSettings.mockClear();
@@ -204,6 +212,8 @@ describe("the number beside a bot's Skills", () => {
   ): {
     readonly showPage: (open: boolean) => void;
     readonly rereadList: () => Promise<void>;
+    readonly settled: () => Promise<void>;
+    readonly forgetBuiltIns: () => void;
   } {
     const source = personalPoolSource();
     if (source.kind !== "pool") throw new Error("Personal is a pool.");
@@ -251,6 +261,15 @@ describe("the number beside a bot's Skills", () => {
     const view = render(tree(false));
     return {
       showPage: (open) => view.rerender(tree(open)),
+      settled: () =>
+        waitFor(() => expect(harness.queryClient.isFetching()).toBe(0)),
+      forgetBuiltIns: () =>
+        harness.queryClient.removeQueries({
+          predicate: (query) =>
+            JSON.stringify(query.queryKey).includes(
+              "environment.builtInSkills.list",
+            ),
+        }),
       rereadList: async () => {
         const userId = useAuthStore.getState().profile?.userId ?? null;
         await act(() =>
@@ -353,6 +372,105 @@ describe("the number beside a bot's Skills", () => {
     }).showPage(true);
 
     await screen.findByRole("tab", { name: /^Skills\s*2$/ });
+    expect(fieldLabel()).toBe("Skills");
+  });
+
+  it("drops the number when the list can't be read again, though the last answer is still held", async () => {
+    const shell = shellWithSkills(2);
+    const { showPage, rereadList } = mountBesidePage(
+      shell,
+      "chat-reread-failed",
+      shippedSkillsHandlers([]),
+    );
+    showPage(true);
+    await bothCount(2);
+    showPage(false);
+
+    shell.failing.set("list", { kind: "no_response" });
+    await expect(rereadList()).rejects.toThrow();
+
+    await waitFor(() => expect(fieldLabel()).toBe("Skills"));
+  });
+
+  it.each([
+    "built-ins fail",
+    "built-ins never answer",
+    "Deleted fails",
+    "Deleted never answers",
+  ])(
+    "drops an earlier visit's number when on the next visit the %s",
+    async (problem) => {
+      const shell = shellWithSkills(2);
+      const listed = shippedSkillsHandlers([]);
+      const builtIns = { answer: "listed" };
+      const { showPage, settled, forgetBuiltIns } = mountBesidePage(
+        shell,
+        `chat-${problem}`,
+        {
+          ...listed,
+          "environment.builtInSkills.list": () => {
+            if (builtIns.answer === "fails") throw new Error("unread");
+            const answer = {
+              outcome: "listed" as const,
+              release: "app-v1",
+              skills: [],
+            };
+            return builtIns.answer === "never"
+              ? new Promise<typeof answer>(() => undefined)
+              : answer;
+          },
+        },
+      );
+      showPage(true);
+      await bothCount(2);
+      await settled();
+      showPage(false);
+
+      if (problem.startsWith("built-ins")) {
+        builtIns.answer = problem === "built-ins fail" ? "fails" : "never";
+        forgetBuiltIns();
+      }
+      if (problem === "Deleted fails")
+        shell.failing.set("deleted", { kind: "no_response" });
+      if (problem === "Deleted never answers") shell.hold("deleted");
+      showPage(true);
+
+      await waitFor(() => expect(fieldLabel()).toBe("Skills"));
+      showPage(false);
+      expect(fieldLabel()).toBe("Skills");
+    },
+  );
+
+  it("shows no number, not a 0, once the page counts no skills", async () => {
+    const shell = shellWithSkills(2);
+    const { showPage, rereadList, settled } = mountBesidePage(
+      shell,
+      "chat-empty",
+      shippedSkillsHandlers([]),
+    );
+    showPage(true);
+    await bothCount(2);
+
+    shell.skills = [];
+    await rereadList();
+    await screen.findByRole("tab", { name: "Skills" });
+    await settled();
+
+    expect(fieldLabel()).toBe("Skills");
+  });
+
+  it("shows no number on a phone", async () => {
+    const { showPage } = mountBesidePage(
+      shellWithSkills(2),
+      "chat-phone",
+      shippedSkillsHandlers([]),
+    );
+    showPage(true);
+    await bothCount(2);
+
+    viewport.isMobile = true;
+    showPage(false);
+
     expect(fieldLabel()).toBe("Skills");
   });
 });

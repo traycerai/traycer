@@ -973,4 +973,70 @@ describe("MembersView pending writes", () => {
     await host.settle({ outcome: "changed" });
     await waitFor(() => expect(confirm.disabled).toBe(false));
   });
+
+  it.each([
+    {
+      other: { outcome: "changed" },
+      own: { outcome: "last_admin" },
+    },
+    {
+      other: { outcome: "last_admin" },
+      own: { outcome: "changed" },
+    },
+  ] as const)(
+    "keeps the Admin question through another member's $other.outcome write, then holds it while its own is sent and answered $own.outcome",
+    async ({ other, own }) => {
+      const user = userEvent.setup();
+      const host = heldAnswer<EnvironmentMembersSetRoleResponse>();
+      const sent = vi.fn(host.answer);
+      renderWired({
+        members: [ADMIN, EDITOR, VIEWER],
+        handlers: { "environment.members.setRole": sent },
+        send: () => undefined,
+      });
+      await user.click(screen.getByRole("combobox", { name: "Role for Vera" }));
+      await user.click(await screen.findByRole("option", { name: "Editor" }));
+      await user.click(
+        screen.getByRole("combobox", { name: "Role for Priya" }),
+      );
+      await user.click(await screen.findByRole("option", { name: "Admin" }));
+      const dialog = await screen.findByTestId("members-role-change");
+      const confirm = within(dialog).getByTestId<HTMLButtonElement>(
+        "members-role-change-confirm",
+      );
+      const cancel = within(dialog).getByRole<HTMLButtonElement>("button", {
+        name: "Cancel",
+      });
+
+      await host.settle(other);
+      await waitFor(() => expect(confirm.disabled).toBe(false));
+      expect(screen.getByTestId("members-role-change")).toBe(dialog);
+      expect(
+        within(dialog).queryByTestId("members-role-change-refusal"),
+      ).toBeNull();
+
+      await user.click(confirm);
+      await waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+      expect(cancel.disabled).toBe(true);
+      await user.keyboard("{Escape}");
+      await user.click(within(dialog).getByRole("button", { name: "Close" }));
+      await user.click(confirm);
+      expect(screen.getByTestId("members-role-change")).toBe(dialog);
+      expect(sent).toHaveBeenCalledTimes(2);
+
+      await host.settle(own);
+      if (own.outcome === "changed") {
+        await waitFor(() =>
+          expect(screen.queryByTestId("members-role-change")).toBeNull(),
+        );
+        return;
+      }
+      await within(dialog).findByTestId("members-role-change-refusal");
+      expect(cancel.disabled).toBe(false);
+      await user.click(cancel);
+      await waitFor(() =>
+        expect(screen.queryByTestId("members-role-change")).toBeNull(),
+      );
+    },
+  );
 });

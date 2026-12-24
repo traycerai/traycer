@@ -170,12 +170,10 @@ export function SkillsForPick(props: {
     listing.list === undefined
       ? undefined
       : listedRows(listing.list.groups).length;
-  useKeepBotSkillCount(
-    props.pick,
-    list.data,
-    rowCount,
-    listing.shipped.kind !== "listed",
-  );
+  useKeepBotSkillCount(props.pick, list.data, rowCount, {
+    lists: status === "ready",
+    builtIns: listing.shipped.kind === "listed",
+  });
   return (
     <>
       <Tabs

@@ -226,10 +226,21 @@ export interface MergedNotificationsActions {
   readonly clear: (row: MergedNotificationRow) => void;
   readonly clearAll: () => void;
   readonly markAllAsRead: () => void;
-  /** These rows and no other, for a gesture made over a filtered list. */
-  readonly markRowsAsRead: (rows: readonly MergedNotificationRow[]) => void;
-  /** These rows and no other. A row no clear reaches by id is left. */
-  readonly clearRows: (rows: readonly MergedNotificationRow[]) => void;
+  /**
+   * These rows and no other, for a gesture made over a filtered list. Resolves
+   * once the last is answered, with how many of the cloud's are still unread.
+   */
+  readonly markRowsAsRead: (
+    rows: readonly MergedNotificationRow[],
+  ) => Promise<number>;
+  /**
+   * These rows and no other, each only while it is still as it was given: one
+   * read or raised again meanwhile is left. Resolves once the last is
+   * answered, with how many were not cleared.
+   */
+  readonly clearRows: (
+    rows: readonly MergedNotificationRow[],
+  ) => Promise<number>;
   /**
    * View consumption for one entity - the cloud counterpart of the v1
    * `host.notifications.markRead {kind:"entity"}` RPC, which in cloud mode
@@ -735,6 +746,11 @@ export function useFilteredNotificationTargets(
   const cloudConnected = useCloudNotificationsStore(
     (state) => state.connectionState === "connected",
   );
+  // What `cloudAuthorizedNow` asks at each write, as a rendered fact: without
+  // it a row's write is refused, so it is not in a count either.
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
   const hostConnected = useNotificationResolveHostId() !== null;
   return useMergedNotificationSelector((rows) =>
     bulkTargets(
@@ -742,6 +758,7 @@ export function useFilteredNotificationTargets(
         ? filteredRows(rows, severities, categories, unreadOnly)
         : EMPTY_ROWS,
       cloudConnected,
+      cloudAuthorized,
       hostConnected,
     ),
   );
@@ -769,23 +786,45 @@ const bulkTargets = weakMapMemoize(
   (
     shown: readonly MergedNotificationRow[],
     cloudConnected: boolean,
+    cloudAuthorized: boolean,
     hostConnected: boolean,
-  ): FilteredNotificationTargets => ({
-    shownCount: shown.length,
-    unread: shown.filter(
-      (row) =>
-        row.readAt === null &&
-        (row.source !== "cloud" || cloudConnected) &&
-        (row.source !== "host" ||
-          hostConnected ||
-          parseFeedId(row.feedId)?.originHostId !== null),
-    ),
-    clearable: shown.filter(
-      (row) =>
-        isRowClearableById(row) && (row.source !== "cloud" || cloudConnected),
-    ),
-  }),
+  ): FilteredNotificationTargets => {
+    const reachable = shown.filter((row) => {
+      switch (row.source) {
+        case "app-local":
+          return true;
+        case "global":
+          return cloudAuthorized;
+        case "cloud":
+          return cloudAuthorized && cloudConnected;
+        case "host":
+          return (
+            cloudAuthorized &&
+            (hostConnected || parseFeedId(row.feedId)?.originHostId !== null)
+          );
+      }
+    });
+    return {
+      shownCount: shown.length,
+      unread: reachable.filter((row) => row.readAt === null),
+      clearable: reachable.filter(isRowClearableById),
+    };
+  },
 );
+
+/** Whether two readings of one row are the same occurrence in the same state. */
+export function isSameRowState(
+  left: MergedNotificationRow,
+  right: MergedNotificationRow,
+): boolean {
+  return (
+    left.feedId === right.feedId &&
+    left.createdAt === right.createdAt &&
+    left.readAt === right.readAt &&
+    left.resolvedAt === right.resolvedAt &&
+    left.severity === right.severity
+  );
+}
 
 /**
  * Whether a clear can name this one row. A host clears its rows only all
@@ -1924,8 +1963,8 @@ function useNotificationReadDispatch() {
     async (
       entryId: string,
       bulkFeed: NotificationFeedDispatchContext | null,
-    ): Promise<void> => {
-      if (!canMutateCloudEntry(entryId, originatingAccountId)) return;
+    ): Promise<boolean> => {
+      if (!canMutateCloudEntry(entryId, originatingAccountId)) return false;
       const readAt = Date.now();
       const overlayToken = nextCloudEntryReadOverlayToken();
       const cloudStore = useCloudNotificationsStore.getState();
@@ -1937,7 +1976,7 @@ function useNotificationReadDispatch() {
         accountId: originatingAccountId,
         overlayEpoch: cloudStore.overlayEpoch,
       });
-      await cloudMarkRead
+      return cloudMarkRead
         .mutateAsync({
           entryId,
           readAt,
@@ -1946,7 +1985,10 @@ function useNotificationReadDispatch() {
           byOccurrence: false,
           mutationContext: { originatingAccountId, current: null },
         })
-        .catch(() => undefined);
+        .then(
+          (result) => result.status === "applied",
+          () => false,
+        );
     },
     [canMutateCloudEntry, cloudMarkRead, originatingAccountId],
   );
@@ -2792,20 +2834,21 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   return useMemo(
     () => ({
       ...readActions,
-      markRowsAsRead: (rows) => {
+      markRowsAsRead: async (rows) => {
         if (!isCurrentFeed(renderedFeed) || liveFeedModeSettling.current)
-          return;
+          return rows.length;
         for (const row of rows)
           if (row.source !== "cloud") readActions.markAsRead(row);
-        void mapWithConcurrency(
+        const marked = await mapWithConcurrency(
           rows.filter((row) => row.source === "cloud"),
           CLOUD_ROWS_AT_ONCE,
           (row) => markCloudRowRead(row.sourceId, renderedFeed),
         );
+        return marked.filter((applied) => !applied).length;
       },
-      clearRows: (rows) => {
+      clearRows: async (rows) => {
         if (!isCurrentFeed(renderedFeed) || liveFeedModeSettling.current)
-          return;
+          return rows.length;
         const clearable = rows.filter(isRowClearableById);
         const from = (source: MergedNotificationSource) =>
           clearable.filter((row) => row.source === source);
@@ -2815,25 +2858,44 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           ),
         );
         // A clear made without the verdict is a deferred cloud delete.
-        if (cloudAuthorizedNow())
+        const roomAuthorized = cloudAuthorizedNow();
+        if (roomAuthorized)
           globalClear(new Set(from("global").map((row) => row.sourceId)));
-        void mapWithConcurrency(
-          from("cloud").map((row) => row.sourceId),
+        const clearCloudRow = async (
+          row: MergedNotificationRow,
+        ): Promise<boolean> => {
+          const live = rowFromCloudFeedId({
+            feedMode: "cloud",
+            cloudRow: getNotificationHostPlane().copyRows[row.feedId],
+          });
+          // Asked again for each: the last is sent long after the press.
+          if (
+            live === null ||
+            !isSameRowState(live, row) ||
+            !isCurrentFeed(renderedFeed) ||
+            !canMutateCloudEntry(row.sourceId, originatingAccountId)
+          )
+            return false;
+          return cloudClear
+            .mutateAsync({
+              entryId: row.sourceId,
+              mutationContext: { originatingAccountId, current: null },
+            })
+            .then(
+              (result) => result.status === "applied",
+              () => false,
+            );
+        };
+        const cleared = await mapWithConcurrency(
+          from("cloud"),
           CLOUD_ROWS_AT_ONCE,
-          async (entryId) => {
-            if (
-              !isCurrentFeed(renderedFeed) ||
-              !canMutateCloudEntry(entryId, originatingAccountId)
-            )
-              return;
-            // A row whose clear failed stays listed; the rest still go.
-            await cloudClear
-              .mutateAsync({
-                entryId,
-                mutationContext: { originatingAccountId, current: null },
-              })
-              .catch(() => undefined);
-          },
+          clearCloudRow,
+        );
+        return (
+          rows.length -
+          from("app-local").length -
+          (roomAuthorized ? from("global").length : 0) -
+          cleared.filter(Boolean).length
         );
       },
       markAllAsRead: () => {

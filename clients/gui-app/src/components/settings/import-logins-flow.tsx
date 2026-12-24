@@ -560,7 +560,7 @@ function SiteChecklist(props: {
             />
           </div>
           <div className="flex items-center justify-between text-ui-xs text-muted-foreground">
-            <span>
+            <span aria-live="polite">
               <ImportSelectionCount
                 selected={selected.length}
                 total={sites.length}

@@ -617,8 +617,11 @@ describe("<ImportLoginsDialog /> choose-sites step", () => {
     search("example");
     press("Select none");
     expect(
-      screen.getByText("1 of 3 sites selected · 1 outside this filter"),
-    ).not.toBeNull();
+      screen
+        .getByText("1 of 3 sites selected · 1 outside this filter")
+        .closest("[aria-live]")
+        ?.getAttribute("aria-live"),
+    ).toBe("polite");
 
     search("nothing-matches");
     for (const name of ["Select all", "Select none"])

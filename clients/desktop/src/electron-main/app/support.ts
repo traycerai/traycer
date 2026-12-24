@@ -70,6 +70,7 @@ import {
   earlierHostLogRecords,
   earlierHostLogSection,
 } from "./support-host-log-evidence";
+import { REPORT_WITHOUT_DIAGNOSTICS } from "./support-report-without-diagnostics";
 import {
   REPORT_LOG_TAIL_MAX_BYTES,
   REPORT_OTHER_HOST_LOG_MAX_BYTES,
@@ -495,6 +496,8 @@ export class DesktopSupportService {
     // gated by it - they are the report's own identity, not "diagnostics" in
     // the privacy sense, and travel below independent of this flag.
     const includeDiagnostics = form.includeDiagnostics;
+    // An idea is not about the error it may have been opened from.
+    const wordsOnly = !includeDiagnostics && form.type === "idea";
     const processMetrics = includeDiagnostics
       ? await handleGetMetrics().catch((err: unknown) => {
           log.error("[support] failed to collect process metrics", { err });
@@ -620,6 +623,7 @@ export class DesktopSupportService {
             // dashes), so reusing it here instead of a per-call id is the
             // whole mechanism.
             event_id: eventId,
+            ...(includeDiagnostics ? {} : { data: REPORT_WITHOUT_DIAGNOSTICS }),
             captureContext: {
               tags: {
                 // The report's own identity - always attached regardless of
@@ -640,7 +644,7 @@ export class DesktopSupportService {
                       layer0Status: layer0StatusTag(snapshot.host.layer0),
                     }
                   : {}),
-                ...(privateDiagnostics?.fingerprint == null
+                ...(privateDiagnostics?.fingerprint == null || wordsOnly
                   ? {}
                   : { fingerprint: privateDiagnostics.fingerprint }),
                 // Sub-clustering only - deliberately not part of
@@ -652,7 +656,7 @@ export class DesktopSupportService {
                 privateDiagnostics?.stackFamily != null
                   ? { stackFamily: privateDiagnostics.stackFamily }
                   : {}),
-                ...(privateDiagnostics === undefined
+                ...(privateDiagnostics === undefined || wordsOnly
                   ? {}
                   : { correlationId: privateDiagnostics.correlationId }),
               },

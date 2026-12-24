@@ -55,9 +55,17 @@ export const SETTINGS_ROW_STACK = {
 
 /**
  * A list's scope, search and filter, held at the top of a scrolling pane that
- * is padded `pt-4` while its rows pass under. Desktop only: a phone keeps the
- * height for rows. The fill follows the surface Settings is drawn on, a dialog
- * or a tab.
+ * is padded `pt-4` while its rows pass under. Desktop only, and not in a window
+ * too short to spare the height: there it scrolls away, as on a phone. The fill
+ * follows the surface Settings is drawn on, a dialog or a tab. Spread it: the
+ * pane reads the mark (`SETTINGS_STICKY_TOOLBAR_CLEARANCE`).
  */
-export const SETTINGS_STICKY_TOOLBAR =
-  "flex flex-col gap-3 bg-background in-data-[slot=dialog-content]:bg-popover md:sticky md:-top-4 md:z-10 md:-mt-3 md:-mb-2 md:pt-3 md:pb-2";
+export const SETTINGS_STICKY_TOOLBAR = {
+  "data-settings-sticky-toolbar": "",
+  className:
+    "flex flex-col gap-3 bg-background in-data-[slot=dialog-content]:bg-popover md:[@media(min-height:30rem)]:sticky md:-top-4 md:z-10 md:-mt-3 md:-mb-2 md:pt-3 md:pb-2",
+} as const;
+
+/** For the pane: a row focused from below stops under the bar, not behind it. */
+export const SETTINGS_STICKY_TOOLBAR_CLEARANCE =
+  "md:has-data-[settings-sticky-toolbar]:scroll-pt-24";

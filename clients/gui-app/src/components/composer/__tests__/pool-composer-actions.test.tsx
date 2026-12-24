@@ -1176,7 +1176,11 @@ describe("PoolComposerActions", () => {
       read.resolve({ data: catalogue });
     });
     expect(harness.createSandbox).not.toHaveBeenCalled();
+    // The price counts once it has been on screen for half a second.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 501);
     await pressStart();
+    vi.useRealTimers();
     await useStagedSandboxStore
       .getState()
       .pick(destination, STAGED_NEW_TARGET, null);

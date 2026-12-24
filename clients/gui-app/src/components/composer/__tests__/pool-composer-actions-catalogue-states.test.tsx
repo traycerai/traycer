@@ -126,6 +126,11 @@ function renderActions() {
   );
 }
 
+/** Moves the clock past the half second a press-loaded price takes to count. */
+function seePrice(): void {
+  vi.setSystemTime(Date.now() + 501);
+}
+
 function startButton(): HTMLElement {
   return screen.getByRole("button", { name: "Start a sandbox" });
 }
@@ -145,6 +150,7 @@ async function failedCatalogue(): Promise<HTMLElement> {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
   harness.user = userWith(
     userSubscription({
       totalPlanCredits: 100,
@@ -178,6 +184,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   useAuthStore.setState({
     status: "signed-out",
@@ -187,17 +194,83 @@ afterEach(() => {
 });
 
 describe("PoolComposerActions while the sandbox catalogue has not answered", () => {
-  it("shows Start a sandbox disabled beside Connect a computer while the catalogue loads", () => {
-    harness.getSandboxCatalogue.mockReturnValue(new Promise(() => undefined));
+  it("starts nothing on a press while the first read loads, shows the price, then creates on a fresh press", async () => {
+    const read = Promise.withResolvers<SandboxCatalogueFetchResult>();
+    harness.getSandboxCatalogue.mockReturnValue(read.promise);
     renderActions();
+    expect(startButton().hasAttribute("disabled")).toBe(false);
 
-    expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
-    expect(startButton().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(startButton());
+    await act(async () => {
+      read.resolve(OFFERED);
+      await read.promise;
+    });
+
+    await screen.findByText(NOT_STARTED);
+    expect(offerText()).toContain("an hour");
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+    seePrice();
+    fireEvent.click(startButton());
+    await waitFor(() => expect(harness.createSandbox).toHaveBeenCalledTimes(1));
   });
 
-  it("only shows the price on the first press after a failed read, and creates on the second", async () => {
+  it("creates nothing for a pointer press that went down before the price and came up after it", async () => {
+    const read = Promise.withResolvers<SandboxCatalogueFetchResult>();
+    harness.getSandboxCatalogue.mockReturnValue(read.promise);
+    renderActions();
+    fireEvent.pointerDown(startButton());
+    await act(async () => {
+      read.resolve(OFFERED);
+      await read.promise;
+    });
+    await waitFor(() => expect(offerText()).toContain("an hour"));
+    seePrice();
+
+    fireEvent.click(startButton(), { detail: 1 });
+
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it.each(["Enter", " "])(
+    "creates nothing while %j is held on a menu row across the catalogue's answer, and once on a fresh press",
+    async (key) => {
+      const read = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      harness.getSandboxCatalogue.mockReturnValue(read.promise);
+      renderActions();
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Host: none selected" }),
+        { button: 0 },
+      );
+      const teamRow = (await screen.findAllByRole("menuitem"))[1];
+      expect(teamRow.getAttribute("aria-disabled")).not.toBe("true");
+      const hold = (): void => {
+        for (let n = 0; n < 20; n += 1)
+          fireEvent.keyDown(teamRow, { key, repeat: true });
+      };
+
+      fireEvent.keyDown(teamRow, { key });
+      hold();
+      await act(async () => {
+        read.resolve(OFFERED);
+        await read.promise;
+      });
+      await waitFor(() => expect(teamRow.textContent).toContain("an hour"));
+      seePrice();
+      hold();
+
+      expect(harness.createSandbox).not.toHaveBeenCalled();
+      expect(teamRow.isConnected).toBe(true);
+      fireEvent.keyUp(teamRow, { key });
+      fireEvent.keyDown(teamRow, { key });
+      await waitFor(() =>
+        expect(harness.createSandbox).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ environmentId: "team-env" }),
+        ),
+      );
+    },
+  );
+
+  it("only shows the price on the first press after a failed read, and creates on a press made once it was seen", async () => {
     harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
     const button = await failedCatalogue();
     harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
@@ -206,8 +279,12 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
 
     await screen.findByText(NOT_STARTED);
     expect(offerText()).toContain("an hour");
+    // Within half a second of the price appearing: not an answer to it.
+    fireEvent.click(button);
+    expect(screen.queryByText(NOT_STARTED)).not.toBeNull();
     expect(harness.createSandbox).not.toHaveBeenCalled();
 
+    seePrice();
     fireEvent.click(button);
 
     await waitFor(() =>
@@ -229,6 +306,7 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
     harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
     fireEvent.click(button, { detail: 1 });
     await screen.findByText(NOT_STARTED);
+    seePrice();
 
     fireEvent.click(button, { detail: 2 });
 
@@ -337,6 +415,7 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
     expect(screen.queryByText(NOT_STARTED)).toBeNull();
     expect(harness.createSandbox).not.toHaveBeenCalled();
 
+    seePrice();
     fireEvent.click(teamRow);
 
     await waitFor(() =>

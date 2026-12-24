@@ -1,3 +1,5 @@
+import { cn } from "@/lib/utils";
+import { SETTINGS_STICKY_TOOLBAR_CLEARANCE } from "@/components/settings/settings-row-layout";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -99,7 +101,10 @@ export function SettingsModalContent(
               than by each panel, so a bespoke panel cannot opt out of it. */}
         <div
           data-settings-panel-pane
-          className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          className={cn(
+            "relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto",
+            SETTINGS_STICKY_TOOLBAR_CLEARANCE,
+          )}
         >
           <SettingsPanelForSection
             section={section === "host" ? requested : section}

@@ -111,11 +111,15 @@ export function autoCleanupRunSummaryLine(counts: {
   return parts.join(", ");
 }
 
-/** What turning cleanup on starts, asked before it does. */
+/**
+ * What turning cleanup on starts, asked before it does. The host's first pass
+ * comes 30 seconds after the setting changes and counts the days already
+ * passed, and a clean Git status says nothing about files Git ignores.
+ */
 export function autoCleanupTurnOnExplanation(inactivityDays: number): string {
   const days =
     inactivityDays === 1 ? "1 day" : `${String(inactivityDays)} days`;
-  return `Worktrees on this host that go unused for ${days} will be deleted without asking you. It only takes ones with no uncommitted changes, whose work is merged or pushed. A deleted worktree can't be brought back.`;
+  return `Starting about 30 seconds after you turn this on, Traycer can delete worktrees on this host that have been unused for ${days}, without asking you. It skips any that are in use, have uncommitted changes, or have work that isn't merged or pushed. Files Git ignores, such as .env, are deleted with the worktree. This can't be undone.`;
 }
 
 /**

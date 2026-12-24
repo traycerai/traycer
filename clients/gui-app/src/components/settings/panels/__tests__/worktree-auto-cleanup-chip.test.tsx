@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -390,12 +391,14 @@ describe("WorktreeAutoCleanupChip", () => {
         await user.click(toggle);
         const dialog = await screen.findByTestId("confirm-destructive-dialog");
         expect(dialog.textContent).toContain(
-          `go unused for ${named} will be deleted`,
+          `Starting about 30 seconds after you turn this on, Traycer can delete worktrees on this host that have been unused for ${named}, without asking you.`,
         );
         expect(dialog.textContent).toContain(
-          "no uncommitted changes, whose work is merged or pushed",
+          "It skips any that are in use, have uncommitted changes, or have work that isn't merged or pushed.",
         );
-        expect(dialog.textContent).toContain("can't be brought back");
+        expect(dialog.textContent).toContain(
+          "Files Git ignores, such as .env, are deleted with the worktree. This can't be undone.",
+        );
         await waitFor(() =>
           expect(document.activeElement).toBe(
             screen.getByTestId("confirm-cancel"),
@@ -419,6 +422,73 @@ describe("WorktreeAutoCleanupChip", () => {
       expect(requests).toEqual([{ enabled: true, expectedRevision: 4 }]);
     },
   );
+
+  it("writes once for two quick presses of Turn on, and nothing for presses on a question already dismissed", async () => {
+    // jsdom computes no animation; this keeps the closed question in the
+    // document until its `animationend`, as its exit does.
+    let animation = "enter";
+    const computed = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element, pseudo) => {
+        const real = computed(element, pseudo);
+        if (element.getAttribute("data-slot") !== "dialog-content") return real;
+        return new Proxy(real, {
+          get: (target, property) => {
+            if (property === "animationName") return animation;
+            const value: unknown = Reflect.get(target, property);
+            if (typeof value !== "function") return value;
+            return (...args: ReadonlyArray<unknown>): unknown =>
+              Reflect.apply(value, target, args);
+          },
+        });
+      },
+    );
+    const writes: boolean[] = [];
+    let policy = policyFixture({ revision: 4 });
+    renderChip(
+      clientWithPolicy({
+        get: () => policy,
+        set: (request) => {
+          writes.push(request.enabled);
+          policy = policyFixture({ ...request, revision: 5 });
+          return policy;
+        },
+      }),
+      noop,
+    );
+    await openPopover();
+    const toggle = await loadedCleanupToggle();
+    const endExit = (): void => {
+      const done = new Event("animationend", { bubbles: true });
+      Object.defineProperty(done, "animationName", { value: "exit" });
+      act(() => {
+        screen.getByTestId("confirm-destructive-dialog").dispatchEvent(done);
+      });
+    };
+
+    fireEvent.click(toggle);
+    const dismissed = await screen.findByTestId("confirm-destructive-dialog");
+    animation = "exit";
+    fireEvent.keyDown(dismissed, { key: "Escape" });
+    const late = screen.getByRole("button", { name: "Turn on" });
+    fireEvent.keyDown(late, { key: "Enter" });
+    fireEvent.click(late);
+    endExit();
+    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+
+    animation = "enter";
+    fireEvent.click(toggle);
+    const turnOn = await screen.findByRole("button", { name: "Turn on" });
+    animation = "exit";
+    fireEvent.click(turnOn);
+    fireEvent.click(turnOn);
+    endExit();
+
+    await waitFor(() =>
+      expect(toggle.getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(writes).toEqual([true]);
+  });
 
   it("sends the current revision with a preset threshold change", async () => {
     const requests: Array<{

@@ -3146,7 +3146,8 @@ describe("skill news under a filter", () => {
       queryClient
         .getMutationCache()
         .getAll()
-        .map((mutation) => mutation.state.variables);
+        .map((mutation) => mutation.state.variables)
+        .filter((variables) => isSeenMove(variables));
   }
 
   it("leaves a shown line unread when reading it would read a hidden older row", async () => {
@@ -3189,4 +3190,53 @@ describe("skill news under a filter", () => {
       expect(moves()).toEqual([{ environmentId: "env-personal", upTo: 300 }]),
     );
   });
+
+  it("leaves skill news out of a filtered Clear, and reads it on an unfiltered one", async () => {
+    useAppLocalNotificationsStore.getState().activateIdentity("user-a");
+    useAppLocalNotificationsStore.getState().upsert({
+      id: "local-row",
+      updatedAt: 50,
+      readAt: null,
+      kind: "stream.transport.error",
+      sourceRef: "local-row",
+      payload: null,
+      message: "Worktree failed",
+      detail: null,
+    });
+    useSkillChangeLinesStore.setState({
+      userId: "user-a",
+      lines: [changedWithoutApprovalLine(1, 500)],
+    });
+    // `done` off: a filter that hides none of the rows here.
+    const moves = renderForMoves("done");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Clear 1…" }));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "1 more shown can't be cleared this way, so it stays too.",
+    );
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() =>
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]),
+    );
+    expect(moves()).toEqual([]);
+
+    act(() => {
+      resetPopoverFilters();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Clear all…" }));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() =>
+      expect(moves()).toEqual([{ environmentId: "env-1", upTo: 500 }]),
+    );
+  });
 });
+
+/** A move of the seen moment, among whatever else was written. */
+function isSeenMove(variables: unknown): boolean {
+  return (
+    typeof variables === "object" &&
+    variables !== null &&
+    "environmentId" in variables &&
+    "upTo" in variables
+  );
+}

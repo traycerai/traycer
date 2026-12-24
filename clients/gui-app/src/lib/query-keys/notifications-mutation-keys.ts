@@ -10,6 +10,9 @@ export const notificationsMutationKeys = {
   cloudMarkAllRead: () => ["notifications.cloudFeed.markAllRead"] as const,
   cloudClear: () => ["notifications.cloudFeed.clear"] as const,
   cloudClearAll: () => ["notifications.cloudFeed.clearAll"] as const,
+  /** A whole gesture over the rows a filter shows, from press to last row. */
+  markShownRead: () => ["notifications.markShownRead"] as const,
+  clearShown: () => ["notifications.clearShown"] as const,
   loadMore: () => ["notifications.loadMore"] as const,
   loadMoreAttention: () => ["notifications.loadMoreAttention"] as const,
   loadMoreUnreadRecent: () => ["notifications.loadMoreUnreadRecent"] as const,

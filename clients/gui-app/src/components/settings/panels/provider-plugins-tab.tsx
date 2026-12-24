@@ -389,7 +389,7 @@ function ProviderPluginsTabBody({
         localError={localError}
       />
 
-      <div className={SETTINGS_STICKY_TOOLBAR}>
+      <div {...SETTINGS_STICKY_TOOLBAR}>
         <PluginsScopeToolbar
           multiScope={multiScope}
           effectiveScope={effectiveScope}

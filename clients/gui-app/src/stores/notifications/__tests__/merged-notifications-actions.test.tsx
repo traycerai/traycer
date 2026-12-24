@@ -38,6 +38,7 @@ import {
 import {
   globalFeedId,
   useAttentionNotificationIds,
+  useFilteredNotificationTargets,
   useMergedNotificationRow,
   useMergedNotificationRows,
   useMergedNotificationsActions,
@@ -3373,8 +3374,9 @@ describe("bulk actions over chosen rows", () => {
       });
       const result = renderChosen();
 
+      let left: Promise<number> | null = null;
       act(() => {
-        result.current.actions[verb](result.current.rows);
+        left = result.current.actions[verb](result.current.rows);
       });
 
       await waitFor(() => expect(sends).toHaveLength(4));
@@ -3393,12 +3395,14 @@ describe("bulk actions over chosen rows", () => {
         });
       }
 
+      // The one failed send is what is left.
+      await expect(left).resolves.toBe(1);
       expect([...sentIds].sort()).toEqual(ids);
       expect(mostInFlight).toBe(4);
     },
   );
 
-  it("clearRows takes the chosen app-local and room rows and no other", () => {
+  it("clearRows takes the chosen app-local and room rows and no other", async () => {
     bindHostClient();
     useAppLocalNotificationsStore.getState().activateIdentity("user-actions");
     for (const id of ["chosen", "kept"])
@@ -3410,8 +3414,8 @@ describe("bulk actions over chosen rows", () => {
       });
     const result = renderChosen();
 
-    act(() => {
-      result.current.actions.clearRows(
+    await act(async () => {
+      await result.current.actions.clearRows(
         result.current.rows.filter((row) => row.originHostId === "chosen"),
       );
     });
@@ -3421,7 +3425,7 @@ describe("bulk actions over chosen rows", () => {
     ]);
   });
 
-  it("clearRows leaves a failure that happened again after its row was chosen", () => {
+  it("clearRows leaves a failure that happened again after its row was chosen", async () => {
     bindHostClient();
     const failure = chatStreamErrorNotification({
       hostId: "host-a",
@@ -3439,10 +3443,55 @@ describe("bulk actions over chosen rows", () => {
         updatedAt: failure.updatedAt + 1_000,
       });
     });
-    act(() => {
-      result.current.actions.clearRows(chosen);
+    await act(async () => {
+      await result.current.actions.clearRows(chosen);
     });
 
     expect(result.current.rows).toHaveLength(1);
+  });
+
+  it("counts no room or cloud row while the session is not verified", () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    useAppLocalNotificationsStore.getState().activateIdentity("user-actions");
+    emitChatStreamErrorNotification({
+      hostId: "host-a",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      details: unsupportedDetails(),
+    });
+    seedGlobal([
+      {
+        id: "invite",
+        createdAt: 5,
+        readAt: null,
+        event: {
+          kind: NOTIFICATION_EVENT_TYPES.INVITED,
+          epicId: "epic-1",
+          actorName: "Grace",
+        },
+      },
+    ]);
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-a", 1, null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 10,
+    });
+    useCloudNotificationsStore.setState({ connectionState: "connected" });
+    const { result } = renderHook(() => useFilteredNotificationTargets(true), {
+      wrapper: createWrapper(),
+    });
+    const sources = (rows: readonly MergedNotificationRow[]): string[] =>
+      rows.map((row) => row.source).sort();
+    const all = ["app-local", "cloud", "global"];
+    expect(sources(result.current.unread)).toEqual(all);
+    expect(sources(result.current.clearable)).toEqual(all);
+
+    act(() => {
+      demoteToUnverified();
+    });
+
+    expect(sources(result.current.unread)).toEqual(["app-local"]);
+    expect(sources(result.current.clearable)).toEqual(["app-local"]);
   });
 });

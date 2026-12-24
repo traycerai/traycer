@@ -158,9 +158,9 @@ function nonDialableLocalEntry(hostId: string): HostDirectoryEntry {
 // exported) so a change to the production copy breaks these assertions
 // instead of silently drifting from what the user actually sees.
 const UNREACHABLE_CLIENT_MESSAGE =
-  "Traycer couldn't open a connection to ask this host to stop cleanly - you " +
-  "may be signed out, or its credentials may be refreshing. Force restart " +
-  "kills the host process and relaunches it, ending whatever it is running.";
+  "Traycer couldn't open a connection to ask this host to restart. You may " +
+  "be signed out, or its credentials may be refreshing. Restarting without " +
+  "asking ends whatever it is running.";
 const HOST_CHANGED_DESCRIPTION =
   "This computer's host was replaced while this dialog was open, so nothing " +
   "was stopped. Restart again to check the new host.";
@@ -216,6 +216,18 @@ async function openAndConfirm(): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: "Open restart" }));
   await screen.findByTestId("confirm-destructive-dialog");
   fireEvent.click(screen.getByTestId("confirm-action"));
+}
+
+/** The restart window once the host did not answer, or could not be asked. */
+async function findUnansweredWindow(): Promise<HTMLElement> {
+  await screen.findByTestId("host-restart-dont-ask");
+  return screen.getByTestId("confirm-destructive-dialog");
+}
+
+/** "Restart without asking…", then the question's own confirm. */
+function restartWithoutAsking(): void {
+  fireEvent.click(screen.getByTestId("host-restart-dont-ask"));
+  fireEvent.click(screen.getByRole("button", { name: "Restart host" }));
 }
 
 /** The restart window once the host has answered that it cannot restart. */
@@ -430,7 +442,7 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
         screen.getByRole("button", { name: "Force restart" }),
       ).not.toBeNull();
 
-      fireEvent.click(screen.getByTestId("host-busy-force"));
+      fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
       await waitFor(() => {
         expect(requestHostRespawn).toHaveBeenCalledTimes(1);
@@ -438,7 +450,7 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     },
   );
 
-  it("an RPC rejection offers force with the 'didn't complete' copy; cancelling and retrying carries the SAME transitionId", async () => {
+  it("an RPC rejection says the host didn't answer, with no Force; cancelling and retrying carries the SAME transitionId", async () => {
     hostBindingMock.current = PRESENT_BINDING;
     directoryListMock.current = { data: [localEntry("host-a")] };
     const transitionIds: string[] = [];
@@ -466,10 +478,11 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     renderFlow(runnerHost, "cooperative");
 
     await openAndConfirm();
-    const errorDialog = await findBusyWindow();
+    const errorDialog = await findUnansweredWindow();
     expect(errorDialog.textContent).toContain(
       "This host didn't complete the restart request.",
     );
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
     expect(transitionIds).toHaveLength(1);
 
     fireEvent.click(screen.getByTestId("confirm-cancel"));
@@ -497,7 +510,7 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     const hostBTransitionIds: string[] = [];
     // Host A's `host.restart` never answers definitively - it rejects, which
     // is the one outcome that keeps `armedRestartIdRef` armed rather than
-    // clearing it (see "an RPC rejection offers force ... SAME transitionId"
+    // clearing it (see "an RPC rejection says ... SAME transitionId"
     // above). That armed id is exactly what a dispatch to host B must refuse
     // to adopt.
     const hostAFixture = buildOverviewHostFixture({
@@ -549,7 +562,7 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     const result = render(buildHarness());
 
     await openAndConfirm();
-    const errorDialog = await findBusyWindow();
+    const errorDialog = await findUnansweredWindow();
     expect(errorDialog.textContent).toContain(
       "This host didn't complete the restart request.",
     );
@@ -672,7 +685,62 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
       ).toContain(UNREACHABLE_CLIENT_MESSAGE);
     });
     expect(requestHostRespawn).not.toHaveBeenCalled();
-    expect(screen.getByTestId("host-busy-force")).not.toBeNull();
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
+    expect(screen.getByTestId("host-restart-dont-ask")).not.toBeNull();
+  });
+
+  it("Try again with no local entry left to ask calls no respawn and says the host didn't answer", async () => {
+    let liveEntry: HostDirectoryEntry | null = localEntry("host-a");
+    hostBindingMock.current = {
+      directory: { getLocalEntry: () => liveEntry },
+    };
+    directoryListMock.current = { data: [localEntry("host-a")] };
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      overrideHandlers: {
+        "host.restart": () =>
+          Promise.resolve({
+            outcome: "busy" as const,
+            verdict: {
+              busySessionCount: 1,
+              blockers: null,
+              busyBreakdown: null,
+            },
+          }),
+      },
+    });
+    clientForHostIdMock.current = (hostId) =>
+      hostId === "host-a" ? fixture.client : null;
+    const requestHostRespawn = vi.fn(() =>
+      Promise.resolve({ kind: "restarted" as const }),
+    );
+    const runnerHost = createFakeRunnerHost({ requestHostRespawn });
+    const queryClient = makeQueryClient();
+    const tree = (): ReactNode => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <RestartFlowHarness firstLeg="cooperative" />
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree());
+    await openAndConfirm();
+    await findBusyWindow();
+
+    liveEntry = null;
+    directoryListMock.current = { data: [] };
+    view.rerender(tree());
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(requestHostRespawn).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Restart host" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+    // The window says what this press found, with no Force.
+    expect(
+      screen.getByTestId("confirm-destructive-dialog").textContent,
+    ).toContain("Host didn't answer");
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
   });
 
   it("after a busy verdict, a fresh invoke+confirm carries a NEW transitionId", async () => {
@@ -720,7 +788,7 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     expect(transitionIds[0]).not.toBe(transitionIds[1]);
   });
 
-  it("a rejection followed by a successful force clears the armed id; the next attempt mints a NEW transitionId", async () => {
+  it("a rejection followed by a successful restart without asking clears the armed id; the next attempt mints a NEW transitionId", async () => {
     hostBindingMock.current = PRESENT_BINDING;
     directoryListMock.current = { data: [localEntry("host-a")] };
     const transitionIds: string[] = [];
@@ -743,16 +811,16 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     renderFlow(runnerHost, "cooperative");
 
     await openAndConfirm();
-    await findBusyWindow();
+    await findUnansweredWindow();
     expect(transitionIds).toHaveLength(1);
 
     // Force, unlike a mere cancel, is a definitive end to the action the
     // armed id names - the process it identified is gone - so
     // `useForceHostRespawn`'s `onRestarted` callback nulls
-    // `armedRestartIdRef`. Contrast with "an RPC rejection offers force ...
+    // `armedRestartIdRef`. Contrast with "an RPC rejection says ...
     // carries the SAME transitionId" above, which cancels instead and keeps
     // the id armed.
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    restartWithoutAsking();
     await waitFor(() => {
       expect(requestHostRespawn).toHaveBeenCalledTimes(1);
     });
@@ -768,7 +836,7 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     expect(transitionIds[1]).not.toBe(transitionIds[0]);
   });
 
-  it("a declined force does NOT clear the armed id; the next attempt reuses the SAME transitionId", async () => {
+  it("a declined restart without asking does NOT clear the armed id; the next attempt reuses the SAME transitionId", async () => {
     hostBindingMock.current = PRESENT_BINDING;
     directoryListMock.current = { data: [localEntry("host-a")] };
     const transitionIds: string[] = [];
@@ -797,10 +865,10 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     renderFlow(runnerHost, "cooperative");
 
     await openAndConfirm();
-    await findBusyWindow();
+    await findUnansweredWindow();
     expect(transitionIds).toHaveLength(1);
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    restartWithoutAsking();
     await waitFor(() => {
       expect(requestHostRespawn).toHaveBeenCalledTimes(1);
     });
@@ -816,7 +884,7 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     expect(transitionIds[1]).toBe(transitionIds[0]);
   });
 
-  it("attempts the cooperative RPC even when the host rejects it (too old for host.restart), offering force only after the explicit click", async () => {
+  it("attempts the cooperative RPC even when the host rejects it (too old for host.restart), respawning once only after Restart without asking then Restart host", async () => {
     hostBindingMock.current = PRESENT_BINDING;
     directoryListMock.current = { data: [localEntry("host-a")] };
     // No capability gate is consulted anymore, so there is nothing left to
@@ -842,13 +910,13 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
 
     await openAndConfirm();
 
-    const errorDialog = await findBusyWindow();
+    const errorDialog = await findUnansweredWindow();
     expect(errorDialog.textContent).toContain(
       "This host didn't complete the restart request.",
     );
     expect(requestHostRespawn).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    restartWithoutAsking();
 
     await waitFor(() => {
       expect(requestHostRespawn).toHaveBeenCalledTimes(1);
@@ -1035,7 +1103,7 @@ describe("<LocalHostRestartFlow /> - a local host identity change under an open 
     // sees without the component ever re-rendering against host-b.
     mutableBinding.directory.getLocalEntry = () => localEntry("host-b");
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
     await waitFor(() => {
       expect(toast.info).toHaveBeenCalledWith(
@@ -1109,7 +1177,7 @@ describe("<LocalHostRestartFlow /> - confirm re-reads the live local host (Findi
 });
 
 describe("<LocalHostRestartFlow /> - a dialable host with no client is offered force explicitly (Finding 2)", () => {
-  it("a dialable local host with no client offers force explicitly instead of killing it", async () => {
+  it("a dialable local host with no client says it couldn't be asked instead of killing it", async () => {
     hostBindingMock.current = {
       directory: { getLocalEntry: () => localEntry("host-a") },
     };
@@ -1132,10 +1200,10 @@ describe("<LocalHostRestartFlow /> - a dialable host with no client is offered f
     await openAndConfirm();
 
     expect(requestHostRespawn).not.toHaveBeenCalled();
-    const offerDialog = await findBusyWindow();
+    const offerDialog = await findUnansweredWindow();
     expect(offerDialog.textContent).toContain(UNREACHABLE_CLIENT_MESSAGE);
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    restartWithoutAsking();
 
     await waitFor(() => {
       expect(requestHostRespawn).toHaveBeenCalledTimes(1);
@@ -1340,7 +1408,7 @@ describe('<LocalHostRestartFlow /> - firstLeg="service" (the lifecycle card idle
     expect(busyDialog.textContent).toContain(SERVICE_RESTART_BUSY_MESSAGE);
     expect(requestHostRespawn).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
     await waitFor(() => {
       expect(requestHostRespawn).toHaveBeenCalledTimes(1);

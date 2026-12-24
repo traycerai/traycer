@@ -17,34 +17,39 @@ interface BotSkillCount {
 }
 
 /** By chat, for as long as the window lives. */
-const useBotSkillCounts = create<Readonly<Record<string, BotSkillCount>>>(
-  () => ({}),
-);
+const useBotSkillCounts = create<
+  Readonly<Record<string, BotSkillCount | null>>
+>(() => ({}));
 
 /**
  * Keeps the Skills page's count of the bot it lists, for the bot's settings.
- * Nothing is kept while what the page counts is `incomplete`.
+ * Unless everything the page counts was read, and read well, there is none, not
+ * the last one.
  */
 export function useKeepBotSkillCount(
   pick: SkillsPick,
   skills: SkillList | null | undefined,
   count: number | undefined,
-  incomplete: boolean,
+  complete: { readonly lists: boolean; readonly builtIns: boolean },
 ): void {
   const { userId } = useSkillStoreViewer();
+  const { lists: listsRead, builtIns: builtInsRead } = complete;
   useEffect(() => {
-    if (pick.kind !== "bot" || !skills || count === undefined || incomplete)
-      return;
+    if (pick.kind !== "bot") return;
     const { environmentId } = pick.environment;
     useBotSkillCounts.setState({
-      [pick.chatId]: { userId, environmentId, skills, count },
+      [pick.chatId]:
+        skills && count !== undefined && listsRead && builtInsRead
+          ? { userId, environmentId, skills, count }
+          : null,
     });
-  }, [count, incomplete, pick, skills, userId]);
+  }, [builtInsRead, count, listsRead, pick, skills, userId]);
 }
 
 /**
  * How many skills the Skills page last listed for the bot; null when it has
- * not listed them, or the environment's list has changed since. Counting them
+ * not listed them, or the environment's list has changed since or could not be
+ * read again. Counting them
  * takes the bot's environment, that environment's lists and a computer's
  * built-ins, so this asks for none of it and only looks at what was read.
  */
@@ -61,7 +66,8 @@ export function useBotSkillCount(chatId: string): number | null {
     })),
   });
   // An unchanged list keeps its reference through every re-read.
-  return counted !== null && lists.some((list) => list.data === counted.skills)
+  return counted !== null &&
+    lists.some((list) => list.isSuccess && list.data === counted.skills)
     ? counted.count
     : null;
 }

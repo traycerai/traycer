@@ -260,6 +260,7 @@ vi.mock("sonner", () => ({
   toast: {
     error: vi.fn(),
     success: vi.fn(),
+    info: vi.fn(),
   },
 }));
 
@@ -4071,5 +4072,103 @@ describe("Mark read and Clear under a filter", () => {
     await screen.findByTestId("notification-entry");
     for (const name of ["Mark all read", "Clear all…"])
       expect(bulkButtonNamed(name).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("drops a row read elsewhere and takes no new one while the question is open, and turns off with none left", async () => {
+    const row = (id: string): HostNotificationsCloudFeedRow =>
+      cloudApproval(id, mockLocalHostEntry.hostId);
+    const read = (id: string): void => {
+      act(() => {
+        useCloudNotificationsStore.getState().markReadLocally(id, 1_000);
+      });
+    };
+    showCloudRows([row("first"), row("second")], 1);
+    useNotificationsPopoverStore.setState({ unreadOnly: true });
+    onlySeverities(["needs_action"]);
+    renderFiltered();
+    fireEvent.click(await screen.findByRole("button", { name: "Clear 2…" }));
+
+    read("first");
+    act(() => {
+      showCloudRows([row("second"), row("late")], 2);
+    });
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Clear 1 notification?",
+    );
+    read("second");
+    const confirm = screen.getByTestId("confirm-action");
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(confirm);
+
+    expect(sent("host.notifications.cloudFeed.clear")).toBe(false);
+  });
+
+  it("checks each row again before its send, says what was left, and keeps both buttons off until the run is answered", async () => {
+    vi.mocked(toast.info).mockClear();
+    const sends: Array<PromiseWithResolvers<unknown>> = [];
+    hostRequestMock.mockImplementation((method: string) => {
+      if (method !== "host.notifications.cloudFeed.clear")
+        return defaultHostRequest(method);
+      const send = Promise.withResolvers<unknown>();
+      sends.push(send);
+      return send.promise;
+    });
+    const ids = Array.from({ length: 9 }, (_unused, n) => `row-${n}`);
+    showCloudRows(
+      ids.map((id) => cloudApproval(id, mockLocalHostEntry.hostId)),
+      1,
+    );
+    onlySeverities(["needs_action"]);
+    const queryClient = createTestQueryClient();
+    const open = (): void => {
+      const { router } = buildRouterWithCapture(
+        freshCapture(),
+        () => undefined,
+      );
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+    };
+    const bothOff = (): boolean =>
+      ["notifications-mark-all-read", "notifications-clear-all"].every((id) =>
+        screen.getByTestId(id).hasAttribute("disabled"),
+      );
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Clear 9…" }));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() => expect(sends).toHaveLength(4));
+    expect(bothOff()).toBe(true);
+    fireEvent.click(screen.getByTestId("notifications-clear-all"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    cleanup();
+    open();
+    await screen.findByTestId("notifications-clear-all");
+    expect(bothOff()).toBe(true);
+
+    const sentAlready = entryIdsSent("host.notifications.cloudFeed.clear");
+    const queued = ids.find((id) => !sentAlready.includes(id));
+    if (queued === undefined) throw new Error("expected a queued row");
+    act(() => {
+      useCloudNotificationsStore.getState().markReadLocally(queued, 1_000);
+    });
+    for (let n = 0; n < 8; n += 1) {
+      await waitFor(() => expect(sends.length).toBeGreaterThan(n));
+      await act(async () => {
+        sends[n].resolve({ status: "applied", version: 2 + n });
+        await sends[n].promise;
+      });
+    }
+
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+        "1 notification wasn't cleared.",
+      ),
+    );
+    expect(entryIdsSent("host.notifications.cloudFeed.clear").sort()).toEqual(
+      ids.filter((id) => id !== queued),
+    );
   });
 });

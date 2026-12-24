@@ -536,6 +536,7 @@ export function SandboxDestroyDialog(
   return (
     <ConfirmDestructiveDialog
       blockedReason={reason}
+      initialFocus={runsNothing ? "content" : "cancel"}
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={`Destroy ${name}?`}

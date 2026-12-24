@@ -1,3 +1,4 @@
+import { SETTINGS_STICKY_TOOLBAR_CLEARANCE } from "@/components/settings/settings-row-layout";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -62,7 +63,10 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
           by each panel, so a bespoke panel cannot opt out of it. */}
       <div
         data-settings-panel-pane
-        className="relative min-h-0 min-w-0 flex-1 overflow-y-auto"
+        className={cn(
+          "relative min-h-0 min-w-0 flex-1 overflow-y-auto",
+          SETTINGS_STICKY_TOOLBAR_CLEARANCE,
+        )}
       >
         {isMobile && section === null ? (
           <SettingsSidebar mode={{ kind: "route" }} variant="mobile-list" />

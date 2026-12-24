@@ -3,6 +3,7 @@ import {
   useId,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -321,6 +322,7 @@ function StartSandbox(props: {
   const offerId = useId();
   /** The button's last press only showed its price, and nothing has started since. */
   const [priceLoadedByPress, setPriceLoadedByPress] = useState(false);
+  const press = usePricedPress();
 
   const teamEnvironmentForCreate = async (
     teamId: string,
@@ -449,12 +451,17 @@ function StartSandbox(props: {
       toast.error(SANDBOX_PRICE_NOT_LOADED);
       return;
     }
+    press.priceBroughtUp();
     // A menu row shows its own price in the menu, not under the button.
     setPriceLoadedByPress(row === personal);
   };
 
-  const pressStart = (row: NewRowFacts): Promise<void> => {
+  const pressStart = async (
+    row: NewRowFacts,
+    beganPriced: boolean,
+  ): Promise<void> => {
     if (catalogue === null || row.price === null) return loadPrice(row);
+    if (!beganPriced) return;
     setPriceLoadedByPress(false);
     const operation = auth.environmentCloud();
     const lifetime = captureAccountWriteLifetime();
@@ -469,24 +476,22 @@ function StartSandbox(props: {
     }).finally(destination?.stop);
   };
 
-  const rereading = catalogueState === "error" && catalogueQuery.isFetching;
+  const readingPrice = catalogue === null && catalogueQuery.isFetching;
   const startButton = (
     <Button
       type="button"
       className={cn(placement !== null && "rounded-r-none")}
-      disabled={pending || catalogueState === "loading" || personal.uncreatable}
-      aria-busy={rereading}
+      disabled={pending || personal.uncreatable}
+      aria-busy={readingPrice}
       aria-describedby={offerId}
-      // The second half of a double click, or a held Enter key, is no answer
-      // to a price that the first half brought up.
-      onKeyDown={(event) => {
-        if (event.repeat) event.preventDefault();
-      }}
+      onPointerDown={() => press.begin(personal)}
+      onKeyDown={(event) => press.key(event, personal)}
       onClick={(event) => {
-        if (!isRepeatClick(event)) void pressStart(personal);
+        const beganPriced = press.beganPriced(personal);
+        if (!isRepeatClick(event)) void pressStart(personal, beganPriced);
       }}
     >
-      {catalogueState === "loading" || rereading ? (
+      {readingPrice ? (
         <AgentSpinningDots
           className={undefined}
           testId={undefined}
@@ -529,7 +534,7 @@ function StartSandbox(props: {
     <div className="flex flex-col items-start gap-1">
       <div className="inline-flex">
         {personalButton}
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={press.reset}>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
@@ -550,20 +555,31 @@ function StartSandbox(props: {
               return (
                 <DropdownMenuItem
                   key={presentation.configurationKey}
-                  disabled={presentation.disabled}
+                  disabled={row.uncreatable}
+                  onPointerDown={() => press.begin(row)}
+                  onPointerUp={(event) => {
+                    // The menu picks a row that a press on its arrow was
+                    // dragged to. That press began before the row was there.
+                    if (!press.isBegun()) event.preventDefault();
+                  }}
+                  onKeyDown={(event) => press.key(event, row)}
                   onClick={(event) => {
                     if (isRepeatClick(event)) event.preventDefault();
                   }}
                   onSelect={(event) => {
-                    // The menu stays open to show the price it reads.
-                    if (row.price === null) event.preventDefault();
-                    void pressStart(row);
+                    const beganPriced = press.beganPriced(row);
+                    // The menu stays open to show the price a press brings up.
+                    if (!beganPriced) event.preventDefault();
+                    void pressStart(row, beganPriced);
                   }}
                 >
                   <Plus aria-hidden />
                   <span className="flex min-w-0 flex-col whitespace-normal">
                     <span>{presentation.label}</span>
-                    <span className="text-ui-xs text-muted-foreground">
+                    <span
+                      aria-live="polite"
+                      className="text-ui-xs text-muted-foreground"
+                    >
                       {presentation.subLine}
                     </span>
                   </span>
@@ -576,6 +592,58 @@ function StartSandbox(props: {
       {offerLines}
     </div>
   );
+}
+
+/** Long enough to see a price that a press brought up. */
+const PRICE_SEEN_MS = 500;
+
+interface PricedPress {
+  readonly begin: (row: NewRowFacts) => void;
+  /** A key that is held down begins no press and makes no click. */
+  readonly key: (event: KeyboardEvent, row: NewRowFacts) => void;
+  readonly isBegun: () => boolean;
+  /** Whether the press that ends now began with the price on screen. */
+  readonly beganPriced: (row: NewRowFacts) => boolean;
+  readonly priceBroughtUp: () => void;
+  /** Forgets a press that was let go elsewhere. */
+  readonly reset: () => void;
+}
+
+/**
+ * Tells a press that answers a price from one that was already under way, or
+ * already coming, when the price appeared. Only the first may start anything.
+ */
+function usePricedPress(): PricedPress {
+  const [press] = useState((): PricedPress => {
+    let began: { readonly priced: boolean } | null = null;
+    let broughtUpAt = Number.NEGATIVE_INFINITY;
+    const isPriced = (row: NewRowFacts): boolean =>
+      row.price !== null && Date.now() - broughtUpAt >= PRICE_SEEN_MS;
+    const begin = (row: NewRowFacts): void => {
+      began = { priced: isPriced(row) };
+    };
+    return {
+      begin,
+      key: (event, row) => {
+        if (event.repeat) event.preventDefault();
+        else begin(row);
+      },
+      isBegun: () => began !== null,
+      beganPriced: (row) => {
+        // A screen reader's click has no pointer or key before it.
+        const priced = began === null ? isPriced(row) : began.priced;
+        began = null;
+        return priced;
+      },
+      priceBroughtUp: () => {
+        broughtUpAt = Date.now();
+      },
+      reset: () => {
+        began = null;
+      },
+    };
+  });
+  return press;
 }
 
 /** The second or later click of one double click. */

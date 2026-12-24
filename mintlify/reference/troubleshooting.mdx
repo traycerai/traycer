@@ -98,7 +98,7 @@ A Task missing from Home hasn't been deleted. To check a machine, see its [statu
 | "Update waits for Traycer's command-line tools to be updated — see installation help" | The update needs newer command-line tools first. The **Updates** tab shows the command to run. |
 | "Update installed — restart host to finish" | Click **Restart** to start the new version. |
 
-If you restart or update a busy host, a **Host is busy** dialog names what is still running. Choose **Defer** to wait, or **Force restart** / **Force update** to end that work now.
+If you restart or update a busy host, a **Host is busy** dialog names what is still running. For a restart, choose **Cancel** to wait, **Try again** when the work has finished, or **Force restart** to end it now. For an update, choose **Defer** to wait, or **Force update** to end it now.
 
 Run `traycer host status` to see the last update result and any process currently holding the update lock. If another updater is active, `traycer host update` identifies it and waits up to 30 seconds; let it finish before trying again. An `applied` result means the files were installed, not that the Host answered; check status or run `traycer host update` to verify it comes back.
 
@@ -167,7 +167,7 @@ Open **Report an issue** from **Help › Report issue…**, **Report issue** in 
     Answer the main question, such as "What were you trying to do, and what went wrong?" for a bug, and set **Where did this happen?** if the dialog asks. For a bug, also choose **How often?**: **Once**, **Sometimes**, **Every time** or **Not sure**. Click, paste or drop up to three screenshots if they help. They go with a private report. In a build without private reporting they stay on your computer, and you attach them to the GitHub issue yourself.
   </Step>
   <Step title="Choose what to attach">
-    **Recent app logs** and **Recent host logs** attach the end of each log. They start on for a bug and off for other types; you can change either. **Recent logs from other computers** appears when other computers are connected, attaches the end of each one's host log, and starts on or off the same way. **Browser diagnostics** appears when in-app browser logs exist. It and **Diagnostics** start off for an idea and on for other types.
+    **Recent app logs** and **Recent host logs** attach the end of each log. They start on for a bug and off for other types; you can change either. **Recent logs from other computers** appears when other computers are connected, attaches the end of each one's host log, and starts on or off the same way. **Browser diagnostics** appears when in-app browser logs exist. It and **Diagnostics** start off for an idea and on for other types. With **Diagnostics** off, the report carries no app version, device details or recent activity.
   </Step>
   <Step title="Send it">
     Click **Send report**. The report goes privately to the Traycer team, and you get a report ID to copy. New reports get a first look within 1 business day.

@@ -64,21 +64,29 @@ type PendingRemove =
 type PendingRoleChange = {
   readonly member: MembersListMember;
   readonly nextRole: TeamRole;
+  /** Its write is on its way, which nothing here can call back. */
+  readonly sending: boolean;
+  readonly refusal: string | null;
 };
 
 /**
- * The two roles the confirm asks about. A closed dialog asks about
- * nothing, and the member it last named is already gone from the state, so it
- * reads the lowest role rather than claiming one it cannot see.
+ * The change as its dialog shows it. A closed dialog asks about nothing, and
+ * the member it last named is already gone from the state, so it reads the
+ * lowest role rather than claiming one it cannot see.
  */
-function rolesOfChange(roleChange: PendingRoleChange | null): {
+function askedRoleChange(roleChange: PendingRoleChange | null): {
+  readonly memberName: string;
   readonly currentRole: TeamRole;
   readonly nextRole: TeamRole;
+  readonly sending: boolean;
+  readonly blockedReason: string | null;
 } {
-  if (roleChange === null) return { currentRole: "viewer", nextRole: "viewer" };
   return {
-    currentRole: roleChange.member.effectiveRole,
-    nextRole: roleChange.nextRole,
+    memberName: targetName(roleChange === null ? null : roleChange.member),
+    currentRole: roleChange?.member.effectiveRole ?? "viewer",
+    nextRole: roleChange?.nextRole ?? "viewer",
+    sending: roleChange?.sending ?? false,
+    blockedReason: roleChange?.refusal ?? null,
   };
 }
 
@@ -265,7 +273,7 @@ function MembersBanner(props: {
 
 /**
  * Settings ▸ Members body: header, seats link, invite, legacy notice, the
- * list, and the invite / remove / role change dialogs. E4's stub wraps this.
+ * list, and the invite / remove / role change dialogs.
  * Until the members read succeeds the list, Invite and the notice wait: a read
  * in flight shows loading, a failed one says so with Retry. The removal
  * confirm's preview is read for the member it names.
@@ -329,14 +337,9 @@ export function MembersView(props: {
   const [removeTarget, setRemoveTarget] = useState<PendingRemove | null>(null);
   const [removeRefusal, setRemoveRefusal] = useState<string | null>(null);
   const [roleChange, setRoleChange] = useState<PendingRoleChange | null>(null);
-  const [roleChangeRefusal, setRoleChangeRefusal] = useState<string | null>(
-    null,
-  );
   const [banner, setBanner] = useState<string | null>(null);
   const removing = removeTargetOfKind(removeTarget, "accepted");
   const revoking = removeTargetOfKind(removeTarget, "pending-invite");
-  const changing = roleChange === null ? null : roleChange.member;
-  const askedRoles = rolesOfChange(roleChange);
   const removeQuery = useEnvironmentMembersRemovalPreviewQuery(
     environmentId,
     targetUserId(removing),
@@ -372,11 +375,6 @@ export function MembersView(props: {
   const closeRemove = (): void => {
     setRemoveTarget(null);
     setRemoveRefusal(null);
-  };
-
-  const closeRoleChange = (): void => {
-    setRoleChange(null);
-    setRoleChangeRefusal(null);
   };
 
   const openRemove = (member: MembersListMember): void => {
@@ -415,7 +413,12 @@ export function MembersView(props: {
   const openRoleChange = (member: MembersListMember, role: TeamRole): void => {
     if (role === member.effectiveRole) return;
     if (roleChangeAsksFirst(member.effectiveRole, role)) {
-      setRoleChange({ member, nextRole: role });
+      setRoleChange({
+        member,
+        nextRole: role,
+        sending: false,
+        refusal: null,
+      });
       return;
     }
     writeRole(
@@ -441,11 +444,13 @@ export function MembersView(props: {
   };
 
   const confirmRoleChange = (): void => {
-    if (roleChange === null) return;
+    if (roleChange === null || roleChange.sending) return;
+    const sent = { ...roleChange, sending: true };
+    setRoleChange(sent);
     writeRole(
-      { userId: roleChange.member.userId, role: roleChange.nextRole },
-      setRoleChangeRefusal,
-      closeRoleChange,
+      { userId: sent.member.userId, role: sent.nextRole },
+      (refusal) => setRoleChange({ ...sent, sending: false, refusal }),
+      () => setRoleChange(null),
     );
   };
 
@@ -548,15 +553,12 @@ export function MembersView(props: {
         onConfirm={confirmRemove}
       />
       <RoleChangeDialog
+        {...askedRoleChange(roleChange)}
         open={roleChange !== null}
-        memberName={targetName(changing)}
         teamName={teamName}
-        currentRole={askedRoles.currentRole}
-        nextRole={askedRoles.nextRole}
         busy={setRolePending}
-        blockedReason={roleChangeRefusal}
         onOpenChange={(open) => {
-          if (!open) closeRoleChange();
+          if (!open) setRoleChange(null);
         }}
         onConfirm={confirmRoleChange}
       />

@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { AlertTriangle } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -67,6 +67,15 @@ export interface ConfirmDestructiveDialogProps {
    */
   childActionPending?: boolean;
   /**
+   * Where the focus starts, each time the dialog is drawn: a pane that loses
+   * and regains focus draws it again. "cancel", when omitted, whatever buttons
+   * the children hold. "content" is for a caller whose children hold the field
+   * to type in.
+   */
+  initialFocus?: "cancel" | "content";
+  /** For a caller whose children take away the control that had the focus. */
+  cancelRef?: RefObject<HTMLButtonElement | null>;
+  /**
    * Why this action cannot be performed at all, or `null` when it can.
    *
    * Disables confirm and renders the reason. Deliberately not optional: a
@@ -123,6 +132,8 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
    * only after the child scope had already taken it.
    */
   const openerRef = useRef<HTMLElement | null>(null);
+  const ownCancelRef = useRef<HTMLButtonElement | null>(null);
+  const cancelRef = props.cancelRef ?? ownCancelRef;
 
   return (
     <Dialog open={open} onOpenChange={closeLocked ? undefined : onOpenChange}>
@@ -132,7 +143,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
         data-testid="confirm-destructive-dialog"
         returnFocusTo={props.returnFocusTo}
-        onOpenAutoFocus={() => {
+        onOpenAutoFocus={(event) => {
           const active = props.returnFocusTo ?? document.activeElement;
           // `document.body` is what "nothing was focused" looks like, not an
           // opener. Capturing it would make the close handler preventDefault
@@ -143,6 +154,10 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
               ? active
               : null;
           props.onPresent?.();
+          // A locked Cancel takes no focus; the dialog's own first stop does.
+          if (props.initialFocus === "content" || closeLocked) return;
+          event.preventDefault();
+          cancelRef.current?.focus();
         }}
         onFocusReturnComplete={props.onFocusReturnComplete}
         onCloseAutoFocus={(event) => {
@@ -219,6 +234,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
 
         <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3">
           <Button
+            ref={cancelRef}
             type="button"
             variant="outline"
             size="sm"
@@ -239,7 +255,9 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
             disabled={blockedReason !== null}
             aria-disabled={acting || blockedReason !== null ? true : undefined}
             onClick={() => {
-              if (acting || blockedReason !== null) return;
+              // Still drawn, and still focused, while it fades out: an answer
+              // already given is not followed by another.
+              if (!open || acting || blockedReason !== null) return;
               onConfirm();
             }}
             data-testid="confirm-action"

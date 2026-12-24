@@ -29,6 +29,12 @@ export function RoleChangeDialog(props: {
   readonly teamName: string;
   readonly currentRole: TeamRole;
   readonly nextRole: TeamRole;
+  /**
+   * This change is on its way. It cannot be called back, so the dialog stays
+   * until it is answered rather than close as if it had been.
+   */
+  readonly sending: boolean;
+  /** Some role write is on its way, this one or another. */
   readonly busy: boolean;
   readonly blockedReason: string | null;
   readonly onOpenChange: (open: boolean) => void;
@@ -36,11 +42,16 @@ export function RoleChangeDialog(props: {
 }): ReactNode {
   const cancelRef = useRef<HTMLButtonElement>(null);
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+    <Dialog
+      open={props.open}
+      onOpenChange={props.sending ? undefined : props.onOpenChange}
+    >
       <DialogContent
         className="sm:max-w-xl"
         data-testid="members-role-change"
         onOpenAutoFocus={(event) => {
+          // Drawn again while its change is on its way, Cancel is locked.
+          if (props.sending) return;
           event.preventDefault();
           cancelRef.current?.focus();
         }}
@@ -79,6 +90,7 @@ export function RoleChangeDialog(props: {
             ref={cancelRef}
             type="button"
             variant="outline"
+            disabled={props.sending}
             onClick={() => props.onOpenChange(false)}
           >
             {CANCEL_LABEL}
@@ -86,10 +98,12 @@ export function RoleChangeDialog(props: {
           <Button
             type="button"
             onClick={props.onConfirm}
-            disabled={props.busy || props.blockedReason !== null}
+            disabled={
+              props.sending || props.busy || props.blockedReason !== null
+            }
             data-testid="members-role-change-confirm"
           >
-            {props.busy ? (
+            {props.sending || props.busy ? (
               <AgentSpinningDots
                 className={undefined}
                 testId="members-role-change-confirm-busy"

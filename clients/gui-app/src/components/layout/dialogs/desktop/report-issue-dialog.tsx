@@ -502,8 +502,9 @@ export function ReportIssueDialog(
   const [reviewExpanded, setReviewExpanded] = useState(false);
   const [gateErrorVisible, setGateErrorVisible] = useState(false);
   const [logsTouchedByUser, setLogsTouchedByUser] = useState(false);
-  const [diagnosticsTouchedByUser, setDiagnosticsTouchedByUser] =
+  const [browserDiagnosticsTouched, setBrowserDiagnosticsTouched] =
     useState(false);
+  const [diagnosticsTouched, setDiagnosticsTouched] = useState(false);
   const [previewDraft, setPreviewDraft] =
     useState<DesktopSupportBuildPublicDraftResult | null>(null);
   const [previewTitle, setPreviewTitle] = useState("");
@@ -793,8 +794,8 @@ export function ReportIssueDialog(
   };
 
   function selectType(nextType: DesktopReportType): void {
-    // Each group of switches follows the report type until the user changes
-    // one of them.
+    // The logs follow the report type until the user changes one of them, and
+    // each diagnostics switch until the user changes that one.
     const logsOn = nextType === "bug";
     const diagnosticsOn = nextType !== "idea";
     setForm((prev) => ({
@@ -807,12 +808,12 @@ export function ReportIssueDialog(
             includeHostLog: logsOn,
             includeOtherHostLogs: logsOn,
           }),
-      ...(diagnosticsTouchedByUser
-        ? {}
-        : {
-            includeBrowserDiagnostics: diagnosticsOn,
-            includeDiagnostics: diagnosticsOn,
-          }),
+      includeBrowserDiagnostics: browserDiagnosticsTouched
+        ? prev.includeBrowserDiagnostics
+        : diagnosticsOn,
+      includeDiagnostics: diagnosticsTouched
+        ? prev.includeDiagnostics
+        : diagnosticsOn,
     }));
   }
 
@@ -908,7 +909,10 @@ export function ReportIssueDialog(
             otherHostLogs={otherHostLogs.query}
             onOtherHostLogsOffered={setOtherHostLogsOffered}
             onLogsTouched={() => setLogsTouchedByUser(true)}
-            onDiagnosticsTouched={() => setDiagnosticsTouchedByUser(true)}
+            onBrowserDiagnosticsTouched={() =>
+              setBrowserDiagnosticsTouched(true)
+            }
+            onDiagnosticsTouched={() => setDiagnosticsTouched(true)}
             onSelectType={selectType}
             attachments={attachments}
             legacyContext={legacyContext}
@@ -1050,6 +1054,7 @@ function CaptureScreenBody({
   otherHostLogs,
   onOtherHostLogsOffered,
   onLogsTouched,
+  onBrowserDiagnosticsTouched,
   onDiagnosticsTouched,
   onSelectType,
   attachments,
@@ -1080,6 +1085,7 @@ function CaptureScreenBody({
   readonly otherHostLogs: UseQueryResult<readonly SupportOtherHostLog[]> | null;
   readonly onOtherHostLogsOffered: (offered: boolean) => void;
   readonly onLogsTouched: () => void;
+  readonly onBrowserDiagnosticsTouched: () => void;
   readonly onDiagnosticsTouched: () => void;
   readonly onSelectType: (type: DesktopReportType) => void;
   readonly attachments: UseReportIssueAttachmentsResult;
@@ -1266,7 +1272,7 @@ function CaptureScreenBody({
             setForm((prev) => ({ ...prev, includeOtherHostLogs: checked }));
           }}
           onToggleBrowserDiagnostics={(checked) => {
-            onDiagnosticsTouched();
+            onBrowserDiagnosticsTouched();
             setForm((prev) => ({
               ...prev,
               includeBrowserDiagnostics: checked,

@@ -1097,7 +1097,7 @@ describe("the busy verdict's Force restart during a foreground run", () => {
     fireEvent.click(await screen.findByTestId("confirm-action"));
     await screen.findByTestId("host-busy-force");
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
     await waitFor(() => {
       expect(restartHostIfIdle).toHaveBeenCalledTimes(1);
     });
@@ -1178,7 +1178,7 @@ describe("the staged-wait Force update… offer during a foreground run", () => 
       await screen.findByTestId("host-overview-operation-force-update"),
     );
     await screen.findByTestId("host-busy-force-defer-dialog");
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
     await waitFor(() => {
       expect(installCalls).toEqual([{ version: "1.3.0-rc.3", force: true }]);
@@ -1266,7 +1266,7 @@ describe("the bound-dispatch offer during a foreground run", () => {
       await screen.findByTestId("host-overview-operation-force-update"),
     );
     await screen.findByTestId("host-busy-force-defer-dialog");
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
     await waitFor(() => {
       expect(continueCalls.length).toBe(1);

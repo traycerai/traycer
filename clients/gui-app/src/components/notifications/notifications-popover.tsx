@@ -16,7 +16,8 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { BellOff, CheckCheck, SearchX, Settings, Trash2 } from "lucide-react";
-import type { Mutation } from "@tanstack/react-query";
+import { useMutation, type Mutation } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -109,6 +110,7 @@ import { useNotificationFeedKeyboardNavigation } from "@/hooks/notifications/use
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
 import { cn } from "@/lib/utils";
 import {
+  isSameRowState,
   type MergedNotificationRow,
   useAttentionNotificationIds,
   useCloudModeHostUnreadCount,
@@ -263,16 +265,11 @@ interface ShownFeed {
   readonly feedMode: NotificationFeedMode;
 }
 
-/**
- * What a Clear asked over a filtered list takes: the rows it showed then. A
- * row that arrives while the question is open was not in the count it states.
- */
+/** What a Clear asked over a filtered list takes, and leaves. */
 interface FilteredClear {
-  readonly count: number;
-  /** How many rows the filter showed that a clear cannot take. */
-  readonly staying: number;
   readonly rows: readonly MergedNotificationRow[];
-  readonly clearSkillNews: () => void;
+  /** How many rows the filter shows that a clear cannot take. */
+  readonly staying: number;
 }
 
 interface ClearAllConfirmation extends ShownFeed {
@@ -362,20 +359,45 @@ function clearAllConfirmDescription(input: {
   );
 }
 
-function filteredClearOf(
+/**
+ * The Clear as it stands now: of the rows it was asked over, those the filter
+ * still shows unchanged. A row that arrives while the question is open was
+ * never asked about, so it is not taken and not counted.
+ */
+function standingClear(
   confirmation: ClearAllConfirmation | null,
+  now: FilteredClear,
 ): FilteredClear | null {
-  return confirmation === null ? null : confirmation.filtered;
+  if (confirmation === null || confirmation.filtered === null) return null;
+  if (!confirmation.open) return confirmation.filtered;
+  const nowById = new Map(now.rows.map((row) => [row.feedId, row]));
+  return {
+    rows: confirmation.filtered.rows.filter((row) => {
+      const live = nowById.get(row.feedId);
+      return live !== undefined && isSameRowState(live, row);
+    }),
+    staying: now.staying,
+  };
 }
 
 function filteredClearDescription(clear: FilteredClear): string {
-  const cleared = `This permanently clears the ${notificationCount(clear.count)} the filter shows. Hidden ones stay.`;
+  if (clear.rows.length === 0)
+    return "The filter doesn't show these any more, so there is nothing to clear.";
+  const cleared = `This permanently clears the ${notificationCount(clear.rows.length)} the filter shows. Hidden ones stay.`;
   if (clear.staying === 0) return cleared;
   return `${cleared} ${String(clear.staying)} more shown can't be cleared this way, so ${clear.staying === 1 ? "it stays" : "they stay"} too.`;
 }
 
 function notificationCount(count: number): string {
   return count === 1 ? "1 notification" : `${String(count)} notifications`;
+}
+
+/** A row whose write failed, or that changed before its turn, is still there. */
+function sayLeft(left: number, done: "cleared" | "marked read"): void {
+  if (left === 0) return;
+  toast.info(
+    `${notificationCount(left)} ${left === 1 ? "wasn't" : "weren't"} ${done}.`,
+  );
 }
 
 interface BulkButton {
@@ -804,15 +826,37 @@ export function NotificationsPopover(
 
   const filteredReadCount =
     filteredTargets.unread.length + skillNews.leftToRead;
-  const filteredClearCount =
-    filteredTargets.clearable.length + skillNews.linesLeftToRead;
+  // Skill news stays out of a filtered Clear: its one seen moment reads what
+  // it was not asked about too.
+  const filteredClearNow = useMemo(
+    (): FilteredClear => ({
+      rows: filteredTargets.clearable,
+      staying:
+        filteredTargets.shownCount -
+        filteredTargets.clearable.length +
+        skillNews.shownCount,
+    }),
+    [filteredTargets, skillNews.shownCount],
+  );
+  const { mutate: markShownRead } = useMutation({
+    mutationKey: notificationsMutationKeys.markShownRead(),
+    mutationFn: (rows: readonly MergedNotificationRow[]) =>
+      actions.markRowsAsRead(rows),
+    onSuccess: (left) => sayLeft(left, "marked read"),
+  });
+  const { mutate: clearShown } = useMutation({
+    mutationKey: notificationsMutationKeys.clearShown(),
+    mutationFn: (rows: readonly MergedNotificationRow[]) =>
+      actions.clearRows(rows),
+    onSuccess: (left) => sayLeft(left, "cleared"),
+  });
 
   const handleMarkAllRead = useCallback(() => {
     if (isFiltered) {
       Analytics.getInstance().track(AnalyticsEvent.NotificationsMarkedAllRead, {
         affected_count_bucket: analyticsCountBucket(filteredReadCount),
       });
-      actions.markRowsAsRead(filteredTargets.unread);
+      markShownRead(filteredTargets.unread);
     } else if (!notificationsMarkAllDisabled) {
       Analytics.getInstance().track(AnalyticsEvent.NotificationsMarkedAllRead, {
         affected_count_bucket: hostState.isPartial
@@ -825,6 +869,7 @@ export function NotificationsPopover(
   }, [
     actions,
     skillNews,
+    markShownRead,
     isFiltered,
     filteredReadCount,
     filteredTargets,
@@ -839,28 +884,9 @@ export function NotificationsPopover(
       sessionEpoch: cloudSessionEpoch,
       feedMode,
       open: true,
-      filtered: isFiltered
-        ? {
-            count: filteredClearCount,
-            staying:
-              filteredTargets.shownCount +
-              skillNews.shownCount -
-              filteredClearCount,
-            rows: filteredTargets.clearable,
-            clearSkillNews: skillNews.clearAll,
-          }
-        : null,
+      filtered: isFiltered ? filteredClearNow : null,
     });
-  }, [
-    accountId,
-    cloudSessionEpoch,
-    feedMode,
-    filteredClearCount,
-    filteredTargets,
-    isFiltered,
-    skillNews.clearAll,
-    skillNews.shownCount,
-  ]);
+  }, [accountId, cloudSessionEpoch, feedMode, filteredClearNow, isFiltered]);
 
   const notificationsClearAllDisabled = isClearAllDisabled({
     feedMode,
@@ -872,30 +898,28 @@ export function NotificationsPopover(
     hasRendererLocalRows,
   });
 
-  const filteredClear = filteredClearOf(clearAllConfirmation);
-  const closeClearAllConfirm = useCallback(() => {
+  const filteredClear = standingClear(clearAllConfirmation, filteredClearNow);
+  const closeClearAllConfirm = (): void => {
     setClearAllConfirmation((asked) =>
-      asked === null ? null : { ...asked, open: false },
+      asked === null
+        ? null
+        : { ...asked, open: false, filtered: filteredClear },
     );
-  }, []);
+  };
   const handleConfirmClearAll = (): void => {
     closeClearAllConfirm();
     if (!clearAllConfirmOpen) return;
     if (filteredClear !== null) {
-      actions.clearRows(filteredClear.rows);
-      filteredClear.clearSkillNews();
+      clearShown(filteredClear.rows);
       return;
     }
     if (!notificationsClearAllDisabled) actions.clearAll();
     skillNews.clearAll();
   };
 
-  const handleClearAllConfirmOpenChange = useCallback(
-    (open: boolean) => {
-      if (!open) closeClearAllConfirm();
-    },
-    [closeClearAllConfirm],
-  );
+  const handleClearAllConfirmOpenChange = (open: boolean): void => {
+    if (!open) closeClearAllConfirm();
+  };
 
   const handleUnreadOnlyChange = useCallback(
     (next: boolean) => {
@@ -1111,7 +1135,7 @@ export function NotificationsPopover(
             filteredCount: filteredReadCount,
             filteredLabel: `Mark ${String(filteredReadCount)} read`,
           })}
-          isMarkingAllRead={skillNews.isMarkingAllRead}
+          isMarkingSkillNews={skillNews.isMarkingAllRead}
           showClearAll={feedMode === "cloud" || feedMode === "local"}
           clearAll={bulkButton({
             allLabel: "Clear all…",
@@ -1120,8 +1144,8 @@ export function NotificationsPopover(
               skillNews.leftToRead,
             ),
             isFiltered,
-            filteredCount: filteredClearCount,
-            filteredLabel: `Clear ${String(filteredClearCount)}…`,
+            filteredCount: filteredClearNow.rows.length,
+            filteredLabel: `Clear ${String(filteredClearNow.rows.length)}…`,
           })}
           isClearingSkillNews={skillNews.isClearing}
           onClearAll={handleClearAll}
@@ -1231,13 +1255,13 @@ function ClearNotificationsDialog(props: {
   const { filtered } = props;
   return (
     <ConfirmDestructiveDialog
-      blockedReason={null}
+      blockedReason={filtered?.rows.length === 0 ? "" : null}
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={
         filtered === null
           ? "Clear all notifications?"
-          : `Clear ${notificationCount(filtered.count)}?`
+          : `Clear ${notificationCount(filtered.rows.length)}?`
       }
       description={
         filtered === null
@@ -1246,7 +1270,9 @@ function ClearNotificationsDialog(props: {
       }
       cascadeSummary={null}
       actionLabel={
-        filtered === null ? "Clear all" : `Clear ${String(filtered.count)}`
+        filtered === null
+          ? "Clear all"
+          : `Clear ${String(filtered.rows.length)}`
       }
       isPending={false}
       onConfirm={props.onConfirm}
@@ -1361,7 +1387,7 @@ interface NotificationsPopoverHeaderProps {
   readonly onMarkAllRead: () => void;
   readonly markAllRead: BulkButton;
   /** Its press's reads of the changed-without-approval lines are on their way. */
-  readonly isMarkingAllRead: boolean;
+  readonly isMarkingSkillNews: boolean;
   readonly showClearAll: boolean;
   readonly clearAll: BulkButton;
   /** Its confirmed press's reads of the changed-without-approval lines are on their way. */
@@ -1384,7 +1410,7 @@ function NotificationsPopoverHeader({
   onFilterPointerDownOutside,
   onMarkAllRead,
   markAllRead,
-  isMarkingAllRead,
+  isMarkingSkillNews,
   showClearAll,
   clearAll,
   isClearingSkillNews,
@@ -1393,11 +1419,17 @@ function NotificationsPopoverHeader({
   subtitle,
 }: NotificationsPopoverHeaderProps): ReactNode {
   const mobile = useIsMobileViewport();
-  // The rows a filtered Clear takes go a few at a time, after its press.
-  const isClearingRows =
-    useIsMutatingOf({ mutationKey: notificationsMutationKeys.cloudClear() }) >
+  // The rows of a filtered gesture go a few at a time, long after its press.
+  // Neither button takes another until the last is answered.
+  const isMarkingShown =
+    useIsMutatingOf({
+      mutationKey: notificationsMutationKeys.markShownRead(),
+    }) > 0;
+  const isClearingShown =
+    useIsMutatingOf({ mutationKey: notificationsMutationKeys.clearShown() }) >
     0;
-  const isClearingAll = isClearingSkillNews || isClearingRows;
+  const isMarkingAllRead = isMarkingSkillNews || isMarkingShown;
+  const isClearingAll = isClearingSkillNews || isClearingShown;
   return (
     // A container: the strip's drawer is narrow in any window, and with the
     // words its last buttons would end past its edge.
@@ -1423,7 +1455,9 @@ function NotificationsPopoverHeader({
               variant="muted"
               size={mobile ? "icon-sm" : "sm"}
               onClick={onMarkAllRead}
-              disabled={markAllRead.disabled || isMarkingAllRead}
+              disabled={
+                markAllRead.disabled || isMarkingAllRead || isClearingShown
+              }
               aria-busy={isMarkingAllRead}
               data-testid="notifications-mark-all-read"
               aria-label={markAllRead.label}
@@ -1460,7 +1494,9 @@ function NotificationsPopoverHeader({
                   variant={mobile ? "muted" : "muted-destructive"}
                   size={mobile ? "icon-sm" : "sm"}
                   onClick={onClearAll}
-                  disabled={clearAll.disabled || isClearingAll}
+                  disabled={
+                    clearAll.disabled || isClearingAll || isMarkingShown
+                  }
                   aria-busy={isClearingAll}
                   data-testid="notifications-clear-all"
                   aria-label={clearAll.label}
@@ -1786,8 +1822,6 @@ interface SkillNewsInFeed {
   readonly shownCount: number;
   /** Lines and unread waiting rows with no read on its way, which Mark all read and Clear would read. */
   readonly leftToRead: number;
-  /** The lines among them: read, a line leaves the feed, so Clear takes these. */
-  readonly linesLeftToRead: number;
   readonly isMarkingAllRead: boolean;
   readonly isClearing: boolean;
   readonly markLineRead: (line: SkillChangeLine) => void;
@@ -2007,7 +2041,6 @@ function useSkillNewsInFeed(
         (needsAction ? rows.unread.length : 0) +
         readRowsShown.length,
       leftToRead: linesLeft.length + rowsLeft.length,
-      linesLeftToRead: linesLeft.length,
       isMarkingAllRead,
       isClearing,
       markLineRead: (line) =>

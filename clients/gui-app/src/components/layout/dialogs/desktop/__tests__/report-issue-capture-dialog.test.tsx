@@ -507,44 +507,50 @@ describe("Report issue capture dialog (deep interactions)", () => {
       }
     });
 
-    it.each(["Include browser diagnostics", DIAGNOSTICS_SWITCH])(
-      "leaves both diagnostics alone on a type change once %s was touched",
-      async (touched) => {
+    it.each([
+      { touched: "Include browser diagnostics", other: DIAGNOSTICS_SWITCH },
+      { touched: DIAGNOSTICS_SWITCH, other: "Include browser diagnostics" },
+    ])(
+      "keeps $touched as set by hand while the other diagnostics switch follows the report type",
+      async ({ touched, other }) => {
         openManualReport();
         renderReportIssueDialog(createRunnerHost(createPlainHarness()));
         await flushDialogEffects();
         fireEvent.click(screen.getByRole("switch", { name: touched }));
-        const states = (): Array<string | null> => [
-          switchState("Include browser diagnostics"),
-          switchState(DIAGNOSTICS_SWITCH),
-        ];
-        const chosen = states();
 
-        fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
-        expect(states()).toEqual(chosen);
-        fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
-        expect(states()).toEqual(chosen);
+        for (const [type, followed] of [
+          ["Idea", "unchecked"],
+          ["Bug", "checked"],
+        ] as const) {
+          fireEvent.click(screen.getByRole("radio", { name: type }));
+          expect(switchState(touched)).toBe("unchecked");
+          expect(switchState(other)).toBe(followed);
+        }
       },
     );
 
     it.each([
-      { byHand: false, sent: false },
-      { byHand: true, sent: true },
+      { byHand: null, browser: false, diagnostics: false },
+      {
+        byHand: "Include browser diagnostics",
+        browser: true,
+        diagnostics: false,
+      },
+      { byHand: DIAGNOSTICS_SWITCH, browser: false, diagnostics: true },
     ])(
-      "sends an Idea with diagnostics $sent (switched on by hand: $byHand)",
-      async ({ byHand, sent }) => {
+      "sends an Idea with only the diagnostics switched on by hand ($byHand), and Bug turns the other back on",
+      async ({ byHand, browser, diagnostics }) => {
         const harness = createPlainHarness();
         openManualReport();
         renderReportIssueDialog(createRunnerHost(harness));
         await flushDialogEffects();
         fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
-        if (byHand) {
-          for (const name of [
-            "Include browser diagnostics",
-            DIAGNOSTICS_SWITCH,
-          ])
-            fireEvent.click(screen.getByRole("switch", { name }));
-        }
+        if (byHand !== null)
+          fireEvent.click(screen.getByRole("switch", { name: byHand }));
+        fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
+        expect(switchState("Include browser diagnostics")).toBe("checked");
+        expect(switchState(DIAGNOSTICS_SWITCH)).toBe("checked");
+        fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
         fireEvent.change(ideaIntentField(), {
           target: { value: "An idea for the diagnostics switches" },
         });
@@ -552,8 +558,8 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
         await screen.findByRole("heading", { name: "Report sent" });
         const form = lastSubmittedForm(harness);
-        expect(form.includeBrowserDiagnostics).toBe(sent);
-        expect(form.includeDiagnostics).toBe(sent);
+        expect(form.includeBrowserDiagnostics).toBe(browser);
+        expect(form.includeDiagnostics).toBe(diagnostics);
       },
     );
 

@@ -129,7 +129,10 @@ export function SkillListTab(props: {
           }
         />
         {/* This page scrolls in the unpadded pane. */}
-        <div className={cn(SETTINGS_STICKY_TOOLBAR, "md:top-0")}>
+        <div
+          {...SETTINGS_STICKY_TOOLBAR}
+          className={cn(SETTINGS_STICKY_TOOLBAR.className, "md:top-0")}
+        >
           <SkillSearch value={props.search} onChange={props.onSearch} />
         </div>
         <div

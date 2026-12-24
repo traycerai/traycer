@@ -668,7 +668,7 @@ function ProviderSkillsTabBody({
           {ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE}
         </div>
       ) : null}
-      <div className={SETTINGS_STICKY_TOOLBAR}>
+      <div {...SETTINGS_STICKY_TOOLBAR}>
         {/*
         Global/project is WHERE the skill files live (host vs workspace). The
         composer's "Available to" control is a different axis — this provider's

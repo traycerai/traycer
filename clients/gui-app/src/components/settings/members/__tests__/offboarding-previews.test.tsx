@@ -152,6 +152,7 @@ describe("RoleChangeDialog", () => {
         teamName="Acme"
         currentRole={options.currentRole}
         nextRole={options.nextRole}
+        sending={false}
         busy={options.busy}
         blockedReason={options.blockedReason}
         onOpenChange={() => undefined}
@@ -192,7 +193,7 @@ describe("RoleChangeDialog", () => {
     });
     expect(confirm.disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.queryByTestId("members-role-change-table")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
   it("asks the Viewer question with what the editor loses and enables Change to viewer", () => {
