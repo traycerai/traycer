@@ -24,6 +24,7 @@ import {
   OPENING_PERIOD,
   SINCE_SEEN,
   decidedBy,
+  decidedFrom,
   decisionSaid,
   decisionWords,
   endsRemoved,
@@ -288,7 +289,7 @@ function ActivityToolbar(props: {
 // row is one line: longer words give up their lead or are cut, and the names
 // share the rest. The skill's has more of it than who did it.
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1.25fr)_minmax(8.25rem,1fr)_minmax(0,1fr)_minmax(2.25rem,0.15fr)_minmax(4rem,0.2fr)]",
+  grid: "@xl/skills:grid-cols-[minmax(0,1.2fr)_minmax(8.25rem,1.1fr)_minmax(0,1fr)_minmax(2.25rem,0.15fr)_minmax(4rem,0.2fr)]",
   count: 5,
 };
 
@@ -385,7 +386,7 @@ function DecisionRow(props: {
       name={decision.name}
       opens={props.opens}
       onOpen={props.onOpen}
-      happened={<Words text={decisionWords(decision)} />}
+      happened={<DecisionWords decision={decision} />}
       who={<Who author={decidedBy(decision)} lead={null} hover={said} />}
       at={decision.at}
     >
@@ -580,6 +581,32 @@ function Words(props: { readonly text: string }): ReactNode {
       text={props.text}
       className="block wrap-anywhere @xl/skills:truncate"
     />
+  );
+}
+
+/**
+ * What was decided, then whose change it was, whole on hover. The second is cut
+ * first, and with no room for a few letters it wraps out of sight.
+ */
+function DecisionWords(props: { readonly decision: SkillDecision }): ReactNode {
+  const { decision } = props;
+  const words = decisionWords(decision);
+  const from = decidedFrom(decision);
+  if (from === null) return <Words text={words} />;
+  return (
+    <TooltipWrapper
+      label={decisionSaid(decision)}
+      side="top"
+      sideOffset={undefined}
+      align="start"
+    >
+      <span className="flex h-lh min-w-0 flex-wrap gap-x-1 overflow-hidden">
+        <span className="shrink-0">{words} </span>
+        <span className="min-w-0 grow basis-14 truncate text-muted-foreground">
+          {from}
+        </span>
+      </span>
+    </TooltipWrapper>
   );
 }
 

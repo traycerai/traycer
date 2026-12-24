@@ -6,7 +6,11 @@ import type {
   SkillActivity,
   SkillDecision,
 } from "./skill-store-answers";
-import { authorName, authorNameInLine } from "./skill-store-words";
+import {
+  authorIsAgent,
+  authorName,
+  authorNameInLine,
+} from "./skill-store-words";
 
 /** Activity's periods as its list offers them. */
 export const ACTIVITY_PERIODS = [
@@ -162,13 +166,17 @@ function isPlainEdit({ change }: ActivityChange): boolean {
  * Who made a change, to know their next one by. Null for a repository, whose
  * updates are each a version of its own, and for a maker whose name the reader
  * is not told: joining would tell them which of the unnamed ones are the same.
- * The answer has no id of a person, so two are told apart by name and picture.
  */
 function knownMaker({ by }: ActivityChange): string | null {
   if (by.source !== null) return null;
   if (by.agent !== null) return by.agent.name === null ? null : by.agent.chatId;
   if (by.bot !== null) return by.bot.name === null ? null : by.bot.chatId;
-  return by.person === null ? null : JSON.stringify([by.person, by.avatarUrl]);
+  return personKey(by);
+}
+
+/** The answer has no id of a person, so two are told apart by name and picture. Null for one without a name. */
+function personKey({ person, avatarUrl }: Author): string | null {
+  return person === null ? null : JSON.stringify([person, avatarUrl]);
 }
 
 /** What was decided on. A change of where a skill applies is a Change. */
@@ -190,12 +198,29 @@ export function decisionWords({
     : `${DECIDED_KINDS[kind]} ${outcome}`;
 }
 
+/**
+ * Whose change it was, said after {@link decisionWords}. Null where those name
+ * it already, and for an admin's own change.
+ */
+export function decidedFrom({
+  kind,
+  outcome,
+  by,
+  askedBy,
+}: SkillDecision): string | null {
+  if (kind === "update" && outcome === "accepted") return null;
+  const admin = personKey(by);
+  const adminsOwn =
+    admin !== null && !authorIsAgent(askedBy) && admin === personKey(askedBy);
+  return adminsOwn ? null : `from ${authorNameInLine(askedBy)}`;
+}
+
 /** The admin who decided, even when their agent carried the decision. */
 export function decidedBy({ by }: SkillDecision): Author {
   return { ...by, bot: null, agent: null };
 }
 
-/** The whole decision, with whose change it was, which the row leaves out for the admin's name. */
+/** The whole decision in one line: whose change it was, and who decided. */
 export function decisionSaid(decision: SkillDecision): string {
   const asked = `${DECIDED_KINDS[decision.kind]} from ${authorNameInLine(decision.askedBy)}`;
   const decided = decision.outcome === "accepted" ? "Accepted" : "Declined";
