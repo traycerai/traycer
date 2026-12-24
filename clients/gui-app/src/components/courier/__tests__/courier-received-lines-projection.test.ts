@@ -28,6 +28,11 @@ import {
   emptyTranscriptWindow,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import {
+  skeletonEntry,
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 
 const PEERS = new Map([
@@ -225,6 +230,66 @@ describe("received courier exchange line projection", () => {
     expect(courierRowsAdjacent(messages, window)(first, second)).toBe(true);
     expect(loadedRowsScan).not.toHaveBeenCalled();
     loadedRowsScan.mockRestore();
+  });
+
+  // The index streams from the oldest row, so on opening a chat it reaches
+  // the rows on screen last.
+  it("joins the loaded newest rows before the index reaches them", () => {
+    const ids = ["row-7", "row-8", "row-9"];
+    const messages = ids.map((id) => incoming(id, "peer-agent-a"));
+    const lineCount = (
+      loaded: ReadonlyArray<ChatMessage>,
+      indexed: number,
+    ): number =>
+      join(
+        loaded,
+        PEERS,
+        windowOf({
+          rowCount: 10,
+          spans: [span(7, ids)],
+          skeleton: Array.from({ length: indexed }, (_, ordinal) =>
+            skeletonEntry(`row-${String(ordinal)}`),
+          ),
+          skeletonComplete: indexed === 10,
+          invalidated: false,
+        }),
+      ).length;
+
+    expect(
+      [0, 4, 8, 10].map((indexed) => lineCount(messages, indexed)),
+    ).toEqual([1, 1, 1, 1]);
+    // A row between them that is not held keeps them apart as before.
+    expect(lineCount([messages[0], messages[2]], 0)).toBe(2);
+  });
+
+  it("keeps loaded rows apart while rows between their blocks are not loaded", () => {
+    const first = incoming("row-2", "peer-agent-a");
+    const second = incoming("row-8", "peer-agent-a");
+    const window = windowOf({
+      rowCount: 9,
+      spans: [span(2, ["row-2"]), span(8, ["row-8"])],
+      skeleton: [],
+      skeletonComplete: false,
+      invalidated: false,
+    });
+
+    expect(join([first, second], PEERS, window)).toHaveLength(2);
+  });
+
+  it("does not place a block's rows its host left unnamed", () => {
+    const messages = [
+      incoming("row-0", "peer-agent-a"),
+      incoming("row-1", "peer-agent-a"),
+    ];
+    const window = windowOf({
+      rowCount: 2,
+      spans: [span(0, ["", ""])],
+      skeleton: [],
+      skeletonComplete: false,
+      invalidated: false,
+    });
+
+    expect(join(messages, PEERS, window)).toHaveLength(2);
   });
 
   it("updates the stable line when a second sender arrives", () => {

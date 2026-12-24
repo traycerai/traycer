@@ -245,4 +245,35 @@ describe("ChatTurnMinimap post-layout refresh when a reply grows", () => {
       expect(onSelect).toHaveBeenCalledWith(Q1_ID);
     },
   );
+
+  it("keeps the marker on the turn being read in the commit that lists older turns above it", async () => {
+    const rows = makeRows("Short initial reply.");
+    const view = render(
+      <TimelineWithMinimap
+        rows={rows}
+        transcriptWindow={windowWith([])}
+        onSelect={() => undefined}
+      />,
+    );
+    await settleLegendList();
+    const reading = activeTickMessageId();
+    expect(reading).not.toBeNull();
+
+    act(() => {
+      view.rerender(
+        <TimelineWithMinimap
+          rows={[
+            hydratedRow(0, userModel("q-older-1", "Older question")),
+            hydratedRow(1, userModel("q-older-2", "Another older question")),
+            ...rows,
+          ]}
+          transcriptWindow={windowWith([])}
+          onSelect={() => undefined}
+        />,
+      );
+    });
+
+    // Before the next frame's refresh reads the new layout.
+    expect(activeTickMessageId()).toBe(reading);
+  });
 });
