@@ -84,7 +84,7 @@ function tableIn(
     skills,
     traycerSkills,
   });
-  return tableContents(environment, listRows(environment, list), []);
+  return tableContents(environment, listRows(environment, list), null);
 }
 
 /** A team's table with none of Traycer's skills. */
@@ -550,9 +550,10 @@ describe("headings", () => {
     const imported = matchingRows(table, "imported", NO_TICKS, null);
 
     expect(
-      groupedRows(table, imported, "source", NO_TICKS).map(
-        ({ value, how }) => [value.label, how],
-      ),
+      groupedRows(table, imported, "source", NO_TICKS).map(({ value, how }) => [
+        value.label,
+        how,
+      ]),
     ).toEqual([["acme/skills", "Followed"]]);
   });
 
@@ -629,7 +630,7 @@ describe("the list opened from a bot's Browse", () => {
       skillOn(TEAM_OWNER, "triage", [hotfixBot]),
     ];
     const { rows, environment } = tableOf(skills);
-    const table = tableContents(environment, rows, view.offered);
+    const table = tableContents(environment, rows, view.openedFor?.bot ?? null);
     const ticks = ticksInTable(table, view.ticks);
 
     expect(namesLeft(table, view.search, ticks)).toEqual([
@@ -656,7 +657,7 @@ describe("the list opened from a bot's Browse", () => {
       skillOn(TEAM_OWNER, "bots-own", [releaseBot]),
       skillOn(TEAM_OWNER, "docs-only", [docsBot]),
     ]);
-    const table = tableContents(environment, rows, view.offered);
+    const table = tableContents(environment, rows, view.openedFor?.bot ?? null);
 
     expect(namesLeft(table, "", view.ticks)).toEqual([
       "bots-own",

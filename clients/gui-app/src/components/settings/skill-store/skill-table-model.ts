@@ -173,10 +173,11 @@ export interface TableContents {
   readonly values: Readonly<Record<ValueColumn, readonly TableValue[]>>;
 }
 
+/** `openedFor` is offered though no skill may be set on it or on its task: the bot the list was opened for. */
 export function tableContents(
   environment: SkillsPickEnvironment,
   rows: readonly ListRow[],
-  offered: SkillListView["offered"],
+  openedFor: BotPlace | null,
 ): TableContents {
   return {
     environment,
@@ -184,7 +185,7 @@ export function tableContents(
     values: {
       who: whoValues(environment, [
         ...rows.flatMap((row) => row.places),
-        ...offered,
+        ...(openedFor === null ? [] : [openedFor]),
       ]),
       source: sourceValues(environment, rows),
     },
@@ -497,52 +498,49 @@ export function isFolded(
 /** The list filtered to what reaches a bot: the whole environment's skills, Everywhere's, its task's and its own. */
 export function viewForBot(bot: BotPick): SkillListView {
   const place = botPlaceOf(bot);
-  const offered = [taskOf(place), place];
-  const who = new Set(
-    [
-      { kind: "environment" } as const,
-      { kind: "all_users" } as const,
-      ...offered,
-    ].map(placeKey),
-  );
+  const reachedBy: readonly SkillPlace[] = [
+    { kind: "environment" },
+    { kind: "all_users" },
+    taskOf(place),
+    place,
+  ];
+  const who = new Set(reachedBy.map(placeKey));
   return {
     ...OPENING_VIEW,
     ticks: { ...OPENING_VIEW.ticks, who },
-    offered,
     openedFor: { bot: place, who },
   };
 }
 
 /**
- * The rows with "not in use" as this bot has it. Of several skills with one
- * name it gets the nearest: its own, its task's, the environment's, Traycer's,
- * then Everywhere's. Two equally near keep the service's mark, which settles
- * those. Rows that do not reach the bot stay as they are.
+ * The rows with "not in use" as this bot has it: of several skills with one
+ * name it gets the nearest, and of two equally near the lower id. The order is
+ * the store's own (`skill-precedence.ts` in the services' repository).
  */
 export function markedForBot(
   bot: BotPlace,
   rows: readonly ListRow[],
 ): readonly ListRow[] {
-  const nearest = new Map<string, ListRow>();
-  for (const row of rows) {
-    const held = nearest.get(row.name);
-    const ahead =
-      held === undefined ? -1 : distanceTo(bot, row) - distanceTo(bot, held);
-    if (ahead < 0 || (ahead === 0 && row.notInUse === null))
-      nearest.set(row.name, row);
-  }
+  const reaches = (row: ListRow) =>
+    distanceTo(bot, row) !== Number.POSITIVE_INFINITY;
+  const used = new Map<string, ListRow>();
+  for (const row of rows
+    .filter(reaches)
+    .sort(
+      (a, b) =>
+        distanceTo(bot, a) - distanceTo(bot, b) || (a.key < b.key ? -1 : 1),
+    ))
+    if (!used.has(row.name)) used.set(row.name, row);
   return rows.map((row) => {
-    const used = nearest.get(row.name) ?? row;
-    const distance = distanceTo(bot, row);
-    return row.notInUse === null &&
-      distance !== Number.POSITIVE_INFINITY &&
-      distance > distanceTo(bot, used)
-      ? { ...row, notInUse: { usedInstead: used.skill } }
-      : row;
+    const winner = used.get(row.name);
+    return winner === undefined || winner === row || !reaches(row)
+      ? row
+      : { ...row, notInUse: { usedInstead: winner.skill } };
   });
 }
 
 function distanceTo(bot: BotPlace, row: ListRow): number {
+  if (row.skill === null) return 5;
   return Math.min(
     ...row.places.map((place) => {
       switch (place.kind) {

@@ -31,6 +31,11 @@ export function frozenDescription(source: SkillSource | null): string {
     : `Agents can't change it, and no update from ${source.label} arrives.`;
 }
 
+/** The lock on a frozen skill's row, on hover. */
+export function frozenLockTooltip(source: SkillSource | null): string {
+  return `Frozen. ${frozenDescription(source)}`;
+}
+
 /** What the page calls each setting: the one place that names them. */
 export function skillModeLabel(setting: SkillSetting): string {
   switch (setting) {
