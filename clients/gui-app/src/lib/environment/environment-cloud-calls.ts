@@ -3,9 +3,11 @@ import { normaliseConfigurationItemsResponse } from "@traycer-clients/shared/env
 import type {
   AuthnSecretsCreateResponse,
   AuthnSecretsReplaceValueResponse,
+  SecretsList,
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import {
   EnvironmentCloudError,
+  EnvironmentTransportError,
   GithubToolsRefusal,
   SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
@@ -36,7 +38,6 @@ import {
   consentToSecret,
   createSecret,
   destroySecretVersion,
-  listSecrets,
   readSecretRotation,
   readSecretVersions,
   replaceSecretValue,
@@ -45,10 +46,13 @@ import {
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import {
   HostRpcError,
+  mayHaveReachedHost,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
+import { askSecretsList } from "@/lib/environment/secrets-list-asks";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /** Reads: each answers what authn holds and changes nothing. */
@@ -89,19 +93,22 @@ export type EnvironmentCloudMethod =
 
 /**
  * Authn's value writes answer no host-side pending-upload arm. A put's
- * refusal also says which row it named, which a rename needs.
+ * refusal also says which row it named, which a rename needs. The secrets
+ * list carries what only the app asks authn for.
  */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
-  ResponseOfMethod<HostRpcRegistry, Method> &
-    (Method extends "environment.secrets.create"
-      ? AuthnSecretsCreateResponse
-      : unknown) &
-    (Method extends "environment.secrets.replaceValue"
-      ? AuthnSecretsReplaceValueResponse
-      : unknown) &
-    (Method extends "environment.configuration.items.put"
-      ? ConfigurationItemPutRefusal
-      : unknown);
+  Method extends "environment.secrets.list"
+    ? SecretsList
+    : ResponseOfMethod<HostRpcRegistry, Method> &
+        (Method extends "environment.secrets.create"
+          ? AuthnSecretsCreateResponse
+          : unknown) &
+        (Method extends "environment.secrets.replaceValue"
+          ? AuthnSecretsReplaceValueResponse
+          : unknown) &
+        (Method extends "environment.configuration.items.put"
+          ? ConfigurationItemPutRefusal
+          : unknown);
 
 type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (
   cloud: EnvironmentCloud,
@@ -136,7 +143,7 @@ const READ_CALLS: {
   "environment.plans.list": (cloud, request) =>
     listConfigurationPlans(cloud, request.environmentId),
   "environment.secrets.list": (cloud, request) =>
-    listSecrets(cloud, namedEnvironment(request.environmentId)),
+    askSecretsList(cloud, namedEnvironment(request.environmentId)),
   "environment.secrets.versions": (cloud, request) =>
     readSecretVersions(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.rotation": (cloud, request) =>
@@ -221,8 +228,41 @@ export function environmentCloudHostError(
     method,
     fatalDetails: null,
   });
-  if (error instanceof GithubToolsRefusal) hostError.cause = error;
+  if (error instanceof GithubToolsRefusal || mayHaveLanded(error)) {
+    hostError.cause = error;
+  }
   return hostError;
+}
+
+/**
+ * Whether authn may have carried out the call that failed: its answer never
+ * came, what came was not authn's own refusal, or the press's sign-in ended
+ * once its requests may have gone out.
+ */
+export function mayHaveLanded(error: unknown): boolean {
+  if (error instanceof SettingsSaveSignInEndedError) {
+    return mayHaveReachedHost(error);
+  }
+  const failure = error instanceof HostRpcError ? error.cause : error;
+  return (
+    failure instanceof EnvironmentTransportError ||
+    (failure instanceof EnvironmentCloudError && failure.kind === "unavailable")
+  );
+}
+
+/**
+ * What a page says of a write that failed: `unconfirmed` when it may have
+ * landed, else the failure's own words, or `failed` when it has none.
+ */
+export function failedWriteLine(
+  error: unknown,
+  unconfirmed: string,
+  failed: string,
+): string {
+  if (mayHaveLanded(error)) return unconfirmed;
+  return error instanceof Error && error.message.length > 0
+    ? error.message
+    : failed;
 }
 
 /**
@@ -232,6 +272,19 @@ export function environmentCloudHostError(
 export type EnvironmentCloudSend = <Method extends EnvironmentCloudMethod>(
   method: Method,
   request: RequestOfMethod<HostRpcRegistry, Method>,
+) => Promise<EnvironmentCloudResponse<Method>>;
+
+/**
+ * {@link EnvironmentCloudSend} for a write whose page reads authn again:
+ * `onAnswer` starts with authn's answer, beside the hand-over, and the write
+ * settles once both have.
+ */
+export type EnvironmentCloudFollowedSend = <
+  Method extends EnvironmentCloudMethod,
+>(
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+  onAnswer: (answer: EnvironmentCloudResponse<Method>) => Promise<void> | void,
 ) => Promise<EnvironmentCloudResponse<Method>>;
 
 /**
@@ -259,14 +312,24 @@ function environmentIdOf(request: object): string | null {
     : null;
 }
 
-/** A write is handed over (`handOver`) before it answers; a read never is. */
+/** What a call waits for between authn's answer and its own. */
+interface EnvironmentCloudFollowUp<Method extends EnvironmentCloudMethod> {
+  /** Every write is handed over; a read never is. */
+  readonly handOver: EnvironmentHandOver;
+  /** Starts with the answer, beside the hand-over. */
+  readonly onAnswer: (
+    answer: EnvironmentCloudResponse<Method>,
+  ) => Promise<void> | void;
+}
+
+/** Answers what authn answered, once its `followUp` has settled. */
 export async function callEnvironmentCloud<
   Method extends EnvironmentCloudMethod,
 >(
   cloud: EnvironmentCloud,
   method: Method,
   request: RequestOfMethod<HostRpcRegistry, Method>,
-  handOver: EnvironmentHandOver,
+  followUp: EnvironmentCloudFollowUp<Method>,
 ): Promise<EnvironmentCloudResponse<Method>> {
   const call: EnvironmentCloudCall<Method> = CALLS[method];
   let answer: EnvironmentCloudResponse<Method>;
@@ -275,8 +338,15 @@ export async function callEnvironmentCloud<
   } catch (error) {
     throw environmentCloudHostError(method, error);
   }
+  const followed = followUp.onAnswer(answer);
   const environmentId = environmentIdOf(request);
-  if (isWriteMethod(method) && environmentId !== null)
-    await handOver(environmentId);
+  const handedOver =
+    isWriteMethod(method) && environmentId !== null
+      ? followUp.handOver(environmentId)
+      : undefined;
+  // A read waits for nothing, so it answers in the turn authn did.
+  if (followed !== undefined || handedOver !== undefined) {
+    await Promise.all([followed, handedOver]);
+  }
   return answer;
 }

@@ -3478,7 +3478,8 @@ function isCloudNoticePayload(
  * reader's admin rights.
  *
  * A failed setup image opens the chat the setup was proposed in, as a review
- * decision opens its sender, or the setup itself when the row names no chat.
+ * decision opens its sender, or the setup itself when the row names no chat
+ * or the reader can no longer open the one it names.
  * A setup sent to the reader opens its review.
  */
 function navigationPayloadForCloudNotice(
@@ -3495,14 +3496,16 @@ function navigationPayloadForCloudNotice(
       };
     case "a2a_review_pending":
       return { kind: "a2aReviewQueue", environmentId: known.environmentId };
-    case "setup_image_failed":
+    case "setup_image_failed": {
+      const setup = {
+        kind: "sandboxSetup" as const,
+        environmentId: known.environmentId,
+        anchor: sandboxSetupBuildAnchor(known.os),
+      };
       return known.origin === null
-        ? {
-            kind: "sandboxSetup",
-            environmentId: known.environmentId,
-            anchor: sandboxSetupBuildAnchor(known.os),
-          }
-        : { kind: "chat", ...known.origin };
+        ? setup
+        : { kind: "chat", ...known.origin, ifGone: setup };
+    }
     case "setup_proposal_sent":
       return {
         kind: "sandboxSetup",

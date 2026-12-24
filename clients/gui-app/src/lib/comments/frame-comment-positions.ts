@@ -1,13 +1,17 @@
-import { commentAnchorStatus, locateElement } from "@traycer/html-source";
+import {
+  commentAnchorStatus,
+  locateElement,
+  type HtmlSource,
+} from "@traycer/html-source";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { AnchorPositionMap } from "./comment-filter-utils";
 
 export interface FrameCommentDocument {
   readonly path: string;
-  readonly text: string | null;
+  readonly source: HtmlSource | null;
 }
 export function frameCommentStatus(
-  source: string,
+  source: HtmlSource,
   thread: CommentThreadWire,
 ): "present" | "missing" {
   const data = thread.data;
@@ -50,12 +54,12 @@ export function deriveFrameCommentPositions(
     if (entry === undefined) continue;
     const { board, index } = entry;
     if (
-      board.text === null ||
+      board.source === null ||
       thread.data.elementId === undefined ||
-      frameCommentStatus(board.text, thread) !== "present"
+      frameCommentStatus(board.source, thread) !== "present"
     )
       continue;
-    const located = locateElement(board.text, {
+    const located = locateElement(board.source, {
       kind: "tid",
       tid: thread.data.elementId,
     });

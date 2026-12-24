@@ -97,7 +97,7 @@ export interface NewTaskRealScreenApi {
  *   chat was asked to send after the first: a snapshot whose queue holds it,
  *   behind a running turn, with the chat's messages as they were;
  * - `deliverFollowUpStarted()` is its turn starting: a snapshot that stores
- *   it after the first message, with nothing queued;
+ *   it after the chat's messages, with nothing queued;
  * - `storeChatDraft(text)` stores a draft for the chat, as another window
  *   would.
  */
@@ -340,6 +340,8 @@ export function installNewTaskRealScreen(input: {
           ]
         : [];
     };
+  /** The one courier reply delivered to the open chat, if any. */
+  let answer: ChatSnapshotFrame["snapshot"]["chat"]["messages"] = [];
   const idleQueue: ChatSnapshotFrame["snapshot"]["queue"] = {
     status: "idle",
     items: [],
@@ -480,7 +482,7 @@ export function installNewTaskRealScreen(input: {
     deliverFollowUpQueued: () => {
       const send = requireFollowUp();
       chatCallbacks?.onSnapshot(
-        chatSnapshotFrame(firstMessageRow(), {
+        chatSnapshotFrame([...firstMessageRow(), ...answer], {
           status: "running",
           items: [
             {
@@ -514,6 +516,7 @@ export function installNewTaskRealScreen(input: {
         chatSnapshotFrame(
           [
             ...firstMessageRow(),
+            ...answer,
             {
               role: "user",
               messageId: send.messageId,
@@ -557,11 +560,9 @@ export function installNewTaskRealScreen(input: {
       const first = firstMessageRow();
       if (openedAt === 0 || first.length === 0)
         throw new Error("the chat holds no first message to answer");
+      answer = [bubbleReply("new-task-first-reply", text, openedAt + 1)];
       chatCallbacks.onSnapshot(
-        chatSnapshotFrame(
-          [...first, bubbleReply("new-task-first-reply", text, openedAt + 1)],
-          idleQueue,
-        ),
+        chatSnapshotFrame([...first, ...answer], idleQueue),
       );
     },
   };
@@ -573,6 +574,7 @@ export function installNewTaskRealScreen(input: {
         throw new Error("the Start Page create named no chat");
       }
       created = { epicId: request.epic.id, chatId: request.chat.chatId };
+      answer = [];
       const { initialMessage } = request.chat;
       firstMessage =
         initialMessage === null

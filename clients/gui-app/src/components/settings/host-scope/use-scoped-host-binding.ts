@@ -20,12 +20,14 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  *     `useTabHostClient()` and its host `useTabHostId()`. It has no `HostScope`
  *     to hand this hook, so it structurally cannot use it.
  *
- * TWELVE surfaces re-provide `HostRuntimeContext` in total. The count is one
- * formula — TEN through this hook, plus the two exceptions above — stated
+ * THIRTEEN surfaces re-provide `HostRuntimeContext` in total. The count is one
+ * formula — ELEVEN through this hook, plus the two exceptions above — stated
  * once here so a surface added later moves both halves of it rather than
- * leaving a headline and a list disagreeing about how many there are. The ten:
+ * leaving a headline and a list disagreeing about how many there are. The
+ * eleven:
  *
  *   `rate-limit-icon`, `shell`, `diagnostics`, `providers`, `host`,
+ *   `worktrees` (its own page, whose header picks the host),
  *   `environment-host-binding` (around the Browser agent access page, which
  *   reads the ambient binding: a Local row's pick reaches
  *   them through it; Settings pages, no composer beneath),
@@ -36,7 +38,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  *   onboarding TOUR, and the session-import DIALOG.
  *
  * Anything reading `useHostClient()` / `useAddressableHostId()` beneath any of
- * the eleven gets that surface's host.
+ * them gets that surface's host.
  *
  * The tour (`onboarding-page.tsx`) is the first of them outside a
  * Settings-shaped surface: its two host-dependent acts read one machine -

@@ -1,3 +1,4 @@
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   useCallback,
   useRef,
@@ -172,7 +173,11 @@ export function useArtifactRenameDelete(args: {
 
   const confirmDelete = () => {
     // The confirm button is disabled then; a keyboard submit is not the button.
-    if (deleteBlocked) return;
+    if (
+      deleteBlocked ||
+      !projectionHasArtifactRecords(epicHandle.store.getState())
+    )
+      return;
     markArtifactSelfDeleted(nodeId);
     const handleDeleteSuccess = () => {
       changeConfirmDeleteOpen(false);

@@ -5,9 +5,9 @@ import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schem
 import type { HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenuItem,
-  DropdownMenuShortcut,
-} from "@/components/ui/dropdown-menu";
+  TaskActionControl,
+  type TaskActionSurface,
+} from "@/components/epic-canvas/panels/task-action-control";
 import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
 import {
   namesHostOutsideSurface,
@@ -24,21 +24,24 @@ import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-
 const EMPTY_ENTRIES: readonly WorktreeHostEntryV12[] = [];
 
 /**
- * The task's worktree cleanup as a row of its menu: unavailable while the
- * task owns no worktrees to sweep, with the count of worktrees it would list.
+ * The task's worktree cleanup as a row of its menu or the button beside its
+ * title: unavailable while the task owns no worktrees to sweep, the row with
+ * the count of worktrees it would list.
  * Host-backed, so it is mounted only under a live session with its snapshot
  * loaded, and its boundary keeps a host error from taking the menu down. The flow it
  * opens is {@link EpicSweepMenuFlow}, mounted outside the menu so it outlives
  * the menu closing.
  */
-export function EpicSweepMenuItem(props: {
+export function EpicSweepAction(props: {
+  readonly surface: TaskActionSurface;
   readonly epicId: string;
   readonly tabId: string;
   readonly onSelect: () => void;
 }): ReactNode {
   return (
-    <StatusRowChromeBoundary label="sweep menu item">
-      <EpicSweepMenuItemBody
+    <StatusRowChromeBoundary label="sweep action">
+      <EpicSweepActionBody
+        surface={props.surface}
         epicId={props.epicId}
         tabId={props.tabId}
         onSelect={props.onSelect}
@@ -47,28 +50,26 @@ export function EpicSweepMenuItem(props: {
   );
 }
 
-function EpicSweepMenuItemBody(props: {
+function EpicSweepActionBody(props: {
+  readonly surface: TaskActionSurface;
   readonly epicId: string;
   readonly tabId: string;
   readonly onSelect: () => void;
 }): ReactNode {
   const sweep = useEpicSweep(props.epicId, props.tabId);
   return (
-    <DropdownMenuItem
-      data-testid="epic-sweep-menu-item"
+    <TaskActionControl
+      id="cleanUpWorktrees"
+      surface={props.surface}
+      menuTestId="epic-sweep-menu-item"
       disabled={!sweep.canSweep}
+      count={sweep.entryCount}
       onSelect={props.onSelect}
-    >
-      <Paintbrush />
-      Clean up worktrees
-      {sweep.entryCount > 0 ? (
-        <DropdownMenuShortcut>{sweep.entryCount}</DropdownMenuShortcut>
-      ) : null}
-    </DropdownMenuItem>
+    />
   );
 }
 
-/** The flow {@link EpicSweepMenuItem} opens. */
+/** The flow {@link EpicSweepAction} opens. */
 export function EpicSweepMenuFlow(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -101,7 +102,7 @@ function EpicSweepMenuFlowBody(props: {
 
 /**
  * The task's worktree cleanup as a labelled button, unavailable on the same
- * terms as {@link EpicSweepMenuItem}. It opens {@link EpicSweepMenuFlow}, which its caller mounts
+ * terms as {@link EpicSweepAction}. It opens {@link EpicSweepMenuFlow}, which its caller mounts
  * where it outlives the surface the button is on.
  */
 export function EpicSweepLabelledButton(props: {

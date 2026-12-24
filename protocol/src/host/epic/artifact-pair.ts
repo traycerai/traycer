@@ -27,7 +27,10 @@
  *   where it can serve a complete v1 view of the task. A task whose records
  *   hold a file only the index carries has no complete v1 view, on the cloud
  *   or on a computer. Which servers still serve `state1` at all is each
- *   server's serving decision, not a change to this contract.
+ *   server's serving decision. A task that can still need the legacy local
+ *   recovery export stays on `state1` while recovery depends on that view.
+ *   The server applies this rule when selecting the pair, including for a
+ *   task already paused at open.
  * - **Eligibility is not freshness.** A task whose history is eligible for
  *   `state2Index1` keeps that selection while its index catches up. The index
  *   lane's `standing` says `indexConfirmed: false` until the index is

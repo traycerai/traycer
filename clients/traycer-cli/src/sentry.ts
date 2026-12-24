@@ -19,6 +19,7 @@ import {
   trackingHttpModule,
 } from "./sentry-transport";
 import { hostHomeDir } from "./store/paths";
+import { kernelUuid } from "./util/kernel-uuid";
 
 const dsn = process.env.TRAYCER_CLI_SENTRY_DSN;
 // A sandbox's network policy would judge this client's own dial. The host
@@ -69,6 +70,9 @@ if (dsn) {
     beforeSend: (event, hint) => {
       cutHostErrorTextInPlace(event, hint.originalException);
       scrubSentryEventInPlace(event);
+      // The SDK's own id could repeat in a copy of this process, and Sentry
+      // keeps one report for each id.
+      event.event_id = kernelUuid().replaceAll("-", "");
       return event;
     },
     // `beforeSend` never sees a transaction, and child spans travel outside

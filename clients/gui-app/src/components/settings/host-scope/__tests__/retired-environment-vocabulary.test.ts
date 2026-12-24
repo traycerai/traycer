@@ -152,11 +152,12 @@ const ADDITIONAL_PHRASES = [
 const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   // Worktree inactivity is not retired browser/terminal state.
   {
-    file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
-    texts: [
-      "Removes worktrees on this host that have been inactive and stay proven safe to delete. Age alone never makes one safe.",
-      "Inactive for",
-    ],
+    file: "components/settings/panels/inactive-days-field.tsx",
+    texts: ["Inactive for"],
+  },
+  {
+    file: "components/settings/panels/worktrees-settings-panel.tsx",
+    texts: ["No worktrees have been inactive for"],
   },
   // This is a captured log snapshot, not a sandbox state.
   {
@@ -710,7 +711,7 @@ describe("retired environment vocabulary", () => {
     ]);
     expect(
       hasExactAllowance({
-        file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
+        file: "components/settings/panels/inactive-days-field.tsx",
         line: 1,
         text: "Inactive for",
         context: "Inactive for",
@@ -718,7 +719,7 @@ describe("retired environment vocabulary", () => {
     ).toBe(true);
     expect(
       hasExactAllowance({
-        file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
+        file: "components/settings/panels/inactive-days-field.tsx",
         line: 1,
         text: "Inactive for these terminals",
         context: "Inactive for these terminals",

@@ -8,6 +8,8 @@ import {
   bySource,
   expectRemoveOffForWaiting,
   listedSkill,
+  minutesAgo,
+  modeSelectOf,
   mountSkillsPage,
   openModeSelect,
   openMoreMenu,
@@ -108,6 +110,7 @@ describe("what the dropdown says of what waits", () => {
       fields: { mode: "supervised", waiting: [{ ...PROPOSAL, gone: true }] },
       expected: [
         "(off) Self-evolving Decide on what waits first.",
+        "Review",
         "Supervised Nothing changes until an admin accepts it.",
         "Frozen Agents can't change it.",
       ],
@@ -117,6 +120,7 @@ describe("what the dropdown says of what waits", () => {
       fields: { mode: "frozen", waiting: [PROPOSAL, SECOND_PROPOSAL] },
       expected: [
         "(off) Self-evolving Decide on what waits first.",
+        "Review",
         "Supervised Nothing changes until an admin accepts it.",
         "Frozen Agents can't change it.",
       ],
@@ -169,6 +173,7 @@ describe("what the dropdown says of what waits", () => {
     const said = within(listbox)
       .getAllByRole("option")
       .map((option) => {
+        if (option.textContent === "Review") return "Review";
         const off = option.getAttribute("aria-disabled") === "true";
         const [name, line] = Array.from(
           option.querySelectorAll("span span span"),
@@ -181,7 +186,7 @@ describe("what the dropdown says of what waits", () => {
 });
 
 describe("the dropdown while it is open", () => {
-  it("turns Self-evolving off, saying why, once two changes wait", async () => {
+  it("turns Self-evolving off, saying why, with Review beside it, once two changes wait, and back once they are decided elsewhere", async () => {
     const skill = notes("v1", { mode: "supervised", waiting: [] });
     const shell = shellOf(skill);
     const { harness } = mountSkillsPage(shell, "team", "admin");
@@ -209,7 +214,59 @@ describe("the dropdown while it is open", () => {
     expect(
       within(selfEvolving).getByText("Decide on what waits first."),
     ).toBeTruthy();
+    expect(
+      within(listbox).getByRole("option", { name: "Review" }),
+    ).toBeTruthy();
     expect(screen.getByRole("listbox")).toBe(listbox);
+
+    await serverMovesOnTo(shell, harness, skill);
+
+    await waitFor(() =>
+      expect(selfEvolving.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(
+      within(listbox).queryByRole("option", { name: "Review" }),
+    ).toBeNull();
+  });
+
+  it("opens the review of the first change that waits from Review, and nothing from an r typed on the shut dropdown", async () => {
+    // The first is the older one, so it is not the newest that opens.
+    const skill = notes("v1", {
+      mode: "supervised",
+      waiting: [
+        waitingChange({
+          version: "notes-w1",
+          name: "notes",
+          at: minutesAgo(40),
+        }),
+        waitingChange({
+          version: "notes-w2",
+          name: "notes",
+          by: byBot("Release bot"),
+          at: minutesAgo(10),
+        }),
+      ],
+    });
+    const shell = shellOf(skill);
+    for (const version of ["notes-w1", "notes-w2"])
+      shell.addVersion(version, { "SKILL.md": `${version}\n` }, {});
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openNotes(user);
+
+    modeSelectOf(dialog).focus();
+    await user.keyboard("r");
+    expect(screen.queryByRole("button", { name: /^Accept/ })).toBeNull();
+
+    const listbox = openModeSelect(dialog);
+    const review = within(listbox).getByRole("option", { name: "Review" });
+    fireEvent.focus(review);
+    fireEvent.keyDown(review, { key: "Enter" });
+
+    expect(
+      await screen.findByRole("button", { name: "Accept Scribe's" }),
+    ).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
   });
 });
 

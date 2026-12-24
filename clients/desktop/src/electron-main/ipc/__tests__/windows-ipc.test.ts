@@ -1682,7 +1682,7 @@ describe("ownership IPC window admission", () => {
           202,
           admissionId,
         ),
-      ).toEqual([]);
+      ).toBeNull();
       windowB.sentMessages.length = 0;
       windows.bridge.replayCurrentStateToWindow("window-b");
       expect(
@@ -1791,6 +1791,13 @@ describe("ownership IPC window admission", () => {
           claimedUnder,
         ),
       ).resolves.toEqual({ released: false });
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipSnapshot,
+          101,
+          claimedUnder,
+        ),
+      ).resolves.toBeNull();
       await loadDraftPicks(windows, 202);
       const current = windows.accounts.current().admissionId;
       await expect(

@@ -1,3 +1,4 @@
+import { HtmlSource } from "@traycer/html-source";
 import type { CanvasTool } from "./canvas-model";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -88,12 +89,17 @@ export interface CanvasCommentView {
 export class CanvasFrameRegistry {
   private readonly frames = new Map<string, CanvasSelectionFrame>();
   private adoptedTexts: ReadonlyMap<string, string> = new Map();
+  private readonly parsedTexts = new Map<string, HtmlSource>();
   private readonly listeners = new Set<() => void>();
   private readonly reloads = new Map<string, Set<() => void>>();
   private version = 0;
   view: CanvasCommentView | null = null;
   setView(view: CanvasCommentView | null): void {
     this.view = view;
+    // Only a view tells which boards there are: `null` comes between any two.
+    if (view !== null)
+      for (const path of this.parsedTexts.keys())
+        if (!view.order.includes(path)) this.parsedTexts.delete(path);
     this.changed();
   }
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -103,6 +109,22 @@ export class CanvasFrameRegistry {
   readonly getSnapshot = (): number => this.version;
   readonly getAdoptedTexts = (): ReadonlyMap<string, string> =>
     this.adoptedTexts;
+  /**
+   * A board's text for looking elements up in: all who look in one text share
+   * one parse of it. Only the last text of each board in the view's order is
+   * kept here, so any other parse goes with whoever still holds it.
+   */
+  parsedText(path: string, text: string): HtmlSource {
+    const kept = this.parsedTexts.get(path);
+    if (kept?.text === text) return kept;
+    const parsed = new HtmlSource(text);
+    this.keepParsedText(path, parsed);
+    return parsed;
+  }
+  /** Keeps a parse an edit of the board already made. */
+  keepParsedText(path: string, parsed: HtmlSource): void {
+    this.parsedTexts.set(path, parsed);
+  }
   /** A board can be mounted twice, on the canvas and in full screen. */
   addReload(path: string, reload: () => void): () => void {
     const reloads = this.reloads.get(path) ?? new Set();

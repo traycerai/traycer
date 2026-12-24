@@ -1,0 +1,170 @@
+import { memo, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render } from "@testing-library/react";
+import {
+  makeAssistantMessage,
+  makeMessageAt,
+} from "@/components/chat/__tests__/chat-message-fixtures";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+
+const CHAT_ID = "bot-marks-identity";
+/** Ten minutes before a local midnight. */
+const EVENING = new Date(2026, 5, 10, 23, 50).getTime();
+const ASKED_AT = EVENING - 120_000;
+const ANSWERED_AT = EVENING - 60_000;
+
+const drawn: Array<CourierThreadMarks> = [];
+
+const Consumer = memo(function Consumer(): ReactNode {
+  const marks = useCourierThreadMarks();
+  if (marks !== null) drawn.push(marks);
+  return null;
+});
+const CONSUMER = <Consumer />;
+
+function asked(): ChatMessage {
+  return makeMessageAt(0, "user", ASKED_AT);
+}
+
+function answered(): ChatMessage {
+  return {
+    ...makeMessageAt(1, "assistant", ANSWERED_AT),
+    segments: [
+      { id: "reply", kind: "text", markdown: "Done.", isStreaming: false },
+    ],
+  };
+}
+
+/** A turn that ends on a card, so its run's time shows once it has ended. */
+function working(runState: ChatMessage["runState"]): ChatMessage {
+  return {
+    ...makeAssistantMessage("message-working", "working"),
+    createdAt: ANSWERED_AT,
+    runState,
+  };
+}
+
+const session = openStoreForTest({
+  epicId: "epic-marks-identity",
+  userId: null,
+  factories: silentLaneFactories(),
+  writeCommand: null,
+});
+
+function tree(messages: ReadonlyArray<ChatMessage>, shown: boolean): ReactNode {
+  return (
+    <EpicSessionContext value={session}>
+      <PaneVisibilityContext value={shown}>
+        <CourierThreadProvider
+          rows={transcriptListRows({
+            window: null,
+            rendered: messages,
+            splitLongTurns: true,
+            oldHistory: null,
+          })}
+          chatId={CHAT_ID}
+        >
+          {CONSUMER}
+        </CourierThreadProvider>
+      </PaneVisibilityContext>
+    </EpicSessionContext>
+  );
+}
+
+function latest(): CourierThreadMarks {
+  const marks = drawn.at(-1);
+  if (marks === undefined) throw new Error("the consumer never drew");
+  return marks;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(EVENING);
+  drawn.length = 0;
+  useCourierGroupChatStore.setState({ chatIds: {} });
+  useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
+  session.store.setState({
+    chats: {
+      allIds: [CHAT_ID],
+      byId: {
+        [CHAT_ID]: chatProjection(CHAT_ID, { updatedAt: EVENING }),
+      },
+    },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("the thread marks a bubble reads", () => {
+  it("do not redraw it when the rows are rebuilt into equal marks", () => {
+    const view = render(tree([asked(), answered()], true));
+    expect(latest().botBubbleTime.size).toBe(1);
+    expect(latest().personBubbleTime.size).toBe(1);
+    const count = drawn.length;
+
+    view.rerender(tree([asked(), answered()], true));
+
+    expect(drawn.length).toBe(count);
+  });
+
+  it("redraw it when the day line moves at midnight", () => {
+    render(tree([asked(), answered()], true));
+    expect([...latest().dayBefore.values()]).toEqual(["Today"]);
+
+    act(() => {
+      vi.advanceTimersByTime(11 * 60_000);
+    });
+
+    expect([...latest().dayBefore.values()]).toEqual(["Yesterday"]);
+  });
+
+  it("redraw it when the unread mark changes over the same rows", () => {
+    const view = render(tree([asked(), answered()], true));
+    expect(latest().unreadFrom).toBeNull();
+
+    view.rerender(tree([asked(), answered()], false));
+    act(() => {
+      useThreadReadStore.setState({
+        byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+      });
+    });
+    view.rerender(tree([asked(), answered()], true));
+
+    expect(latest().unreadFrom).not.toBeNull();
+    expect(latest().unreadCount).toBe(1);
+  });
+
+  it("redraw it when a later message changes how the bubbles group", () => {
+    const view = render(tree([asked(), answered()], true));
+    const before = latest().afterRunEnd.size;
+
+    view.rerender(
+      tree([asked(), answered(), makeMessageAt(2, "user", EVENING)], true),
+    );
+
+    expect(latest().afterRunEnd.size).toBe(before + 1);
+  });
+
+  it("redraw it when a turn ends", () => {
+    const view = render(tree([asked(), working("running")], true));
+    expect(latest().cardRunTime.size).toBe(0);
+
+    view.rerender(tree([asked(), working(null)], true));
+
+    expect(latest().cardRunTime.size).toBe(1);
+  });
+});

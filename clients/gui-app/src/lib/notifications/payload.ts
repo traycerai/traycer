@@ -132,6 +132,11 @@ export interface ChatNotificationPayload {
    * never to a chat tile for an id no chat holds. Absent on every other row.
    */
   readonly surface?: "chat" | "terminal";
+  /**
+   * What opens instead once the person can no longer open the chat, for a row
+   * whose subject outlives it. Opening such a row asks for the chat first.
+   */
+  readonly ifGone?: SandboxSetupNotificationPayload;
 }
 
 /**
@@ -158,7 +163,7 @@ export interface TaskMoveRequestNotificationPayload {
 
 /**
  * An environment's sandbox setup in Settings, scrolled to `anchor` in it. For a
- * notice about a setup with no chat to open. Like the review queue it comes
+ * notice about a setup with no chat to open, or whose chat is gone. Like the review queue it comes
  * from the cloud and names no host.
  */
 export interface SandboxSetupNotificationPayload {
@@ -321,6 +326,7 @@ function parseChatPayload(
     ...(requestBlockId === null ? {} : { requestBlockId }),
     ...parseChatTranscriptAnchor(value),
     ...parseChatSurface(value.surface),
+    ...parseChatIfGone(value.ifGone),
   };
 }
 
@@ -328,6 +334,13 @@ function parseChatSurface(
   value: unknown,
 ): Pick<ChatNotificationPayload, "surface"> {
   return value === "chat" || value === "terminal" ? { surface: value } : {};
+}
+
+function parseChatIfGone(
+  value: unknown,
+): Pick<ChatNotificationPayload, "ifGone"> {
+  const parsed = isRecord(value) ? parseEnvironmentPayload(value) : null;
+  return parsed?.kind === "sandboxSetup" ? { ifGone: parsed } : {};
 }
 
 /**

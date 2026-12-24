@@ -31,7 +31,8 @@ const NAMED_ENV_ID = "env-named";
 const secretsPath = (environmentId: string): string =>
   `/api/v3/environments/${environmentId}/secrets`;
 
-const INPUT = { name: "API_KEY", destinationPatterns: ["api.stripe.com"] };
+const BODY = { name: "API_KEY", destinationPatterns: ["api.stripe.com"] };
+const INPUT = { ...BODY, valueId: Symbol("draft") };
 
 function mountBothEnvironments(): TeamPageHarness {
   const harness = mountTeamPage(SETTINGS_ENV, {});
@@ -92,7 +93,7 @@ describe("useEnvironmentSecretValueCreateMutation", () => {
     ]);
     expect(
       harness.cloudRequests.find((request) => request.method === "POST")?.body,
-    ).toEqual({ ...INPUT, value: TYPED_SECRET });
+    ).toEqual({ ...BODY, value: TYPED_SECRET });
   });
 
   it("names the given environment's key when the name is already taken there", async () => {

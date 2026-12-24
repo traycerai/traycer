@@ -1,7 +1,6 @@
 import { chmod, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
+import { join } from "node:path";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
@@ -12,7 +11,6 @@ const h = vi.hoisted(() => ({
   home: "",
   isAgentSession: vi.fn(),
   runByDesktop: vi.fn(),
-  resolveHostAuth: vi.fn(),
   resolveEndpoint: vi.fn(),
   callHostRpcAtResolvedEndpoint: vi.fn(),
 }));
@@ -29,11 +27,6 @@ vi.mock("../../host/update-contender", async (importActual) => {
   const actual =
     await importActual<typeof import("../../host/update-contender")>();
   return { ...actual, runByDesktop: h.runByDesktop };
-});
-vi.mock("../../internal/host-auth", async (importActual) => {
-  const actual =
-    await importActual<typeof import("../../internal/host-auth")>();
-  return { ...actual, resolveHostAuth: h.resolveHostAuth };
 });
 vi.mock("../../internal/host-rpc", async (importActual) => {
   const actual = await importActual<typeof import("../../internal/host-rpc")>();
@@ -64,10 +57,10 @@ import {
   setShell,
 } from "../../store/config-store";
 import { config } from "../../config";
-import { cliCredentialsPath } from "../../store/paths";
-import { CLI_ERROR_CODES } from "../../runner/errors";
+import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { PLAIN_DISPATCH } from "../../internal/host-rpc";
 import type { CommandContext, CommandResult } from "../../runner/runner";
+import { seedStoredSignIn } from "../../__tests__/support/stored-sign-in";
 import { makeCtx } from "./command-test-helpers";
 
 const skipOnWindows = process.platform === "win32";
@@ -81,14 +74,17 @@ beforeEach(async () => {
   h.isAgentSession.mockReturnValue(false);
   h.runByDesktop.mockReset();
   h.runByDesktop.mockReturnValue(false);
-  h.resolveHostAuth.mockReset();
-  h.resolveHostAuth.mockResolvedValue(null);
   h.resolveEndpoint.mockReset();
-  h.resolveEndpoint.mockResolvedValue({
-    hostId: "host-1",
-    websocketUrl: "ws://127.0.0.1:4321/rpc",
-  });
+  h.resolveEndpoint.mockRejectedValue(
+    cliError({
+      code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+      message: "host not running",
+      details: null,
+      exitCode: 1,
+    }),
+  );
   h.callHostRpcAtResolvedEndpoint.mockReset();
+  await seedStoredSignIn(HOST_AUTH.token, HOST_AUTH.userId);
 });
 
 async function makeExecutable(name: string): Promise<string> {
@@ -112,9 +108,10 @@ interface ConfigHostWriteCase {
   readonly expectedHuman: (shellPath: string) => string;
 }
 
+/** What the host is asked under: the stored sign-in. */
 const HOST_AUTH = {
   token: "test-host-token",
-  authnBaseUrl: "https://authn.test.invalid",
+  authnBaseUrl: config.authnBaseUrl,
   userId: "user-1",
 };
 
@@ -446,7 +443,6 @@ describe("config write commands use the running host", () => {
       const shellPath = await makeExecutable("host-shell");
       await write.seed(shellPath);
       const before = await readCliConfig();
-      h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
       h.resolveEndpoint.mockResolvedValue(HOST_ENDPOINT);
       h.callHostRpcAtResolvedEndpoint.mockResolvedValue(
         write.response(shellPath),
@@ -470,22 +466,6 @@ describe("config write commands use the running host", () => {
     },
   );
 
-  it("keeps signed-out environment writes on the file road", async () => {
-    const result = await buildConfigEnvSetCommand({
-      key: "CONFIG_TEST",
-      value: "written-to-file",
-    })(makeCtx());
-
-    expect(result.data).toEqual({
-      key: "CONFIG_TEST",
-      value: "written-to-file",
-    });
-    expect(result.human).toBe("CONFIG_TEST=written-to-file");
-    expect(await getEnvOverride("CONFIG_TEST")).toBe("written-to-file");
-    expect(h.resolveEndpoint).not.toHaveBeenCalled();
-    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
-  });
-
   it("keeps agent-session writes on the file road", async () => {
     h.isAgentSession.mockReturnValue(true);
 
@@ -502,7 +482,6 @@ describe("config write commands use the running host", () => {
       path: "/bin/agent-shell",
       args: ["--agent"],
     });
-    expect(h.resolveHostAuth).not.toHaveBeenCalled();
     expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
   });
 
@@ -516,12 +495,11 @@ describe("config write commands use the running host", () => {
 
     expect(result.data).toEqual({ key: "CONFIG_TEST", value: null });
     expect(await getEnvOverride("CONFIG_TEST")).toBeNull();
-    expect(h.resolveHostAuth).not.toHaveBeenCalled();
     expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
   });
 
   it("runs command validation before attempting a host write", async () => {
-    h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
+    h.resolveEndpoint.mockResolvedValue(HOST_ENDPOINT);
 
     await expect(
       buildConfigShellAddCommand({ path: "relative-shell" })(makeCtx()),
@@ -531,7 +509,6 @@ describe("config write commands use the running host", () => {
         makeCtx(),
       ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CONFIG_INVALID_VALUE });
-    expect(h.resolveHostAuth).not.toHaveBeenCalled();
     expect(h.resolveEndpoint).not.toHaveBeenCalled();
     expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
 
@@ -551,7 +528,6 @@ describe("config write commands use the running host", () => {
       message: "(no override for MISSING_TEST_KEY)",
     });
 
-    expect(h.resolveHostAuth).toHaveBeenCalledOnce();
     expect(h.resolveEndpoint).toHaveBeenCalledOnce();
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledWith(
@@ -567,24 +543,7 @@ describe("config write commands use the running host", () => {
     const shellPath = await makeExecutable("file-shell");
     await setShell(shellPath, ["--file"]);
     await setEnvOverride("CONFIG_TEST", "file-value");
-    h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
-    // A read asks the host only under a sign-in the command holds.
-    const credentialsPath = cliCredentialsPath(config.environment);
-    await mkdir(dirname(credentialsPath), { recursive: true });
-    await writeCredentialsFile(
-      credentialsPath,
-      {
-        token: HOST_AUTH.token,
-        refreshToken: "test-refresh-token",
-        savedAt: "2026-01-01T00:00:00.000Z",
-        user: {
-          id: HOST_AUTH.userId,
-          email: "test@example.invalid",
-          name: "T",
-        },
-      },
-      0,
-    );
+    h.resolveEndpoint.mockResolvedValue(HOST_ENDPOINT);
     const hostShell = {
       path: "/host/shell",
       args: ["--host"],
@@ -618,7 +577,7 @@ describe("config write commands use the running host", () => {
   it("preserves the bare viewer refusal and never falls back to the file", async () => {
     await setEnvOverride("CONFIG_TEST", "before-refusal");
     const before = await readCliConfig();
-    h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
+    h.resolveEndpoint.mockResolvedValue(HOST_ENDPOINT);
     h.callHostRpcAtResolvedEndpoint.mockRejectedValue(
       new HostRpcError({
         code: "E_ROLE_FORBIDDEN",
@@ -645,7 +604,7 @@ describe("config write commands use the running host", () => {
   it("does not file-fallback when the host write outcome is unknown", async () => {
     await setEnvOverride("CONFIG_TEST", "before-unknown-outcome");
     const before = await readCliConfig();
-    h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
+    h.resolveEndpoint.mockResolvedValue(HOST_ENDPOINT);
     h.callHostRpcAtResolvedEndpoint.mockRejectedValue(
       new RetryEpisodeOutcomeUnknownError(
         new HostRpcError({
