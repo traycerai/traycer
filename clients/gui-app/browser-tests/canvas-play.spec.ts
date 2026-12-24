@@ -808,6 +808,40 @@ async function waitForBoardCentred(page: Page, title: string): Promise<void> {
   }).toPass({ timeout: 2000 });
 }
 
+/** Waits until everything on the canvas is in sight, and in the middle. */
+async function waitForCanvasFitted(page: Page): Promise<void> {
+  await expect(async () => {
+    const stage = await boxOf(canvasStage(page));
+    const nodes = await page
+      .locator(".react-flow__node")
+      .evaluateAll((elements) =>
+        elements.map((element) => {
+          const box = element.getBoundingClientRect();
+          return {
+            left: box.left,
+            top: box.top,
+            right: box.right,
+            bottom: box.bottom,
+          };
+        }),
+      );
+    const left = Math.min(...nodes.map((node) => node.left));
+    const right = Math.max(...nodes.map((node) => node.right));
+    const top = Math.min(...nodes.map((node) => node.top));
+    const bottom = Math.max(...nodes.map((node) => node.bottom));
+    expect(left).toBeGreaterThan(stage.x);
+    expect(top).toBeGreaterThan(stage.y);
+    expect(right).toBeLessThan(stage.x + stage.width);
+    expect(bottom).toBeLessThan(stage.y + stage.height);
+    expect(
+      Math.abs((left + right) / 2 - (stage.x + stage.width / 2)),
+    ).toBeLessThan(1);
+    expect(
+      Math.abs((top + bottom) / 2 - (stage.y + stage.height / 2)),
+    ).toBeLessThan(1);
+  }).toPass({ timeout: 2000 });
+}
+
 /**
  * Ctrl-wheel at `cursor` and assert the zoom changed with no added pan: the
  * flow-space point under the cursor, read back through xyflow's own
@@ -2162,6 +2196,35 @@ test.describe("the C keyboard shortcut toggles comment mode", () => {
     await page.keyboard.press("c");
     await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
   });
+});
+
+test("Fit to screen shows the whole canvas from every zoom", async ({
+  page,
+}) => {
+  await open(page);
+  const zoomMenu = page.getByRole("button", { name: /%, zoom$/ });
+  const choose = async (name: RegExp): Promise<void> => {
+    await zoomMenu.click();
+    await page.getByRole("menuitem", { name }).click();
+  };
+  const view = (): Promise<string> => viewportTransform(page);
+
+  await choose(/^Fit to screen$/);
+  await waitForCanvasFitted(page);
+  // Centred to the pixel can still be a frame short of the end.
+  let fitted = await view();
+  await expect(async () => {
+    const before = fitted;
+    await nextFrames(page, 3);
+    fitted = await view();
+    expect(fitted).toBe(before);
+  }).toPass({ timeout: 2000 });
+
+  await choose(/^Zoom in/);
+  await choose(/^Zoom in/);
+  await expect.poll(view).not.toBe(fitted);
+  await choose(/^Fit to screen$/);
+  await expect.poll(view).toBe(fitted);
 });
 
 test.describe("relative links and the query-navigation reload", () => {
