@@ -16,13 +16,18 @@ import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import { draftOwnerLifetimeCurrent } from "@/lib/persist/draft-owner";
-import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
+import { appLogger, describeLogError } from "@/lib/logger";
+import {
+  desktopLandingSends,
+  useLandingDraftRetirements,
+} from "@/lib/persist/landing-sends-port";
 import {
   afterOpeningComposed,
   openingTilePlace,
   replaceOpeningTile,
   retireOpeningTile,
   showOpeningTile,
+  type OpeningTilePlace,
 } from "@/lib/sandboxes/opening-tile-place";
 import { returnedNewChatDraftId } from "@/lib/sandboxes/pending-sandbox-send";
 import {
@@ -60,6 +65,7 @@ import {
   recordOpeningSend,
   returnsToOpeningTask,
   showOpeningNewBot,
+  useOpeningSendStore,
   type OpeningChoice,
   type OpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
@@ -74,6 +80,9 @@ import {
 
 /** The draft that holds a returned message: "neither" once it was sent, deleted or moved away. */
 type MessagePlace = "new-bot" | "start-page" | "neither";
+
+/** The draft that took what was typed, or "refused" while none can. */
+type TypedPlace = "new-bot" | "start-page" | "refused";
 
 /**
  * The chat's held send is gone and no computer took it. `last` is the send as
@@ -135,19 +144,44 @@ async function showMessageInNewBot(
 ): Promise<void> {
   closeEmptyNewBotBox(send.epicId, send.userId);
   const place = await messagePlace(chatId, send, current);
-  // Read last: the person can type until the box is replaced.
-  afterOpeningComposed(chatId, () => {
-    const opening = readOpeningSend(chatId);
-    if (opening === null || !current()) {
-      dropOpeningSend(chatId);
-      return;
-    }
-    const typed = typedBlocks(opening);
-    if (typed.length > 0) keepTyped(opening, send.userId, place, typed);
-    showNewBot(chatId, opening, send, {
-      place,
-      toShow: place !== "neither" || typed.length > 0,
+  const show = (): void =>
+    // Read last: the person can type until the box is replaced.
+    afterOpeningComposed(chatId, () => {
+      const opening = readOpeningSend(chatId);
+      if (opening === null || !current()) {
+        dropOpeningSend(chatId);
+        return;
+      }
+      const typed = typedBlocks(opening);
+      const typedPlace =
+        typed.length === 0
+          ? null
+          : keepTyped(opening, send.userId, place, typed);
+      if (typedPlace === "refused") {
+        void draftAdmissionMoves(chatId).then(show);
+        return;
+      }
+      showNewBot(chatId, opening, send, { place, typedPlace });
     });
+  show();
+}
+
+/**
+ * Resolves once main may answer differently about a draft it refused, or the
+ * opening went, which ends the wait.
+ */
+function draftAdmissionMoves(chatId: string): Promise<void> {
+  return new Promise((resolve) => {
+    const settle = (): void => {
+      stops.forEach((stop) => stop());
+      resolve();
+    };
+    const stops = [
+      useLandingDraftRetirements.subscribe(settle),
+      useOpeningSendStore.subscribe(() => {
+        if (readOpeningSend(chatId) === null) settle();
+      }),
+    ];
   });
 }
 
@@ -222,7 +256,8 @@ async function typedToStartPage(
     await onceReturned(chatId, sendId, current, () =>
       returnedStartPageDraft(sendId),
     );
-    if (current()) addToStartPageDraft(opening, typed);
+    while (current() && !addToStartPageDraft(opening, typed))
+      await draftAdmissionMoves(chatId);
   }
   dropOpeningSend(chatId);
 }
@@ -238,46 +273,67 @@ function keepTyped(
   userId: string | null,
   place: MessagePlace,
   typed: ReadonlyArray<JsonContent>,
-): void {
+): TypedPlace {
   const { epicId } = opening;
   const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
   if (
     place === "new-bot" ||
     (place === "neither" &&
       !isNewConversationDraftOccupied(draftPatchesByEpicId[epicId], userId))
-  )
+  ) {
     appendBlocksToNewConversationDraft(epicId, typed);
-  else addToStartPageDraft(opening, typed);
+    return "new-bot";
+  }
+  return addToStartPageDraft(opening, typed) ? "start-page" : "refused";
 }
 
-/** Below the message in its Start-page draft, or in a draft of its own where that is gone. */
+/**
+ * Below the message in its Start-page draft, or in a draft of its own where
+ * that is gone. `false` while main cannot say whether that one may be made.
+ */
 function addToStartPageDraft(
   { sendId, settings }: OpeningSend,
   blocks: ReadonlyArray<JsonContent>,
-): void {
-  const draft = readReturnedStartPageDraft(sendId);
-  if (draft === null) {
-    useLandingDraftStore.getState().installLandingDraft({
-      // From the send, so that no second look makes a second draft.
-      id: pendingSandboxRecoveryDraftId(`${sendId}:typed`),
-      content: { type: "doc", content: [...blocks] },
-      selection: null,
-      lastTouchedAt: Date.now(),
-      settings,
-      workspace: emptyLandingDraftWorkspaceSnapshot(),
-      closed: true,
-      returnedSandbox: null,
-      namedHostId: null,
-      durability: "in-memory",
+): boolean {
+  const returned = readReturnedStartPageDraft(sendId);
+  // From the send, so that no second look makes a second draft.
+  const id = returned?.id ?? pendingSandboxRecoveryDraftId(`${sendId}:typed`);
+  const content = appendBlocks(
+    returned?.content ?? { type: "doc", content: [] },
+    blocks,
+  );
+  const store = useLandingDraftStore.getState();
+  try {
+    if (returned !== null) store.setDraftContent(id, content, null);
+    else
+      store.installLandingDraft({
+        id,
+        content,
+        selection: null,
+        lastTouchedAt: Date.now(),
+        settings,
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        closed: true,
+        returnedSandbox: null,
+        namedHostId: null,
+        durability: "in-memory",
+      });
+  } catch (error: unknown) {
+    // Storage refused the row, which stays in memory: the next change of a
+    // draft writes it again.
+    appLogger.warn("[opening-send] typed text is not saved yet", {
+      error: describeLogError(error),
     });
-  } else {
-    const { id } = draft;
-    const content = appendBlocks(draft.content, blocks);
-    useLandingDraftStore.getState().setDraftContent(id, content, null);
-    // An editor that has the draft open does not follow the store.
-    draftRuntimeRegistry.applyHostDocument(id, content, null, true);
   }
+  // An editor that has the draft open does not follow the store.
+  if (returned !== null)
+    draftRuntimeRegistry.applyHostDocument(id, content, null, true);
   void flushLandingDraftProjection().catch(() => undefined);
+  // Retired: an earlier look made it, and it was sent or deleted since.
+  return (
+    useLandingDraftStore.getState().drafts.some((draft) => draft.id === id) ||
+    landingDraftIsRetired(id)
+  );
 }
 
 function newBotPlace(
@@ -302,9 +358,12 @@ function showNewBot(
   chatId: string,
   opening: OpeningSend,
   send: PendingSandboxSend,
-  returned: { readonly place: MessagePlace; readonly toShow: boolean },
+  returned: {
+    readonly place: MessagePlace;
+    readonly typedPlace: Exclude<TypedPlace, "refused"> | null;
+  },
 ): void {
-  const { place, toShow } = returned;
+  const { place, typedPlace } = returned;
   const { epicId } = opening;
   // A box without the message is not the one the button was about.
   const choice = place === "new-bot" ? pressedChoice(opening) : null;
@@ -315,11 +374,11 @@ function showNewBot(
     hostId: null,
   };
   const tile = openingTilePlace(opening);
-  const dialog = useNewConversationModalOpenStore.getState();
-  const openInTab =
-    dialog.request?.epicId === epicId ? dialog.request.tabId : null;
-  const askedInTab = toShow ? (opening.pressed?.tabId ?? openInTab) : null;
-  const dialogTab = askedInTab === tile?.tabId ? null : askedInTab;
+  const open = openNewBotDialog(epicId);
+  const dialogTab =
+    place === "neither" && typedPlace === null
+      ? null
+      : tabWithoutTile(opening, open, tile);
   // One box opens the models, not each that draws the draft.
   const models =
     choice?.kind === "model" ? { modelPickerHarnessId: choice.harnessId } : {};
@@ -333,7 +392,39 @@ function showNewBot(
     });
   }
   if (dialogTab !== null)
-    dialog.open({ ...request, ...models, tabId: dialogTab, box: chatId });
+    useNewConversationModalOpenStore
+      .getState()
+      .open({ ...request, ...models, tabId: dialogTab, box: chatId });
+  else if (open !== null && [place, typedPlace].includes("new-bot"))
+    mountDialogAgain(open, chatId);
+}
+
+/** The tab of the pressed button, or of an open dialog, where the tile is not in it. */
+function tabWithoutTile(
+  { pressed }: OpeningSend,
+  open: NewConversationModalOpenRequest | null,
+  tile: OpeningTilePlace | null,
+): string | null {
+  const tabId = pressed?.tabId ?? open?.tabId ?? null;
+  return tabId === tile?.tabId ? null : tabId;
+}
+
+function openNewBotDialog(
+  epicId: string,
+): NewConversationModalOpenRequest | null {
+  const { request } = useNewConversationModalOpenStore.getState();
+  return request?.epicId === epicId ? request : null;
+}
+
+/**
+ * For a dialog that read the task's draft before a returned text was put in
+ * it. The models it was opened to browse are not opened a second time.
+ */
+function mountDialogAgain(
+  { modelPickerHarnessId: _opened, ...asked }: NewConversationModalOpenRequest,
+  box: string,
+): void {
+  useNewConversationModalOpenStore.getState().open({ ...asked, box });
 }
 
 /** The New bot box was asked for where an ended chat's tile already draws it. */

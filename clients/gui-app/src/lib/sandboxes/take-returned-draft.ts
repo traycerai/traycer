@@ -7,6 +7,7 @@ import {
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { saveRestoredDraft } from "@/lib/persist/restored-draft-save";
+import { closeEmptyNewBotBox } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   giveBackToNewChat,
   isNewConversationDraftOccupied,
@@ -60,11 +61,11 @@ const DELETE_ATTEMPTS = 3;
  * draft. The Start-page draft goes only once the New bot draft is on disk, so a
  * quit at any point leaves the message in one of them or in both.
  *
- * Call it once for each send, with no New bot box of the task open in this
- * window: that box would not show the message, and its next key would replace
- * it. Call it once the pending send is gone: main ends that record only while
- * the Start-page draft is still there. It waits for the disk as long as main
- * takes, with no limit of its own.
+ * Call it once for each send. It closes an empty New bot dialog of the task,
+ * which would not show the message; one opened later has to be mounted again
+ * for what its caller adds. Call it once the pending send is gone: main ends
+ * that record only while the Start-page draft is still there. It waits for the
+ * disk as long as main takes, with no limit of its own.
  */
 export async function takeReturnedDraft(message: {
   readonly sendId: string;
@@ -81,11 +82,11 @@ export async function takeReturnedDraft(message: {
   if (draft === null || !draftOwnerLifetimeCurrent(lifetime)) return "absent";
   if (draft.sandboxSetupFixFile !== undefined) return "failed";
   // `giveBackToNewChat` refuses only text of another window.
-  if (
-    isNewConversationDraftOccupied(newChatDraft(epicId), message.userId) ||
-    !giveBackToNewChat(epicId, draft.content, undefined)
-  )
+  if (isNewConversationDraftOccupied(newChatDraft(epicId), message.userId))
     return "occupied";
+  // It can have been opened during the wait for the Start-page draft.
+  closeEmptyNewBotBox(epicId, message.userId);
+  if (!giveBackToNewChat(epicId, draft.content, undefined)) return "occupied";
   const modal = useNewConversationModalStore.getState();
   modal.setSettings(epicId, message.settings);
   modal.clearSelection(epicId);

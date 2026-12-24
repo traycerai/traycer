@@ -36,7 +36,12 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
-import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import {
+  editorOf,
+  typeInto,
+} from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { ChatOpeningTile } from "@/components/epic-canvas/renderers/chat-opening-tile";
@@ -542,6 +547,85 @@ describe("the desktop tile while its message is on the way back", () => {
     const box = await within(view).findByTestId("composer-editor");
     await waitFor(() => expect(editorOf(box).getText()).toBe(TYPED));
     expect(screen.queryByTestId("sandbox-stopped-line")).toBeNull();
+  });
+});
+
+describe("a New bot dialog opened while the desktop message is on the way", () => {
+  /** Opens New bot in the task's other tab, and answers its box. */
+  async function openDialog(): Promise<HTMLElement> {
+    render(
+      <RunnerHostContext.Provider value={RUNNER_HOST}>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false, gcTime: 0 } },
+            })
+          }
+        >
+          <TooltipProvider delayDuration={0}>
+            <NewConversationModalHost epicId="epic-1" tabId="tab-2" active />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </RunnerHostContext.Provider>,
+    );
+    act(() =>
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-2",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      }),
+    );
+    return dialogBox();
+  }
+
+  async function dialogBox(): Promise<HTMLElement> {
+    const dialog = await screen.findByRole("dialog");
+    const box = await within(dialog).findByTestId("composer-editor");
+    await waitFor(() => expect(editorOf(box).isInitialized).toBe(true));
+    return box;
+  }
+
+  it("is closed as the message is written, so that no key of it replaces the message", async () => {
+    insert.shown = false;
+    const { row } = await cancelledOnScreen();
+    await openDialog();
+    // A word held in the tile's box keeps the tile from drawing its New bot box.
+    reportChatTileComposing(INSTANCE_ID, true);
+    onTestFinished(() => reportChatTileComposing(INSTANCE_ID, false));
+
+    act(() => showMainDraft(recoveryDraftIdOf(row.id), MESSAGE_CONTENT));
+    await waitFor(() => expect(newBotText()).toBe("fix the login bug"));
+    // The person's next key, in whatever dialog is still open.
+    for (const dialog of screen.queryAllByRole("dialog"))
+      typeInto(within(dialog).getByTestId("composer-editor"), "x");
+
+    expect(newBotText()).toBe("fix the login bug");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => reportChatTileComposing(INSTANCE_ID, false));
+    await screen.findByTestId("chat-ended-view");
+    expect(newBotText()).toBe(BOTH);
+  });
+
+  it("is mounted again when only the typed text comes back, and its first key keeps that text", async () => {
+    insert.shown = false;
+    const { row } = await cancelledOnScreen();
+    await waitFor(() => {
+      expect(receiptRecordedFor(row.id)).toBeDefined();
+    });
+    await openDialog();
+
+    act(() => {
+      const draftId = recoveryDraftIdOf(row.id);
+      showMainDraft(draftId, MESSAGE_CONTENT);
+      useLandingDraftStore.getState().deleteDraft(draftId);
+    });
+    // Behind the modal dialog, and so hidden from role queries.
+    await screen.findByTestId("chat-ended-view");
+    typeInto(await dialogBox(), " x");
+
+    await waitFor(() => expect(newBotText()).toBe(`${TYPED} x`));
   });
 });
 

@@ -490,6 +490,40 @@ describe("the tile once the start ended with no chat", () => {
     );
   });
 
+  it("mounts a dialog opened after the message was written again, and its first key keeps the text typed below", async () => {
+    addTab();
+    open(<NewConversationModalHost epicId="epic-1" tabId="tab-2" active />);
+    // A word held in the tile's box keeps the typed text out of the draft.
+    reportChatTileComposing(INSTANCE_ID, true);
+    await cancelMessage();
+    await waitFor(() => expect(draftText()).toBe("fix the login bug"));
+    act(() =>
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-2",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      }),
+    );
+    const dialogBox = async (): Promise<HTMLElement> => {
+      const dialog = await screen.findByRole("dialog");
+      const box = await within(dialog).findByTestId("composer-editor");
+      await waitFor(() => expect(editorOf(box).isInitialized).toBe(true));
+      return box;
+    };
+    await dialogBox();
+
+    act(() => reportChatTileComposing(INSTANCE_ID, false));
+    // Behind the modal dialog, and so hidden from role queries.
+    await screen.findByTestId("chat-ended-view");
+    typeInto(await dialogBox(), " now");
+
+    await waitFor(() =>
+      expect(draftText()).toBe(`fix the login bug\n${TYPED} now`),
+    );
+  });
+
   it("takes a later request for the New bot dialog itself, and comes to the front", async () => {
     open(<NewConversationModalHost epicId="epic-1" tabId="tab-1" active />);
     await cancelMessage();

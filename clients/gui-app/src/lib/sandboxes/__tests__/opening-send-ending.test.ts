@@ -25,9 +25,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import * as retirement from "@/lib/drafts/landing-draft-retirement";
+import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import { landingDraftKey, recordMapStorageKey } from "@/lib/persist/keys";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
@@ -258,12 +259,22 @@ describe("an ended start whose task already has another New bot draft", () => {
     });
 
     useSurfaceHostSelectionStore.setState({ selections: {} });
+    useNewConversationModalOpenStore.getState().open({
+      epicId: "epic-1",
+      tabId: "tab-2",
+      placement: null,
+      parentId: null,
+      hostId: null,
+    });
+    const dialog = useNewConversationModalOpenStore.getState().request;
 
     returnPendingSandboxSend(SEND_ID);
 
     await expect
       .poll(() => readOpeningSend(CHAT_ID)?.ended)
       .toMatchObject({ mount: 1 });
+    expect(useNewConversationModalOpenStore.getState().request).toBe(dialog);
+    useNewConversationModalOpenStore.getState().close();
     expect(newBotText()).toBe("mine");
     expect(textOf(startPageDraft()?.content)).toBe(BOTH);
     expect(readStagedSandbox(TASK_KEY)).toBeNull();
@@ -357,6 +368,116 @@ describe("an ended start on a window that cannot check its drafts", () => {
         .drafts.map(({ content }) => textOf(content)),
     ).toEqual(["fix the login bug"]);
   });
+});
+
+describe("a New bot dialog still open when the tile gets its box", () => {
+  it("is mounted again as its own request, without the models it asked for", async () => {
+    press(await hold({}), null);
+    // A word held in the tile's box keeps the start from ending in it.
+    reportChatTileComposing(INSTANCE_ID, true);
+    onTestFinished(() => reportChatTileComposing(INSTANCE_ID, false));
+    onTestFinished(() => useNewConversationModalOpenStore.getState().close());
+    returnPendingSandboxSend(SEND_ID);
+    await expect.poll(newBotText).toBe("fix the login bug");
+    const opened = {
+      epicId: "epic-1",
+      tabId: "tab-2",
+      placement: { kind: "tab", paneId: "pane-2", index: null },
+      parentId: "parent-chat",
+      hostId: "named-host",
+    } as const;
+    useNewConversationModalOpenStore
+      .getState()
+      .open({ ...opened, modelPickerHarnessId: "codex" });
+
+    reportChatTileComposing(INSTANCE_ID, false);
+
+    await expect.poll(newBotText).toBe(BOTH);
+    expect(useNewConversationModalOpenStore.getState().request).toStrictEqual({
+      ...opened,
+      box: CHAT_ID,
+    });
+  });
+});
+
+describe("typed text whose own Start-page draft storage refuses", () => {
+  const typedDraftId = pendingSandboxRecoveryDraftId(`${SEND_ID}:typed`);
+
+  it.each([
+    {
+      ends: "the record goes with its tile",
+      overrides: { epicConfirmed: false },
+      newBot: null,
+      ended: undefined,
+    },
+    {
+      ends: "the tile draws its box",
+      overrides: {},
+      newBot: "mine",
+      ended: { mount: 1 },
+    },
+  ])(
+    "keeps the row in memory and finishes the ending: $ends",
+    async ({ overrides, newBot, ended }) => {
+      if (newBot !== null)
+        useNewConversationModalStore
+          .getState()
+          .setContent("epic-1", doc(newBot));
+      await hold(overrides);
+      // The message's own draft is gone by the time the typed text needs one.
+      const drop = usePendingSandboxSendStore.subscribe(({ sends }) => {
+        if (Object.hasOwn(sends, SEND_ID)) return;
+        useLandingDraftStore
+          .getState()
+          .deleteDraft(pendingSandboxRecoveryDraftId(SEND_ID));
+      });
+      onTestFinished(drop);
+      let refusals = 0;
+      const write = window.localStorage.setItem.bind(window.localStorage);
+      const refuse = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (
+            key.startsWith(landingDraftKey("user-1")) &&
+            value.includes("and then the tests")
+          ) {
+            refusals += 1;
+            throw new Error("quota exceeded");
+          }
+          write(key, value);
+        });
+      onTestFinished(() => refuse.mockRestore());
+      // The suite's setup only logs these, so the case collects its own.
+      const unhandled: unknown[] = [];
+      const collect = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", collect);
+      onTestFinished(() => {
+        process.off("unhandledRejection", collect);
+      });
+
+      returnPendingSandboxSend(SEND_ID);
+
+      await expect
+        .poll(() => {
+          const ending = readOpeningSend(CHAT_ID)?.ended;
+          return typeof ending === "object" ? ending?.mount : ending;
+        })
+        .toBe(ended?.mount);
+      expect(refusals).toBeGreaterThan(0);
+      expect(
+        textOf(
+          useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === typedDraftId)?.content,
+        ),
+      ).toBe("and then the tests");
+      // Node reports a rejection only once the turn that made it is over.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    },
+  );
 });
 
 describe("the tile an ended start leaves", () => {
