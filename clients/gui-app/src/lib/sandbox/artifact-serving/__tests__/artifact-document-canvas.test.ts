@@ -501,6 +501,51 @@ describe("the canvas bootstrap in a running page", () => {
     expect(scrolled).toHaveLength(1);
   });
 
+  describe("a comment's id on a live element", () => {
+    const TWO = `<p>one</p><p data-tid="kept">two</p>`;
+    const stamp = (id: number) =>
+      request(id, "stamp-tid", { marker: 0, tagName: "p", tid: "comment" });
+    const tids = (page: Page) =>
+      Array.from(page.window.document.querySelectorAll("p"), (element) =>
+        element.getAttribute("data-tid"),
+      );
+    const copyFirst = (page: Page) => {
+      const first = page.window.document.querySelector("p");
+      if (first === null) throw new Error("no paragraph");
+      first.after(first.cloneNode(true));
+    };
+
+    it("is refused on an element the page's script has copied", () => {
+      const page = runCanvasPage(TWO);
+      loaded(page);
+      copyFirst(page);
+
+      page.deliver(stamp(1));
+
+      expect(page.canvasPosts()).toEqual([
+        { jsonrpc: "2.0", id: 1, result: { stamped: false, nonce: NONCE } },
+      ]);
+      expect(tids(page)).toEqual([null, null, "kept"]);
+    });
+
+    it("is taken off every element that has it, and no other id", () => {
+      const page = runCanvasPage(TWO);
+      loaded(page);
+      page.deliver(stamp(1));
+      copyFirst(page);
+      expect(tids(page)).toEqual(["comment", "comment", "kept"]);
+
+      page.deliver(request(2, "unstamp-tid", { tid: "comment" }));
+
+      expect(page.canvasPosts().at(-1)).toEqual({
+        jsonrpc: "2.0",
+        id: 2,
+        result: { unstamped: true, nonce: NONCE },
+      });
+      expect(tids(page)).toEqual([null, null, "kept"]);
+    });
+  });
+
   describe("describing an element by locator", () => {
     const TAGGED = `<p data-tid="hero" style="color: red">hello</p><p>other</p>`;
     const describeElement = (
