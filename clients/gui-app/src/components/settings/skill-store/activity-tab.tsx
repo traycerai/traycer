@@ -84,52 +84,50 @@ export function ActivityTab(props: {
   const opensFor = (skillId: string): OpenOverList | null =>
     removed.has(skillId) ? null : (listed.get(skillId) ?? null);
   const newAfter = look.shown?.newAfter ?? NEVER_SEEN;
-  const changeRows = skills.flatMap((skill) =>
-    skill.changes.map((change) => {
-      const isNew = isNewSince(change, newAfter);
-      return {
+  const happened: Happened[] = [
+    ...skills.flatMap((skill) =>
+      skill.changes.map((change) => ({
         at: change.at,
-        isNew,
-        row: (rowIndex: number) => (
-          <ChangeRow
-            key={`${skill.skillId}:${String(change.at)}`}
-            rowIndex={rowIndex}
-            changed={{ skill, change }}
-            isNew={isNew}
-            opens={opensFor(skill.skillId)}
-            onOpen={props.onOpen}
-            onView={setViewing}
-          />
-        ),
-      };
-    }),
+        isNew: isNewSince(change, newAfter),
+        changed: { skill, change },
+      })),
+    ),
+    ...(look.shown?.answer.pullRequests ?? []).map((event) => ({
+      at: event.at,
+      isNew: isNewSince(event, newAfter),
+      event,
+    })),
+  ].sort((a, b) => b.at - a.at);
+  const rows = happened.map((each, index) =>
+    "changed" in each ? (
+      <ChangeRow
+        key={`${each.changed.skill.skillId}:${String(each.at)}`}
+        rowIndex={FIRST_ROW_INDEX + index}
+        changed={each.changed}
+        isNew={each.isNew}
+        opens={opensFor(each.changed.skill.skillId)}
+        onOpen={props.onOpen}
+        onView={setViewing}
+      />
+    ) : (
+      <PullRequestRow
+        key={`${each.event.url}:${each.event.kind}`}
+        rowIndex={FIRST_ROW_INDEX + index}
+        event={each.event}
+        isNew={each.isNew}
+        opens={
+          each.event.skillId === null ? null : opensFor(each.event.skillId)
+        }
+        onOpen={props.onOpen}
+      />
+    ),
   );
-  const pullRequestRows = (look.shown?.answer.pullRequests ?? []).map(
-    (event) => {
-      const isNew = isNewSince(event, newAfter);
-      return {
-        at: event.at,
-        isNew,
-        row: (rowIndex: number) => (
-          <PullRequestRow
-            key={`${event.url}:${event.kind}`}
-            rowIndex={rowIndex}
-            event={event}
-            isNew={isNew}
-            opens={event.skillId === null ? null : opensFor(event.skillId)}
-            onOpen={props.onOpen}
-          />
-        ),
-      };
-    },
-  );
-  const rows = [...changeRows, ...pullRequestRows].sort((a, b) => b.at - a.at);
   return (
     <div className="flex flex-col gap-3">
       <ActivityToolbar
         period={period}
         onPeriodChange={setPeriod}
-        anyNew={rows.some(({ isNew }) => isNew)}
+        anyNew={happened.some(({ isNew }) => isNew)}
         markingAllRead={look.markingAllRead}
         onMarkAllRead={look.markAllRead}
       />
@@ -139,10 +137,7 @@ export function ActivityTab(props: {
         onRetry={() => void read.refetch()}
       >
         {look.shown === null ? null : (
-          <ActivityTable
-            period={period}
-            rows={rows.map(({ row }, index) => row(FIRST_ROW_INDEX + index))}
-          />
+          <ActivityTable period={period} rows={rows} />
         )}
       </SkillListRead>
       {viewing === null ? null : (
@@ -157,6 +152,12 @@ export function ActivityTab(props: {
     </div>
   );
 }
+
+/** One thing that happened: a change to a skill, or to a pull request. */
+type Happened = {
+  readonly at: number;
+  readonly isNew: boolean;
+} & ({ readonly changed: SkillChange } | { readonly event: PullRequestEvent });
 
 /** The answer on screen, and the moment after which a change is new to the person. */
 interface ShownActivity {
