@@ -18,7 +18,10 @@ import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
 import type { OrderedFrameThread } from "@/components/comments/use-ordered-frame-threads";
-import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import {
+  SandboxBridgeHost,
+  type SandboxServedPages,
+} from "@/lib/sandbox/bridge-host";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
 const EPIC_ID = "epic-1";
@@ -57,14 +60,17 @@ const ordered: readonly OrderedFrameThread[] = [
   { thread: resolvedThread, number: 2 },
 ];
 
-function createBridge(box: CanvasBox | null): SandboxBridgeHost {
-  const bridge = new SandboxBridgeHost({
+function bridgeTo(
+  pages: SandboxServedPages | null,
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
+  return new SandboxBridgeHost({
     document: {
       kind: "served",
       canvas: true,
       nonce: "n",
       forwardedShortcuts: [],
-      pages: null,
+      pages,
     },
     hostContext: {
       theme: "light",
@@ -74,7 +80,7 @@ function createBridge(box: CanvasBox | null): SandboxBridgeHost {
       platform: "desktop",
     },
     hostVersion: "9.9.9",
-    post: () => undefined,
+    post,
     events: {
       onStatus: () => undefined,
       onSize: () => undefined,
@@ -86,6 +92,10 @@ function createBridge(box: CanvasBox | null): SandboxBridgeHost {
     },
     appRequests: null,
   });
+}
+
+function createBridge(box: CanvasBox | null): SandboxBridgeHost {
+  const bridge = bridgeTo(null, () => undefined);
   vi.spyOn(bridge, "elementBox").mockResolvedValue(box);
   return bridge;
 }
@@ -220,28 +230,14 @@ describe("<FrameCommentPins />", () => {
   it("does not call a comment unplaced for a page that gave way before answering", async () => {
     vi.useFakeTimers();
     const questions: Array<{ readonly id: unknown }> = [];
-    const bridge = new SandboxBridgeHost({
-      document: {
-        kind: "served",
-        canvas: true,
-        nonce: "n",
-        forwardedShortcuts: [],
-        pages: {
-          treePath: "site",
-          onNavigate: () => undefined,
-          onPageMissing: () => undefined,
-          onPageUnreachable: () => undefined,
-        },
+    const bridge = bridgeTo(
+      {
+        treePath: "site",
+        onNavigate: () => undefined,
+        onPageMissing: () => undefined,
+        onPageUnreachable: () => undefined,
       },
-      hostContext: {
-        theme: "light",
-        styles: { variables: {} },
-        displayMode: "inline",
-        availableDisplayModes: ["inline"],
-        platform: "desktop",
-      },
-      hostVersion: "9.9.9",
-      post: (message) => {
+      (message) => {
         if (
           typeof message === "object" &&
           message !== null &&
@@ -251,17 +247,7 @@ describe("<FrameCommentPins />", () => {
         )
           questions.push({ id: message.id });
       },
-      events: {
-        onStatus: () => undefined,
-        onSize: () => undefined,
-        onOpenLink: () => Promise.resolve(true),
-        onShortcut: () => undefined,
-        onRequestTeardown: () => undefined,
-        onScrollGesture: () => undefined,
-        onWheel: () => undefined,
-      },
-      appRequests: null,
-    });
+    );
     const openPage = (): void => {
       bridge.frameLoaded();
       bridge.receive({
@@ -311,6 +297,74 @@ describe("<FrameCommentPins />", () => {
     expect(questions).toHaveLength(2);
     await answer(null);
     expect(onUnplaced.mock.calls).toEqual([[["open"]]]);
+    bridge.dispose();
+  });
+
+  it("does not call a comment unplaced while its canvas page takes long to reload", async () => {
+    vi.useFakeTimers();
+    let unloading = false;
+    const unanswered = vi.fn();
+    const bridge = bridgeTo(null, (message) => {
+      if (
+        typeof message !== "object" ||
+        message === null ||
+        !("method" in message) ||
+        !("id" in message)
+      )
+        return;
+      // The page takes the new query, then hears nothing more until it is back.
+      if (unloading && message.method !== "traycer/canvas/navigate") {
+        if (message.method === "traycer/canvas/element-box") unanswered();
+        return;
+      }
+      bridge.receive({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { box: null, nonce: "n" },
+      });
+    });
+    const openPage = (query: string): void => {
+      unloading = false;
+      bridge.frameLoaded();
+      bridge.receive({
+        jsonrpc: "2.0",
+        method: "traycer/notifications/document-ready",
+        params: { nonce: "n", height: 100, url: `https://board.test/${query}` },
+      });
+    };
+    const onUnplaced = vi.fn<(threadIds: readonly string[]) => void>();
+    openPage("");
+    unloading = true;
+    await expect(
+      bridge.navigateCanvas({ search: "?state=2", hash: "" }),
+    ).resolves.toBe(true);
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="canvas"
+        ordered={ordered}
+        threads={[openThread]}
+        source={SOURCE}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
+        onUnplaced={onUnplaced}
+        onActivate={() => undefined}
+      />,
+    );
+
+    // Past the time limit of the first question, so a second one is out.
+    await act(() => vi.advanceTimersByTimeAsync(5_500));
+    expect(unanswered).toHaveBeenCalledTimes(2);
+    expect(bridge.status).toBe("ready");
+    expect(onUnplaced).not.toHaveBeenCalled();
+
+    await act(async () => {
+      openPage("?state=2");
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(onUnplaced).toHaveBeenCalledWith(["open"]);
     bridge.dispose();
   });
 

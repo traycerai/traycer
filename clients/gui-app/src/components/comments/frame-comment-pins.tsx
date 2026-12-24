@@ -213,9 +213,8 @@ export function FrameCommentPins(props: {
       }
       pending = true;
       // A page still loading answers every box with none, and so does one that
-      // gives way to the next page before its answers are in.
-      const measuredPage =
-        bridge.status === "loading" ? null : bridge.servedDocumentGeneration();
+      // gives way to the next page, or is about to, before its answers are in.
+      const measuredPage = bridge.servedDocumentGeneration();
       void readPinBoxes(bridge, present, locateWithoutId, () => active)
         .then((measured) => {
           const container = layer.current;
@@ -229,7 +228,7 @@ export function FrameCommentPins(props: {
           setPins((previous) => (samePins(previous, next) ? previous : next));
           // A frame hidden without a layout has no place for any element.
           if (
-            measuredPage !== null &&
+            bridge.documentSettled() &&
             bridge.servedDocumentGeneration() === measuredPage &&
             frame.clientWidth > 0
           )

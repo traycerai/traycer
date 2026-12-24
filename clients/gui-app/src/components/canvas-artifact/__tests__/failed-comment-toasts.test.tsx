@@ -52,6 +52,8 @@ describe("a failed comment with no pin and no card in the panel", () => {
 
   /** Past the second a comment may be out of sight, and a toast's own tick. */
   const RAISED_MS = 1_100;
+  /** Still inside that second. */
+  const TOO_SOON_MS = 900;
   /** The same after a change that only the next measurement finds. */
   const QUIET_MS = 2_000;
 
@@ -575,8 +577,10 @@ describe("a failed comment with no pin and no card in the panel", () => {
     expect(toasts()).toEqual([]);
 
     boards.listInPanel(null);
-    await wait(RAISED_MS);
+    await wait(TOO_SOON_MS);
+    expect(toasts()).toEqual([]);
 
+    await wait(RAISED_MS - TOO_SOON_MS);
     expect(onlyToast().textContent).toContain(UNCONFIRMED);
   });
 
