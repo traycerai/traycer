@@ -47,6 +47,7 @@ import {
 import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task-bots-search-draft-scope";
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
+import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { TeamTaskChip } from "@/components/epics/team-task-chip";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicOwningTeamId } from "@/hooks/epics/use-epic-owning-team";
@@ -370,12 +371,16 @@ function PanelTaskHeaderRow(props: {
       teamChip={teamId === null ? null : <TeamTaskChip teamId={teamId} />}
       testId="epic-sidebar-task-header"
       chip={
-        <MonogramChip
-          tile={tile}
-          tint={appearance?.colors.at(0) ?? tabAutoTint(props.epicId)}
-          tinted={tile.kind !== "generating"}
-          unread={false}
-        />
+        assistantTask ? (
+          <TracyTaskMark />
+        ) : (
+          <MonogramChip
+            tile={tile}
+            tint={appearance?.colors.at(0) ?? tabAutoTint(props.epicId)}
+            tinted={tile.kind !== "generating"}
+            unread={false}
+          />
+        )
       }
       title={displayName}
       titleEditor={
@@ -410,6 +415,15 @@ function PanelTaskHeaderRow(props: {
         </>
       }
     />
+  );
+}
+
+/** As wide as the letter chip, so the title sits where any task's does. */
+function TracyTaskMark(): ReactNode {
+  return (
+    <span className="flex w-6.5 shrink-0 justify-center text-foreground">
+      <TracyGlyph size="sm" className={undefined} />
+    </span>
   );
 }
 

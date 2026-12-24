@@ -7,6 +7,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
@@ -1284,6 +1285,22 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(
       screen.getByTestId("epic-sidebar-task-header-title-input"),
     ).not.toBeNull();
+  });
+
+  it.each([
+    ["the assistant task", true, "tracy-glyph", "side-tab-monogram-chip"],
+    ["another task", false, "side-tab-monogram-chip", "tracy-glyph"],
+  ])("marks the header of %s", (_task, isAssistant, drawn, absent) => {
+    assistant.task = isAssistant;
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumn();
+
+    const header = within(screen.getByTestId("epic-sidebar-task-header"));
+    expect(header.getByTestId(drawn)).toBeTruthy();
+    expect(header.queryByTestId(absent)).toBeNull();
   });
 
   it("offers no rename of the assistant task", () => {
