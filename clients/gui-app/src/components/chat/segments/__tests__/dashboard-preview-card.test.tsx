@@ -42,7 +42,9 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
 }));
 
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { DashboardPreviewCard } from "@/components/chat/segments/dashboard-preview-card";
+import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { createAppQueryClient } from "@/lib/query-client";
 import { createDashboardChangesHost } from "@/components/factory-dashboard/__tests__/dashboard-changes-fixture";
@@ -73,6 +75,50 @@ function card() {
           requestId="request-1"
           fallback={<p>ordinary tool row</p>}
         />
+      </EpicViewTabContext>
+    </QueryClientProvider>
+  );
+}
+
+/** The agent's finished call that answered the request, as the chat draws it. */
+function finishedCall() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicViewTabContext value="view-1">
+        <ChatExpansionTestProviders tileInstanceId="tile-1">
+          <ToolSegment
+            headerFindUnitId={null}
+            id="call-1"
+            toolName="mcp__traycer_a2a__traycer_dashboard"
+            inputSummary={null}
+            inputDetail={{
+              kind: "fields",
+              entries: [
+                { key: "action", label: "Action", value: "change" },
+                { key: "requestId", label: "Request", value: "request-1" },
+              ],
+            }}
+            imageResults={[]}
+            artifact={null}
+            mcpApp={null}
+            feedbackDraft={null}
+            skillChange={null}
+            error={null}
+            agentMessageSend={null}
+            managedCommand={null}
+            agentMessageReceipt={null}
+            agentMessageDelivery={null}
+            isStreaming={false}
+            endState={null}
+            stopped={false}
+            progress={null}
+            backgroundOutput={null}
+            backgroundTask={false}
+            startedAt={0}
+            durationMs={null}
+            variant="row"
+          />
+        </ChatExpansionTestProviders>
       </EpicViewTabContext>
     </QueryClientProvider>
   );
@@ -134,6 +180,14 @@ describe("the preview card in the chat", () => {
     expect(button("Open preview")).toBeDefined();
     expect(button("Keep")).toBeDefined();
     expect(button("Discard")).toBeDefined();
+  });
+
+  it("is what the chat draws for the agent's finished call", async () => {
+    host.preview("request-1", HIDE_TOKENS);
+    render(finishedCall());
+    await waiting();
+
+    expect(button("Keep")).toBeDefined();
   });
 
   it("opens the dashboard on the tab the preview touches", async () => {

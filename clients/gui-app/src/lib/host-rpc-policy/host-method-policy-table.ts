@@ -1786,6 +1786,14 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "drafts.readBlob": { ...LATEST_SCHEDULING, poll: null },
+  // Asked once before each send, and again after an upload. The host may be
+  // fetching a file of the chat from the cloud before it can answer, so it gets
+  // the budget of a file read.
+  "drafts.findFiles": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
   // Polled: no host-pushed invalidation channel exists for this event today
   // (see the implementation report), so without a cadence a fork detected
   // after this query first cached would never surface. 45s sits between the

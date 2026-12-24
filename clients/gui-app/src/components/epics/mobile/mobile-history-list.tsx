@@ -1,8 +1,14 @@
 import { historyCoverageIsReduced } from "@/lib/history-composition/compose-history-page";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { ArrowDown, RefreshCwIcon } from "lucide-react";
 import {
-  historyRowTimeLabel,
   type HistoryItem,
   type HistorySortOption,
 } from "@/components/home/data/home-page.data";
@@ -23,6 +29,10 @@ import {
   PULL_INDICATOR_REST_PX,
   usePullToRefresh,
 } from "@/components/epics/mobile/use-pull-to-refresh";
+import { groupHistoryRows } from "@/components/epics/history-date-groups";
+import { historyPinnedFoldLabel } from "@/components/epics/history-pinned-fold";
+import { Button } from "@/components/ui/button";
+import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 
 /** Matches the row settle, so the surface and its rows share one motion. */
@@ -30,6 +40,10 @@ export const SETTLE_CLASS = "transition-transform duration-220";
 
 export interface MobileHistoryListProps {
   readonly sort: HistorySortOption;
+  readonly filteredLabels: ReadonlyArray<string>;
+  readonly query: string;
+  /** Pinned tasks are folded: nothing is searched, filtered or being picked. */
+  readonly foldsPinned: boolean;
   readonly error: Error | null;
   readonly isPending: boolean;
   /**
@@ -53,12 +67,18 @@ export interface MobileHistoryListProps {
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
   readonly pendingSetPinnedEpicIds: ReadonlySet<string>;
+  /** The tasks the person's tabs show. */
+  readonly openEpicIds: ReadonlySet<string>;
   readonly hasNextPage: boolean;
   readonly isFetchingNextPage: boolean;
   readonly isBulkSelectionPending: boolean;
   readonly onLoadMore: () => void;
   readonly onOpenItem: (item: HistoryItem) => void;
   readonly onRefresh: () => Promise<unknown>;
+  /** What the search found in messages, under the tasks. */
+  readonly messages: ReactNode;
+  /** False while a bar below the list clears the home indicator for it. */
+  readonly endsAtScreenEdge: boolean;
 }
 
 /**
@@ -66,8 +86,8 @@ export interface MobileHistoryListProps {
  *
  * A separate body rather than a responsive variant of the desktop one: every
  * per-row affordance desktop reveals on hover has no touch equivalent, so the
- * mobile row strips back to a title and a timestamp and puts the actions behind
- * a swipe instead. Sharing one component would mean every row rendering both
+ * mobile row strips back to two lines and puts the actions behind a swipe
+ * instead. Sharing one component would mean every row rendering both
  * sets of chrome and hiding one of them, which is how a list ends up slow and
  * ambiguous at once.
  *
@@ -83,6 +103,9 @@ export interface MobileHistoryListProps {
 export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
   const {
     sort,
+    filteredLabels,
+    query,
+    foldsPinned,
     error,
     isPending,
     hostRequiresCloudToList,
@@ -100,15 +123,19 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
     onRequestDelete,
     onSetPinned,
     pendingSetPinnedEpicIds,
+    openEpicIds,
     hasNextPage,
     isFetchingNextPage,
     isBulkSelectionPending,
     onLoadMore,
     onOpenItem,
     onRefresh,
+    messages,
+    endsAtScreenEdge,
   } = props;
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  useFocusedFieldInView(scrollRef);
   const [openTrayEpicId, setOpenTrayEpicId] = useState<string | null>(null);
 
   const handleTrayOpenChange = useCallback((epicId: string, open: boolean) => {
@@ -138,7 +165,9 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
   }, []);
 
   return (
-    <div className="relative min-h-0 flex-1 overflow-hidden">
+    // Wider than the page's own margins by what a row pads itself with, so its
+    // text lines up with the search above and its tray reaches further out.
+    <div className="relative -mx-2 min-h-0 flex-1 overflow-hidden">
       <PullIndicator
         pullPx={pull.pullPx}
         isArmed={pull.isArmed}
@@ -158,7 +187,9 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
         // stacking them would open a visible gap for no reason.
         className={cn(
           "h-full overflow-y-auto overscroll-contain",
-          "pb-[max(2.5rem,var(--safe-area-inset-bottom))]",
+          endsAtScreenEdge
+            ? "pb-[max(2.5rem,var(--safe-area-inset-bottom))]"
+            : "pb-4",
           !pull.isPulling && SETTLE_CLASS,
         )}
         style={{ transform: `translate3d(0, ${pull.pullPx}px, 0)` }}
@@ -166,6 +197,9 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
       >
         <MobileHistoryListBody
           sort={sort}
+          filteredLabels={filteredLabels}
+          query={query}
+          foldsPinned={foldsPinned}
           error={error}
           isPending={isPending}
           hostRequiresCloudToList={hostRequiresCloudToList}
@@ -185,15 +219,38 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
           onRequestDelete={onRequestDelete}
           onSetPinned={onSetPinned}
           pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
+          openEpicIds={openEpicIds}
           hasNextPage={hasNextPage}
           isFetchingNextPage={isFetchingNextPage}
           isBulkSelectionPending={isBulkSelectionPending}
           onLoadMore={onLoadMore}
           onOpenItem={onOpenItem}
         />
+        {messages}
       </div>
     </div>
   );
+}
+
+/**
+ * Scrolls the title being renamed back into view as the list loses height to
+ * the keyboard, which comes up only after the field has focus.
+ */
+function useFocusedFieldInView(
+  scrollRef: RefObject<HTMLDivElement | null>,
+): void {
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    const observer = new ResizeObserver(() => {
+      const field = document.activeElement;
+      if (field instanceof HTMLInputElement && scroller.contains(field)) {
+        field.scrollIntoView({ block: "nearest" });
+      }
+    });
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [scrollRef]);
 }
 
 /**
@@ -244,6 +301,9 @@ export function PullIndicator(props: {
 
 interface MobileHistoryListBodyProps {
   readonly sort: HistorySortOption;
+  readonly filteredLabels: ReadonlyArray<string>;
+  readonly query: string;
+  readonly foldsPinned: boolean;
   readonly error: Error | null;
   readonly isPending: boolean;
   readonly hostRequiresCloudToList: boolean;
@@ -263,6 +323,7 @@ interface MobileHistoryListBodyProps {
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
   readonly pendingSetPinnedEpicIds: ReadonlySet<string>;
+  readonly openEpicIds: ReadonlySet<string>;
   readonly hasNextPage: boolean;
   readonly isFetchingNextPage: boolean;
   readonly isBulkSelectionPending: boolean;
@@ -308,32 +369,129 @@ function MobileHistoryListBody(props: MobileHistoryListBodyProps): ReactNode {
   return (
     <>
       {historyCoverageIsReduced(props.completeness) ? (
-        <EpicsListReducedCoverage />
+        <div className="px-2">
+          <EpicsListReducedCoverage />
+        </div>
       ) : null}
-      <ul className="flex flex-col gap-2" data-testid="epics-list-rows">
-        {props.items.map((item) => (
-          <MobileHistoryRow
-            key={item.id}
-            item={item}
-            timeLabel={historyRowTimeLabel(item, props.sort)}
-            selectionMode={props.selectionMode}
-            isSelected={props.selectedIds.has(item.epicId)}
-            isTrayOpen={props.openTrayEpicId === item.epicId}
-            isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
-            onTrayOpenChange={props.onTrayOpenChange}
-            onToggleSelection={props.onToggleSelection}
-            onRequestDelete={props.onRequestDelete}
-            onSetPinned={props.onSetPinned}
-            onOpen={props.onOpenItem}
-          />
-        ))}
-      </ul>
+      <MobileHistoryGroups {...props} />
       <EpicsListShowMore
         hasNextPage={props.hasNextPage}
         isFetchingNextPage={props.isFetchingNextPage}
         isBulkSelectionPending={props.isBulkSelectionPending}
         onLoadMore={props.onLoadMore}
       />
+    </>
+  );
+}
+
+/** How many pinned tasks show while they are folded. */
+const PINNED_SHOWN = 2;
+
+/**
+ * The rows under their headings. Tasks the server deleted come first and
+ * apart, as on desktop: only edits it never received remain of them.
+ *
+ * The rest are one flat list rather than one per group: a task that moves to
+ * another group (pinned, or active again) keeps its row, with its open menu or
+ * the title being typed.
+ */
+function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
+  const { items, sort, selectionMode, openTrayEpicId, onTrayOpenChange } =
+    props;
+  const now = useSampledNow();
+  const [pinnedUnfolded, setPinnedUnfolded] = useState(false);
+  // The row whose tray or menu was opened last. It is not folded away under the
+  // person, who may be renaming it or answering its delete.
+  const [actedEpicId, setActedEpicId] = useState<string | null>(null);
+  const handleTrayOpenChange = useCallback(
+    (epicId: string, open: boolean) => {
+      if (open) setActedEpicId(epicId);
+      onTrayOpenChange(epicId, open);
+    },
+    [onTrayOpenChange],
+  );
+  const changePinnedFold = (unfolded: boolean) => {
+    setPinnedUnfolded(unfolded);
+    setActedEpicId(null);
+    if (openTrayEpicId !== null) onTrayOpenChange(openTrayEpicId, false);
+  };
+  const preserved = items.filter((item) => item.isPreservedOrphan === true);
+  const ordinary = items.filter((item) => item.isPreservedOrphan !== true);
+  const groups = groupHistoryRows(ordinary, sort, now);
+  const row = (item: HistoryItem) => (
+    <MobileHistoryRow
+      key={item.id}
+      item={item}
+      sort={sort}
+      filteredLabels={props.filteredLabels}
+      query={props.query}
+      selectionMode={selectionMode}
+      isSelected={props.selectedIds.has(item.epicId)}
+      isOpen={props.openEpicIds.has(item.epicId)}
+      isTrayOpen={openTrayEpicId === item.epicId}
+      isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
+      onTrayOpenChange={handleTrayOpenChange}
+      onMenuOpen={setActedEpicId}
+      onToggleSelection={props.onToggleSelection}
+      onRequestDelete={props.onRequestDelete}
+      onSetPinned={props.onSetPinned}
+      onOpen={props.onOpenItem}
+    />
+  );
+  return (
+    <>
+      {preserved.length === 0 ? null : (
+        <section data-testid="epics-list-preserved-section">
+          <h2 className="px-2 py-2 text-ui-xs font-medium text-destructive pointer-coarse:touch-chrome">
+            Deleted &mdash; unsynced edits kept
+          </h2>
+          <ul>{preserved.map(row)}</ul>
+        </section>
+      )}
+      <ul data-testid="epics-list-rows">
+        {groups.flatMap((group) => {
+          const folds =
+            props.foldsPinned &&
+            group.key === "pinned" &&
+            group.items.length > PINNED_SHOWN;
+          const shown =
+            folds && !pinnedUnfolded
+              ? group.items.filter(
+                  (item, index) =>
+                    index < PINNED_SHOWN || item.epicId === actedEpicId,
+                )
+              : group.items;
+          const unfolded = shown.length === group.items.length;
+          return [
+            <li
+              key={`group:${group.key}`}
+              className={cn(
+                "sticky top-0 z-10 flex items-center justify-between gap-2 bg-[var(--history-surface,var(--canvas))] px-2 pointer-coarse:touch-chrome",
+                folds ? "min-h-[44px]" : "min-h-9",
+              )}
+            >
+              <h2 className="text-ui-xs font-medium text-muted-foreground">
+                {group.label}
+              </h2>
+              {folds ? (
+                <Button
+                  variant="muted"
+                  size="xs"
+                  aria-expanded={unfolded}
+                  onClick={() => changePinnedFold(!unfolded)}
+                >
+                  {historyPinnedFoldLabel({
+                    unfolded,
+                    items: ordinary,
+                    hasNextPage: props.hasNextPage,
+                  })}
+                </Button>
+              ) : null}
+            </li>,
+            ...shown.map(row),
+          ];
+        })}
+      </ul>
     </>
   );
 }

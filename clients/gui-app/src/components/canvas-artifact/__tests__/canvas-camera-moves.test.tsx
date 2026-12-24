@@ -237,7 +237,10 @@ describe("a move to another page in the middle of a zoom", () => {
   };
   const revealSpot = (mounted: Mounted): void => {
     act(() => {
-      viewOf(mounted).revealCanvasPoint("page-2", 5000, 3000);
+      viewOf(mounted).revealCanvasPin("page-2", {
+        box: { x: 5000, y: 3000 },
+        stacked: 0,
+      });
     });
   };
   const revealBoard = (mounted: Mounted): void => {

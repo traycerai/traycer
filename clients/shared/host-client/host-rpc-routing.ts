@@ -718,6 +718,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   // published rows whose computer has no live session.
   "drafts.delete": "addressed-peer",
   "drafts.deleteChecked": "target-host",
+  // Asked of the computer a message is about to go to, about that computer.
+  "drafts.findFiles": "target-host",
   "drafts.list": "addressed-peer",
   // A whole draft lives only in its cloud row; callers address the pool.
   "drafts.mutateWhole": "addressed-peer",

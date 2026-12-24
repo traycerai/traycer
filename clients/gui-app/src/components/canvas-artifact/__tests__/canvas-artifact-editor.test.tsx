@@ -1719,8 +1719,9 @@ describe("CanvasArtifactEditor placing items", () => {
     fireEvent.keyDown(screen.getByLabelText("Canvas"), { code });
   }
 
-  // Only the select tool picks a mark. Anywhere else a press on its line does
-  // nothing to it, so the band would only keep the press from what is under it.
+  // The select tool picks a mark and comment mode comments on it. Anywhere else
+  // a press on its line does nothing to it, so the band would only keep the
+  // press from what is under it.
   it.each([
     { where: "with the select tool", arm: () => undefined, banded: MARKS },
     {
@@ -1728,7 +1729,11 @@ describe("CanvasArtifactEditor placing items", () => {
       arm: () => pressCanvasKey("KeyH"),
       banded: [],
     },
-    { where: "in comment mode", arm: () => pressCanvasKey("KeyC"), banded: [] },
+    {
+      where: "in comment mode",
+      arm: () => pressCanvasKey("KeyC"),
+      banded: MARKS,
+    },
     {
       where: "on a view-only canvas",
       arm: (store: FixtureCanvasStore) =>
@@ -1736,7 +1741,7 @@ describe("CanvasArtifactEditor placing items", () => {
       banded: [],
     },
   ])(
-    "lays a band over a mark's line only where a press picks it: $where",
+    "lays a band over a mark's line only where a press acts on it: $where",
     ({ arm, banded }) => {
       const { store } = mountEditorWithEvents(
         canvasFrameEvents({ commentsEnabled: true }),
@@ -1753,6 +1758,59 @@ describe("CanvasArtifactEditor placing items", () => {
           (band) => band.closest("[data-id]")?.getAttribute("data-id"),
         ),
       ).toEqual(banded.map((type) => `note:${type}`));
+    },
+  );
+
+  // A line of no length, or a mark of no width or colour, shows no ink: a
+  // comment there is for what is under it. An arrow of no length still paints
+  // its head, and a faint colour still shows.
+  it.each([
+    {
+      where: "with the select tool",
+      arm: () => undefined,
+      banded: [
+        "unstroked-box",
+        "line-of-no-length",
+        "arrow-of-no-length",
+        "uncoloured-box",
+        "transparent-oval",
+        "clear-line",
+        "faint-box",
+      ],
+    },
+    {
+      where: "in comment mode",
+      arm: () => pressCanvasKey("KeyC"),
+      banded: ["arrow-of-no-length", "faint-box"],
+    },
+  ])(
+    "bands a mark that shows no ink to be picked, not commented on: $where",
+    ({ arm, banded }) => {
+      const { store } = mountEditorWithEvents(
+        canvasFrameEvents({ commentsEnabled: true }),
+      );
+      const noLength = { x: 40, y: 40, x2: 40, y2: 40 };
+      act(() => {
+        store.addNote("unstroked-box", { type: "rect", size: 0 });
+        store.addNote("line-of-no-length", { type: "line", ...noLength });
+        store.addNote("arrow-of-no-length", { type: "arrow", ...noLength });
+        store.addNote("uncoloured-box", { type: "rect", color: "None" });
+        store.addNote("transparent-oval", {
+          type: "oval",
+          color: "transparent",
+        });
+        store.addNote("clear-line", { type: "line", color: "#ff000000" });
+        store.addNote("faint-box", { type: "rect", color: "rgb(0 0 0 / 0.5)" });
+      });
+
+      arm();
+
+      expect(
+        Array.from(
+          document.querySelectorAll("[data-id^='note:'] [pointer-events]"),
+          (band) => band.closest("[data-id]")?.getAttribute("data-id"),
+        ),
+      ).toEqual(banded.map((id) => `note:${id}`));
     },
   );
 });
@@ -1776,7 +1834,11 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
 
     let revealed = false;
     act(() => {
-      revealed = view?.revealCanvasPoint("page-1", 120, 80) ?? false;
+      revealed =
+        view?.revealCanvasPin("page-1", {
+          box: { x: 120, y: 80 },
+          stacked: 0,
+        }) ?? false;
     });
 
     expect(revealed).toBe(true);
@@ -3128,6 +3190,36 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
       });
 
       expect(lastView()?.commenting).toBe(true);
+    });
+  });
+
+  describe("the view it publishes", () => {
+    it("names a board without a file in its order, but not among the drawn ones", () => {
+      const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+      render(
+        <TooltipProvider>
+          <CanvasArtifactEditor
+            artifactId={ARTIFACT_ID}
+            store={storeFromFixture(file)}
+            user={{ name: "Ada", color: "#112233" }}
+            sourceForBoard={() => null}
+            boardFiles={new Set([HOME, DETAILS])}
+            frameEvents={canvasFrameEvents({
+              commentsEnabled: true,
+              onCanvasView,
+            })}
+            liveSlotBudget={0}
+            boardByteLengths={null}
+          />
+        </TooltipProvider>,
+      );
+
+      const view = onCanvasView.mock.calls.at(-1)?.[0];
+      expect(view?.order).toContain(CHECKOUT);
+      expect(view?.drawn).toEqual({
+        pages: ["page-1", "page-2"],
+        boards: [HOME, DETAILS],
+      });
     });
   });
 

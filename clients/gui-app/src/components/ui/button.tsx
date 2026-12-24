@@ -202,6 +202,9 @@ const buttonVariants = cva(
         // A filter chip in a short row of them, at body weight: one choice of
         // a toggle group over the list beneath it.
         pill: "h-6 gap-1 rounded-full px-2.5 text-ui-xs font-normal",
+        // `pill` for a finger: one chip of a row that scrolls sideways, cut
+        // short rather than filling the screen with one long name.
+        chip: "h-8.5 max-w-60 gap-1.5 rounded-full px-3 text-ui-sm font-normal",
         // An icon that opens into words beside it (the chat's view eye):
         // round at rest, a pill while the words show. No gap, because the
         // words' own margin opens the space and animates with them.
