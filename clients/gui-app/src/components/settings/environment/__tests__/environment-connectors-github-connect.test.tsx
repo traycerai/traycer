@@ -24,7 +24,7 @@ import {
   carriesGithubCapability,
   mountGithubReturns,
   renderPage,
-  renderVisit,
+  renderServiceVisit,
   githubItem,
   spinningButtons,
 } from "./environment-connectors-github-test-support";
@@ -44,7 +44,10 @@ import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connect
 import type { TeamPageHarness } from "./team-configuration-test-support";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { openConnectorAuthorization } from "./environment-mcp-servers-test-support";
-import { settled } from "./environment-connectors-plain-row-support";
+import {
+  defaultSlackDisconnectedService,
+  settled,
+} from "./environment-connectors-plain-row-support";
 import {
   CONNECTOR_SERVICES_PATH,
   GITHUB_AUTHORIZE_URL,
@@ -53,6 +56,7 @@ import {
   GITHUB_RETURN_PATHS,
   githubAccount,
   githubConnectedResult,
+  githubRow,
   githubSelection,
 } from "./environment-connectors-support";
 import {
@@ -631,49 +635,72 @@ describe("an account line's Reconnect", () => {
     expect(runtime.opened).toEqual([]);
   });
 
-  // The Connect view's lines carry no buttons, but they change too.
+  const suspendedAccount = githubAccount(1, {
+    status: "disconnected",
+    statusReason: "github_installation_suspended",
+  });
+
+  it("shows a suspension lifted on GitHub once the person returns to the Connectors page", async () => {
+    const { harness } = await mountGithubReturns(
+      newWorld([suspendedAccount]),
+      "editor",
+      {},
+    );
+    renderPage(harness);
+    const line = accountItem(await githubItem(), "octo-1");
+    const reconnect = { name: "Reconnect" };
+    within(line).getByRole("button", reconnect);
+    await settled(harness);
+    expect(within(line).queryByText("Connected")).toBeNull();
+
+    answerWithAccounts(harness, [githubAccount(1, {})], false);
+    fireEvent.focus(window);
+
+    expect(await within(line).findByText("Connected")).toBeTruthy();
+    expect(within(line).queryByRole("button", reconnect)).toBeNull();
+
+    await settled(harness);
+    fireEvent.focus(window);
+    expect(harness.queryClient.isFetching()).toBe(0);
+  });
+
   it.each([
-    { view: "the Connectors page", renderView: renderPage, offered: 1 },
     {
-      view: "the Connect view opened from elsewhere",
-      renderView: renderVisit,
-      offered: 0,
+      view: "GitHub's",
+      catalogueId: "github",
+      others: [],
+      expectReady: () => {
+        expect(screen.getByText("octo-1", { exact: true })).toBeTruthy();
+      },
+    },
+    {
+      view: "Slack's",
+      catalogueId: "slack",
+      others: [defaultSlackDisconnectedService()],
+      expectReady: () => {
+        expect(
+          screen.getByRole("button", { name: "Continue in browser" }),
+        ).toHaveProperty("disabled", false);
+      },
     },
   ])(
-    "shows a suspension lifted on GitHub once the person returns to $view",
-    async ({ renderView, offered }) => {
-      const suspended = githubAccount(1, {
-        status: "disconnected",
-        statusReason: "github_installation_suspended",
-      });
+    "a Connect view reads nothing on return while a GitHub account is suspended: $view view",
+    async ({ catalogueId, others, expectReady }) => {
       const { harness } = await mountGithubReturns(
-        newWorld([suspended]),
+        newWorld([suspendedAccount]),
         "editor",
         {},
       );
-      renderView(harness);
-      // Looked up each time: a read may draw a spinner in the row's place.
-      const line = (): HTMLElement => {
-        const item = screen.getByText("octo-1", { exact: true }).closest("li");
-        if (item === null) throw new Error("octo-1 is not on its own line.");
-        return item;
-      };
-      const reconnects = (): HTMLElement[] =>
-        within(line()).queryAllByRole("button", { name: "Reconnect" });
-      await screen.findByText("octo-1", { exact: true });
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+        json(200, {
+          connectors: [githubRow([suspendedAccount], false), ...others],
+        }),
+      );
+      renderServiceVisit(harness, catalogueId);
+      await waitFor(expectReady);
       await settled(harness);
-      expect(reconnects()).toHaveLength(offered);
-      expect(within(line()).queryByText("Connected")).toBeNull();
+      expectReady();
 
-      answerWithAccounts(harness, [githubAccount(1, {})], false);
-      fireEvent.focus(window);
-
-      await waitFor(() => {
-        expect(within(line()).getByText("Connected")).toBeTruthy();
-        expect(reconnects()).toEqual([]);
-      });
-
-      await settled(harness);
       fireEvent.focus(window);
       expect(harness.queryClient.isFetching()).toBe(0);
     },
