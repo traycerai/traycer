@@ -2,7 +2,6 @@ import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
-import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import {
   appendBlocks,
   appendBlocksToNewConversationDraft,
@@ -12,7 +11,6 @@ import {
   openStagedShapeSheet,
 } from "@/components/composer/use-sandbox-staging";
 import type { NewBotSent } from "@/components/epic-canvas/sidebar/new-conversation-modal";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import { draftOwnerLifetimeCurrent } from "@/lib/persist/draft-owner";
@@ -21,6 +19,7 @@ import {
   desktopLandingSends,
   useLandingDraftRetirements,
 } from "@/lib/persist/landing-sends-port";
+import { openingTileOf } from "@/lib/sandboxes/opening-send-start";
 import {
   afterOpeningComposed,
   openingTilePlace,
@@ -37,6 +36,7 @@ import {
 } from "@/lib/sandboxes/take-returned-draft";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   closeEmptyNewBotBox,
   useNewConversationModalOpenStore,
@@ -62,7 +62,6 @@ import {
   dropOpeningSend,
   markOpeningReturning,
   readOpeningSend,
-  recordOpeningSend,
   returnsToOpeningTask,
   showOpeningNewBot,
   useOpeningSendStore,
@@ -206,7 +205,10 @@ async function messagePlace(
 
 /**
  * What `look` finds of the returned draft, which on the desktop can be a while
- * behind the end of its send. `null` once it can no longer come.
+ * behind the end of its send. `null` once it can no longer come. With no tab
+ * of the task in this window one look is enough: the task can have moved to
+ * another window, whose Start page then has the draft, and nothing says so
+ * here.
  */
 async function onceReturned<Found>(
   chatId: string,
@@ -217,8 +219,16 @@ async function onceReturned<Found>(
   while (current() && !returnedDraftGone(chatId, sendId)) {
     const found = await look();
     if (found !== null) return found;
+    if (!taskOpenHere(chatId)) return null;
   }
   return null;
+}
+
+function taskOpenHere(chatId: string): boolean {
+  const epicId = readOpeningSend(chatId)?.epicId;
+  return Object.values(useEpicCanvasStore.getState().tabsById).some(
+    (tab) => tab?.epicId === epicId,
+  );
 }
 
 /** The returned draft was here and is not, or main says it was sent or deleted. */
@@ -443,37 +453,20 @@ export function goOnAsNewChat(chatId: string, sent: NewBotSent): void {
   const opening = readOpeningSend(chatId);
   if (opening === null || sent.kind === "terminal") return;
   const tile = openingTilePlace(opening);
-  const instanceId = uuidv4();
   if (sent.kind === "chat") {
     const { hostId } = sent;
     if (tile !== null)
       replaceOpeningTile(tile, {
         type: "chat",
         id: sent.chatId,
-        instanceId,
+        instanceId: uuidv4(),
         hostId,
       });
   } else {
     const send = readPendingSandboxSend(sent.sendId);
     if (send === null) return;
-    const { id: sendId, epicId, content, settings, createdAt } = send;
-    recordOpeningSend({
-      sendId,
-      epicId,
-      instanceId,
-      content,
-      settings,
-      createdAt,
-      typed: null,
-      selection: null,
-    });
-    if (tile !== null)
-      replaceOpeningTile(tile, {
-        type: "chat-opening",
-        id: pendingSandboxSendChatId(sendId),
-        instanceId,
-        hostId: UNKNOWN_HOST_PLACEHOLDER,
-      });
+    const next = openingTileOf(send);
+    if (tile !== null) replaceOpeningTile(tile, next);
   }
   dropOpeningSend(chatId);
 }

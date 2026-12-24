@@ -277,6 +277,7 @@ import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { toast } from "sonner";
 import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
+import { showNewTaskOpening } from "@/lib/sandboxes/opening-send-start";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
   readLandingWorkspaceContext,
@@ -3514,6 +3515,7 @@ export function useLandingComposerActions(
         }
       };
       if (!placeTask()) return null;
+      showNewTaskOpening(handed.sendId, tabId);
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
         desktop.consumptionState() === "consumed" &&
