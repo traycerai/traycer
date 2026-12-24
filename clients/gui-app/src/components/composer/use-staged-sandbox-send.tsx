@@ -592,15 +592,12 @@ export function useStagedSandboxSend(input: {
     )
       runner(surfaceKey, false, { taskId, resume: true });
   }, [facts?.setupHeld, ownerId, runner, stage, surfaceKey, taskId]);
-  // A sandbox that rested on its own ends the wait with the draft kept, as
-  // Cancel and keep the draft does: the next send wakes it.
-  const rested =
-    stage !== null &&
-    stagedSandboxRested(stage, facts?.sandboxResting ?? false);
-  useEffect(() => {
-    if (surfaceKey !== null && rested)
-      useStagedSandboxStore.getState().cancel(surfaceKey);
-  }, [rested, surfaceKey]);
+  useCancelRestedStage(
+    surfaceKey,
+    stage,
+    facts?.sandboxResting ?? false,
+    verb.isPending && verb.variables === "stop",
+  );
 
   const stop = useCallback((): void => {
     if (surfaceKey === null || stage === null) return;
@@ -668,6 +665,27 @@ export function useStagedSandboxSend(input: {
     line,
     preparation: facts?.canPrepare ? { run, costLine: facts.costLine } : null,
   };
+}
+
+/**
+ * A sandbox that rested on its own ends the wait with the draft kept, as
+ * Cancel and keep the draft does: the next send wakes it. The list can also
+ * show a Stop's rest before the Stop is answered.
+ */
+function useCancelRestedStage(
+  surfaceKey: string | null,
+  stage: StagedSandbox | null,
+  resting: boolean,
+  stopping: boolean,
+): void {
+  const rested = stage !== null && stagedSandboxRested(stage, resting);
+  const ownerId = stage?.ownerId ?? null;
+  const stopped = stopping ? (stage?.target.name ?? null) : null;
+  useEffect(() => {
+    if (surfaceKey === null || !rested) return;
+    if (stopped !== null) noteStartPageStopped(ownerId, stopped);
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+  }, [ownerId, rested, stopped, surfaceKey]);
 }
 
 /**

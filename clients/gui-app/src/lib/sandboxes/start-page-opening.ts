@@ -28,6 +28,7 @@ import { addTypedToChatDraft } from "@/stores/home/pending-task-stores";
 import {
   changeStartPageOpening,
   dropStartPageOpening,
+  keepStartPageOpening,
   readStartPageOpening,
   recordStartPageOpening,
   useOpeningSendStore,
@@ -95,6 +96,21 @@ export function endStartPageOpeningBeforeCopy(draftId: string): boolean {
   }
   addTypedToDraft(opening);
   return true;
+}
+
+/**
+ * The draft goes on under the id `fork` gives it. A start that ended goes with
+ * it, for its line above the composer.
+ */
+export function forkWithStartPageOpening(
+  draftId: string,
+  fork: () => string | null,
+): void {
+  const opening = readStartPageOpening(draftId);
+  endStartPageOpeningBeforeCopy(draftId);
+  const nextId = fork();
+  if (opening?.phase.kind === "ended")
+    keepStartPageOpening({ ...opening, draftId: nextId ?? draftId });
 }
 
 /** Follows each Start page's first message from its stage to its task or back. */

@@ -96,7 +96,7 @@ import { useSurfaceActivity } from "@/components/home/composer/surface-activity-
 import { LandingComposerPlace } from "@/components/home/composer/start-page-chat";
 import { useStartPageStage } from "@/components/home/composer/use-start-page-stage";
 import {
-  endStartPageOpeningBeforeCopy,
+  forkWithStartPageOpening,
   openStartPageChat,
 } from "@/lib/sandboxes/start-page-opening";
 import {
@@ -264,7 +264,6 @@ import { introDraftMarker } from "@/components/task-bots/intro-drafts";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { useStageRestingPick } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageDraftImages } from "../hooks/use-stage-draft-images";
-import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
@@ -646,6 +645,29 @@ export function LandingComposer(props: LandingComposerProps) {
   );
 }
 
+interface LandingEditMark {
+  readonly generation: number;
+  readonly content: LandingDraftTab["content"] | null;
+  readonly settings: LandingDraftTab["settings"] | null;
+  readonly workspace: LandingDraftTab["workspace"] | null;
+  readonly closed: boolean | null;
+}
+
+function landingEditMarkOf(
+  drafts: ReadonlyArray<LandingDraftTab>,
+  draftId: string | null,
+): LandingEditMark {
+  const draft =
+    draftId === null ? undefined : drafts.find((entry) => entry.id === draftId);
+  return {
+    generation: draft?.generation ?? 0,
+    content: draft?.content ?? null,
+    settings: draft?.settings ?? null,
+    workspace: draft?.workspace ?? null,
+    closed: draft?.closed ?? null,
+  };
+}
+
 function hasPendingDictation({
   dictationControl,
   dictationSessionOpen,
@@ -975,8 +997,7 @@ function ComputerLandingComposer(
   }, [draftId]);
   const forkDraft = useCallback((): void => {
     if (draftId === null) return;
-    endStartPageOpeningBeforeCopy(draftId);
-    forkLandingDraftInPlace(draftId);
+    forkWithStartPageOpening(draftId, () => forkLandingDraftInPlace(draftId));
   }, [draftId]);
   const { noteEdit } = useDraftAuthorityControl({
     isForeign: isForeignDraft,
@@ -989,21 +1010,9 @@ function ComputerLandingComposer(
   // draft never forks it. A caret move does not bump `generation`, and a host
   // echo changes fields without bumping it, so neither counts.
   const landingEditMark = useLandingDraftStore(
-    useShallow((state) => {
-      const draft =
-        draftId === null
-          ? undefined
-          : state.drafts.find((entry) => entry.id === draftId);
-      return {
-        generation: draft?.generation ?? 0,
-        content: draft?.content ?? null,
-        settings: draft?.settings ?? null,
-        workspace: draft?.workspace ?? null,
-        closed: draft?.closed ?? null,
-      };
-    }),
+    useShallow((state) => landingEditMarkOf(state.drafts, draftId)),
   );
-  const seenEditMark = useRef<typeof landingEditMark | null>(null);
+  const seenEditMark = useRef<LandingEditMark | null>(null);
   useEffect(() => {
     const seen = seenEditMark.current;
     seenEditMark.current = landingEditMark;
@@ -1188,6 +1197,7 @@ function ComputerLandingComposer(
     surfaceKey: composerSurfaceKey,
     editorRef,
     activityEnabled,
+    harnessId,
   });
   // A second blank page cannot initiate a duplicate while the first
   // draft is still waiting for its sandbox.
@@ -1579,9 +1589,11 @@ function ComputerLandingComposer(
         .drafts.find((entry) => entry.id === id);
       if (draft === undefined || !isOpenLandingDraft(draft)) return false;
       useLandingDraftStore.getState().restoreDraftWorkspaceForHost(id, hostId);
-      const prepared = useLandingDraftStore
-        .getState()
-        .drafts.find((entry) => entry.id === id);
+      const { drafts } = useLandingDraftStore.getState();
+      // Not the person's edit: it would fork a draft of another computer, and
+      // the send would end with nothing said.
+      seenEditMark.current = landingEditMarkOf(drafts, id);
+      const prepared = drafts.find((entry) => entry.id === id);
       return (
         prepared !== undefined &&
         isOpenLandingDraft(prepared) &&
@@ -1717,9 +1729,9 @@ function ComputerLandingComposer(
   }, [composerFollowsEffective, draftId, hostLabelFromDirectory]);
   const dictation = useComposerDictation({
     editorRef,
-    isActive: activityEnabled,
+    isActive: startPage.composerActive,
   });
-  const { dictationControl, dictationPreparing } = dictation;
+  const { cancelDictation, dictationControl, dictationPreparing } = dictation;
   // Work that will land in this draft but is not in it yet - an image or
   // file still being read, stored or uploaded, a dropped path resolving, a
   // dictation whose session can still deliver a transcript - keeps the draft
@@ -1732,6 +1744,11 @@ function ComputerLandingComposer(
     if (runtime === null || !(attachmentWork || dictating)) return undefined;
     return runtime.beginWork();
   }, [attachmentWork, dictating, runtime]);
+  // The hidden box still holds the message its send will read: words that come
+  // late would go out with it, unseen.
+  useLayoutEffect(() => {
+    if (startPage.waiting && dictating) cancelDictation();
+  }, [cancelDictation, dictating, startPage.waiting]);
 
   /**
    * The id of this start page's draft, minting it when the page is still
@@ -1970,8 +1987,10 @@ function ComputerLandingComposer(
             removal,
           });
         }
-        if (stagedSend.intercept(launch) && stagedOwnerId !== null)
+        if (stagedSend.intercept(launch) && stagedOwnerId !== null) {
           openStartPageChat({ draftId: stagedOwnerId, content, settings });
+          setComposerExpanded(false);
+        }
         return false;
       };
       /** Whether a desktop send would lose part of the message; raises why. */
@@ -2811,9 +2830,7 @@ function ComputerLandingComposer(
           profileLabel={profileEligibility.profileLabel}
           enablePending={profileEligibility.enablePending}
           onEnableProfile={profileEligibility.enableProfile}
-          onChooseProfile={() => {
-            toggleActiveModelPicker();
-          }}
+          onChooseProfile={startPage.onChooseProfile}
         />
       ) : (
         <LandingReauthBanner

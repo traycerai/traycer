@@ -293,18 +293,20 @@ export function recordStartPageOpening(
     "draftId" | "content" | "settings" | "createdAt"
   >,
 ): void {
+  keepStartPageOpening({
+    ...opening,
+    typed: null,
+    selection: null,
+    phase: { kind: "starting" },
+    stopped: null,
+    drafts: captureDraftOwnerLifetime(),
+  });
+}
+
+/** Holds the record as it is, under its own draft. */
+export function keepStartPageOpening(opening: StartPageOpening): void {
   useOpeningSendStore.setState((state) => ({
-    byDraftId: {
-      ...state.byDraftId,
-      [opening.draftId]: {
-        ...opening,
-        typed: null,
-        selection: null,
-        phase: { kind: "starting" },
-        stopped: null,
-        drafts: captureDraftOwnerLifetime(),
-      },
-    },
+    byDraftId: { ...state.byDraftId, [opening.draftId]: opening },
   }));
 }
 
