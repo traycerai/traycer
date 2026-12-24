@@ -7410,9 +7410,12 @@ describe("<ChatTile />", () => {
    * The viewer's own chat on a team sandbox, its server copy read while a
    * pool session serves it.
    */
-  async function mountOwnTeamChatOverSandbox(row: SandboxSummary) {
+  async function mountTeamChatOverSandbox(
+    row: SandboxSummary,
+    creatorUserId: string,
+  ) {
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
-    cloudChatListTestState.creatorUserId = "owner-1";
+    cloudChatListTestState.creatorUserId = creatorUserId;
     cloudChatListTestState.ownerUserId = "env_team";
     taskSandboxTestState.sandboxes = [row];
     poolComposerActionsTestState.account.user = userWith(
@@ -7468,12 +7471,34 @@ describe("<ChatTile />", () => {
       });
     });
 
+    return { poolHandle, queryClient };
+  }
+
+  async function mountOwnTeamChatOverSandbox(row: SandboxSummary) {
+    const mounted = await mountTeamChatOverSandbox(row, "owner-1");
     await waitFor(() => {
       const button = screen.getByRole("button", { name: "Send" });
       expect(button.getAttribute("aria-disabled")).not.toBe("true");
     });
-    return { poolHandle, queryClient };
+    return mounted;
   }
+
+  it("says nothing of typing under a teammate's chat over a sleeping team sandbox, which shows no message box", async () => {
+    await mountTeamChatOverSandbox(
+      sandboxSummaryFixture({
+        hostId: HOST_ID,
+        state: "suspended",
+        displayName: "Acme sandbox",
+        environmentId: "team-env",
+      }),
+      "teammate-1",
+    );
+
+    expect(await screen.findByText(/Acme sandbox is suspended/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(document.body.textContent).not.toContain("when you type");
+  });
 
   it("stages a creator send locally for a sleeping team sandbox while its owner-qualified pool session serves", async () => {
     const teamHostId = HOST_ID;
@@ -12323,12 +12348,9 @@ describe("<ChatTile />", () => {
         .onConnectionStatus("reconnecting", null, null, null);
     });
     await waitFor(() => {
-      expect(
-        screen.getAllByText(
-          /stopping-box is stopped · starts from a cold boot when you type/,
-        ),
-      ).toHaveLength(1);
+      expect(screen.getAllByText(/stopping-box is stopped/)).toHaveLength(1);
     });
+    expect(document.body.textContent).not.toContain("when you type");
     expect(document.body.textContent).not.toContain("is offline");
     expect(screen.queryByText(/isn't available/)).toBeNull();
   });

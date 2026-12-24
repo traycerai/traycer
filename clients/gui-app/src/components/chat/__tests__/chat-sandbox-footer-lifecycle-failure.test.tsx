@@ -276,7 +276,7 @@ afterEach(() => {
   });
 });
 
-describe("<ChatSandboxFooter  typingStarts /> lifecycle failures", () => {
+describe("<ChatSandboxFooter /> lifecycle failures", () => {
   it("shows a team's frozen refusal without a HostRuntimeProvider", () => {
     const queryClient = new QueryClient({
       defaultOptions: {

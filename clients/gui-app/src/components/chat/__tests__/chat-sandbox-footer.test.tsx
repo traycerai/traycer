@@ -119,7 +119,7 @@ afterEach(() => {
   cleanup();
 });
 
-describe("<ChatSandboxFooter  typingStarts /> a resting sandbox", () => {
+describe("<ChatSandboxFooter /> a resting sandbox", () => {
   it("keeps payer actions and own-credit wording out while configuration is unknown", () => {
     const knownState = resting("suspended", { team: false });
     if (knownState.kind !== "resting") {
@@ -259,7 +259,7 @@ describe("<ChatSandboxFooter  typingStarts /> a resting sandbox", () => {
   );
 });
 
-describe("<ChatSandboxFooter  typingStarts /> a frozen sandbox", () => {
+describe("<ChatSandboxFooter /> a frozen sandbox", () => {
   const FROZEN_AT = Date.UTC(2026, 9, 20, 6, 21);
 
   function frozen(team: boolean): ChatSandboxState {
@@ -348,7 +348,7 @@ describe("<ChatSandboxFooter  typingStarts /> a frozen sandbox", () => {
   });
 });
 
-describe("<ChatSandboxFooter  typingStarts /> an awake sandbox that cannot be reached", () => {
+describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => {
   it("says it is running but not connected, with the last contact, and offers Stop and Details", async () => {
     render(<ChatSandboxFooter line={lineOf(unreachable(7))} typingStarts />);
 
@@ -377,7 +377,7 @@ describe("<ChatSandboxFooter  typingStarts /> an awake sandbox that cannot be re
   });
 });
 
-describe("<ChatSandboxFooter  typingStarts /> no footer line", () => {
+describe("<ChatSandboxFooter /> no footer line", () => {
   const unresolved = resting("suspended", { team: true });
 
   it.each([

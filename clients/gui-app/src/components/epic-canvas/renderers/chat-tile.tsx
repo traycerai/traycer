@@ -419,6 +419,7 @@ import {
 } from "@/components/chat/segments/subagent-continue-as-chat";
 import {
   useSubagentDockView,
+  type SubagentDockView,
   useSubagentDrillIn,
   type SubagentDrillIn,
 } from "@/components/chat/segments/subagent-open-as-chat";
@@ -3155,8 +3156,23 @@ function readInBoxPlace(
   );
 }
 
-function isRestingBox(sandbox: ChatBoxSandbox | undefined): boolean {
-  return sandbox?.kind === "resting";
+/** Whether the tile shows a message box whose first edit starts its sandbox. */
+function typingStartsSandbox(input: {
+  readonly sandbox: ChatBoxSandbox | undefined;
+  readonly runtime: ChatLowerRuntimeState;
+  readonly subagentView: SubagentDockView | null;
+  readonly access: {
+    readonly isViewer: boolean;
+    readonly messageInput: boolean;
+  };
+}): boolean {
+  return (
+    input.sandbox?.kind === "resting" &&
+    showChatComposer(input.runtime) &&
+    input.subagentView === null &&
+    !input.access.isViewer &&
+    input.access.messageInput
+  );
 }
 
 function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
@@ -4225,7 +4241,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                 </ComposerDropPane>
                 <ChatSandboxFooter
                   line={footerLine}
-                  typingStarts={isRestingBox(props.restingSandbox)}
+                  typingStarts={typingStartsSandbox({
+                    sandbox: props.restingSandbox,
+                    runtime: composerRuntime,
+                    subagentView: subagentDockView,
+                    access: view.lower.access,
+                  })}
                 />
                 <ChatTileErrorNoticeToasts handle={view.handle} />
                 <ChatTileRestoreResultToasts handle={view.handle} />
