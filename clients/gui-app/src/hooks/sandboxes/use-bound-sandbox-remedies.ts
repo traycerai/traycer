@@ -8,7 +8,7 @@ import {
   openChatClone,
   useChatCloneAvailable,
 } from "@/lib/chats/chat-clone-registry";
-import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 
@@ -28,7 +28,7 @@ export function useBoundSandboxRemedies(input: {
   readonly epicId: string | null;
   readonly viewTabId: string | null;
   readonly hostId: string;
-  readonly restingSandbox: RestingChatSandbox | null;
+  readonly restingSandbox: ChatBoxSandbox | null;
   readonly onCancelMessage: () => void;
 }): SandboxAgentRemedies {
   const { chatId, epicId, viewTabId, hostId, onCancelMessage } = input;

@@ -142,7 +142,7 @@ function tileInput(
     persistChatRunSettings: () => undefined,
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
-    agentInstallRefusal: () => null,
+    sendWaitsRefusal: () => null,
   };
 }
 
@@ -472,7 +472,7 @@ describe("answering a held steer refusal", () => {
     const tile = renderHook(() =>
       useChatQueueActions({
         ...tileInput(handle, "tile-a", queueSteerNow),
-        agentInstallRefusal: () => install.refusal,
+        sendWaitsRefusal: () => install.refusal,
       }),
     );
     act(() => {
@@ -1087,7 +1087,7 @@ describe("steering a queued prompt from the row", () => {
     const row = renderHook(() =>
       useChatQueueActions({
         ...tileInput(chat.handle, "tile-a", queueSteerNow),
-        agentInstallRefusal: () => install.refusal,
+        sendWaitsRefusal: () => install.refusal,
       }),
     );
     const item = chat.handle.store.getState().queue.items[0];

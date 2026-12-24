@@ -80,6 +80,7 @@ import {
 } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { sandboxQueryKeys } from "@/lib/query-keys/sandbox-query-keys";
+import { WAITING_FOR_CAPACITY } from "@/lib/sandboxes/sandbox-strings";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
@@ -267,6 +268,9 @@ const poolComposerActionsTestState = vi.hoisted(() => {
         >(),
       listSandboxes: vi.fn<AuthService["listSandboxes"]>(),
       runSandboxVerb: vi.fn<AuthService["runSandboxVerb"]>(),
+      supportsCapacityWait: vi.fn<() => boolean>(),
+      chosenSignIn: vi.fn<AuthService["chosenSignIn"]>(),
+      signInCurrent: vi.fn<AuthService["signInCurrent"]>(),
     },
     openTransport:
       vi.fn<(hostId: string) => AttributableDurableStreamTransport>(),
@@ -1611,7 +1615,10 @@ import {
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { openMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
@@ -1659,6 +1666,10 @@ import {
   group as canvasGroup,
   pane as canvasPane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { buildComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
+import { fileTransfer } from "@/lib/composer/__tests__/file-drop-fixtures";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 const EPIC_ID = "epic-chat-tile";
 const CHAT_TILE_TAB_ID = "tab-test";
@@ -3883,12 +3894,13 @@ function renderChatTileWithOptions(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(
+  const view = render(
     chatTileTestTreeWithOptions(queryClient, true, node, {
       tabHostId,
       probeTabHost,
     }),
   );
+  return { ...view, queryClient };
 }
 
 function renderSwitchableChatTile() {
@@ -4007,6 +4019,7 @@ function chatTileSessionViewTestTree(
       currentEpicId={EPIC_ID}
       ownerHostId={hosts.ownerHostId}
       restingSandbox={RESTING_COPY_SANDBOX}
+      sandboxLine={null}
       readOnlyNotice={null}
       isLiveSession={isLiveSession}
       preContent={null}
@@ -4886,6 +4899,7 @@ describe("<ChatTile />", () => {
               currentEpicId={EPIC_ID}
               ownerHostId={undefined}
               restingSandbox={RESTING_COPY_SANDBOX}
+              sandboxLine={null}
               readOnlyNotice={null}
               isLiveSession
               preContent={null}
@@ -4900,6 +4914,7 @@ describe("<ChatTile />", () => {
                 currentEpicId={EPIC_ID}
                 ownerHostId={undefined}
                 restingSandbox={RESTING_COPY_SANDBOX}
+                sandboxLine={null}
                 readOnlyNotice={null}
                 isLiveSession
                 preContent={null}
@@ -7372,21 +7387,15 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(0);
   });
 
-  it("stages a creator send locally for a sleeping team sandbox while its owner-qualified pool session serves", async () => {
-    const teamHostId = HOST_ID;
-    const teamSandboxId = "sleeping-team-sandbox";
+  /**
+   * The viewer's own chat on a team sandbox, its server copy read while a
+   * pool session serves it.
+   */
+  async function mountOwnTeamChatOverSandbox(row: SandboxSummary) {
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     cloudChatListTestState.creatorUserId = "owner-1";
     cloudChatListTestState.ownerUserId = "env_team";
-    taskSandboxTestState.sandboxes = [
-      sandboxSummaryFixture({
-        id: teamSandboxId,
-        hostId: teamHostId,
-        state: "stopped",
-        displayName: "Acme sandbox",
-        environmentId: "team-env",
-      }),
-    ];
+    taskSandboxTestState.sandboxes = [row];
     poolComposerActionsTestState.account.user = userWith(
       userSubscription({
         totalPlanCredits: 100,
@@ -7410,7 +7419,10 @@ describe("<ChatTile />", () => {
     chatHarness.installDeferred();
     const { taskTransport } = mountColdPoolTask();
 
-    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "env_team" });
+    const { queryClient } = renderChatTileWithNode({
+      ...CHAT_ARTIFACT,
+      ownerUserId: "env_team",
+    });
     await completePoolTask(taskTransport);
     await advanceLegendListTime(0);
     const poolHandle = __getChatSessionRegistryForTests().peek(
@@ -7441,6 +7453,21 @@ describe("<ChatTile />", () => {
       const button = screen.getByRole("button", { name: "Send" });
       expect(button.getAttribute("aria-disabled")).not.toBe("true");
     });
+    return { poolHandle, queryClient };
+  }
+
+  it("stages a creator send locally for a sleeping team sandbox while its owner-qualified pool session serves", async () => {
+    const teamHostId = HOST_ID;
+    const teamSandboxId = "sleeping-team-sandbox";
+    const { poolHandle } = await mountOwnTeamChatOverSandbox(
+      sandboxSummaryFixture({
+        id: teamSandboxId,
+        hostId: teamHostId,
+        state: "stopped",
+        displayName: "Acme sandbox",
+        environmentId: "team-env",
+      }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     const sends = Object.values(usePendingSandboxSendStore.getState().sends);
@@ -12234,6 +12261,7 @@ describe("<ChatTile />", () => {
           ownerHostId={HOST_ID}
           ownerUserId="someone-else"
           restingSandbox={RESTING_COPY_SANDBOX}
+          sandboxLine={null}
           readOnlyNotice={null}
           isLiveSession={false}
           preContent={null}
@@ -23083,6 +23111,534 @@ describe("<ChatTile />", () => {
 
       expect(composer().catalogSelection.harnessId).toBe("claude");
       expect(writtenAgents().at(-1)).toEqual(["claude", "claude-live"]);
+    });
+  });
+
+  describe("the message box while the chat's sandbox wakes", () => {
+    const SANDBOX_NAME = "resting-box";
+    const AWAKE_SOON = `You can send once ${SANDBOX_NAME} is awake.`;
+
+    function boxRow(overrides: Partial<SandboxSummary>): SandboxSummary {
+      return sandboxSummaryFixture({
+        hostId: HOST_ID,
+        displayName: SANDBOX_NAME,
+        environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
+        ...overrides,
+      });
+    }
+
+    /** The viewer's own sandbox under the live chat, as the list first says it. */
+    async function mountOverSandbox(first: SandboxSummary) {
+      poolChatRoutingTestState.directoryEnabled = true;
+      const { listSandboxes } = poolComposerActionsTestState.auth;
+      listSandboxes.mockImplementation(() =>
+        Promise.resolve({
+          kind: "ok",
+          response: { sandboxes: taskSandboxTestState.sandboxes ?? [] },
+        }),
+      );
+      poolComposerActionsTestState.auth.supportsCapacityWait.mockReturnValue(
+        true,
+      );
+      // jsdom has no Web Locks, and only the window holding a confirmed
+      // message's lock may give it back.
+      const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          request: (
+            _name: string,
+            _options: LockOptions,
+            granted: () => Promise<void>,
+          ) => Promise.resolve().then(granted),
+        },
+      });
+      onTestFinished(() => {
+        if (originalLocks === undefined)
+          Reflect.deleteProperty(navigator, "locks");
+        else Object.defineProperty(navigator, "locks", originalLocks);
+        listSandboxes.mockReset();
+        poolComposerActionsTestState.auth.supportsCapacityWait.mockReset();
+        usePendingSandboxSendStore.setState({ sends: {} });
+        useStagedSandboxStore.getState().clearAll();
+        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      });
+      taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
+      taskSandboxTestState.sandboxes = [first];
+      sandboxCatalogueTestState.catalogue = { providers: [] };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const view = render(chatTileTestTree(queryClient, true, CHAT_ARTIFACT));
+      await waitForChatTileLoaded();
+      return { ...view, queryClient };
+    }
+
+    async function listAnswers(
+      queryClient: QueryClient,
+      row: SandboxSummary,
+    ): Promise<void> {
+      taskSandboxTestState.sandboxes = [row];
+      await act(() =>
+        queryClient.refetchQueries({ queryKey: sandboxQueryKeys.listAll() }),
+      );
+      await advanceLegendListTime(0);
+    }
+
+    function pasteIntoBox(text: string): void {
+      fireEvent.paste(screen.getByTestId("composer-editor"), {
+        clipboardData: {
+          files: [],
+          items: [],
+          types: ["text/plain"],
+          getData: (type: string) => (type === "text/plain" ? text : ""),
+        },
+      });
+    }
+
+    function attachToBox(files: File[]): void {
+      fireEvent.drop(screen.getByTestId("composer-editor"), {
+        dataTransfer: fileTransfer(files),
+      });
+    }
+
+    function pasteImage(): void {
+      const html = buildComposerClipboardHtml(
+        {
+          type: "doc",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "pasted-image",
+                fileName: "shot.png",
+                b64content: btoa("image-bytes"),
+                mimeType: "image/png",
+                size: 11,
+              },
+            },
+          ],
+        },
+        "",
+      );
+      fireEvent.paste(screen.getByTestId("composer-editor"), {
+        clipboardData: {
+          files: [],
+          items: [],
+          types: ["text/html"],
+          getData: (type: string) => (type === "text/html" ? html : ""),
+        },
+      });
+    }
+
+    function boxContent(): string {
+      return JSON.stringify(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      );
+    }
+
+    function sendButton(): HTMLElement {
+      return screen.getByRole("button", { name: "Send" });
+    }
+
+    function boxSelection() {
+      return useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.selection;
+    }
+
+    const ANY_MOMENT = `${SANDBOX_NAME} is suspending. You can send again in a moment.`;
+
+    /** The live chat on screen as `messages` and `queueItems`, on its way to sleep. */
+    async function suspendUnder(input: {
+      readonly messages: ReadonlyArray<Message>;
+      readonly queueItems: ReadonlyArray<ChatQueuedItem>;
+      readonly settings: ChatRunSettings;
+    }) {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const mounted = await mountOverSandbox(boxRow({ state: "awake" }));
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: input.queueItems,
+          settings: input.settings,
+          messages: input.messages,
+          activeTurn: null,
+        });
+      });
+      await settleLegendList();
+      await listAnswers(mounted.queryClient, boxRow({ state: "suspending" }));
+      return mounted;
+    }
+
+    it("keeps one box, with its text and caret, from the press until the sandbox is awake", async () => {
+      const { queryClient } = await mountOverSandbox(
+        boxRow({ state: "suspended" }),
+      );
+      const editor = screen.getByTestId("composer-editor");
+      fireEvent.focus(editor);
+
+      fireEvent.click(sendButton());
+      expect(
+        Object.values(usePendingSandboxSendStore.getState().sends),
+      ).toHaveLength(1);
+      pasteIntoBox("next words");
+      const caret = boxSelection();
+
+      const expectWaitingBox = (): void => {
+        expect(screen.getByTestId("composer-editor")).toBe(editor);
+        expect(chatDraftPlainText()).toBe("next words");
+        expect(boxSelection()).toEqual(caret);
+        expect(sendButton().getAttribute("aria-disabled")).toBe("true");
+      };
+      expectWaitingBox();
+
+      await listAnswers(queryClient, boxRow({ state: "resuming" }));
+      expectWaitingBox();
+      expect(
+        screen.getByText(`Resuming ${SANDBOX_NAME} · pending`),
+      ).toBeTruthy();
+
+      await listAnswers(
+        queryClient,
+        boxRow({
+          state: "resuming",
+          wakeOperationId: "wake-1",
+          capacityWaitSupported: true,
+          capacityWait: { operationId: "wake-1", since: Date.now() },
+        }),
+      );
+      expectWaitingBox();
+      expect(
+        screen.getByText(`${SANDBOX_NAME} · ${WAITING_FOR_CAPACITY}`),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Cancel/ })).toBeTruthy();
+
+      fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+      expect(chatDraftPlainText()).toBe("next words");
+      expect(
+        Object.values(usePendingSandboxSendStore.getState().sends),
+      ).toHaveLength(1);
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        AWAKE_SOON,
+      );
+
+      await listAnswers(queryClient, boxRow({ state: "awake" }));
+      expect(sendButton().getAttribute("aria-disabled")).not.toBe("true");
+    });
+
+    it("keeps the same box from the press over a team sandbox, whose chat is read from the server's copy", async () => {
+      const teamRow = (state: SandboxSummary["state"]) =>
+        boxRow({ state, environmentId: "team-env" });
+      const { listSandboxes } = poolComposerActionsTestState.auth;
+      listSandboxes.mockImplementation(() =>
+        Promise.resolve({
+          kind: "ok",
+          response: { sandboxes: taskSandboxTestState.sandboxes ?? [] },
+        }),
+      );
+      onTestFinished(() => {
+        listSandboxes.mockReset();
+        usePendingSandboxSendStore.setState({ sends: {} });
+        useStagedSandboxStore.getState().clearAll();
+      });
+      // An earlier team case leaves its message waiting.
+      usePendingSandboxSendStore.setState({ sends: {} });
+      useStagedSandboxStore.getState().clearAll();
+      const { queryClient } = await mountOwnTeamChatOverSandbox(
+        teamRow("stopped"),
+      );
+      const editor = screen.getByTestId("composer-editor");
+
+      fireEvent.click(sendButton());
+      pasteIntoBox("next words");
+      await listAnswers(queryClient, teamRow("starting"));
+
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(editor.textContent).toContain("next words");
+      expect(sendButton().getAttribute("aria-disabled")).toBe("true");
+      expect(
+        screen.getByText(`Starting ${SANDBOX_NAME} · pending`),
+      ).toBeTruthy();
+      expect(chatHarness.sent).toHaveLength(0);
+    });
+
+    it("starts a sleeping team sandbox on Send with a waiting file, and keeps the message in the box", async () => {
+      // An earlier team case leaves its message waiting.
+      usePendingSandboxSendStore.setState({ sends: {} });
+      useStagedSandboxStore.getState().clearAll();
+      const { chosenSignIn, signInCurrent, runSandboxVerb } =
+        poolComposerActionsTestState.auth;
+      chosenSignIn.mockReturnValue({
+        identityGeneration: 0,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "owner-1",
+      });
+      signInCurrent.mockReturnValue(true);
+      const { listSandboxes } = poolComposerActionsTestState.auth;
+      listSandboxes.mockImplementation(() =>
+        Promise.resolve({
+          kind: "ok",
+          response: { sandboxes: taskSandboxTestState.sandboxes ?? [] },
+        }),
+      );
+      runSandboxVerb.mockImplementation(() => new Promise(() => undefined));
+      onTestFinished(() => {
+        chosenSignIn.mockReset();
+        signInCurrent.mockReset();
+        runSandboxVerb.mockReset();
+        listSandboxes.mockReset();
+      });
+      await mountOwnTeamChatOverSandbox(
+        boxRow({ state: "stopped", environmentId: "team-env" }),
+      );
+      pasteIntoBox("see the report");
+      attachToBox([
+        new File(["%PDF"], "report.pdf", { type: "application/pdf" }),
+      ]);
+      await screen.findByLabelText("Attached file report.pdf");
+
+      expect(sendButton().getAttribute("aria-disabled")).not.toBe("true");
+      fireEvent.click(sendButton());
+
+      await waitFor(() => expect(runSandboxVerb).toHaveBeenCalledOnce());
+      expect(runSandboxVerb.mock.calls[0]).toContain("start");
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "see the report",
+      );
+      expect(screen.getByLabelText("Attached file report.pdf")).toBeTruthy();
+      expect(chatHarness.sent).toHaveLength(0);
+    });
+
+    it("takes typing, a pasted image and an open model picker while the sandbox resumes", async () => {
+      // A pasted image is kept in IndexedDB, which jsdom lacks.
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      installResolvedToolbarCatalog();
+      const { queryClient } = await mountOverSandbox(
+        boxRow({ state: "suspended" }),
+      );
+      fireEvent.click(sendButton());
+      await listAnswers(queryClient, boxRow({ state: "resuming" }));
+
+      pasteIntoBox("typed while it wakes");
+      pasteImage();
+      await waitFor(() =>
+        expect(boxContent()).toContain('"type":"imageAttachment"'),
+      );
+      expect(boxContent()).toContain("typed while it wakes");
+      fireEvent.click(screen.getByRole("button", { name: "gpt-5-codex" }));
+      expect(await screen.findByLabelText("Select model")).toBeTruthy();
+    });
+
+    it("shows a chat opened in mid-wake, with nothing held for it, the same box and line", async () => {
+      await mountOverSandbox(boxRow({ state: "resuming" }));
+
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
+      expect(
+        screen.getByText(`Resuming ${SANDBOX_NAME} · pending`),
+      ).toBeTruthy();
+      expect(sendButton().getAttribute("aria-disabled")).toBe("true");
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+
+    it.each([
+      {
+        way: "a next step",
+        message: nextStepsAssistantMessage,
+        button: () => getButtonContainingText("/implementation-validation all"),
+      },
+      {
+        way: "Implement on a plan",
+        message: planAssistantMessage,
+        button: () =>
+          screen.getByRole<HTMLButtonElement>("button", { name: "Implement" }),
+      },
+    ])(
+      "refuses $way while the sandbox suspends, and takes it once the suspend fails",
+      async ({ message, button }) => {
+        const { queryClient } = await suspendUnder({
+          messages: [hostUserMessage(), message()],
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+        });
+
+        expect(button().disabled).toBe(true);
+        fireEvent.click(button());
+        expect(chatHarness.sent).toHaveLength(0);
+
+        await listAnswers(queryClient, boxRow({ state: "awake" }));
+        expect(sendButton().getAttribute("aria-disabled")).not.toBe("true");
+        fireEvent.click(button());
+        expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
+      },
+    );
+
+    it("keeps an edited message's Save off while the sandbox suspends", async () => {
+      const { queryClient } = await suspendUnder({
+        messages: [hostUserMessage()],
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+      });
+      await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+
+      expect(getButtonByAriaLabel("Send edit").disabled).toBe(true);
+      fireEvent.click(getButtonByAriaLabel("Send edit"));
+      expect(chatHarness.sent).toHaveLength(0);
+
+      await listAnswers(queryClient, boxRow({ state: "awake" }));
+      expect(getButtonByAriaLabel("Send edit").disabled).toBe(false);
+    });
+
+    /** The live chat with a turn running and one message waiting behind it. */
+    async function mountRunningTurnWithAWaitingMessage() {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const mounted = await mountOverSandbox(boxRow({ state: "awake" }));
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [
+            {
+              ...queuedBehindTheTurn,
+              settings: SESSION_SETTINGS,
+            },
+          ],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage()],
+          activeTurn: null,
+        });
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: {
+            ...runningActiveTurn(),
+            harnessId: SESSION_SETTINGS.harnessId,
+            model: SESSION_SETTINGS.model,
+          },
+        });
+      });
+      await settleLegendList();
+      return mounted;
+    }
+
+    const queuedBehindTheTurn: Extract<ChatQueuedItem, { kind: "prompt" }> = {
+      kind: "prompt",
+      queueItemId: "queue-behind",
+      messageId: "message-queue-behind",
+      message: {
+        kind: "user",
+        content: QUEUED_CONTENT,
+        browserAnnotations: [],
+      },
+      sender: { type: "user", userId: "owner-1" },
+      settings: QUEUED_SETTINGS,
+      accountContext: { type: "PERSONAL" },
+      sentFromHostId: null,
+      delivery: "next_turn",
+      status: "pending",
+      targetTurnId: null,
+      steerRequest: null,
+      fallbackReason: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    function sendWaitingNow(): void {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Steer queued message now" }),
+      );
+    }
+
+    it("says why instead of sending a waiting message now while the sandbox suspends", async () => {
+      const { queryClient } = await mountRunningTurnWithAWaitingMessage();
+      await listAnswers(queryClient, boxRow({ state: "suspending" }));
+      const toastsBefore = toastTexts().length;
+
+      sendWaitingNow();
+
+      expect(chatHarness.sent).toHaveLength(0);
+      expect(toastTexts().slice(toastsBefore)).toContain(ANY_MOMENT);
+    });
+
+    it("sends nothing from a restart question left open when the sandbox goes to sleep", async () => {
+      const { queryClient } = await mountRunningTurnWithAWaitingMessage();
+      sendWaitingNow();
+      await screen.findByTestId("steer-settings-conflict-dialog");
+      await listAnswers(queryClient, boxRow({ state: "suspending" }));
+      const toastsBefore = toastTexts().length;
+
+      fireEvent.click(screen.getByTestId("steer-settings-conflict-confirm"));
+
+      expect(chatHarness.sent).toHaveLength(0);
+      expect(screen.getByTestId("steer-settings-conflict-dialog")).toBeTruthy();
+      expect(toastTexts().slice(toastsBefore)).toContain(ANY_MOMENT);
+    });
+
+    it("keeps the box, with all that is in it, through a wake that fails, and turns Send on when the waiting message is cancelled", async () => {
+      const { queryClient } = await mountOverSandbox(
+        boxRow({ state: "suspended" }),
+      );
+      // A pasted image is kept in IndexedDB, which jsdom lacks.
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const editor = screen.getByTestId("composer-editor");
+      fireEvent.click(sendButton());
+      pasteIntoBox("next words");
+      pasteImage();
+      attachToBox([
+        new File(["%PDF"], "report.pdf", { type: "application/pdf" }),
+      ]);
+      await screen.findByLabelText("Attached file report.pdf");
+      await waitFor(() =>
+        expect(boxContent()).toContain('"type":"imageAttachment"'),
+      );
+      await listAnswers(queryClient, boxRow({ state: "resuming" }));
+
+      const send = Object.values(
+        usePendingSandboxSendStore.getState().sends,
+      )[0];
+      act(() => {
+        useStagedSandboxStore
+          .getState()
+          .report(pendingSendSurfaceKey(send.id), {
+            failure: { kind: "unavailable" },
+          });
+      });
+      await listAnswers(queryClient, boxRow({ state: "suspended" }));
+
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(chatDraftPlainText()).toContain("next words");
+      expect(boxContent()).toContain('"type":"imageAttachment"');
+      expect(screen.getByLabelText("Attached file report.pdf")).toBeTruthy();
+      expect(sendButton().getAttribute("aria-disabled")).toBe("true");
+      fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        "Your last message is still waiting. See its line in the chat.",
+      );
+      const content = boxContent();
+
+      fireEvent.click(await screen.findByRole("button", { name: /^Cancel/ }));
+
+      await waitFor(() =>
+        expect(sendButton().getAttribute("aria-disabled")).not.toBe("true"),
+      );
+      expect(boxContent()).toBe(content);
+      expect(JSON.stringify(useLandingDraftStore.getState().drafts)).toContain(
+        "pending message",
+      );
     });
   });
 });

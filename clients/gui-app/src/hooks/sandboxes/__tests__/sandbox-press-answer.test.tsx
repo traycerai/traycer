@@ -237,6 +237,7 @@ function ChatLine(props: {
     reachable: props.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   return (
     <section aria-label="Chat status">

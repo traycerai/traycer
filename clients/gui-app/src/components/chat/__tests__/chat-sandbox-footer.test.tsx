@@ -90,6 +90,7 @@ function lineOf(state: ChatSandboxState): ChatSandboxLine | null {
     reachable: false,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   }).line;
 }
 

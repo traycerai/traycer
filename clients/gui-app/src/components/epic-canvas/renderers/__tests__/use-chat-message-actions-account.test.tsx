@@ -235,7 +235,7 @@ describe("inline edit Save across an account change", () => {
           dispatchUi,
           activeInlineEdit: edit,
           canModifyMessages: true,
-          agentInstalling: false,
+          sendWaits: false,
           canAct: true,
           messageDelivery: null,
           setupCardShown: false,

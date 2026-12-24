@@ -211,7 +211,7 @@ import {
 import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { OfflineChatMove } from "./live-chat-move";
-import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type {
   PendingInterviewView,
   UnanswerableInterviewView,
@@ -304,10 +304,13 @@ export interface ChatLowerAccessState {
   readonly ownerHostId?: string;
   readonly ownerUserId?: string | null;
   /**
-   * The sandbox this chat's next message wakes; only the composer can enqueue
-   * one for it.
+   * The sandbox this chat's next message wakes, or the one its box waits for;
+   * only the composer can enqueue a message for it.
    */
-  readonly restingSandbox?: RestingChatSandbox;
+  readonly restingSandbox?: ChatBoxSandbox;
+  /** Why nobody sends from this box now because of its sandbox. */
+  readonly sandboxSendRefusal?: string | null;
+  readonly onStartSandbox?: () => void;
   /**
    * Whether a message is parked while the host brings the chat's records back
    * (`useEvictedChatSend`), so the composer takes one even from the pool's
@@ -2576,11 +2579,13 @@ function resolveComposerSendState(input: {
     readonly hint: string | null;
   };
   readonly liveMoveBanner: ChatLiveMoveComposerBanner | null;
+  readonly sandboxSendRefusal: string | null | undefined;
 }): {
   readonly isLiveMoving: boolean;
   readonly locked: boolean;
   readonly sendDisabled: boolean;
   readonly sendDisabledHint: string | null;
+  readonly sendDisabledNotice: "toast" | "tooltip";
 } {
   const isLiveMoving = input.liveMoveBanner?.kind === "moving";
   const locked = input.restoredDraft !== null || isLiveMoving;
@@ -2595,6 +2600,8 @@ function resolveComposerSendState(input: {
     locked,
     sendDisabled: locked || input.sendGate.disabled,
     sendDisabledHint,
+    sendDisabledNotice:
+      (input.sandboxSendRefusal ?? null) === null ? "toast" : "tooltip",
   };
 }
 
@@ -2619,6 +2626,7 @@ function LiveChatComposer(props: {
     restoredDraft,
     sendGate,
     liveMoveBanner,
+    sandboxSendRefusal: model.access.sandboxSendRefusal,
   });
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
@@ -2714,7 +2722,9 @@ function LiveChatComposer(props: {
       isActive={model.composer.isActive}
       sendDisabled={sendState.sendDisabled}
       sendDisabledHint={sendState.sendDisabledHint}
-      sendDisabledNotice="toast"
+      sendDisabledNotice={sendState.sendDisabledNotice}
+      sandboxSendRefusal={model.access.sandboxSendRefusal}
+      onStartSandbox={model.access.onStartSandbox}
       restoredDraft={restoredDraft ?? undefined}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}

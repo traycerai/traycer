@@ -141,6 +141,11 @@ import { useProviderProfileEnablementPending } from "@/hooks/providers/use-provi
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useTooOldToConnectNotice } from "@/lib/bots-in-tasks/older-computer";
 import { computerNameFromLabel } from "@/lib/host/host-name";
+import {
+  AsleepSandboxContext,
+  useHostAsleep,
+  useUnlessAsleep,
+} from "@/lib/host/asleep-sandbox-context";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import {
@@ -712,8 +717,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // hit a disabled provider's `listModels`/`listCommands`) for a harness the
   // user disabled or that isn't available. `harness-runtime.ts`'s
   // `prewarmCatalog` re-checks provider enablement for the same reason.
+  const readsTarget = useUnlessAsleep(targetHostId, activityEnabled);
   const selectedHarnessRefetchGate =
-    activityEnabled &&
+    readsTarget &&
     hostAnswersSelectedHarness(selectedHarnessAvailable, sandboxPick);
   const selectedModelsQuery = useGuiHarnessModelsQueryForClient(
     runTargetClient,
@@ -911,7 +917,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     s.sandboxRunTarget === null ? "" : chipModelName(s),
   );
   const harnessesPending = harnessesQueryPending(
-    activityEnabled,
+    readsTarget,
     runTargetClient,
     harnessesQuery.isPending,
   );
@@ -1062,13 +1068,18 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     browsedProviderId: resolvedActiveProviderId,
     browsedProfileId: activePanelProfileId,
     catalogHarnesses,
-    catalogActive,
+    catalogActive: useUnlessAsleep(targetHostId, catalogActive),
     cloudTraycer,
   });
-  const listUnavailableLabel = restingModelsLabel({
+  const catalogHarnessesLoading = useUnlessAsleep(
+    targetHostId,
+    catalog.harnessesLoading,
+  );
+  const { listUnavailableLabel, refreshDisabledReason } = useModelListNotes({
     hostUnavailableLabel,
     target: sandboxPick.target,
-    harnessesLoading: catalog.harnessesLoading,
+    targetHostId,
+    harnessesLoading: catalogHarnessesLoading,
     entry: activeProvider,
   });
   const harnessesFailed = harnessListFailed(
@@ -1572,11 +1583,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         degradedHarnessIds={degradedHarnessIds}
         preparingByHarnessId={preparingByHarnessId}
         onRetryPack={handleRetryPack}
-        catalogHarnessesLoading={catalog.harnessesLoading}
+        catalogHarnessesLoading={catalogHarnessesLoading}
         onEntryChange={handleRailEntryChange}
         onProfileChange={handleProfileChange}
         onRefreshCatalog={handleRefreshCatalog}
         hostUnavailableLabel={listUnavailableLabel}
+        refreshDisabledReason={refreshDisabledReason}
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
@@ -2607,6 +2619,30 @@ function pickerLocalSignIn(input: {
   );
 }
 
+/** What the picker says where a list or its refresh is not to be had. */
+function useModelListNotes(input: {
+  readonly hostUnavailableLabel: string | null;
+  readonly target: SandboxRunTarget;
+  readonly targetHostId: string | null;
+  readonly harnessesLoading: boolean;
+  readonly entry: GuiHarnessCatalogEntry | null;
+}): {
+  readonly listUnavailableLabel: string | null;
+  readonly refreshDisabledReason: string | undefined;
+} {
+  const asleep = useHostAsleep(input.targetHostId);
+  const listed = "Models are listed once this sandbox is running.";
+  const label =
+    use(AsleepSandboxContext)?.nextMessageWakes === false
+      ? listed
+      : `${listed} Your next message wakes it.`;
+  const listUnavailableLabel = restingModelsLabel({ ...input, asleep, label });
+  return {
+    listUnavailableLabel,
+    refreshDisabledReason: asleep ? label : (listUnavailableLabel ?? undefined),
+  };
+}
+
 /**
  * A resting sandbox answers no list, and that is not a failure. What was last
  * read of it is still shown; the sentence stands where nothing was.
@@ -2616,12 +2652,17 @@ function restingModelsLabel(args: {
   readonly target: SandboxRunTarget;
   readonly harnessesLoading: boolean;
   readonly entry: GuiHarnessCatalogEntry | null;
+  /** Whether the lists are the sandbox's own, which is asked nothing now. */
+  readonly asleep: boolean;
+  readonly label: string;
 }): string | null {
+  const { entry, label } = args;
   if (args.hostUnavailableLabel !== null) return args.hostUnavailableLabel;
   if (args.target !== "resting" || args.harnessesLoading) return null;
-  return args.entry === null || args.entry.modelsError !== null
-    ? "Models are listed once this sandbox is running. Your next message wakes it."
-    : null;
+  if (entry === null || entry.modelsError !== null) return label;
+  const unread =
+    entry.available && !entry.modelsLoading && entry.models.length === 0;
+  return args.asleep && unread ? label : null;
 }
 
 function harnessListFailed(failed: boolean, target: SandboxRunTarget): boolean {

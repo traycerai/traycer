@@ -117,6 +117,7 @@ export interface HarnessModelPickerPanelBodyProps {
   ) => void;
   readonly onRefreshCatalog: () => Promise<void>;
   readonly hostUnavailableLabel: string | null;
+  readonly refreshDisabledReason?: string;
   readonly onOpenProviderSettings: (focusTab: string) => void;
   readonly onOpenHostUpdates: () => void;
   /** Closes the picker popover without opening Settings - used by the profile
@@ -334,6 +335,7 @@ export function HarnessModelPickerPanelBody(
     onProfileChange,
     onRefreshCatalog,
     hostUnavailableLabel,
+    refreshDisabledReason,
     onOpenProviderSettings,
     onOpenHostUpdates,
     onClosePicker,
@@ -429,7 +431,7 @@ export function HarnessModelPickerPanelBody(
           onEntryChange={onEntryChange}
           onRetryPack={onRetryPack}
           onRefresh={onRefreshCatalog}
-          refreshDisabledReason={hostUnavailableLabel ?? undefined}
+          refreshDisabledReason={refreshDisabledReason}
           onOpenProviderSettings={onOpenProviderSettings}
           hideAccountDots={hideAccountControls}
         />

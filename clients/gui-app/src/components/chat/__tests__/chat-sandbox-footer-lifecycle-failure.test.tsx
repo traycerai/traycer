@@ -143,6 +143,7 @@ function renderFooter(state: ChatSandboxState): {
             reachable: false,
             ownedByViewer: true,
             environmentOwned: false,
+            startAsked: false,
           }).line
         }
       />
@@ -181,6 +182,7 @@ function renderUnreachableFooter(state: ChatSandboxState): void {
               reachable: false,
               ownedByViewer: true,
               environmentOwned: false,
+              startAsked: false,
             }).line
           }
         />

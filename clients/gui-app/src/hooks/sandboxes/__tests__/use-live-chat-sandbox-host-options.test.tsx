@@ -158,6 +158,7 @@ function ChatHostStatus(): ReactNode {
     reachable: live.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   const options = useHostOptions();
   return (
@@ -409,6 +410,7 @@ it.each(["forward", "reverse"])(
         reachable: live.reachable,
         ownedByViewer: true,
         environmentOwned: false,
+        startAsked: false,
       });
       return (
         <>

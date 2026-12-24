@@ -140,6 +140,7 @@ function FailedChatLine(props: { readonly summary: SandboxSummary }) {
       reachable: false,
       ownedByViewer: true,
       environmentOwned: true,
+      startAsked: false,
     },
   );
   const line = chatSandboxStateLine(view.line, null);

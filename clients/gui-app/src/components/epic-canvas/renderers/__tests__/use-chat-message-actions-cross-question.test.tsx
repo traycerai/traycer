@@ -44,7 +44,7 @@ function inputFor(
     dispatchUi: vi.fn(),
     activeInlineEdit: null,
     canModifyMessages: true,
-    agentInstalling: false,
+    sendWaits: false,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
