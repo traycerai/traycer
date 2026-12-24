@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   resolveAutoOpenTarget,
+  resolveIndexAutoOpenTarget,
+  type AutoOpenIndexLanding,
   type AutoOpenRecencyByNodeId,
   type AutoOpenRecord,
   type AutoOpenLanding,
@@ -324,5 +326,207 @@ describe("resolveAutoOpenTarget", () => {
 
       expect(landing).toBeNull();
     });
+  });
+});
+
+describe("resolveIndexAutoOpenTarget", () => {
+  const SETTLED: AutoOpenIndexLanding = {
+    persistedFocusPending: false,
+    firstOpenable: { target: null },
+  };
+  const FIRST_OPENABLE = {
+    id: "spec-first",
+    type: "spec",
+    name: "First spec",
+    hostId: "host-1",
+  } as const;
+  const NO_CHATS = { recencyByNodeId: NO_RECENCY, cloudChat: null };
+
+  it("opens the pinned artifact a request names", () => {
+    const records = [record({ id: "spec-1", type: "spec" })];
+
+    const landing = resolveIndexAutoOpenTarget(
+      {
+        records,
+        request: { artifactId: "spec-1", boundHostId: null },
+        persistedFocus: null,
+        chats: null,
+      },
+      { persistedFocusPending: false, firstOpenable: null },
+    );
+
+    expect(landing).toMatchObject({
+      kind: "record",
+      record: { id: "spec-1" },
+    });
+  });
+
+  it("waits for a pending remembered focus before any chat or first openable", () => {
+    const records = [record({ id: "chat-1", type: "chat" })];
+
+    const landing = resolveIndexAutoOpenTarget(
+      {
+        records,
+        request: null,
+        persistedFocus: "spec-remembered",
+        chats: { recencyByNodeId: { "chat-1": 100 }, cloudChat: null },
+      },
+      {
+        persistedFocusPending: true,
+        firstOpenable: { target: FIRST_OPENABLE },
+      },
+    );
+
+    expect(landing).toEqual({
+      kind: "awaiting-index",
+      askFirstOpenable: false,
+    });
+  });
+
+  it("moves on from a remembered focus that is neither pending nor among the records", () => {
+    const records = [record({ id: "chat-1", type: "chat" })];
+
+    const landing = resolveIndexAutoOpenTarget(
+      {
+        records,
+        request: null,
+        persistedFocus: "spec-gone",
+        chats: { recencyByNodeId: { "chat-1": 100 }, cloudChat: null },
+      },
+      SETTLED,
+    );
+
+    expect(landing).toMatchObject({
+      kind: "record",
+      record: { id: "chat-1" },
+    });
+  });
+
+  it("chooses nothing while the chats are unanswered", () => {
+    const landing = resolveIndexAutoOpenTarget(
+      { records: [], request: null, persistedFocus: null, chats: null },
+      {
+        persistedFocusPending: false,
+        firstOpenable: { target: FIRST_OPENABLE },
+      },
+    );
+
+    expect(landing).toBeNull();
+  });
+
+  it("lands on the most recent chat, and on the cloud chat when there is none", () => {
+    const records = [
+      record({ id: "chat-old", type: "chat" }),
+      record({ id: "chat-new", type: "chat" }),
+    ];
+    const withRecords = resolveIndexAutoOpenTarget(
+      {
+        records,
+        request: null,
+        persistedFocus: null,
+        chats: {
+          recencyByNodeId: { "chat-old": 100, "chat-new": 200 },
+          cloudChat: { chatId: "cloud-chat" },
+        },
+      },
+      SETTLED,
+    );
+    const cloudOnly = resolveIndexAutoOpenTarget(
+      {
+        records: [],
+        request: null,
+        persistedFocus: null,
+        chats: {
+          recencyByNodeId: NO_RECENCY,
+          cloudChat: { chatId: "cloud-chat" },
+        },
+      },
+      { persistedFocusPending: false, firstOpenable: null },
+    );
+
+    expect(withRecords).toMatchObject({
+      kind: "record",
+      record: { id: "chat-new" },
+    });
+    expect(cloudOnly).toEqual({
+      kind: "cloud-chat",
+      chat: { chatId: "cloud-chat" },
+    });
+  });
+
+  it("lands on a root chat rather than the first openable artifact", () => {
+    const records = [record({ id: "chat-root", type: "chat" })];
+
+    const landing = resolveIndexAutoOpenTarget(
+      {
+        records,
+        request: null,
+        persistedFocus: null,
+        chats: NO_CHATS,
+      },
+      {
+        persistedFocusPending: false,
+        firstOpenable: { target: FIRST_OPENABLE },
+      },
+    );
+
+    expect(landing).toMatchObject({
+      kind: "record",
+      record: { id: "chat-root" },
+    });
+  });
+
+  it("does not take a chat under an artifact for a root chat", () => {
+    const records = [
+      record({ id: "spec-1", type: "spec" }),
+      record({ id: "chat-nested", parentId: "spec-1", type: "chat" }),
+    ];
+
+    const landing = resolveIndexAutoOpenTarget(
+      {
+        records,
+        request: null,
+        persistedFocus: null,
+        chats: NO_CHATS,
+      },
+      {
+        persistedFocusPending: false,
+        firstOpenable: null,
+      },
+    );
+
+    expect(landing).toEqual({ kind: "awaiting-index", askFirstOpenable: true });
+  });
+
+  it("asks for the first openable artifact while it is unanswered", () => {
+    const landing = resolveIndexAutoOpenTarget(
+      { records: [], request: null, persistedFocus: null, chats: NO_CHATS },
+      {
+        persistedFocusPending: false,
+        firstOpenable: null,
+      },
+    );
+
+    expect(landing).toEqual({ kind: "awaiting-index", askFirstOpenable: true });
+  });
+
+  it("opens an answered first openable artifact, and chooses nothing for an answered none", () => {
+    const answered = resolveIndexAutoOpenTarget(
+      { records: [], request: null, persistedFocus: null, chats: NO_CHATS },
+      {
+        persistedFocusPending: false,
+        firstOpenable: { target: FIRST_OPENABLE },
+      },
+    );
+    const none = resolveIndexAutoOpenTarget(
+      { records: [], request: null, persistedFocus: null, chats: NO_CHATS },
+      SETTLED,
+    );
+
+    expect(answered).toMatchObject({
+      kind: "record",
+      record: { id: "spec-first" },
+    });
+    expect(none).toBeNull();
   });
 });

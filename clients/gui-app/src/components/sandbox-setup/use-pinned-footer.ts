@@ -24,7 +24,48 @@ export function usePinnedFooter() {
     for (const element of [card, scroller, covered]) observer.observe(element);
     return () => observer.disconnect();
   }, [card, covered]);
-  return { footerRef, coveredRef, pinned };
+  return { footer, footerRef, covered, coveredRef, pinned };
+}
+
+/**
+ * Whether a person sees less than half of `element`, for a pinned `footer`
+ * over it or because it is past its scroller's edge. `element` is `null` while
+ * there is nothing to ask about.
+ */
+export function useCoveredByFooter(
+  element: HTMLElement | null,
+  footer: HTMLElement | null,
+  covered: HTMLElement | null,
+): boolean {
+  const [hidden, setHidden] = useState(false);
+  useLayoutEffect(() => {
+    if (element === null || footer === null || covered === null) return;
+    const root = nearestScroller(element);
+    let seen: IntersectionObserver | null = null;
+    // The part a pinned footer takes from the view is as tall as the footer.
+    const sizes = new ResizeObserver(() => {
+      seen?.disconnect();
+      seen = new IntersectionObserver(
+        (entries) => {
+          const latest = entries.at(-1);
+          if (latest !== undefined) setHidden(latest.intersectionRatio < 0.5);
+        },
+        {
+          root,
+          rootMargin: `0px 0px -${footer.offsetHeight + covered.offsetHeight}px 0px`,
+          threshold: 0.5,
+        },
+      );
+      seen.observe(element);
+    });
+    sizes.observe(footer);
+    sizes.observe(covered);
+    return () => {
+      sizes.disconnect();
+      seen?.disconnect();
+    };
+  }, [element, footer, covered]);
+  return element !== null && hidden;
 }
 
 function nearestScroller(element: HTMLElement): HTMLElement | null {

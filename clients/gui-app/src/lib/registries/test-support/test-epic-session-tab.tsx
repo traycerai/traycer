@@ -10,6 +10,7 @@ import {
   openTestEpicTab,
   readTestEpicSessionHostClientResolver,
   setTestEffectiveHost,
+  TEST_ARTIFACT_INDEX_LANE,
   TEST_EPIC_TAB_NAME,
   type TestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -75,6 +76,7 @@ function TestEpicSessionHookEnvironment(): ReactNode {
       },
       queryClient,
       attemptSharedSession: null,
+      artifactIndexLane: TEST_ARTIFACT_INDEX_LANE,
     }),
     [queryClient, requesters],
   );

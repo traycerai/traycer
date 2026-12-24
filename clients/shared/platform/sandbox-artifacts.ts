@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { Disposable } from "./uri-callback";
 
 /**
@@ -15,6 +17,23 @@ import type { Disposable } from "./uri-callback";
  * per few hundred KB on a healthy link.
  */
 export const ARTIFACT_OBJECT_SPAN_BYTES = 512 * 1024;
+
+/** One representation within a mount, compared by the shell across a response. */
+export function sandboxArtifactRepresentationId(
+  parts: readonly string[],
+): string {
+  return bytesToHex(sha256(utf8ToBytes(JSON.stringify(parts))));
+}
+
+export function isSandboxArtifactRepresentationId(
+  value: unknown,
+): value is string {
+  return (
+    typeof value === "string" &&
+    value.length === 64 &&
+    /^[a-f0-9]{64}$/u.test(value)
+  );
+}
 
 export interface SandboxArtifactRequest {
   readonly requestId: string;
@@ -36,6 +55,7 @@ export type SandboxArtifactReply =
       readonly offset: number;
       readonly totalBytes: number;
       readonly mediaType: string;
+      readonly representationId: string;
     }
   | {
       readonly requestId: string;

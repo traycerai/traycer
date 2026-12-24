@@ -3,7 +3,6 @@ import type {
   SandboxSetupSubscribeOpenRequest,
   SandboxSetupSubscribeServerFrame,
   SandboxSetupTaskCard,
-  SandboxSetupToolSwitch,
 } from "../../sandbox-setup";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 
@@ -65,12 +64,6 @@ export const sandboxSetupReviewCardWithUnknownAuthorFields = {
   setupChat: { epicId: sandboxSetupEpicId, chatId: "author-only-chat-id" },
 };
 
-export const sandboxSetupToolSwitch: SandboxSetupToolSwitch = {
-  switchId: "switch-1",
-  createdAt: 1_700_000_000_000,
-  changes: [{ tool: "node", previous: "20.0.0", current: "22.0.0" }],
-};
-
 export const sandboxSetupTaskFrames = {
   unavailable: {
     kind: "task",
@@ -80,30 +73,25 @@ export const sandboxSetupTaskFrames = {
   offer: {
     kind: "task",
     hasBinaryPayload: false,
-    state: { cards: [sandboxSetupOfferCards.unlinked], toolSwitches: [] },
+    state: { cards: [sandboxSetupOfferCards.unlinked], selected: null },
   },
   linkedOffer: {
     kind: "task",
     hasBinaryPayload: false,
-    state: { cards: [sandboxSetupOfferCards.linked], toolSwitches: [] },
+    state: { cards: [sandboxSetupOfferCards.linked], selected: null },
   },
   reviewInput: {
     kind: "task",
     hasBinaryPayload: false,
     state: {
       cards: [sandboxSetupReviewCardWithUnknownAuthorFields],
-      toolSwitches: [],
+      selected: null,
     },
   },
   review: {
     kind: "task",
     hasBinaryPayload: false,
-    state: { cards: [sandboxSetupReviewCard], toolSwitches: [] },
-  },
-  toolSwitch: {
-    kind: "task",
-    hasBinaryPayload: false,
-    state: { cards: [], toolSwitches: [sandboxSetupToolSwitch] },
+    state: { cards: [sandboxSetupReviewCard], selected: null },
   },
 } satisfies Record<string, SandboxSetupSubscribeServerFrame>;
 

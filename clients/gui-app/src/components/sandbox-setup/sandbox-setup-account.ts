@@ -41,6 +41,14 @@ const approvalSchema = z.object({
 });
 export type SandboxSetupApprovedVersion = z.infer<typeof approvalSchema>;
 
+const versionReferenceSchema = z.object({
+  versionId: z.uuid(),
+  versionNumber: z.int().positive().optional(),
+});
+export type SandboxSetupVersionReference = z.infer<
+  typeof versionReferenceSchema
+>;
+
 export const sandboxSetupVersionStatusSchema = z.object({
   versionId: z.uuid(),
   os: osSchema,
@@ -50,6 +58,20 @@ export const sandboxSetupVersionStatusSchema = z.object({
   sender: authorSchema.nullable(),
   approver: authorSchema.nullable(),
   discarder: authorSchema.nullable(),
+  // An older account service sends none of the fields below, and a proposal
+  // written before versions were counted has no number.
+  versionNumber: z.int().positive().optional(),
+  /** The proposal the same chat made before this one. */
+  previousVersion: versionReferenceSchema.optional(),
+  /**
+   * The version that took this one's place, after which it can be neither
+   * saved nor restored. An open one is then `discarded` with no `discarder`,
+   * and a saved one stays `approved`.
+   */
+  replacedBy: versionReferenceSchema.optional(),
+  approvedAt: z.iso.datetime().optional(),
+  /** When somebody discarded it, or a newer version took its place. */
+  discardedAt: z.iso.datetime().optional(),
 });
 export type SandboxSetupVersionStatus = z.infer<
   typeof sandboxSetupVersionStatusSchema
@@ -62,6 +84,8 @@ const versionViewSchema = z.object({
   author: authorSchema.nullable(),
   proposalRepositories: z.array(repositorySchema),
   baseScript: z.string().nullable(),
+  /** Absent without a previous version, or with one the viewer cannot read. */
+  previousScript: z.string().optional(),
   content: z.object({
     script: z.string(),
     needsSecrets: z.boolean(),
@@ -76,6 +100,8 @@ const versionViewSchema = z.object({
     ),
     card: z.object({
       summary: z.string(),
+      /** What this version adds to the one before it. */
+      changeSummary: z.string().optional(),
       // A proposal written before the optional fields below carries none.
       installed: z.array(
         z.object({
@@ -153,13 +179,15 @@ const versionDecisionResponses = {
   approve: approvalSchema,
   send: z.object({ versionId: z.uuid(), state: z.literal("sent") }),
   discard: z.object({ versionId: z.uuid(), state: z.literal("discarded") }),
+  restore: z.object({ versionId: z.uuid(), state: z.literal("ready") }),
 };
 
 export interface SandboxSetupVersionDecision {
   readonly environmentId: string;
   readonly versionId: string;
   readonly turnOnCount: number;
-  readonly expectedState: "ready" | "sent";
+  /** Left out of a restore, which only a discarded version takes. */
+  readonly expectedState: "ready" | "sent" | undefined;
 }
 
 const approvedSummary = z.object({
@@ -206,7 +234,8 @@ type AccountOperation =
   | "edit"
   | "repositories"
   | "send"
-  | "discard";
+  | "discard"
+  | "restore";
 
 export class SandboxSetupAccountError extends Error {
   constructor(
@@ -360,7 +389,7 @@ export function declineSandboxSetup(
 
 export async function actOnSandboxSetupVersion(
   cloud: EnvironmentCloud,
-  action: "approve" | "send" | "discard",
+  action: "approve" | "send" | "discard" | "restore",
   input: SandboxSetupVersionDecision,
 ): Promise<SandboxSetupVersionStatus | null> {
   const { status, body } = await requestAccountSetup(cloud, action, input);

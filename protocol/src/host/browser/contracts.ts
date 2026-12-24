@@ -4676,31 +4676,38 @@ export const browserScreencastClientFrameV21Schema = lazySchema(() =>
   ]),
 );
 
+// Input typed on a JPEG names what the viewer painted, and explicit null
+// means it had no painted frame. Input typed on the video plane names
+// nothing, whichever plane the viewer shows by the time it is sent.
+const browserScreencastTypedCastSequenceSchema = lazySchema(() =>
+  z.number().int().nonnegative().nullable().optional(),
+);
+const browserScreencastStampedKeyboardSchema = lazySchema(() =>
+  browserScreencastKeyboardV21Schema
+    .extend({ castSequence: browserScreencastTypedCastSequenceSchema })
+    .refine(
+      (frame) => frame.type !== "keyUp" || frame.castSequence === undefined,
+      {
+        path: ["castSequence"],
+        message: "A key release follows its press and does not name a frame.",
+      },
+    ),
+);
+
 const browserScreencastStampedClientFrameSchemas = <
   Pointer extends ScreencastPointerSchema,
   Arm extends ScreencastArmSchema,
 >(
   pointer: Pointer,
   arm: Arm,
-) => {
-  // Input typed on a JPEG names what the viewer painted, and explicit null
-  // means it had no painted frame. Input typed on the video plane names
-  // nothing, whichever plane the viewer shows by the time it is sent.
-  const castSequence = z.number().int().nonnegative().nullable().optional();
-  return [
+) =>
+  [
     ...browserScreencastOtherClientFrameSchemas(pointer, arm),
-    browserScreencastKeyboardV21Schema
-      .extend({ castSequence })
-      .refine(
-        (frame) => frame.type !== "keyUp" || frame.castSequence === undefined,
-        {
-          path: ["castSequence"],
-          message: "A key release follows its press and does not name a frame.",
-        },
-      ),
-    browserScreencastInsertTextV21Schema.extend({ castSequence }),
+    browserScreencastStampedKeyboardSchema,
+    browserScreencastInsertTextV21Schema.extend({
+      castSequence: browserScreencastTypedCastSequenceSchema,
+    }),
   ] as const;
-};
 
 export const browserScreencastClientFrameV22Schema = lazySchema(() =>
   z.discriminatedUnion(
@@ -4896,16 +4903,39 @@ const browserScreencastClientFrameV28Schema = lazySchema(() =>
 );
 
 /**
- * The live client line: 2.8's, with an `arm` that may carry `pinchMinSpan` and
- * a touch move that may carry `moreTouches`.
+ * The frozen `@2.10` client line: 2.8's, with an `arm` that may carry
+ * `pinchMinSpan` and a touch move that may carry `moreTouches`.
  */
-export const browserScreencastClientFrameSchema = lazySchema(() =>
+const browserScreencastClientFrameV210Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserScreencastPinchArmSchema,
     browserScreencastGroupedTouchPointerSchema,
     ...withoutArms(browserScreencastClientFrameV28Schema.options, [
       browserScreencastResumeArmSchema,
       browserScreencastTouchPointerSchema,
+    ]),
+  ]),
+);
+
+const browserScreencastNumberedKeyboardSchema = lazySchema(() =>
+  browserScreencastStampedKeyboardSchema
+    .safeExtend({
+      // The `editSeq` of the `textRead` that follows this key, on a key sent
+      // while an earlier field operation is unanswered.
+      editSeq: z.number().int().positive().optional(),
+    })
+    .refine((frame) => frame.type !== "keyUp" || frame.editSeq === undefined, {
+      path: ["editSeq"],
+      message: "A key release follows its press and carries no number.",
+    }),
+);
+
+/** The live client line: 2.10's, with a key that may carry `editSeq`. */
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserScreencastNumberedKeyboardSchema,
+    ...withoutArms(browserScreencastClientFrameV210Schema.options, [
+      browserScreencastStampedKeyboardSchema,
     ]),
   ]),
 );
@@ -5061,6 +5091,26 @@ export const browserScreencastV210 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV210Schema,
+});
+
+/**
+ * From 2.11 a letter may leave while the field operations before it are
+ * unanswered: its `rawKeyDown` and `char` carry the `editSeq` of the
+ * `textRead` behind them, and the host drops one that is not the next
+ * operation it expects, so a letter typed for a field the page has left
+ * cannot land in another. A 2.10 host's strict frames reject the key, so a
+ * viewer sends it only at a negotiated 2.11. The other frames are 2.10's.
+ */
+export const BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR = 11;
+export const browserScreencastV211 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

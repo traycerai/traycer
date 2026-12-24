@@ -3,6 +3,7 @@ import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/
 import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import { threadWritten } from "@/components/task-bots/chat-authority";
 import {
+  awaitsParentKind,
   censusOf,
   classifiableChat,
   classifyTaskChat,
@@ -107,8 +108,6 @@ export interface TaskSearchIndex {
  */
 export function taskSearchIndex(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
@@ -312,13 +311,11 @@ function isOwnSubject(subject: TaskSearchSubject): boolean {
  */
 function taskSearchSubjects(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReadonlyMap<string, TaskSearchSubject> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -374,6 +371,9 @@ function subjectOf(
     kind: "other",
     chatId: chat.id,
     title: chat.title,
-    titleKind: TITLE_KIND_OF_ROLE[role],
+    // A chat whose parent's kind is not confirmed yet is no bot to name.
+    titleKind: awaitsParentKind(classifiableChat(chat))
+      ? "chat"
+      : TITLE_KIND_OF_ROLE[role],
   };
 }

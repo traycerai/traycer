@@ -51,7 +51,6 @@ const CHILDREN: Readonly<Record<string, readonly string[]>> = {
 
 function rowsOf(overrides: {
   readonly expandedIds: ReadonlySet<string>;
-  readonly visibleIds: ReadonlySet<string> | null;
   readonly comparator: NodeComparator | null;
   readonly treeFilter: (type: string | null | undefined) => boolean;
 }): string[] {
@@ -77,7 +76,6 @@ describe("the artifact panel's flat row list", () => {
     expect(
       rowsOf({
         expandedIds: new Set(["parent"]),
-        visibleIds: null,
         comparator: null,
         treeFilter: ANY_KIND,
       }),
@@ -85,7 +83,6 @@ describe("the artifact panel's flat row list", () => {
     expect(
       rowsOf({
         expandedIds: new Set(),
-        visibleIds: null,
         comparator: null,
         treeFilter: ANY_KIND,
       }),
@@ -101,26 +98,16 @@ describe("the artifact panel's flat row list", () => {
     expect(
       rowsOf({
         expandedIds: new Set(["parent"]),
-        visibleIds: null,
         comparator: oldestFirst,
         treeFilter: ANY_KIND,
       }),
     ).toEqual(["parent", "kid-old", "kid-mid", "kid-new", "other"]);
   });
 
-  it("keeps only the children the filter's visible ids and the panel's kinds allow", () => {
+  it("omits child nodes the artifact panel cannot draw", () => {
     expect(
       rowsOf({
         expandedIds: new Set(["parent"]),
-        visibleIds: new Set(["parent", "kid-mid"]),
-        comparator: null,
-        treeFilter: ANY_KIND,
-      }),
-    ).toEqual(["parent", "kid-mid", "other"]);
-    expect(
-      rowsOf({
-        expandedIds: new Set(["parent"]),
-        visibleIds: null,
         comparator: null,
         treeFilter: (type) => type === "chat",
       }),
@@ -160,7 +147,6 @@ describe("a level's folder rows", () => {
       nodeById,
       childrenByParent: {},
       expandedIds: new Set(),
-      visibleIds: null,
       comparator,
       sortField,
       folderDirection:
@@ -233,7 +219,6 @@ describe("a level's folder rows", () => {
         nodeById: { one: node("one", null, 1), two: node("two", null, 2) },
         childrenByParent: {},
         expandedIds: new Set(),
-        visibleIds: null,
         comparator: null,
         sortField: SORT_FIELD.Updated,
         folderDirection: SORT_DIRECTION.Asc,

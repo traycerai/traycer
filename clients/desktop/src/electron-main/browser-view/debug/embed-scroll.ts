@@ -1,0 +1,266 @@
+import type {
+  DesktopTouchEventType,
+  DesktopTouchPoint,
+} from "./desktop-touch-frames";
+
+const EMBED_SCROLL_WORLD = "traycerEmbedScroll";
+const EMBED_SCROLL_BINDING = "traycerEmbedScrollReport";
+
+/** Chromium lets a page glide on after a lift unless the finger rested this long. */
+const REST_MS = 80;
+
+/**
+ * Runs in every frame of an embedded page, for the one around the finger's can
+ * be the one that scrolls. It reports the finger's landing, that Chromium took
+ * the finger, and a scroll the finger can have caused. Pages also scroll by
+ * themselves, and one that handles the finger is never taken.
+ */
+const EMBED_SCROLL_SOURCE = `(() => {
+  const report = globalThis.${EMBED_SCROLL_BINDING};
+  if (typeof report !== "function" || globalThis.${EMBED_SCROLL_WORLD}) return;
+  globalThis.${EMBED_SCROLL_WORLD} = true;
+  const options = { capture: true, passive: true };
+  const placeOf = (node) =>
+    node === document
+      ? { x: scrollX, y: scrollY }
+      : { x: node.scrollLeft, y: node.scrollTop };
+  let finger = null;
+  let told = false;
+  const isByFinger = (node) => {
+    // A frame around the finger's own doesn't hear the finger.
+    if (finger === null)
+      return node === document
+        ? globalThis.length > 0
+        : node.querySelector("iframe, frame") !== null;
+    const from = finger.places.get(node);
+    if (from === undefined) return false;
+    const at = placeOf(node);
+    const isAgainst = (way) => {
+      const isSideways = Math.abs(way.x) > Math.abs(way.y);
+      // Only a script scrolls a box that hides what overflows.
+      const hides =
+        node !== document &&
+        getComputedStyle(node)[isSideways ? "overflowX" : "overflowY"] ===
+          "hidden";
+      return !hides && (isSideways
+        ? (at.x - from.x) * way.x < 0
+        : (at.y - from.y) * way.y < 0);
+    };
+    // Chromium's first moves after it took the finger can carry a wrong place.
+    return isAgainst(finger.takenWay) || isAgainst(finger.way);
+  };
+  const scrolled = (event) => {
+    if (told || !isByFinger(event.target)) return;
+    told = true;
+    report("scroll");
+  };
+  const ended = () => { told = false; };
+  const watch = (root) => {
+    root.addEventListener("scroll", scrolled, options);
+    root.addEventListener("scrollend", ended, options);
+  };
+  watch(globalThis);
+  addEventListener("touchstart", (event) => {
+    if (!event.isTrusted) return;
+    if (event.touches.length > 1) {
+      report("joined");
+      return;
+    }
+    const { clientX, clientY } = event.touches[0];
+    const places = new Map();
+    for (const node of event.composedPath()) {
+      // A scroll inside a shadow root isn't heard outside it.
+      if (node instanceof ShadowRoot) watch(node);
+      else if (node instanceof Element || node === document)
+        places.set(node, placeOf(node));
+    }
+    const way = { x: 0, y: 0 };
+    finger = { clientX, clientY, way, takenWay: way, places };
+    told = false;
+    report("landed");
+  }, options);
+  addEventListener("touchmove", (event) => {
+    if (!event.isTrusted || finger === null) return;
+    const { clientX, clientY } = event.touches[0];
+    finger.way = { x: clientX - finger.clientX, y: clientY - finger.clientY };
+  }, options);
+  const left = (event) => {
+    if (event.isTrusted && event.touches.length === 0) finger = null;
+  };
+  addEventListener("touchend", left, options);
+  addEventListener("touchcancel", left, options);
+  addEventListener("pointercancel", (event) => {
+    if (!event.isTrusted || event.pointerType !== "touch") return;
+    if (finger !== null) finger.takenWay = finger.way;
+    told = false;
+    report("taken");
+  }, options);
+})();`;
+
+type SendCdp = (
+  method: string,
+  params: Record<string, unknown>,
+  sessionId: string,
+) => Promise<unknown>;
+
+/** One step of the fingers as Chromium is to be told of it. */
+interface ToldStep {
+  readonly points: readonly DesktopTouchPoint[];
+  readonly seconds: number | null;
+}
+
+/**
+ * The phone's density reaches only the tab's own page. A page embedded from
+ * another site scrolls `density` times as far as the finger goes, though its
+ * touches land in the right place. So once Chromium scrolls such a page, the
+ * finger's further way is told divided by the density. The glide after a lift
+ * grows faster than the speed, so the times are told closer together to keep it.
+ */
+export class EmbedScroll {
+  private readonly send: SendCdp;
+  /**
+   * The power of the density the times are divided by. On Windows and Linux
+   * Chromium's glide grows with the square of the speed, which makes it a half.
+   * A Mac has another curve, and a quarter fits it from a slow flick to a fast one.
+   */
+  private readonly timePower: number;
+  /** The embedded pages that have the script. */
+  private readonly watched = new Set<string>();
+  /** The embedded page the gesture is in. */
+  private sessionId: string | undefined;
+  /** How far the page has told of the gesture, in this order. */
+  private told: "nothing" | "landed" | "taken" | "scrolling" = "nothing";
+  /** How many fingers the page has told of. */
+  private landed = 0;
+  private isPairTaken = false;
+  /** By number, the last place each finger was told at truly. */
+  private origins: ReadonlyMap<number, DesktopTouchPoint> = new Map();
+  private clock: { readonly at: number; readonly told: number } | null = null;
+
+  constructor(send: SendCdp, platform: NodeJS.Platform) {
+    this.send = send;
+    this.timePower = platform === "darwin" ? 0.25 : 0.5;
+  }
+
+  /**
+   * Not waited for: a finger has some way to go before Chromium takes it, and
+   * a busy page answers only when it yields.
+   */
+  watch(sessionId: string): void {
+    if (this.watched.has(sessionId)) return;
+    this.watched.add(sessionId);
+    void Promise.all([
+      this.send(
+        "Runtime.addBinding",
+        {
+          name: EMBED_SCROLL_BINDING,
+          executionContextName: EMBED_SCROLL_WORLD,
+        },
+        sessionId,
+      ),
+      this.send(
+        "Page.addScriptToEvaluateOnNewDocument",
+        {
+          source: EMBED_SCROLL_SOURCE,
+          worldName: EMBED_SCROLL_WORLD,
+          runImmediately: true,
+        },
+        sessionId,
+      ),
+    ]).catch(() => this.watched.delete(sessionId));
+  }
+
+  forget(sessionId: string): void {
+    this.watched.delete(sessionId);
+  }
+
+  forgetAll(): void {
+    this.watched.clear();
+  }
+
+  /** A gesture's first finger is on its way to `sessionId`, or the tab's page. */
+  begin(sessionId: string | undefined): void {
+    this.sessionId = sessionId;
+    this.told = "nothing";
+    this.landed = 0;
+    this.isPairTaken = false;
+    this.origins = new Map();
+    this.clock = null;
+  }
+
+  /** The same page is about to hear the gesture's fingers land once more. */
+  landAnew(): void {
+    this.begin(this.sessionId);
+  }
+
+  /** Whether Chromium took the gesture's fingers from their page. */
+  hasTaken(): boolean {
+    return this.told === "taken" || this.told === "scrolling";
+  }
+
+  /**
+   * Whether it took two together, which it does only if the page, and every
+   * one around it, leaves a pinch to the browser.
+   */
+  hasTakenPair(): boolean {
+    return this.isPairTaken;
+  }
+
+  bindingCalled(sessionId: string, params: Record<string, unknown>): void {
+    if (params["name"] !== EMBED_SCROLL_BINDING || sessionId !== this.sessionId)
+      return;
+    const { payload } = params;
+    if (payload === "landed" || payload === "joined") {
+      this.landed += 1;
+      this.isPairTaken = false;
+    } else if (payload === "taken") this.isPairTaken = this.landed > 1;
+    // A busy page can still be telling of the gesture before this one.
+    if (payload === "landed") this.told = "landed";
+    else if (payload === "taken" && this.told === "landed") this.told = "taken";
+    else if (payload === "scroll" && this.told === "taken")
+      this.told = "scrolling";
+  }
+
+  /** `points` carry Chromium's numbers and are places in the page. */
+  tell(
+    type: DesktopTouchEventType,
+    points: readonly DesktopTouchPoint[],
+    seconds: number | null,
+    density: number,
+  ): ToldStep {
+    if (this.sessionId === undefined) return { points, seconds };
+    const isScrolling = this.told === "scrolling";
+    const origins = new Map(this.origins);
+    // A finger that lands during the scroll is told truly first.
+    for (const point of points)
+      if (!isScrolling || !origins.has(point.id)) origins.set(point.id, point);
+    const told = points.map((point) => {
+      const origin = origins.get(point.id) ?? point;
+      return {
+        id: point.id,
+        x: origin.x + (point.x - origin.x) / density,
+        y: origin.y + (point.y - origin.y) / density,
+      };
+    });
+    if (type === "touchEnd" || type === "touchCancel")
+      for (const { id } of points) origins.delete(id);
+    this.origins = origins;
+    if (seconds === null) return { points: told, seconds };
+    const gap = this.clock === null ? 0 : seconds - this.clock.at;
+    const toldSeconds =
+      this.clock === null || !isScrolling || Math.round(gap * 1000) >= REST_MS
+        ? seconds
+        : this.clock.told + gap / density ** this.timePower;
+    this.clock = { at: seconds, told: toldSeconds };
+    return { points: told, seconds: toldSeconds };
+  }
+
+  /** Returns what puts the fingers back for a step Chromium refused. */
+  undo(): () => void {
+    const { origins, clock } = this;
+    return () => {
+      this.origins = origins;
+      this.clock = clock;
+    };
+  }
+}

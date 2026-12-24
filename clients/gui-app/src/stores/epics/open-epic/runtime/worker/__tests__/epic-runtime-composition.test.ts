@@ -61,7 +61,12 @@ describe("buildProxiedStreamFactories", () => {
     });
     const lanes = factories.laneSelection;
 
-    lanes.stateStreamClientFactory("epic-1", INERT_STATE_CALLBACKS, () => null);
+    lanes.stateStreamClientFactory(
+      "epic-1",
+      INERT_STATE_CALLBACKS,
+      () => null,
+      undefined,
+    );
     lanes.statusStreamClientFactory("epic-1", INERT_STATUS_CALLBACKS);
     lanes.artifactStreamClientFactory({
       epicId: "epic-1",

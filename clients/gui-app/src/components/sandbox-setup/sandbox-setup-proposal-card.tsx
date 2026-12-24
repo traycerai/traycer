@@ -6,17 +6,12 @@ import {
 } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import { useSandboxSetupEnvironment } from "@/hooks/sandbox-setup/use-sandbox-setup-environment";
 import {
-  knownSandboxSetupFailureKind,
-  sandboxSetupVersionBuild,
-  type SandboxSetupBuild,
-} from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import {
   isSandboxSetupOn,
-  useSandboxSetupBuilds,
   useSandboxSetupIdentity,
   useSandboxSetupSettings,
   useSandboxSetupVersion,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import { useSetupTime } from "@/hooks/sandbox-setup/use-setup-time";
 import type {
   SandboxSetupProposalRead,
   SandboxSetupRepository,
@@ -26,7 +21,6 @@ import type {
   SandboxSetupVersionStatus,
 } from "./sandbox-setup-account";
 import { SandboxSetupError, SandboxSetupRefused } from "./sandbox-setup-cards";
-import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
 import {
   SandboxSetupCardFooter,
   type SandboxSetupFooterAction,
@@ -35,18 +29,21 @@ import {
 import {
   sandboxSetupChecksNotRun,
   sandboxSetupFailingChecks,
+  sandboxSetupStaleNote,
+  sandboxSetupVersionName,
   setupFixPrompt,
   setupUpdatePrompt,
   type SandboxSetupCheck,
 } from "./sandbox-setup-card-model";
-import { SandboxSetupSettledLine } from "./sandbox-setup-settled-line";
+import { SandboxSetupPastVersion } from "./sandbox-setup-past-version";
+import { SavedSandboxSetup } from "./sandbox-setup-saved-setup";
 import {
   SandboxSetupFailingBadge,
   SandboxSetupNotRunBadge,
   SandboxSetupVersionBadge,
   SandboxSetupVersionCard,
-  type SandboxSetupVersionPill,
 } from "./sandbox-setup-version-card";
+import { useSandboxSetupSaveFacts } from "./use-sandbox-setup-save-facts";
 
 /**
  * Asks the bot for `prompt`, and says whether its chat took it: a prompt that
@@ -138,8 +135,12 @@ function TranscriptProposalCard(
         environmentId={props.environmentId}
         repositories={props.repositories}
         version={null}
+        versionNumber={props.read.version.versionNumber}
         badge={null}
         note={null}
+        message={null}
+        lastRow={null}
+        past={false}
         footer={null}
       />
       {readFailed ? <SandboxSetupError operation="load" /> : null}
@@ -169,27 +170,30 @@ function ReadProposalCard(
       ? evidence.proposalRepositories
       : props.repositories;
   if (source.kind === "review" && repositories.length === 0) return failure;
+  if (version.state === "discarded" || version.replacedBy !== undefined)
+    return (
+      <>
+        <SandboxSetupPastVersion
+          environmentId={environmentId}
+          version={version}
+          evidence={evidence}
+          repositories={repositories}
+          turnOnCount={setup.turnOnCount}
+          undoable={source.kind === "transcript"}
+        />
+        {failure}
+      </>
+    );
   if (version.state === "approved")
     return (
-      <ApprovedSandboxSetup
+      <SavedSandboxSetup
         environmentId={environmentId}
         version={version}
         evidence={evidence}
         repositories={repositories}
-        isCurrentApproval={settings.approved?.versionId === version.versionId}
+        settings={settings}
         readFailed={props.readFailed}
       />
-    );
-  if (version.state === "discarded")
-    return (
-      <>
-        <SandboxSetupSettledLine
-          outcome={version.replaced ? "replaced" : "discarded"}
-          repositories={repositories}
-          details={null}
-        />
-        {failure}
-      </>
     );
   if (version.state === "ready" && source.kind === "review") return failure;
   return (
@@ -200,205 +204,62 @@ function ReadProposalCard(
         view={version}
         evidence={evidence}
         canEdit={settings.canEdit}
+        approved={settings.approved}
         expectedState={version.state}
         turnOnCount={setup.turnOnCount}
         decidable={setup.turnOnCount === settings.setup.turnOnCount}
+        inUseId={settings.running?.versionId ?? null}
       />
       {failure}
     </>
   );
 }
 
-function ApprovedSandboxSetup(props: {
-  readonly environmentId: string;
-  readonly version: SandboxSetupVersionStatus;
+interface ProposalDecisionProps extends SandboxSetupProposalCardProps {
+  readonly view: SandboxSetupVersionStatus;
   readonly evidence: SandboxSetupVersion | null;
-  readonly repositories: readonly SandboxSetupRepository[];
-  readonly isCurrentApproval: boolean;
-  readonly readFailed: boolean;
-}) {
-  const { environmentId, version, evidence, isCurrentApproval } = props;
-  const builds = useSandboxSetupBuilds(environmentId, true);
-  // No builds answer (loading, or no such route): the card without a build pill.
-  const known = builds.data ?? null;
-  const build =
-    known === null ? undefined : sandboxSetupVersionBuild(known, version);
-  const missingBuildPill =
-    known !== null && isCurrentApproval ? "building" : null;
-  const pill = build === undefined ? missingBuildPill : buildPill(build);
-  const failedBuild =
-    build !== undefined && pill === "failed" ? build : undefined;
-  const canFix = isCurrentApproval && failedBuild?.failureKind === "script";
-  return (
-    <>
-      <SandboxSetupSettledLine
-        outcome="saved"
-        repositories={props.repositories}
-        details={
-          evidence === null && pill === null ? null : (
-            <SavedSetupCard
-              environmentId={environmentId}
-              repositories={props.repositories}
-              version={evidence}
-              pill={pill}
-              failedBuild={failedBuild}
-              canFix={canFix}
-            />
-          )
-        }
-      />
-      {props.readFailed || builds.isError ? (
-        <SandboxSetupError operation="load" />
-      ) : null}
-    </>
-  );
+  readonly canEdit: boolean;
+  /** The setup that is saved now. */
+  readonly approved: SandboxSetupSettings["approved"];
+  readonly expectedState: "ready" | "sent";
+  /** The version read's generation, the one a decision is submitted at. */
+  readonly turnOnCount: number;
+  /**
+   * Whether the Settings read is at that generation too. Each read polls on
+   * its own, so after setup is turned off and on they can disagree for a
+   * poll; a decision is offered only once they agree, whichever answered
+   * first, and the pill never reads the Settings generation.
+   */
+  readonly decidable: boolean;
+  /** The version running sandboxes have now, if any. */
+  readonly inUseId: string | null;
 }
 
-/** What was saved, read-only, with how its image is doing. */
-function SavedSetupCard(props: {
-  readonly environmentId: string;
-  readonly repositories: readonly SandboxSetupRepository[];
-  readonly version: SandboxSetupVersion | null;
-  readonly pill: SandboxSetupVersionPill | null;
-  readonly failedBuild: SandboxSetupBuild | undefined;
-  readonly canFix: boolean;
-}) {
-  const { environmentId, pill, failedBuild } = props;
-  return (
-    <SandboxSetupVersionCard
-      environmentId={environmentId}
-      repositories={props.repositories}
-      version={props.version}
-      badge={pill === null ? null : <SandboxSetupVersionBadge pill={pill} />}
-      note={null}
-      footer={
-        failedBuild === undefined ? null : (
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <SandboxSetupBuildControls
-              environmentId={environmentId}
-              build={failedBuild}
-              canFix={props.canFix}
-              beforeFixOpen={null}
-            />
-          </div>
-        )
-      }
-    />
-  );
-}
-
-function buildPill(build: SandboxSetupBuild): SandboxSetupVersionPill | null {
-  switch (build.state) {
-    case "queued":
-    case "running":
-      return "building";
-    case "built":
-    case "nothing-new":
-      return "built";
-    case "failed":
-      switch (knownSandboxSetupFailureKind(build.failureKind)) {
-        // `null` is a kind this app does not know: an ordinary failure.
-        case "script":
-        case "platform":
-        case null:
-          return "failed";
-        case "replaced":
-          return "replaced";
-        case "stopped":
-          return null;
-      }
-  }
-}
-
-function SandboxSetupProposalDecision(
-  props: SandboxSetupProposalCardProps & {
-    readonly view: SandboxSetupVersionStatus;
-    readonly evidence: SandboxSetupVersion | null;
-    readonly canEdit: boolean;
-    readonly expectedState: "ready" | "sent";
-    /** The version read's generation, the one a decision is submitted at. */
-    readonly turnOnCount: number;
-    /**
-     * Whether the Settings read is at that generation too. Each read polls on
-     * its own, so after setup is turned off and on they can disagree for a
-     * poll; a decision is offered only once they agree, whichever answered
-     * first, and the pill never reads the Settings generation.
-     */
-    readonly decidable: boolean;
-  },
-) {
-  const {
-    environmentId,
-    versionId,
-    turnOnCount,
-    view,
-    evidence,
-    source,
-    expectedState,
-  } = props;
-  const { userId } = useSandboxSetupIdentity();
-  const { openSetup } = useSandboxSetupEnvironment(environmentId);
+function SandboxSetupProposalDecision(props: ProposalDecisionProps) {
+  const { environmentId, view, evidence } = props;
   const action = useSandboxSetupVersionAction(
     environmentId,
-    versionId,
-    turnOnCount,
+    props.versionId,
+    props.turnOnCount,
   );
-  const { ask, asked } = useAskSetupBot(source, {
-    environmentId,
-    os: view.os,
-  });
-  const isTranscript = source.kind === "transcript";
   const mine = props.canEdit && evidence !== null;
   const standing = proposalStanding({
     current: view.current,
-    refused: action.refusal?.code ?? null,
-    sent: expectedState === "sent",
+    refused: cardPress(action).refusal?.code ?? null,
+    sent: props.expectedState === "sent",
     // A sent proposal is decided where it is reviewed, not where it was made.
-    decidesHere: !isTranscript && mine,
+    decidesHere: props.source.kind === "review" && mine,
   });
   const changed = standing === "changed";
+  const stale = useStaleReason(changed ? evidence : null, props.approved);
   const failing =
     evidence === null ? [] : sandboxSetupFailingChecks(evidence.content);
-  const mayDiscard = canDiscardProposal(
-    expectedState,
-    props.canEdit,
-    isTranscript ? view.sender?.userId : undefined,
-    userId,
-  );
-  const onDecided = isTranscript ? undefined : source.onDecided;
-  const decide = (intent: SandboxSetupVersionIntent) => {
-    action.mutate(
-      { action: intent, versionId, turnOnCount, expectedState },
-      {
-        onSuccess: (outcome) => {
-          if (outcome.kind === "approved" || outcome.kind === "discarded")
-            onDecided?.();
-        },
-      },
-    );
-  };
-  const actions =
-    evidence === null
-      ? noActions
-      : proposalActions({
-          editable: props.canEdit,
-          ready: expectedState === "ready",
-          mayDiscard,
-          decidable: props.decidable,
-          changed,
-          failing,
-          pending: action.isPending,
-          pendingAction: action.pendingAction,
-          decide,
-          ask,
-          asked,
-          openSetup: onDecided === undefined ? openSetup : null,
-        });
   return (
     <SandboxSetupVersionCard
       environmentId={environmentId}
       repositories={props.repositories}
       version={evidence}
+      versionNumber={view.versionNumber}
       badge={
         <DecisionBadge
           standing={standing}
@@ -413,17 +274,132 @@ function SandboxSetupProposalDecision(
       }
       note={
         changed
-          ? "The setup changed since this was written, so it cannot be saved as it is."
+          ? (stale?.note ??
+            "The setup changed since this was written, so it cannot be saved as it is.")
           : null
       }
+      message={null}
+      past={false}
+      lastRow={null}
       footer={
-        <SandboxSetupCardFooter
-          actions={actions}
-          message={decisionFailure(action.refusal, action.isError)}
+        <ProposalFooter
+          {...props}
+          changed={changed}
+          savedByViewer={stale?.byViewer === true}
+          failing={failing}
         />
       }
     />
   );
+}
+
+function ProposalFooter(
+  props: ProposalDecisionProps & {
+    readonly changed: boolean;
+    /** The setup that made this one stale is the viewer's own. */
+    readonly savedByViewer: boolean;
+    readonly failing: readonly SandboxSetupCheck[];
+  },
+) {
+  const { environmentId, versionId, turnOnCount, view, evidence } = props;
+  const { source, expectedState, changed } = props;
+  const { userId } = useSandboxSetupIdentity();
+  const { openSetup } = useSandboxSetupEnvironment(environmentId);
+  const action = useSandboxSetupVersionAction(
+    environmentId,
+    versionId,
+    turnOnCount,
+  );
+  const { ask, asked } = useAskSetupBot(source, {
+    environmentId,
+    os: view.os,
+  });
+  const isTranscript = source.kind === "transcript";
+  const onDecided = isTranscript ? undefined : source.onDecided;
+  const decide = (intent: SandboxSetupVersionIntent) => {
+    action.mutate(
+      { action: intent, versionId, turnOnCount, expectedState },
+      {
+        onSuccess: (outcome) => {
+          if (outcome.kind === "approved" || outcome.kind === "discarded")
+            onDecided?.();
+        },
+      },
+    );
+  };
+  const offered = isOffered({
+    changed,
+    decidable: props.decidable,
+    editable: props.canEdit,
+    ready: expectedState === "ready",
+  });
+  const onSave = useSandboxSetupSaveFacts({
+    environmentId,
+    os: view.os,
+    proposed: offered ? evidence : null,
+    inUseId: props.inUseId,
+    saves: props.canEdit,
+  });
+  const actions =
+    evidence === null
+      ? noActions
+      : proposalActions({
+          editable: props.canEdit,
+          ready: expectedState === "ready",
+          mayDiscard: canDiscardProposal(
+            expectedState,
+            props.canEdit,
+            isTranscript ? view.sender?.userId : undefined,
+            userId,
+          ),
+          decidable: props.decidable,
+          changed,
+          failing: props.failing,
+          pending: action.isPending,
+          pendingAction: action.pendingAction,
+          decide,
+          ask,
+          asked,
+          openSetup: onDecided === undefined ? openSetup : null,
+          savedByViewer: props.savedByViewer,
+        });
+  return (
+    <SandboxSetupCardFooter
+      actions={actions}
+      message={decisionFailure(cardPress(action))}
+      onSave={onSave}
+    />
+  );
+}
+
+/**
+ * Who saved the setup that made `stale` stale, and when; `null` where that is
+ * not known, or for a proposal written before versions were counted.
+ */
+function useStaleReason(
+  stale: SandboxSetupVersion | null,
+  approved: SandboxSetupSettings["approved"],
+): { readonly note: string; readonly byViewer: boolean } | null {
+  const { userId } = useSandboxSetupIdentity();
+  const name = sandboxSetupVersionName(stale?.versionNumber);
+  const saved =
+    stale === null || stale.baseVersionId === approved?.versionId
+      ? null
+      : approved;
+  const when = useSetupTime(saved?.approvedAt);
+  if (stale === null || name === null || saved === null || when === null)
+    return null;
+  const { approver } = saved;
+  const byViewer = approver !== null && approver.userId === userId;
+  return {
+    note: sandboxSetupStaleNote({
+      name,
+      savedBy: byViewer ? "You" : (approver?.displayName ?? "Someone"),
+      when,
+      compares: stale.baseScript !== null,
+    }),
+    byViewer,
+  };
 }
 
 /** Asks the bot once: a second press while it works would only repeat it. */
@@ -457,18 +433,44 @@ function proposalStanding(input: {
   return input.sent && !input.decidesHere ? "waiting" : null;
 }
 
+/** Whether Save or Send is on offer: discarding a proposal sets nothing off. */
+function isOffered(input: {
+  readonly changed: boolean;
+  readonly decidable: boolean;
+  readonly editable: boolean;
+  readonly ready: boolean;
+}): boolean {
+  return !input.changed && input.decidable && (input.editable || input.ready);
+}
+
 const noActions: SandboxSetupFooterActions = {
   primary: null,
   secondary: null,
   discard: null,
 };
 
-function decisionFailure(
-  refusal: SandboxSetupRefusal | null,
-  failed: boolean,
-): ReactNode {
+interface CardPress {
+  readonly refusal: SandboxSetupRefusal | null;
+  readonly isError: boolean;
+}
+
+/**
+ * What became of the last press made on this card. The version's line shares
+ * the state of its actions, and says itself what became of an Undo.
+ */
+function cardPress(
+  action: CardPress & {
+    readonly lastAction: SandboxSetupVersionIntent | undefined;
+  },
+): CardPress {
+  return action.lastAction === "restore"
+    ? { refusal: null, isError: false }
+    : action;
+}
+
+function decisionFailure({ refusal, isError }: CardPress): ReactNode {
   if (refusal !== null) return <SandboxSetupRefused {...refusal} />;
-  return failed ? <SandboxSetupError operation="save" /> : null;
+  return isError ? <SandboxSetupError operation="save" /> : null;
 }
 
 function DecisionBadge(props: {
@@ -513,6 +515,7 @@ function proposalActions(input: {
   /** The bot has been asked, and one message is enough. */
   readonly asked: boolean;
   readonly openSetup: (() => void) | null;
+  readonly savedByViewer: boolean;
 }): SandboxSetupFooterActions {
   const { changed, failing, pending, ask, openSetup } = input;
   const decision = (
@@ -545,7 +548,9 @@ function proposalActions(input: {
         openSetup === null
           ? null
           : {
-              label: "See what they saved",
+              label: input.savedByViewer
+                ? "See what you saved"
+                : "See what they saved",
               onPress: openSetup,
               working: false,
               disabled: false,

@@ -28,10 +28,6 @@ import {
 } from "@/components/courier/courier-reactions-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
-import {
-  SandboxSetupTranscriptContext,
-  type SandboxSetupTranscript,
-} from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -204,12 +200,6 @@ const BLANK_UNSTORED =
  */
 const NO_SCOPE =
   new URLSearchParams(window.location.search).get("scope") === "none";
-/**
- * `?toolswitch=1`: a sandbox tools update timed at the first message, drawn
- * above it in the same virtual-list item.
- */
-const TOOL_SWITCH =
-  new URLSearchParams(window.location.search).get("toolswitch") === "1";
 /** `?react=1`: the person may react to the bot's messages, as on a host that takes reactions. */
 const REACT = new URLSearchParams(window.location.search).get("react") === "1";
 const CAPSULE_REACTIONS: CourierReactions = {
@@ -260,19 +250,6 @@ const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 /** Noon, so a few minutes either way stay on one local day. */
 const START = Date.UTC(2026, 5, 10, 12, 0, 0);
-const TOOL_SWITCH_TRANSCRIPT: SandboxSetupTranscript | null = TOOL_SWITCH
-  ? {
-      cards: null,
-      binding: null,
-      toolSwitches: [
-        {
-          switchId: "fixture-tool-switch",
-          createdAt: START,
-          changes: [{ tool: "node", previous: "20.11", current: "22.0" }],
-        },
-      ],
-    }
-  : null;
 
 function toolSegment(
   id: string,
@@ -1151,11 +1128,7 @@ function Conversation(): ReactNode {
       subagentDrillIn={subagentDrillIn}
     />
   );
-  const content = TOOL_SWITCH ? (
-    <SandboxSetupTranscriptContext value={TOOL_SWITCH_TRANSCRIPT}>
-      {list}
-    </SandboxSetupTranscriptContext>
-  ) : (
+  const content = (
     <ChatQuoteJumpContext value={quoteJump}>{list}</ChatQuoteJumpContext>
   );
   const skinned = (

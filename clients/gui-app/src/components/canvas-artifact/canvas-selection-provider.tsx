@@ -43,7 +43,10 @@ import type {
   CanvasPageError,
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
-import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
+import {
+  canvasQueryKeys,
+  canvasSourceAuthority,
+} from "@/lib/query-keys/canvas-query-keys";
 import {
   boardTextAfter,
   type CanvasBoardDocument,
@@ -232,6 +235,9 @@ export function CanvasSelectionProvider(
       revisions.adopt(insertion.boardPath, {
         sha256: insertion.sha256After,
         text: adoptedText,
+        // Derived from text read under the frame's source: it stands only
+        // while the board is read under the same authority.
+        authority: canvasSourceAuthority(entry.source),
       });
     },
     [artifactId, queryClient, registry, revisions],
@@ -431,6 +437,8 @@ export function CanvasSelectionProvider(
             sendToChat={{
               scope,
               frameFor: (path) => registry.get(path).frame,
+              authorityFor: (path) =>
+                canvasSourceAuthority(registry.get(path).source),
             }}
           />
         ),

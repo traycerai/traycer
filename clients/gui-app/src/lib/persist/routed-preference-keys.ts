@@ -105,11 +105,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   },
   { key: "traycer-gui-app:share-on-x-nudge", scope: "device", members: null },
   {
-    key: "traycer-gui-app:artifact-read-state",
-    scope: "device",
-    members: null,
-  },
-  {
     key: "traycer-gui-app:team-host-disclosure-seen",
     scope: "device",
     members: "seen",

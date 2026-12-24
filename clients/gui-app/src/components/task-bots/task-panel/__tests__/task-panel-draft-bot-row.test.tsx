@@ -85,7 +85,7 @@ function canvasPanes() {
 function mountPanel(botOrders: OrganizationView["botOrders"]): MountedPanel {
   botsListState.teammates = teammateTaskBots(
     [TEAMMATE],
-    { artifactIds: [] },
+    { heldParentKind: () => null },
     new Set(),
   );
   const mounted = mountBotsList([bot("own-first", 3), bot("own-last", 2)]);

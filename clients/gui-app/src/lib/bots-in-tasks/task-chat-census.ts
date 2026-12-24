@@ -7,11 +7,7 @@ import type {
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { chatTitleKind, type ChatTitleKind } from "./chat-title-kind";
-import {
-  censusOf,
-  taskArtifactIds,
-  type TaskChatCensus,
-} from "./classify-task-chat";
+import { censusOf, type TaskChatCensus } from "./classify-task-chat";
 
 /*
  * The open task's census, shared while its ids are unchanged, and a chat's kind
@@ -23,7 +19,7 @@ import {
 
 export type TaskChatCensusState = Pick<
   OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  "chats" | "chatMigration"
 > &
   Partial<
     Pick<
@@ -83,8 +79,6 @@ export function uncheckedTaskChatIds(
 }
 
 interface CachedCensus {
-  readonly artifactIds: readonly string[];
-  readonly deletedArtifactIds: readonly string[];
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly base: TaskChatCensus;
   team: {
@@ -94,58 +88,31 @@ interface CachedCensus {
 }
 
 /**
- * The last census built per chat id list. The team exception also depends on
- * the admitted record and the lane's current result. Readers of an unchanged
- * task share the same census, including that set of team chats.
+ * The last census built per chat id list. A census reads ids only, and each id
+ * list keeps its reference until a chat is added or removed, or the unchecked
+ * chats change. The team exception also depends on the admitted record and the
+ * lane's current result. Readers of an unchanged task share the same census,
+ * including that set of team chats.
  */
 const censusByChatIds = new WeakMap<readonly string[], CachedCensus>();
 
-// Different tasks share the empty chat ids, even while their artifacts differ.
-const emptyChatCensusByArtifacts = new WeakMap<
-  readonly string[],
-  WeakMap<readonly string[], TaskChatCensus>
->();
+// Different tasks share the empty chat ids, and every task without chats reads
+// the same census.
+const EMPTY_CHAT_CENSUS = censusOf({
+  chatIds: [],
+  uncheckedChatIds: NO_UNCHECKED_CHATS,
+});
 
-function emptyChatCensus(state: TaskChatCensusState): TaskChatCensus {
-  const artifactIds = state.artifacts.allIds;
-  const deletedIds = state.deletedArtifacts.allIds;
-  let byDeletedIds = emptyChatCensusByArtifacts.get(artifactIds);
-  if (byDeletedIds === undefined) {
-    byDeletedIds = new WeakMap();
-    emptyChatCensusByArtifacts.set(artifactIds, byDeletedIds);
-  }
-  const cached = byDeletedIds.get(deletedIds);
-  if (cached !== undefined) return cached;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-    uncheckedChatIds: NO_UNCHECKED_CHATS,
-  });
-  byDeletedIds.set(deletedIds, census);
-  return census;
-}
-
-/** The open task's chats and artifacts, as the task panel reads its chats. */
+/** The open task's chats, as the task panel reads them. */
 export function taskChatCensus(state: TaskChatCensusState): TaskChatCensus {
   const chatIds = state.chats.allIds;
-  if (chatIds.length === 0) return emptyChatCensus(state);
+  if (chatIds.length === 0) return EMPTY_CHAT_CENSUS;
   const uncheckedChatIds = uncheckedTaskChatIds(state);
   let cached = censusByChatIds.get(chatIds);
-  if (
-    cached === undefined ||
-    cached.artifactIds !== state.artifacts.allIds ||
-    cached.deletedArtifactIds !== state.deletedArtifacts.allIds ||
-    cached.uncheckedChatIds !== uncheckedChatIds
-  ) {
+  if (cached === undefined || cached.uncheckedChatIds !== uncheckedChatIds) {
     cached = {
-      artifactIds: state.artifacts.allIds,
-      deletedArtifactIds: state.deletedArtifacts.allIds,
       uncheckedChatIds,
-      base: censusOf({
-        chatIds,
-        artifactIds: taskArtifactIds(state),
-        uncheckedChatIds,
-      }),
+      base: censusOf({ chatIds, uncheckedChatIds }),
       team: null,
     };
     censusByChatIds.set(chatIds, cached);

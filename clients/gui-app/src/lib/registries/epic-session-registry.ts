@@ -33,6 +33,7 @@ export {
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -212,6 +213,17 @@ export function getEpicSessionHandleHostClient(
 export const handleStreamClients = new WeakMap<
   OpenEpicStoreHandle,
   IHostStreamClient<HostStreamRpcRegistry>
+>();
+
+/**
+ * Where the artifact index store opened beside a handle is charged: the book
+ * of the runtime the handle was built with. Beside {@link handleStreamClients}
+ * for its reason. A handle with no entry (one a test built) opens an index
+ * store that nothing charges.
+ */
+export const handleArtifactIndexAccounts = new WeakMap<
+  OpenEpicStoreHandle,
+  ArtifactIndexAccount
 >();
 
 /**

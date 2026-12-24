@@ -1295,7 +1295,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       const registry = __getOpenEpicRegistryForTests();
       await rig.announceEpoch();
       const tile = await rig.mountTile();
-      const unobserve = handle.observeMountedBody?.(ARTIFACT);
+      const unobserve = handle.observeMountedBody?.(ARTIFACT, "spec");
       const authority = await rig.seed("saved");
       try {
         expect(handle.store.getState().permissionRole).toBe("owner");

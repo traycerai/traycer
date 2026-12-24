@@ -4,6 +4,7 @@ import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import {
   acquireDraftMirrorSession,
   bindNewChatDraftHost,
+  newChatBoundHostId,
   releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
   unbindNewChatDraftHost,
@@ -166,5 +167,45 @@ describe("new-chat clearDraft routes its host delete with the epic host bound (c
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
     ).toBeUndefined();
+  });
+});
+
+describe("new-chat draft held by more than one place", () => {
+  it("still routes the delete after one of two same-host binds lets go, and unbinds after both", async () => {
+    const log: HostLog = { deletes: [], rows: [] };
+    const session = mountSession(log);
+    bindNewChatDraftHost(EPIC_ID, HOST_ID);
+    bindNewChatDraftHost(EPIC_ID, HOST_ID);
+
+    useNewConversationModalStore.getState().setContent(EPIC_ID, typed("later"));
+    const draftId =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.draftId ?? null;
+    if (draftId === null) throw new Error("expected a draft id");
+    await session.flush([draftId]);
+
+    unbindNewChatDraftHost(EPIC_ID, HOST_ID);
+    useNewConversationModalStore.getState().clearDraft(EPIC_ID, null);
+
+    await vi.waitFor(() => {
+      expect(log.deletes).toEqual([draftId]);
+    });
+    unbindNewChatDraftHost(EPIC_ID, HOST_ID);
+    expect(newChatBoundHostId(EPIC_ID)).toBeNull();
+  });
+
+  it("stays bound to the host of the latest bind still held, whichever lets go first", () => {
+    const otherHostId = "host-new-chat-other";
+
+    bindNewChatDraftHost(EPIC_ID, HOST_ID);
+    bindNewChatDraftHost(EPIC_ID, otherHostId);
+    unbindNewChatDraftHost(EPIC_ID, otherHostId);
+    expect(newChatBoundHostId(EPIC_ID)).toBe(HOST_ID);
+
+    resetDraftMirrorCoordinatorForTests();
+    bindNewChatDraftHost(EPIC_ID, HOST_ID);
+    bindNewChatDraftHost(EPIC_ID, otherHostId);
+    unbindNewChatDraftHost(EPIC_ID, HOST_ID);
+    expect(newChatBoundHostId(EPIC_ID)).toBe(otherHostId);
   });
 });

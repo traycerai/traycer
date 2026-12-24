@@ -12,7 +12,10 @@ import {
   OpeningBotContext,
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
-import type { OpeningChat } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import {
+  useChatTileOpening,
+  type OpeningChat,
+} from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { SentThreadStart } from "@/components/courier/courier-thread-start";
 import { OpeningTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
@@ -91,12 +94,7 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
       )}
       {sentTo === null ? null : (
         <ChatTimelineHeaderContext value={sentThreadStart}>
-          <OpeningTranscript
-            chat={sentTo}
-            liveDrawn={false}
-            dock={dock}
-            dockRows={dockRows}
-          />
+          <SentDraftTranscript chat={sentTo} dock={dock} dockRows={dockRows} />
         </ChatTimelineHeaderContext>
       )}
       <div
@@ -125,6 +123,22 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The first message a draft was sent with, as the chat it becomes draws it. */
+function SentDraftTranscript(props: {
+  readonly chat: OpeningChat;
+  readonly dock: HTMLDivElement | null;
+  readonly dockRows: HTMLDivElement | null;
+}): ReactNode {
+  const opening = useChatTileOpening(props.chat, true);
+  return (
+    <OpeningTranscript
+      {...props}
+      opening={opening?.rows ?? null}
+      liveDrawn={false}
+    />
   );
 }
 

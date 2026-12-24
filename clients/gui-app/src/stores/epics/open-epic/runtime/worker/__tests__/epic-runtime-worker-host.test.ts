@@ -107,6 +107,21 @@ describe("startEpicRuntimeWorkerHost", () => {
     main.dispose();
   });
 
+  it("refuses a bootstrap from a v30 peer, which activates a carried prefix without naming the lane writes whose proof was complete", () => {
+    const { pair, main, host } = createFixture();
+
+    main.emit(bootstrap(30), []);
+
+    const events = workerEvents(pair);
+    const fatal = events.filter((event) => event.kind === "fatal");
+    expect(fatal).toHaveLength(1);
+    expect(events.filter((event) => event.kind === "ready")).toHaveLength(0);
+    expect(fatal[0].message).toContain("30");
+    expect(fatal[0].message).toContain(String(RUNTIME_BRIDGE_PROTOCOL_VERSION));
+    host.shutdown();
+    main.dispose();
+  });
+
   it("emits fatal and no ready event for a mismatched bootstrap", () => {
     const { pair, main, host } = createFixture();
 
