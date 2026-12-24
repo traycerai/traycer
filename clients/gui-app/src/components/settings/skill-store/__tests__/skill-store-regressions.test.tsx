@@ -26,6 +26,7 @@ import {
   findNotice,
   type ListedSkill,
   type Place,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -471,7 +472,7 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
 }
 
 async function openDecision(user: UserEvent): Promise<HTMLElement> {
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(strip, false)[0]);
   const review = await screen.findByRole("dialog");
   await waitFor(() => {
@@ -494,6 +495,30 @@ describe("Accepting restores this skill", () => {
     expect(restoreAt).toBeGreaterThan(useAt);
   });
 
+  it("is a restore in the review's title too, with nothing of the skill in use here", async () => {
+    mountSkillsPage(
+      restoringProposal({
+        mode: "supervised",
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "w-back",
+            name: "notes",
+            changes: { text: true, places: true },
+          }),
+        ],
+      }),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+
+    const review = await openDecision(user);
+
+    expect(within(review).getByText("Restore from Scribe")).toBeTruthy();
+    expect(within(review).getByText(RESTORES)).toBeTruthy();
+  });
+
   it("does not show it for a skill that was never shared", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
@@ -512,7 +537,7 @@ describe("Accepting restores this skill", () => {
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 
@@ -575,7 +600,7 @@ describe("Accepting restores this skill", () => {
     goneVersion(shell, "w-back");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 

@@ -27,8 +27,10 @@ import {
   ArrivedEdits,
   NO_SESSION_RECORDS,
   type SessionRecords,
+  type UnansweredDeletes,
 } from "../session-records";
 import { ServedBody } from "./served-body";
+import type { PlacedSessions } from "./own-body-edits";
 
 interface BodyCarryPlacement {
   readonly sourceBinding?: string;
@@ -43,6 +45,8 @@ export interface StagedBodyCarryBatch<Placement> {
   readonly update: Uint8Array | null;
   readonly placedCarries: readonly Placement[];
   readonly unplacedCarries: Placement[];
+  /** What can be stated of the earlier documents with this batch. */
+  readonly readPlaced?: () => PlacedSessions;
 }
 
 interface CarryCandidate {
@@ -65,6 +69,18 @@ function carriedUpdate({
 
 function editOf(carry: BodyCarryPlacement): BodyBatchProof {
   return readBodyBatchProof(authoredUpdate(carry.source, carriedUpdate(carry)));
+}
+
+/** The edit as the window's editor produced it, or undefined for other bytes. */
+function typedUpdate({
+  source,
+  authored,
+}: BodyCarryPlacement): Uint8Array | undefined {
+  return authored?.archived !== true &&
+    "rawUpdate" in source &&
+    source.rawUpdate instanceof Uint8Array
+    ? source.rawUpdate
+    : undefined;
 }
 
 /**
@@ -93,6 +109,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   /** The server's document already has these: nothing to write. */
   private readonly arrivedCarries: Placement[] = [];
   private readonly placedCarries: Placement[] = [];
+  private readonly works = new Set<OwedBodyWork>();
   private readonly unplacedCarries: Placement[] = [];
   private tail: { readonly last: Placement; readonly phase: RunPhase } | null =
     null;
@@ -126,9 +143,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       nativeSequence([tail.last, added[0]], 0).length > 1
     )
       return false;
-    return !added.some((carry) =>
-      this.arrived.takesBack(carry.source.sourceDocGuid, () => editOf(carry)),
-    );
+    return !added.some(({ source }) => this.arrived.deletesMore(source));
   }
 
   stage(offered: readonly Placement[]): void {
@@ -158,14 +173,27 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
           : null,
       placedCarries: [...this.arrivedCarries, ...this.placedCarries],
       unplacedCarries: [...this.unplacedCarries],
+      readPlaced: () => {
+        const { candidate, attempt, records } = this.target;
+        return [...this.works].flatMap((work) =>
+          work.readPlaced(candidate, candidate.guid, {
+            records: records ?? NO_SESSION_RECORDS,
+            attempt,
+          }),
+        );
+      },
     };
   }
 
   private holdEdits(offered: readonly Placement[]): void {
-    for (const carry of offered)
+    for (const carry of offered) {
+      this.works.add(carry.work);
+      const typed = typedUpdate(carry);
+      if (typed !== undefined)
+        carry.work.noteTyped(carry.sourceBinding, carry.source, typed);
       this.arrived.hold(carry.source, () => editOf(carry));
-    for (const work of new Set(offered.map((carry) => carry.work)))
-      work.holdPlaced(this.arrived);
+    }
+    for (const work of this.works) work.holdPlaced(this.arrived);
   }
 
   private hasArrived(carry: Placement): boolean {
@@ -186,7 +214,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       staging: this.staging,
       output: this.output,
       served: this.served,
-      takenBack: this.arrived.takenBack(carry.source.sourceDocGuid),
+      unanswered: this.arrived.unansweredDeletes(carry.source.sourceDocGuid),
     });
     if (placed.kind === "unplaced") {
       this.unplacedCarries.push(carry);
@@ -306,7 +334,8 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     const first = carries[at];
     if (!authority || !attempt) return 0;
     // A run is appended as it was typed, with what was deleted again after it.
-    if (this.arrived.takenBack(first.source.sourceDocGuid)?.clients.size)
+    const { sourceDocGuid } = first.source;
+    if (this.arrived.unansweredDeletes(sourceDocGuid)?.takenBack.clients.size)
       return 0;
     const bytes = first.work.placeTranslatedSequence(
       this.artifactId,
@@ -489,12 +518,12 @@ function stageCarry(
     staging,
     output,
     served,
-    takenBack,
+    unanswered,
   }: {
     staging: BodyCarryStaging;
     output: PassOutput;
     served: ServedBody;
-    takenBack: Y.Snapshot["ds"] | undefined;
+    unanswered: UnansweredDeletes | undefined;
   },
 ) {
   return carry.work.place(
@@ -510,7 +539,7 @@ function stageCarry(
       staging,
       output,
       served,
-      takenBack,
+      unanswered,
       authority,
       binding: carry.sourceBinding,
     },

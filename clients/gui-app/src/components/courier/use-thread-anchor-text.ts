@@ -1,4 +1,6 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { threadStartMessageIn } from "@traycer/protocol/host/epic/thread-start-message";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 
@@ -11,13 +13,23 @@ export interface ThreadAnchorSource {
   readonly anchorMessageId: string | null;
 }
 
+/** An anchor found in the bot's chat this window holds. */
+export interface ThreadAnchorSighting {
+  readonly seen: boolean;
+  /** What it says, or `null` when it is not seen or has no text of its own. */
+  readonly message: ThreadStartMessage | null;
+}
+
 /**
  * Whether the bot's chat open in this window holds the message a thread
- * branched from, by its id or a bubble's block id: an exact sighting, which
- * outranks any answer read from elsewhere. `false` for a fresh thread, and
- * whenever this window does not hold the bot's chat or that message.
+ * branched from, by its id or a bubble's block id, and what it says: an exact
+ * sighting, which outranks any answer read from elsewhere. Not seen for a
+ * fresh thread, and whenever this window does not hold the bot's chat or that
+ * message.
  */
-export function useThreadAnchorSeen(source: ThreadAnchorSource): boolean {
+export function useThreadAnchorSighting(
+  source: ThreadAnchorSource,
+): ThreadAnchorSighting {
   const { anchorMessageId } = source;
   const handle = useExistingChatSessionHandle(
     source.taskId,
@@ -33,14 +45,26 @@ export function useThreadAnchorSeen(source: ThreadAnchorSource): boolean {
   );
   const getSnapshot = useCallback(
     () =>
-      handle !== null &&
-      anchorMessageId !== null &&
-      handle.store
-        .getState()
-        .messages.some((message) => holdsAnchor(message, anchorMessageId)),
+      handle === null || anchorMessageId === null
+        ? null
+        : (handle.store
+            .getState()
+            .messages.find((message) =>
+              holdsAnchor(message, anchorMessageId),
+            ) ?? null),
     [anchorMessageId, handle],
   );
-  return useSyncExternalStore(subscribe, getSnapshot, () => false);
+  const holder = useSyncExternalStore(subscribe, getSnapshot, () => null);
+  return useMemo(
+    () => ({
+      seen: holder !== null,
+      message:
+        holder === null || anchorMessageId === null
+          ? null
+          : threadStartMessageIn([holder], anchorMessageId),
+    }),
+    [anchorMessageId, holder],
+  );
 }
 
 /** The anchor is this message: a person's message, or one of the bot's bubbles. */

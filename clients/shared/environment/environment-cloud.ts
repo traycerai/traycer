@@ -355,6 +355,25 @@ export async function readSettings(
   return sent.answer;
 }
 
+/** A read that sends a body, given up once `signal` aborts. */
+export async function postSettingsRead(
+  cloud: EnvironmentCloud,
+  path: string,
+  body: unknown,
+  signal: AbortSignal,
+): Promise<EnvironmentAnswer> {
+  const sent = await sendWithHeaders(
+    cloud,
+    "settings",
+    "POST",
+    path,
+    body,
+    {},
+    signal,
+  );
+  return sent.answer;
+}
+
 /** A settings answer authn refused, as the caller's error. */
 export function settingsRefusal(
   answer: EnvironmentAnswer,

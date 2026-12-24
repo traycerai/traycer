@@ -249,9 +249,13 @@ class Leg implements StreamWebSocketLike {
   }
 
   deliverKilled(reason: string): void {
+    this.deliverLegEnd("killed", reason);
+  }
+
+  deliverLegEnd(type: "killed" | "peer_gone", reason: string): void {
     this.onmessage?.({
       type: "text",
-      data: JSON.stringify({ type: "killed", reason }),
+      data: JSON.stringify({ type, reason }),
     });
   }
 }
@@ -370,6 +374,8 @@ class FakeRelay {
   expireRows = false;
   answerPings = true;
   holdUnary = false;
+  /** The text a session FATAL carries. */
+  fatalReason = "the host said so";
   autoTick = true;
   /** Tunnel streams wait for their end's `accept()` instead of being accepted on SUBSCRIBE. */
   holdTunnelAccept = false;
@@ -519,7 +525,7 @@ class FakeRelay {
       json: {
         details: {
           code,
-          reason: "the host said so",
+          reason: this.fatalReason,
           incompatibleMethods: null,
           upgradeGuidance: null,
           retryable,
@@ -1055,6 +1061,17 @@ function track(call: Promise<unknown>): CallOutcome {
     },
   );
   return outcome;
+}
+
+/** Every line any console method writes from here on. */
+function captureConsole(): string[] {
+  const logged: string[] = [];
+  for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+    vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+      logged.push(args.map((arg) => String(arg)).join(" "));
+    });
+  }
+  return logged;
 }
 
 /** `sid:key` of the session a fixture's host currently holds. */
@@ -3690,12 +3707,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
 
   describe("secrets", () => {
     it("never logs a resume key through a relink and a rebuild", async () => {
-      const logged: string[] = [];
-      for (const method of ["log", "info", "warn", "error", "debug"] as const) {
-        vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
-          logged.push(args.map((arg) => String(arg)).join(" "));
-        });
-      }
+      const logged = captureConsole();
       const fixture = await readyFixture(LIVE);
       const { relay } = fixture;
       const firstKey = relay.host().key;
@@ -3715,6 +3727,99 @@ describe("RemoteSession relink on an own-leg loss", () => {
         expect(line).not.toContain(firstKey);
         expect(line).not.toContain(secondKey);
       }
+    });
+  });
+
+  describe("another machine's text stays out of the logs", () => {
+    const HOSTILE = "/Users/ann/secret plan\nforged line";
+
+    function expectNoHostileText(lines: readonly string[]): void {
+      for (const fragment of ["/Users/ann", "secret plan", "forged line"]) {
+        expect(lines.join("\n")).not.toContain(fragment);
+      }
+    }
+
+    it.each([
+      {
+        name: "a known code",
+        code: "INCOMPATIBLE",
+        loggedCode: "INCOMPATIBLE",
+      },
+      { name: "a code that is prose", code: HOSTILE, loggedCode: "OTHER" },
+    ])(
+      "logs a terminal session fatal with $name by code and reason length, and still rejects the waiting request with the full text",
+      async ({ code, loggedCode }) => {
+        const logged = captureConsole();
+        const fixture = await readyFixture(LIVE);
+        const { relay, session } = fixture;
+        relay.holdUnary = true;
+        const request = track(callStatus(session));
+        await until(() => relay.pendingRequests.length === 1);
+        relay.fatalReason = HOSTILE;
+
+        await relay.sendSessionFatal(code, false, null);
+        await advanceUntil(() => request.settled, 30_000);
+
+        expect(logged).toContain(
+          `[remote-session] remote session (host ${HOST_ID}) closed terminally: code=${loggedCode} reasonChars=${HOSTILE.length}`,
+        );
+        expectNoHostileText(logged);
+        expect(request.error).toMatchObject({ message: HOSTILE });
+      },
+    );
+
+    it.each([
+      { type: "killed", reason: HOSTILE, named: "other" },
+      { type: "peer_gone", reason: HOSTILE, named: "other" },
+      { type: "killed", reason: "host_gone", named: "host_gone" },
+      { type: "peer_gone", reason: "host_gone", named: "host_gone" },
+    ] as const)(
+      "names a $type leg end as peer-gone:$named in the logs and in its own socket close",
+      async ({ type, reason, named }) => {
+        const logged = captureConsole();
+        const fixture = await readyFixture(LIVE);
+        const { relay } = fixture;
+        const leg = relay.currentLeg();
+
+        leg.deliverLegEnd(type, reason);
+        await advanceUntil(
+          () => relay.legs.length === 2,
+          RECONNECT_MAX_BACKOFF_MS + 1_000,
+        );
+
+        const cause = `peer-gone:${named}`;
+        expect(logged.join("\n")).toContain(cause);
+        expect(leg.closes.map((close) => close.reason)).toEqual([cause]);
+        expectNoHostileText(logged);
+        expectNoHostileText(leg.closes.map((close) => close.reason));
+      },
+    );
+
+    it("logs a socket close reason the other end wrote as its length only", async () => {
+      const logged = captureConsole();
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+
+      relay.dropLeg(1006, HOSTILE);
+      await advanceUntil(() => relay.legs.length === 2, 30_000);
+
+      expect(logged.join("\n")).toContain(
+        `the relay socket closed (code=1006 reason=other reasonChars=${HOSTILE.length})`,
+      );
+      expectNoHostileText(logged);
+    });
+
+    it("still names the reason of a close the client made itself", async () => {
+      const logged = captureConsole();
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      relay.answerPings = false;
+
+      await advanceUntil(() => relay.legs.length === 2, 180_000);
+
+      expect(logged.join("\n")).toContain(
+        "the relay socket closed (code=4004 reason=relay-missed-pongs)",
+      );
     });
   });
 });

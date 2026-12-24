@@ -9,7 +9,11 @@ import { create } from "zustand";
 import { createStore, get, set, del, type UseStore } from "idb-keyval";
 import { z } from "zod";
 import { v4 as uuidv4 } from "uuid";
-import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import { closeTabsWhere } from "@/stores/epics/canvas/actions";
+import {
+  isTextDiffTile,
+  parseEpicCanvasState,
+} from "@/stores/epics/canvas/migrate-canvas";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -456,8 +460,12 @@ export function closedHeaderRef(item: ClosedHeaderTab): TabRef {
     ? { kind: "epic", id: item.tab.tabId }
     : { kind: "draft", id: item.draftId };
 }
-export function recordClosedHeaderTab(item: ClosedHeaderTab): void {
+export function recordClosedHeaderTab(closed: ClosedHeaderTab): void {
   if (suppressed > 0) return;
+  const item: ClosedHeaderTab =
+    closed.kind === "epic"
+      ? { ...closed, canvas: closeTabsWhere(closed.canvas, isTextDiffTile) }
+      : closed;
   if (batch !== null) {
     batch.items.push({
       ...item,

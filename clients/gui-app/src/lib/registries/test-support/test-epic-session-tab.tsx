@@ -69,6 +69,7 @@ function TestEpicSessionHookEnvironment(): ReactNode {
         requesters.byId.set(hostId, client);
         return client;
       },
+      hostListed: () => true,
       revalidateAuth: () => {
         void latest.current.authService.revalidateCurrentContext();
       },

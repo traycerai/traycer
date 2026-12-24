@@ -44,7 +44,9 @@ import {
   reachableHost,
 } from "./mcp-skills-test-support";
 import {
+  HELD_INSTALL_SNAPSHOT,
   headingOver,
+  mountHeldServiceRow,
   rowActions,
   settled,
 } from "./environment-connectors-plain-row-support";
@@ -1679,82 +1681,6 @@ describe("environment-scoped service-only connector rows", () => {
 const TEAMS_ADD_URL =
   "https://teams.microsoft.com/l/app/7c9e6679-7425-40de-944b-e07fc1f90ae7?tenantId=tenant-1";
 
-const HELD_INSTALL_SNAPSHOT = {
-  tools: null,
-  install: {
-    installKey: "ee0a1111-2222-4333-8444-555566667777",
-    ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
-    credentialRevision: 7,
-  },
-} as const;
-
-/** A Discord or Teams row holding one install, until its disconnect lands. */
-function mountHeldServiceRow(options: {
-  readonly provider: "discord" | "teams";
-  readonly status: "connected" | "awaiting_approval";
-  readonly teamsAddUrl: string | null;
-  readonly role: "editor" | "viewer";
-}): { readonly harness: TeamPageHarness; readonly connect: () => void } {
-  negotiateMethods(ALL_METHODS);
-  const { provider, teamsAddUrl } = options;
-  let status = options.status;
-  let held = true;
-  const harness = mountSignedInTeamPage(
-    poolSource(options.role),
-    handlers({ servers: () => [], hostServers: [] }),
-  );
-  const heldRow = () => ({
-    catalogueId: provider,
-    tools: null,
-    events: {
-      status,
-      installs: [
-        {
-          id: HELD_INSTALL_SNAPSHOT.install.installKey,
-          environmentId: "env-a",
-          provider,
-          vendorAccountId: "tenant-1",
-          vendorAccountLabel: null,
-          botAddress: null,
-          status,
-          statusReason: null,
-        },
-      ],
-    },
-    actionSnapshot: HELD_INSTALL_SNAPSHOT,
-    ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
-  });
-  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
-    status: 200,
-    text: JSON.stringify({
-      connectors: [
-        held
-          ? heldRow()
-          : {
-              catalogueId: provider,
-              tools: null,
-              events: { status: "disconnected", installs: [] },
-              actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-            },
-      ],
-    }),
-  }));
-  harness.cloudResponses.set(
-    `POST ${BASE}/connector-services/${provider}/disconnect`,
-    () => {
-      held = false;
-      return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
-    },
-  );
-  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-  return {
-    harness,
-    connect: () => {
-      status = "connected";
-    },
-  };
-}
-
 function serviceReads(harness: TeamPageHarness): number {
   return harness.cloudRequests.filter(
     (request) =>
@@ -1763,10 +1689,10 @@ function serviceReads(harness: TeamPageHarness): number {
   ).length;
 }
 
-const PENDING_ACTIONS = ["Add to a team", "Connect", "Disconnect"];
+const PENDING_ACTIONS = ["Add to a team", "Reconnect", "Disconnect"];
 
 describe("the Teams row's add-to-team link", () => {
-  it("is offered beside Connect while no team has the app, opens outside the app and writes nothing, beside a Disconnect that ends the service", async () => {
+  it("is offered beside Reconnect while no team has the app, opens outside the app and writes nothing, beside a Disconnect that ends the service", async () => {
     const { harness } = mountHeldServiceRow({
       provider: "teams",
       status: "awaiting_approval",
@@ -1775,6 +1701,7 @@ describe("the Teams row's add-to-team link", () => {
     });
     const row = await rowFor("Teams");
     expect(rowActions(row)).toEqual(PENDING_ACTIONS);
+    expect(headingOver(row)).toMatch(/^Connected/u);
     const requestStart = harness.cloudRequests.length;
 
     await userEvent.click(
@@ -1800,7 +1727,7 @@ describe("the Teams row's add-to-team link", () => {
     ]);
   });
 
-  it("starts the Teams sign-in from Connect on a pending row that has the link", async () => {
+  it("starts the Teams sign-in from Reconnect on a pending row that has the link", async () => {
     const { harness } = mountHeldServiceRow({
       provider: "teams",
       status: "awaiting_approval",
@@ -1811,7 +1738,9 @@ describe("the Teams row's add-to-team link", () => {
     const row = await rowFor("Teams");
     const requestStart = harness.cloudRequests.length;
 
-    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Reconnect" }),
+    );
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(connectorReturnSteps(harness, requestStart)).toEqual([
@@ -1952,21 +1881,17 @@ describe("the Teams row's add-to-team link", () => {
     ]);
   });
 
-  it.each([
-    { provider: "teams", name: "Teams" },
-    { provider: "discord", name: "Discord" },
-  ] as const)(
-    "leaves a pending $name row with no link its Connect and Disconnect",
-    async ({ provider, name }) => {
-      mountHeldServiceRow({
-        provider,
-        status: "awaiting_approval",
-        teamsAddUrl: null,
-        role: "editor",
-      });
-      expect(rowActions(await rowFor(name))).toEqual(["Connect", "Disconnect"]);
-    },
-  );
+  it("offers Reconnect and Disconnect on a waiting Teams row with no link, under Connected", async () => {
+    mountHeldServiceRow({
+      provider: "teams",
+      status: "awaiting_approval",
+      teamsAddUrl: null,
+      role: "editor",
+    });
+    const row = await rowFor("Teams");
+    expect(rowActions(row)).toEqual(["Reconnect", "Disconnect"]);
+    expect(headingOver(row)).toMatch(/^Connected/u);
+  });
 
   it("offers a viewer neither the link nor Disconnect", async () => {
     mountHeldServiceRow({
@@ -2051,7 +1976,7 @@ describe("mapped direct connector starts from an environment row", () => {
       const row = await rowFor(name);
       const requestStart = harness.cloudRequests.length;
       await userEvent.click(
-        within(row).getByRole("button", { name: "Connect" }),
+        within(row).getByRole("button", { name: "Reconnect" }),
       );
 
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
@@ -2092,7 +2017,9 @@ describe("mapped direct connector starts from an environment row", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor(name);
-    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Reconnect" }),
+    );
 
     expect(await screen.findByText(UNAVAILABLE_LINE)).toBeTruthy();
     expect(wire.capabilityReads()).toBe(1);
@@ -2161,7 +2088,7 @@ describe("mapped direct connector starts from an environment row", () => {
       const row = await rowFor(name);
       const requestStart = harness.cloudRequests.length;
       await userEvent.click(
-        within(row).getByRole("button", { name: "Connect" }),
+        within(row).getByRole("button", { name: "Reconnect" }),
       );
 
       expect(await screen.findByText(message)).toBeTruthy();
@@ -2194,7 +2121,9 @@ describe("mapped direct connector starts from an environment row", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor(name);
     const requestStart = harness.cloudRequests.length;
-    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Reconnect" }),
+    );
 
     await waitFor(() =>
       expect(connectorReturnSteps(harness, requestStart)).toEqual([
@@ -2206,7 +2135,9 @@ describe("mapped direct connector starts from an environment row", () => {
       ]),
     );
     await waitFor(() =>
-      expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy(),
+      expect(
+        within(row).getByRole("button", { name: "Reconnect" }),
+      ).toBeTruthy(),
     );
     expect(runtime.opened).toEqual([]);
     expect(wire.starts()).toHaveLength(1);
@@ -2312,12 +2243,14 @@ describe("explicit retry of pending direct installs", () => {
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
       const row = await rowFor(entry.name);
-      expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(
+        within(row).getByRole("button", { name: "Reconnect" }),
+      ).toBeTruthy();
       expect(within(row).queryByText("Connected")).toBeNull();
       expect(wire.prepares()).toEqual([]);
       const requestStart = harness.cloudRequests.length;
       await userEvent.click(
-        within(row).getByRole("button", { name: "Connect" }),
+        within(row).getByRole("button", { name: "Reconnect" }),
       );
 
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
@@ -2387,8 +2320,10 @@ describe("Slack consent for incomplete direct service rows", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor("Slack");
-    expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
-    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    expect(within(row).getByRole("button", { name: "Reconnect" })).toBeTruthy();
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Reconnect" }),
+    );
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(wire.prepares()).toHaveLength(1);
@@ -2718,13 +2653,13 @@ describe("direct provider write conflicts", () => {
     await waitFor(() => {
       expect(
         within(serverRow("Atlassian (Jira, Confluence)")).getByRole("button", {
-          name: "Connect",
+          name: "Reconnect",
         }),
       ).toBeTruthy();
     });
     await userEvent.click(
       within(serverRow("Atlassian (Jira, Confluence)")).getByRole("button", {
-        name: "Connect",
+        name: "Reconnect",
       }),
     );
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
@@ -3016,7 +2951,9 @@ describe("Settings gate while a connection attempt is active", () => {
       wrapper: harness.Wrapper,
     });
     const row = await rowFor(name);
-    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Reconnect" }),
+    );
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
     await waitForReturnIdle(row);
@@ -3309,7 +3246,7 @@ describe("Settings gate while a connection attempt is active", () => {
     for (const [index, row] of entries.entries()) {
       const item = await rowFor(row.entry.name);
       await userEvent.click(
-        within(item).getByRole("button", { name: "Connect" }),
+        within(item).getByRole("button", { name: "Reconnect" }),
       );
       await waitFor(() => expect(runtime.opened).toHaveLength(index + 1));
       expect(await within(item).findByText(/^Waiting for /u)).toBeTruthy();
@@ -3402,7 +3339,9 @@ describe("Jira site choice while its request is pending", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await rowFor(name);
-    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Reconnect" }),
+    );
     expect(await within(row).findByText("Choose a Jira site")).toBeTruthy();
     expect(row.querySelector(SPINNER)).toBeNull();
 

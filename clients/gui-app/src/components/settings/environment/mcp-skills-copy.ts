@@ -57,6 +57,10 @@ export function skillsReadFailed(name: string): string {
   return `Couldn't read ${name}'s skills.`;
 }
 
+export function skillRepositoriesReadFailed(name: string): string {
+  return `Couldn't read ${name}'s repositories.`;
+}
+
 export const SECRET_OPTION_LINE =
   "Pick or add a secret. It is sent only to this server's address.";
 

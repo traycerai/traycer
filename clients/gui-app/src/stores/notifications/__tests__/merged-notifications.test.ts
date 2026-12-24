@@ -675,6 +675,7 @@ describe("merged notifications feed", () => {
         taskTitle: "Checkout notifications",
         requestId: "request-1",
         requestKind: "input",
+        blockId: "block-1",
       },
     };
     // Same resolvableRequestStatus branch as interview - resolvedAt only.
@@ -730,7 +731,13 @@ describe("merged notifications feed", () => {
     expect(rowFromHostEntry(requestWaiting)).toMatchObject({
       title: "Checkout notifications",
       hostKind: "request.opened",
-      payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        requestId: "request-1",
+        requestBlockId: "block-1",
+      },
     });
     expect(rowFromHostEntry(approvalResolved)).toMatchObject({
       title: "Checkout notifications",

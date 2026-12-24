@@ -5,6 +5,7 @@ import { MAX_ARTIFACT_SESSION_RECORDS } from "@traycer/protocol/host/epic/artifa
 import {
   ArrivedEdits,
   askedDocuments,
+  heldLast,
   outdatedRecords,
   readSessionRecords,
 } from "../session-records";
@@ -191,6 +192,18 @@ it("a question names the latest documents it can hold, and of the others it stay
     arrived.hold({ sourceDocGuid: TYPED }, () => readBodyBatchProof(update));
   expect(arrived.knows(TYPED)).toBe(false);
   // Undefined would let the deletion be repeated.
-  expect(arrived.takenBack(TYPED)).toBeDefined();
-  expect(arrived.takenBack(later[0])).toBeUndefined();
+  expect(arrived.unansweredDeletes(TYPED)).toBeDefined();
+  expect(arrived.unansweredDeletes(later[0])).toBeUndefined();
+});
+
+it("asks about the document of a held edit that was placed in many since", () => {
+  const placedIn = Array.from(
+    { length: MAX_ARTIFACT_SESSION_RECORDS },
+    (_, index) => `later-${String(index)}`,
+  );
+  const documents = heldLast([TYPED, ...placedIn], [TYPED]);
+  expect(askedDocuments("served", documents)).toEqual([
+    ...placedIn.slice(1),
+    TYPED,
+  ]);
 });

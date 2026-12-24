@@ -475,6 +475,7 @@ export function createEpicSessionHandle(
         onBodyCutCoverage: (coverage) =>
           bodyTarget?.onBodyCutCoverage?.(coverage),
         onBodyOffered: (offered) => bodyTarget?.onBodyOffered?.(offered),
+        onPlacedRefused: (refused) => bodyTarget?.onPlacedRefused?.(refused),
         applyDocUpdate: (docKey, update, docGuid, attachment) => {
           bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
         },

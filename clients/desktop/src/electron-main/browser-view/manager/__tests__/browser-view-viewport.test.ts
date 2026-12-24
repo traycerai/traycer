@@ -355,6 +355,7 @@ function createUnacknowledgedViewport(
     debugSessions: new BrowserViewDebugSessions({
       onDetached: () => undefined,
       isOnScreen: () => false,
+      isPageChanging: () => false,
     }),
     send: () => false,
     drawHolds,
@@ -399,6 +400,7 @@ function createFitRefusingViewport(readback: BrowserViewportGeometry): {
     debugSessions: new BrowserViewDebugSessions({
       onDetached: () => undefined,
       isOnScreen: () => false,
+      isPageChanging: () => false,
     }),
     send: () => false,
     drawHolds,
@@ -457,6 +459,7 @@ describe("BrowserViewViewport", () => {
     const debugSessions = new BrowserViewDebugSessions({
       onDetached: () => undefined,
       isOnScreen: () => false,
+      isPageChanging: () => false,
     });
     const drawHolds = new BrowserViewDrawHolds(() => false);
     const annotations = new BrowserViewAnnotationHost({
@@ -487,6 +490,7 @@ describe("BrowserViewViewport", () => {
     const debugSessions = new BrowserViewDebugSessions({
       onDetached: () => undefined,
       isOnScreen: () => false,
+      isPageChanging: () => false,
     });
     const annotations = new BrowserViewAnnotationHost({
       entries,
@@ -566,6 +570,7 @@ describe("BrowserViewViewport", () => {
       debugSessions: new BrowserViewDebugSessions({
         onDetached: () => undefined,
         isOnScreen: () => false,
+        isPageChanging: () => false,
       }),
       send: () => false,
       drawHolds: new BrowserViewDrawHolds(() => false),
@@ -758,6 +763,7 @@ describe("BrowserViewViewport", () => {
       debugSessions: new BrowserViewDebugSessions({
         onDetached: () => undefined,
         isOnScreen: () => false,
+        isPageChanging: () => false,
       }),
       send: () => false,
       drawHolds,
@@ -830,6 +836,7 @@ describe("BrowserViewViewport", () => {
       debugSessions: new BrowserViewDebugSessions({
         onDetached: () => undefined,
         isOnScreen: () => false,
+        isPageChanging: () => false,
       }),
       send: () => false,
       drawHolds,
@@ -870,6 +877,7 @@ describe("BrowserViewViewport", () => {
       debugSessions: new BrowserViewDebugSessions({
         onDetached: () => undefined,
         isOnScreen: () => false,
+        isPageChanging: () => false,
       }),
       send: () => false,
       drawHolds,
@@ -916,6 +924,7 @@ describe("BrowserViewViewport", () => {
       debugSessions: new BrowserViewDebugSessions({
         onDetached: () => undefined,
         isOnScreen: () => false,
+        isPageChanging: () => false,
       }),
       send: () => false,
       drawHolds: new BrowserViewDrawHolds(() => false),
@@ -960,6 +969,7 @@ describe("BrowserViewViewport", () => {
       debugSessions: new BrowserViewDebugSessions({
         onDetached: () => undefined,
         isOnScreen: () => false,
+        isPageChanging: () => false,
       }),
       send: () => false,
       drawHolds: new BrowserViewDrawHolds(() => false),
@@ -1271,6 +1281,7 @@ function createAnnotatedViewportHarness(
   const debugSessions = new BrowserViewDebugSessions({
     onDetached: () => undefined,
     isOnScreen: () => false,
+    isPageChanging: () => false,
   });
   const webContents = new ZoomScaledReadbackWebContents(initialGeometry);
   const attachedAnnotationIds: string[] = [];
@@ -2129,6 +2140,7 @@ function createPhoneDensityViewportHarness(input: {
   const debugSessions = new BrowserViewDebugSessions({
     onDetached: () => undefined,
     isOnScreen: () => false,
+    isPageChanging: () => false,
   });
   const annotations = new BrowserViewAnnotationHost({
     entries,
@@ -5089,6 +5101,7 @@ describe("BrowserViewViewport phone density", () => {
       const debugSessions = new BrowserViewDebugSessions({
         onDetached: () => undefined,
         isOnScreen: () => false,
+        isPageChanging: () => false,
       });
       const send = (): boolean => false;
       const isRemoteDebuggingOn = (): boolean => false;
@@ -6543,6 +6556,8 @@ describe("BrowserViewViewport phone density", () => {
         const { viewport, entry } = tab.harness;
         await tab.settled();
         press(tab);
+        // It is out before the size changes: only the release is held.
+        await sending();
         // The phone's new size, which the window then refuses.
         const asked = tab.keepAnswer(true);
         const resize = viewport.apply(entry, {
@@ -6567,6 +6582,38 @@ describe("BrowserViewViewport phone density", () => {
         expect(viewport.effectiveSurfaceScale(entry)).toBe(1);
       },
     );
+
+    it("drops a press that had not gone out when a change that fails began, its release with it, and lands the next click", async () => {
+      const tab = await aimedTab({ ...PLAIN, moved: false, shown: false });
+      const { viewport, entry } = tab.harness;
+      await tab.settled();
+      tab.press(tab.enlarged);
+      // The size changes before the press is out.
+      const asked = tab.keepAnswer(true);
+      const resize = viewport.apply(entry, {
+        ...PHONE_INPUT,
+        revision: 2,
+        geometry: { width: 400, height: 800, dpr: 3 },
+      });
+      const answer = await asked;
+
+      tab.release(tab.enlarged);
+      answer(false);
+      await expect(resize).rejects.toThrow("could not apply its viewport");
+      await tab.settled();
+
+      expect(tab.reached).toEqual([]);
+      expect(tab.sent).not.toHaveBeenCalled();
+      expect(tab.observed).toEqual(["dropped press"]);
+      // The failed change gave the layout up: the page is at its own scale.
+      expect(viewport.effectiveSurfaceScale(entry)).toBe(1);
+      const down = tab.press(1);
+      const up = tab.release(1);
+      await sending();
+      expect(tab.reached).toHaveLength(2);
+      expect(tab.reached[0]).toBe(down);
+      expect(tab.reached[1]).toBe(up);
+    });
 
     it("sends a click held while the desktop takes the tab by the page's new corner", async () => {
       vi.useFakeTimers();

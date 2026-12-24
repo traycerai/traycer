@@ -345,6 +345,10 @@ export class BrowserViewEntryFactory {
             case "touchEnd":
               if (!isFromDebugger(input)) releasePress("touch");
               break;
+            // `touchScrollStarted` can stay away in a pinch.
+            case "gestureScrollBegin":
+              entry.debugSession?.notifyTouchScrollStarted();
+              break;
             case "touchCancel":
               if (pressed === "touch") cancelPress();
               break;
@@ -384,13 +388,13 @@ export class BrowserViewEntryFactory {
           _event: Event,
           _url: string,
           isSameDocument: boolean,
-          _isMainFrame: boolean,
+          isMainFrame: boolean,
           processId: number,
           routingId: number,
         ): void => {
-          if (!isSameDocument) {
-            this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
-          }
+          if (isSameDocument) return;
+          this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
+          if (isMainFrame) this.observeNavigation(entry, "ready");
         },
         // The page-initiated half of the guest scheme gate (browser security
         // review, root cause C). `navigate` in the manager covers what this

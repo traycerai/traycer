@@ -74,6 +74,43 @@ function unsupportedMode(mode: string, reason: string): UnsupportedModeEvent {
 const LONG_TEXT = "x".repeat(300);
 
 describe("sandboxEgressEventLine: egress.refused", () => {
+  it("uses the header refusal copy for the exact typed code", () => {
+    const line = sandboxEgressEventLine(
+      refused("placeholder_not_replaced_in_header", "api.example.com", false),
+    );
+
+    expect(line.tone).toBe("refused");
+    expect(line.headline).toBe("Request not sent");
+    expect(line.description).toBe(
+      "This request had the placeholder for the secret PROD_DB in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+    );
+  });
+
+  it("uses the secret fallback when the event has no secret", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("placeholder_not_replaced_in_header", null, false),
+      secret: null,
+      protocol: null,
+    });
+
+    expect(line.headline).toBe("Request not sent");
+    expect(line.description).toBe(
+      "This request had the placeholder for the secret in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+    );
+  });
+
+  it("falls back for a code that only starts with the header refusal code", () => {
+    const line = sandboxEgressEventLine(
+      refused("placeholder_not_replaced_in_header_extra", null, false),
+    );
+
+    expect(line.tone).toBe("notice");
+    expect(line.headline).toBe("Network event");
+    expect(line.description).toBe(
+      "Something happened with a connection to a destination.",
+    );
+  });
+
   it("names a known code with the copy table's headline and the subject in the description", () => {
     const line = sandboxEgressEventLine(
       refused("grant_missing", "db.internal", true),

@@ -5,30 +5,43 @@ import {
 import { GithubFeedback } from "@/components/settings/environment/github-connector-row";
 import { useGithubConnect } from "@/hooks/environment/use-github-connect";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
-import { useId, useRef, useState, type ReactNode } from "react";
-import { Folder, GitBranch, Upload } from "lucide-react";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Folder, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillListQuery,
+  useSkillRepositoriesQuery,
+  useSkillsOfRepository,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import {
   useSkillAdd,
+  useSkillRepositoryFollow,
   useSkillRepositoryImport,
   useSkillRepositoryScan,
+  type SkillAdd,
+  type SkillRepositoryFollowInput,
+  type SkillRepositoryImportInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import {
-  appliesToPick,
-  type AppliesTo,
-} from "@/lib/skill-store/skill-applies-to";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import { readErrorMessage } from "@/lib/read-error-message";
+import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import {
   isLeftOut,
   notASkill,
@@ -40,54 +53,31 @@ import {
 } from "@/lib/skill-store/skill-drop";
 import {
   skillName,
-  type ScannedRepositorySkill,
   type NewSkillsMode,
+  type SkillList,
   type SkillMode,
+  type SkillRepository,
   type SkillRepositoryScanAnswer,
-  type SkillRepositorySource,
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
-import type {
-  SkillsPick,
-  SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
+import { NAME_ALREADY_HERE } from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
-import { AppliesToPopover } from "./applies-to-panel";
 import {
-  NAME_ALREADY_HERE,
+  AddSkillFooter,
+  FilledButtonSpinner,
+  GivenLine,
+} from "./add-skill-parts";
+import { NewSkillAppliesTo } from "./applies-to-panel";
+import { FoundRepositoryForm, type AddRefusal } from "./found-repository-form";
+import {
   NAME_IS_TRAYCERS,
   notASkillLine,
+  skillModeOptions,
 } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
-
-const MAX_IMPORT_SELECTION = 64;
-
-function initialSelectedRepositorySkills(
-  skills: readonly ScannedRepositorySkill[],
-): ReadonlySet<string> {
-  const initial = new Set<string>();
-  for (const skill of skills) {
-    if (
-      !skill.alreadyHere &&
-      !skill.reserved &&
-      initial.size < MAX_IMPORT_SELECTION
-    ) {
-      initial.add(skill.name);
-    }
-  }
-  return initial;
-}
-
-function toggleRepositorySkillSelection(
-  current: ReadonlySet<string>,
-  name: string,
-): ReadonlySet<string> {
-  const next = new Set(current);
-  if (next.has(name)) next.delete(name);
-  else if (next.size < MAX_IMPORT_SELECTION) next.add(name);
-  return next;
-}
+import { followedRepositoryName, isFollowed } from "./skill-repository";
 
 function unreadableRepositoryMessage(
   canShowConnect: boolean,
@@ -104,155 +94,67 @@ function unreadableRepositoryMessage(
 }
 
 /**
- * Add skill: either a skill folder, a .zip or a SKILL.md dropped or chosen,
- * or importing skills from a GitHub repository (`owner/repo`, repo URL,
- * folder URL, or fixed commit URL).
+ * Add skill: a skill folder, a .zip or a SKILL.md dropped or chosen, or the
+ * skills of a GitHub repository, followed or imported.
  */
 export function AddSkillDialog(props: {
-  readonly pick: SkillsPick;
+  readonly environment: SkillsPickEnvironment;
+  /**
+   * A repository imported already, as a link or `owner/repo`, which the dialog
+   * looks up at once to import more of; null to start with nothing given.
+   */
+  readonly repository: string | null;
+  /** What was added shows on this tab: in the list once it is in use, in Activity while it is a pull request. */
+  readonly onAdded: (shownOn: "skills" | "activity") => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { environment } = props.pick;
+  const { environment } = props;
+  const { environmentId } = environment;
   const [drop, setDrop] = useState<SkillDrop | null>(null);
-  const [repoInput, setRepoInput] = useState("");
-  const [scanResult, setScanResult] =
-    useState<SkillRepositoryScanAnswer | null>(null);
-  const [scanError, setScanError] = useState<string | null>(null);
-  // What was given last: a slower file read or repository scan started before
-  // a later action is dropped when it ends.
-  const latestRead = useRef(0);
-  const [appliesTo, setAppliesTo] = useState<AppliesTo>(() =>
-    appliesToPick(props.pick),
-  );
-  const [repoAppliesTo, setRepoAppliesTo] = useState<AppliesTo>({
+  // Kept while a skill given is replaced by another.
+  const [appliesTo, setAppliesTo] = useState<AppliesTo>({
     kind: "environment",
   });
-  const [selectedNames, setSelectedNames] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const list = useSkillListQuery(environment.environmentId);
-  const newSkillsMode: NewSkillsMode =
-    list.data?.newSkillsMode ?? "self_evolving";
-  const reviewer = list.data?.reviewer ?? environment.personal;
-  // What the reviewer picked for what they are adding; null until they do.
-  // Anyone else's skill starts as the store says.
-  const [pickedMode, setPickedMode] = useState<SkillMode | null>(null);
-  const addMode = pickedMode ?? newSkillsMode;
-  // One taken at a commit or tag has nothing to follow, so it starts Frozen.
-  const pinned =
-    scanResult?.outcome === "ok" && scanResult.source.refKind === "pinned";
-  const importMode = pickedMode ?? (pinned ? "frozen" : newSkillsMode);
-
-  const mark = useJustAddedSkillStore((state) => state.mark);
-  const markMany = useJustAddedSkillStore((state) => state.markMany);
-  const add = useSkillAdd(environment.environmentId);
-  const scan = useSkillRepositoryScan(environment.environmentId);
-  const repoImport = useSkillRepositoryImport(environment.environmentId);
-  const names = useEnvironmentSkillNames(environment.environmentId);
-
-  const busy = add.isPending || repoImport.isPending;
-
-  const show = (reading: Promise<SkillDrop>): void => {
-    if (busy) return;
-    latestRead.current += 1;
-    const read = latestRead.current;
-    void reading.then((next) => {
-      if (read === latestRead.current) {
-        setScanResult(null);
-        setScanError(null);
-        setPickedMode(null);
-        setDrop(next);
-      }
-    });
-  };
-
-  const handleFindSkills = (): void => {
-    const trimmed = repoInput.trim();
-    if (trimmed.length === 0 || scan.isPending || busy) return;
-    latestRead.current += 1;
-    const generation = latestRead.current;
-    setScanError(null);
-    scan.mutate(trimmed, {
-      onSuccess: (answer) => {
-        if (generation !== latestRead.current) return;
-        setScanResult(answer);
-        if (answer.outcome === "ok") {
-          setSelectedNames(initialSelectedRepositorySkills(answer.skills));
-          setRepoAppliesTo({ kind: "environment" });
-          setPickedMode(null);
-        }
-      },
-      onError: (error) => {
-        if (generation !== latestRead.current) return;
-        setScanResult(null);
-        setScanError(
-          error instanceof SkillRepositoryUnreadableError
-            ? error.message
-            : "Couldn't read this repository. Try again in a moment.",
-        );
-      },
-    });
-  };
-
+  // What was given last: a slower file read or repository scan started before
+  // a later action is dropped when it ends.
+  const latestReadRef = useRef(0);
+  const list = useSkillListQuery(environmentId).data ?? null;
+  const repositoriesRead = useSkillRepositoriesQuery(environmentId);
+  const repositories = repositoriesRead.data ?? [];
+  const settings = settingsOf(list, environment);
+  const { reviewer, newSkillsMode } = settings;
+  const writes = useAddWrites({
+    environmentId,
+    onAdded: props.onAdded,
+    onClose: props.onClose,
+  });
+  const { busy } = writes;
+  const search = useRepositorySearch({
+    environmentId,
+    startsAt: props.repository,
+    latestReadRef,
+  });
   const { github, handleConnectGithub } = useSkillGithub({
-    environmentId: environment.environmentId,
-    repoInput,
-    scanResult,
-    blocked: busy || scan.isPending || drop !== null,
-    latestRead,
-    rescan: handleFindSkills,
+    environmentId,
+    repoInput: search.link,
+    scanResult: search.result,
+    blocked: busy || search.searching || drop !== null,
+    latestRead: latestReadRef,
+    rescan: search.find,
   });
 
-  const handleAddSkill = (skill: DroppedSkill): void => {
-    latestRead.current += 1;
-    add.mutate(
-      { skill, appliesTo, mode: reviewer ? addMode : null },
-      {
-        // After the list is read again, so the new row's tint starts as the row shows.
-        onSettled: (result) => {
-          if (result?.kind !== "written") return;
-          if ("skillId" in result.answer) mark(result.answer.skillId);
-          props.onClose();
-        },
-      },
-    );
+  const show = (reading: Promise<SkillDrop>): void => {
+    latestReadRef.current += 1;
+    const read = latestReadRef.current;
+    void reading.then((next) => {
+      if (read !== latestReadRef.current) return;
+      search.clear();
+      setDrop(next);
+    });
   };
 
-  const handleImportSkills = (
-    okScan: Extract<SkillRepositoryScanAnswer, { readonly outcome: "ok" }>,
-  ): void => {
-    const skillNames = okScan.skills
-      .filter((skill) => selectedNames.has(skill.name))
-      .map((skill) => skill.name);
-    if (skillNames.length === 0) return;
-    latestRead.current += 1;
-    repoImport.mutate(
-      {
-        source: {
-          owner: okScan.source.owner,
-          repo: okScan.source.repo,
-          refKind: okScan.source.refKind,
-          ref: okScan.source.ref,
-          commitSha: okScan.source.commitSha,
-          subpath: okScan.source.subpath,
-        },
-        skillNames,
-        appliesTo: repoAppliesTo,
-        mode: importMode,
-      },
-      {
-        onSettled: (result) => {
-          if (result === undefined) return;
-          const liveIds = result.skills
-            .filter((item) => item.status === "live")
-            .map((item) => item.skillId);
-          if (liveIds.length > 0) markMany(liveIds);
-          props.onClose();
-        },
-      },
-    );
-  };
-
+  const skill = drop?.kind === "skill" ? drop : null;
+  const found = search.result?.outcome === "ok" ? search.result : null;
   return (
     <Dialog
       open
@@ -274,185 +176,287 @@ export function AddSkillDialog(props: {
             </span>
           </div>
         </DialogHeader>
-        <AddSkillDialogBody
-          environment={environment}
-          drop={drop}
-          appliesTo={appliesTo}
-          names={names}
-          adding={add.isPending}
-          repoInput={repoInput}
-          scanning={scan.isPending}
-          scanResult={scanResult}
-          scanError={scanError}
-          selectedNames={selectedNames}
-          repoAppliesTo={repoAppliesTo}
-          addMode={addMode}
-          importMode={importMode}
-          memberReadOnly={!reviewer}
-          importing={repoImport.isPending}
-          onReadDrop={show}
-          onAppliesTo={setAppliesTo}
-          onReplaceDrop={() => {
-            latestRead.current += 1;
-            setDrop(null);
-          }}
-          onAddSkill={handleAddSkill}
-          onRepoInputChange={(next) => {
-            latestRead.current += 1;
-            setRepoInput(next);
-            if (scanResult !== null) setScanResult(null);
-            if (scanError !== null) setScanError(null);
-          }}
-          onFindSkills={handleFindSkills}
-          githubBusy={github.busy}
-          onConnectGithub={handleConnectGithub}
-          onToggleSkill={(name) =>
-            setSelectedNames((current) =>
-              toggleRepositorySkillSelection(current, name),
-            )
-          }
-          onRepoAppliesTo={setRepoAppliesTo}
-          onMode={setPickedMode}
-          onChangeSource={() => {
-            latestRead.current += 1;
-            setScanResult(null);
-            setScanError(null);
-          }}
-          onImportSkills={handleImportSkills}
-          onCancel={props.onClose}
-        />
+        {skill === null ? null : (
+          <ReadSkillForm
+            skill={skill}
+            environment={environment}
+            list={list}
+            repositories={repositories}
+            repositoriesUnread={repositoriesRead.isError}
+            appliesTo={appliesTo}
+            reviewer={reviewer}
+            newSkillsMode={newSkillsMode}
+            pending={busy}
+            refusal={writes.refusal}
+            onAppliesTo={setAppliesTo}
+            onReplace={() => {
+              latestReadRef.current += 1;
+              setDrop(null);
+              writes.forgetRefusal();
+            }}
+            onCancel={props.onClose}
+            onAdd={(mode, becomesPullRequest) =>
+              writes.addSkill({
+                skill,
+                appliesTo,
+                mode: reviewer ? mode : null,
+                becomesPullRequest,
+              })
+            }
+          />
+        )}
+        {found === null ? null : (
+          <FoundRepositoryForm
+            found={found}
+            environment={environment}
+            reviewer={reviewer}
+            starts={settings}
+            // Once followed, the repository is itself in the list.
+            followedAlready={
+              !writes.following && isFollowed(found.source, repositories)
+            }
+            importsMore={search.link === props.repository}
+            pending={busy}
+            refusal={writes.refusal}
+            onForgetRefusal={writes.forgetRefusal}
+            onChangeSource={() => {
+              search.clear();
+              writes.forgetRefusal();
+            }}
+            onCancel={props.onClose}
+            onFollow={(choice) =>
+              writes.followRepository({
+                source: found.source,
+                name: followedRepositoryName(repositories, found.source),
+                ...choice,
+              })
+            }
+            onImport={(choice) =>
+              writes.importSkills({ source: found.source, ...choice })
+            }
+          />
+        )}
+        {skill === null && found === null ? (
+          <div className="flex flex-col gap-4 px-5 py-4">
+            <DropArea notASkill={drop?.label ?? null} onRead={show} />
+            <div className="flex items-center gap-3 text-ui-xs text-muted-foreground">
+              <div className="h-px flex-1 bg-border/60" />
+              <span>or</span>
+              <div className="h-px flex-1 bg-border/60" />
+            </div>
+            <RepositoryInputSection
+              value={search.link}
+              scanning={search.searching}
+              scanResult={search.result}
+              scanError={search.error}
+              personal={environment.personal}
+              onChange={search.setLink}
+              onSubmit={search.find}
+              githubBusy={github.busy}
+              onConnectGithub={handleConnectGithub}
+            />
+          </div>
+        ) : null}
         <GithubFeedback connection={github} relink={null} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function AddSkillDialogBody(props: {
-  readonly environment: SkillsPickEnvironment;
-  readonly drop: SkillDrop | null;
-  readonly appliesTo: AppliesTo;
-  readonly names: ReadonlySet<string> | null;
-  readonly adding: boolean;
-  readonly repoInput: string;
-  readonly scanning: boolean;
-  readonly scanResult: SkillRepositoryScanAnswer | null;
-  readonly scanError: string | null;
-  readonly selectedNames: ReadonlySet<string>;
-  readonly repoAppliesTo: AppliesTo;
-  readonly addMode: SkillMode;
-  readonly importMode: SkillMode;
-  readonly memberReadOnly: boolean;
-  readonly importing: boolean;
-  readonly onReadDrop: (reading: Promise<SkillDrop>) => void;
-  readonly onAppliesTo: (appliesTo: AppliesTo) => void;
-  readonly onReplaceDrop: () => void;
-  readonly onAddSkill: (skill: DroppedSkill) => void;
-  readonly onRepoInputChange: (next: string) => void;
-  readonly onFindSkills: () => void;
-  readonly githubBusy: boolean;
-  readonly onConnectGithub: (() => void) | null;
-  readonly onToggleSkill: (name: string) => void;
-  readonly onRepoAppliesTo: (appliesTo: AppliesTo) => void;
-  readonly onMode: (mode: SkillMode) => void;
-  readonly onChangeSource: () => void;
-  readonly onImportSkills: (
-    okScan: Extract<SkillRepositoryScanAnswer, { readonly outcome: "ok" }>,
-  ) => void;
-  readonly onCancel: () => void;
-}): ReactNode {
-  if (props.drop?.kind === "skill") {
-    const skill = props.drop;
-    return (
-      <ReadSkillForm
-        skill={skill}
-        environment={props.environment}
-        appliesTo={props.appliesTo}
-        mode={props.addMode}
-        memberReadOnly={props.memberReadOnly}
-        namesRead={props.names !== null}
-        nameRefused={
-          props.adding ? null : whyNameRefused(skill.name, props.names)
-        }
-        pending={props.adding || props.importing}
-        onAppliesTo={props.onAppliesTo}
-        onMode={props.onMode}
-        onReplace={props.onReplaceDrop}
-        onCancel={props.onCancel}
-        onAdd={() => props.onAddSkill(skill)}
-      />
-    );
-  }
-  if (props.scanResult?.outcome === "ok") {
-    const okScan = props.scanResult;
-    return (
-      <RepositoryImportForm
-        source={okScan.source}
-        skills={okScan.skills}
-        truncated={okScan.truncated}
-        environment={props.environment}
-        selected={props.selectedNames}
-        appliesTo={props.repoAppliesTo}
-        mode={props.importMode}
-        memberReadOnly={props.memberReadOnly}
-        pending={props.importing}
-        onToggle={props.onToggleSkill}
-        onAppliesTo={props.onRepoAppliesTo}
-        onMode={props.onMode}
-        onChangeSource={props.onChangeSource}
-        onCancel={props.onCancel}
-        onImport={() => props.onImportSkills(okScan)}
-      />
-    );
-  }
+/**
+ * The three ways a skill is added. Each ends once the list is read again, so
+ * that a new row's tint starts as the row shows, and then closes the dialog. A
+ * write that failed leaves it open, with the reason until the next one.
+ */
+function useAddWrites(props: {
+  readonly environmentId: string;
+  readonly onAdded: (shownOn: "skills" | "activity") => void;
+  readonly onClose: () => void;
+}): {
+  readonly busy: boolean;
+  readonly following: boolean;
+  readonly refusal: AddRefusal | null;
+  readonly forgetRefusal: () => void;
+  readonly addSkill: (upload: SkillAdd) => void;
+  readonly importSkills: (input: SkillRepositoryImportInput) => void;
+  readonly followRepository: (input: SkillRepositoryFollowInput) => void;
+} {
+  const { environmentId } = props;
+  const mark = useJustAddedSkillStore((state) => state.mark);
+  const skillsOfRepository = useSkillsOfRepository(environmentId);
+  const [refusal, setRefusal] = useState<AddRefusal | null>(null);
+  const isMountedRef = useRef(false);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  // A write can outlast the dialog, when something else takes the person off the page.
+  const showFailure = (error: Error, said: string, follow: boolean): void => {
+    if (!isMountedRef.current) {
+      toastFromAuthError(error, said);
+      return;
+    }
+    const words = refusalWords(error, said);
+    setRefusal(words === null ? null : { words, follow });
+  };
+  const add = useSkillAdd(environmentId, (error, said) =>
+    showFailure(error, said, false),
+  );
+  const repoImport = useSkillRepositoryImport(environmentId, (error, said) =>
+    showFailure(error, said, false),
+  );
+  const follow = useSkillRepositoryFollow(environmentId, (error, said) =>
+    showFailure(error, said, true),
+  );
+  const forgetRefusal = (): void => setRefusal(null);
+  const showAdded = (skillIds: readonly string[]): void => {
+    mark(skillIds);
+    props.onAdded("skills");
+  };
+  return {
+    busy: add.isPending || repoImport.isPending || follow.isPending,
+    following: follow.isPending,
+    refusal,
+    forgetRefusal,
+    addSkill: (upload) => {
+      forgetRefusal();
+      add.mutate(upload, {
+        onSettled: (result) => {
+          if (result?.kind !== "written") return;
+          const { answer } = result;
+          if (answer.outcome === "live" || answer.outcome === "live_here")
+            showAdded([answer.skillId]);
+          else if (answer.outcome === "raised") props.onAdded("activity");
+          props.onClose();
+        },
+      });
+    },
+    importSkills: (input) => {
+      forgetRefusal();
+      repoImport.mutate(input, {
+        onSettled: (result) => {
+          if (result === undefined) return;
+          const inUse = result.skills.filter(({ status }) => status === "live");
+          if (inUse.length > 0) showAdded(inUse.map(({ skillId }) => skillId));
+          props.onClose();
+        },
+      });
+    },
+    followRepository: (input) => {
+      forgetRefusal();
+      follow.mutate(input, {
+        onSettled: (result) => {
+          if (result === undefined) return;
+          const { sourceId } = result;
+          showAdded(sourceId === null ? [] : skillsOfRepository(sourceId));
+          props.onClose();
+        },
+      });
+    },
+  };
+}
+
+/** What failed and why, as the dialog shows it; null where nobody is left to tell. */
+function refusalWords(error: Error, said: string): string | null {
+  const reported = reportedSaveFailure(error, said);
+  if (reported === null) return null;
+  const cause = readErrorMessage(reported);
+  return cause === null || cause === said ? said : `${said} ${cause}`;
+}
+
+/** The repository a link names, looked up when asked, and at once for the one the dialog `startsAt`. */
+function useRepositorySearch(props: {
+  readonly environmentId: string;
+  readonly startsAt: string | null;
+  readonly latestReadRef: RefObject<number>;
+}): {
+  readonly link: string;
+  readonly setLink: (link: string) => void;
+  readonly searching: boolean;
+  readonly result: SkillRepositoryScanAnswer | null;
+  readonly error: string | null;
+  readonly find: () => void;
+  /** Drops what was found, or is still being looked up; the link stays. */
+  readonly clear: () => void;
+} {
+  const { startsAt, latestReadRef } = props;
+  const [link, setLink] = useState(startsAt ?? "");
+  const [result, setResult] = useState<SkillRepositoryScanAnswer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const scan = useSkillRepositoryScan(props.environmentId);
+
+  const clear = (): void => {
+    latestReadRef.current += 1;
+    setResult(null);
+    setError(null);
+  };
+  const lookUp = (repository: string): void => {
+    latestReadRef.current += 1;
+    const read = latestReadRef.current;
+    scan.mutate(repository, {
+      onSuccess: (answer) => {
+        if (read === latestReadRef.current) setResult(answer);
+      },
+      onError: (failure) => {
+        if (read !== latestReadRef.current) return;
+        setResult(null);
+        setError(
+          failure instanceof SkillRepositoryUnreadableError
+            ? failure.message
+            : "Couldn't read this repository. Try again in a moment.",
+        );
+      },
+    });
+  };
+  const find = (): void => {
+    const repository = link.trim();
+    if (repository.length === 0 || scan.isPending) return;
+    setError(null);
+    lookUp(repository);
+  };
+  const lookUpAtStart = useEffectEvent(() => {
+    if (startsAt !== null) lookUp(startsAt);
+  });
+  useEffect(() => {
+    lookUpAtStart();
+  }, []);
+
+  return {
+    link,
+    setLink: (next) => {
+      setLink(next);
+      clear();
+    },
+    searching: scan.isPending,
+    result,
+    error,
+    find,
+    clear,
+  };
+}
+
+/** Whose environment it is and how skills start in it: as a new one has it, until its list is read. */
+function settingsOf(
+  list: SkillList | null,
+  environment: SkillsPickEnvironment,
+): Pick<SkillList, "reviewer" | "newSkillsMode" | "followedSkillsPropose"> {
   return (
-    <div className="flex flex-col gap-4 px-5 py-4">
-      <DropArea
-        notASkill={props.drop?.label ?? null}
-        onRead={props.onReadDrop}
-      />
-      <div className="flex items-center gap-3 text-ui-xs text-muted-foreground">
-        <div className="h-px flex-1 bg-border/60" />
-        <span>or</span>
-        <div className="h-px flex-1 bg-border/60" />
-      </div>
-      <RepositoryInputSection
-        value={props.repoInput}
-        scanning={props.scanning}
-        scanResult={props.scanResult}
-        scanError={props.scanError}
-        personal={props.environment.personal}
-        onChange={props.onRepoInputChange}
-        onSubmit={props.onFindSkills}
-        githubBusy={props.githubBusy}
-        onConnectGithub={props.onConnectGithub}
-      />
-    </div>
+    list ?? {
+      reviewer: environment.personal,
+      newSkillsMode: "self_evolving",
+      followedSkillsPropose: false,
+    }
   );
 }
 
-/**
- * Why a skill cannot be added under `name`; null when it can. `taken` is null
- * until the environment's names are read.
- */
-function whyNameRefused(
-  name: string,
-  taken: ReadonlySet<string> | null,
-): string | null {
+/** Why a skill cannot be added under `name`; null when it can. `list` is null until read. */
+function whyNameRefused(name: string, list: SkillList | null): string | null {
   if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
-  return taken?.has(name) === true ? NAME_ALREADY_HERE : null;
-}
-
-/**
- * Every name the environment's skills go by, as the page lists them. Null
- * until the list is read: the store does not refuse a name already in use, so
- * Add waits for it.
- */
-function useEnvironmentSkillNames(
-  environmentId: string,
-): ReadonlySet<string> | null {
-  const list = useSkillListQuery(environmentId);
-  if (list.data === undefined || list.data === null) return null;
-  return new Set(list.data.skills.map(skillName));
+  return list?.skills.some((skill) => skillName(skill) === name) === true
+    ? NAME_ALREADY_HERE
+    : null;
 }
 
 function DropArea(props: {
@@ -565,9 +569,16 @@ function RepositoryInputSection(props: {
   readonly onConnectGithub: (() => void) | null;
 }): ReactNode {
   const inputId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const { scanning } = props;
   const hasError =
     props.scanError !== null ||
     (props.scanResult !== null && props.scanResult.outcome !== "ok");
+  // The field is off while it is searched, which takes the keyboard from it. On
+  // a touch screen giving it back would open the keyboard over the reason.
+  useEffect(() => {
+    if (hasError && !scanning && !isCoarsePointer()) input.current?.focus();
+  }, [hasError, scanning]);
   return (
     <form
       className="flex flex-col gap-2"
@@ -581,10 +592,11 @@ function RepositoryInputSection(props: {
       </label>
       <div className="flex min-w-0 items-center gap-2">
         <Input
+          ref={input}
           id={inputId}
           type="text"
           value={props.value}
-          disabled={props.scanning}
+          disabled={scanning}
           autoComplete="off"
           spellCheck={false}
           aria-invalid={hasError || undefined}
@@ -595,9 +607,9 @@ function RepositoryInputSection(props: {
         <Button
           type="submit"
           size="sm"
-          disabled={props.value.trim().length === 0 || props.scanning}
+          disabled={props.value.trim().length === 0 || scanning}
         >
-          {props.scanning ? <MutedAgentSpinner /> : null}
+          {scanning ? <FilledButtonSpinner /> : null}
           Find skills
         </Button>
       </div>
@@ -649,13 +661,26 @@ function RepositoryScanFeedback(props: {
             disabled={props.githubBusy}
             onClick={connectHandler}
           >
-            {props.githubBusy ? <MutedAgentSpinner /> : null}
+            {props.githubBusy ? <FilledButtonSpinner /> : null}
             Connect GitHub
           </Button>
         ) : null}
       </div>
     );
   }
+  if (result.outcome === "empty" && result.unreadable.length > 0)
+    return (
+      <div
+        role="alert"
+        className="flex max-h-[30dvh] flex-col gap-1 overflow-y-auto text-ui-xs text-destructive"
+      >
+        {result.unreadable.map(({ file, message: why }) => (
+          <p key={file} className="wrap-anywhere">
+            {why}
+          </p>
+        ))}
+      </div>
+    );
   let message =
     "No skills found here. A skill folder needs a SKILL.md with a name and a description.";
   if (result.outcome === "unsupported_host") {
@@ -670,266 +695,65 @@ function RepositoryScanFeedback(props: {
   );
 }
 
-function RepositoryImportForm(props: {
-  readonly source: SkillRepositorySource;
-  readonly skills: readonly ScannedRepositorySkill[];
-  readonly truncated: boolean;
-  readonly environment: SkillsPickEnvironment;
-  readonly selected: ReadonlySet<string>;
-  readonly appliesTo: AppliesTo;
-  readonly mode: SkillMode;
-  readonly memberReadOnly: boolean;
-  readonly pending: boolean;
-  readonly onToggle: (name: string) => void;
-  readonly onAppliesTo: (appliesTo: AppliesTo) => void;
-  readonly onMode: (mode: SkillMode) => void;
-  readonly onChangeSource: () => void;
-  readonly onCancel: () => void;
-  readonly onImport: () => void;
-}): ReactNode {
-  const { source } = props;
-  const appliesToLabel = useId();
-  const changesLabel = useId();
-  const [choosing, setChoosing] = useState(false);
-  const shortSha = source.commitSha.slice(0, 7);
-  const refBadge = source.refKind === "pinned" ? shortSha : source.ref;
-  const selectedCount = props.skills.filter((skill) =>
-    props.selected.has(skill.name),
-  ).length;
-  const eligibleCount = props.skills.filter(
-    (skill) => !skill.alreadyHere && !skill.reserved,
-  ).length;
-  const selectionLimitReached =
-    eligibleCount > MAX_IMPORT_SELECTION &&
-    selectedCount >= MAX_IMPORT_SELECTION;
-  const followSourceLabel = source.refKind === "branch" ? source.label : null;
-  return (
-    <>
-      <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex min-w-0 items-center gap-2 rounded-md border border-border/60 bg-foreground/3 py-1 ps-2.5 pe-1">
-            <GitBranch
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
-            <span className="min-w-0 truncate font-mono text-ui-xs">
-              {source.label}
-              {source.subpath.length > 0 ? `/${source.subpath}` : ""}
-            </span>
-            <span className="min-w-0 truncate font-mono text-ui-xs text-muted-foreground">
-              · {refBadge}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="ms-auto shrink-0"
-              disabled={props.pending}
-              onClick={props.onChangeSource}
-            >
-              Change
-            </Button>
-          </div>
-          {source.refKind === "pinned" ? (
-            <p className="text-ui-xs text-muted-foreground">
-              Taken at commit {shortSha}. It will not update.
-            </p>
-          ) : null}
-          {props.truncated ? (
-            <p className="text-ui-xs text-muted-foreground">
-              Showing the first 500 folders. Paste a folder link if a skill is
-              missing.
-            </p>
-          ) : null}
-          {selectionLimitReached ? (
-            <p className="text-ui-xs text-muted-foreground">
-              Up to {MAX_IMPORT_SELECTION} skills can be imported at once.
-              Deselect one to choose another.
-            </p>
-          ) : null}
-        </div>
-
-        <div
-          aria-label="Skills found"
-          className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto rounded-md border border-border/60"
-        >
-          {props.skills.map((skill) => {
-            const checked =
-              !skill.alreadyHere &&
-              !skill.reserved &&
-              props.selected.has(skill.name);
-            const disabled =
-              skill.alreadyHere ||
-              skill.reserved ||
-              props.pending ||
-              (!checked && selectionLimitReached);
-            const checkboxId = `${appliesToLabel}-${skill.name}`;
-            let statusLabel: string | null = null;
-            if (skill.alreadyHere) statusLabel = "Already here";
-            else if (skill.reserved) statusLabel = "Reserved name";
-            return (
-              <label
-                key={skill.name}
-                htmlFor={checkboxId}
-                className={cn(
-                  "flex items-start gap-2.5 px-3 py-2.5 text-left",
-                  disabled
-                    ? "cursor-default opacity-65"
-                    : "cursor-pointer hover:bg-foreground/3",
-                )}
-              >
-                <Checkbox
-                  id={checkboxId}
-                  checked={checked}
-                  disabled={disabled}
-                  className="mt-0.5 shrink-0"
-                  aria-label={skill.name}
-                  onCheckedChange={() => props.onToggle(skill.name)}
-                />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-ui-sm font-medium wrap-anywhere">
-                      {skill.name}
-                    </span>
-                    {statusLabel === null ? null : (
-                      <Badge variant="muted" size="xs">
-                        {statusLabel}
-                      </Badge>
-                    )}
-                  </span>
-                  <span className="line-clamp-2 text-ui-xs text-muted-foreground wrap-anywhere">
-                    {skill.description}
-                  </span>
-                </span>
-              </label>
-            );
-          })}
-        </div>
-
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3">
-          <dt id={appliesToLabel} className="text-muted-foreground">
-            Applies to
-          </dt>
-          <dd className="min-w-0">
-            <AppliesToPopover
-              environment={props.environment}
-              appliesTo={props.appliesTo}
-              appliesNow={null}
-              place={{ labelledBy: appliesToLabel }}
-              trigger={null}
-              open={choosing}
-              onOpenChange={setChoosing}
-              disabled={props.pending}
-              unavailable={null}
-              pending={false}
-              onApply={(next) => {
-                setChoosing(false);
-                props.onAppliesTo(next);
-              }}
-            />
-          </dd>
-          <dt id={changesLabel} className="text-muted-foreground">
-            Changes
-          </dt>
-          <dd className="min-w-0">
-            <SkillModeSelect
-              value={props.mode}
-              source={
-                followSourceLabel === null
-                  ? null
-                  : { kind: "repo", label: followSourceLabel }
-              }
-              personal={props.environment.personal}
-              disabled={props.pending}
-              memberReadOnly={props.memberReadOnly}
-              pending={false}
-              ariaLabel="Changes"
-              onChange={props.onMode}
-            />
-          </dd>
-        </dl>
-      </div>
-      <DialogFooter>
-        <Button
-          type="button"
-          variant="outline"
-          size="default-touch"
-          disabled={props.pending}
-          onClick={props.onCancel}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          size="default-touch"
-          disabled={selectedCount === 0 || props.pending}
-          onClick={props.onImport}
-        >
-          {props.pending ? <MutedAgentSpinner /> : null}
-          {selectedCount === 1
-            ? "Import 1 skill"
-            : `Import ${String(selectedCount)} skills`}
-        </Button>
-      </DialogFooter>
-    </>
-  );
-}
-
+/**
+ * The skill read from what was given. Where new skills are created in a
+ * repository, adding it opens a pull request there instead.
+ */
 function ReadSkillForm(props: {
   readonly skill: DroppedSkill;
   readonly environment: SkillsPickEnvironment;
+  /**
+   * The environment's skills and its setting for new ones; null until read.
+   * Adding waits for it, as the store does not refuse a name already in use,
+   * and for the name of the repository a pull request would go to.
+   */
+  readonly list: SkillList | null;
+  readonly repositories: readonly SkillRepository[];
+  readonly repositoriesUnread: boolean;
   readonly appliesTo: AppliesTo;
-  readonly mode: SkillMode;
-  readonly memberReadOnly: boolean;
-  /** The environment's skill names are read, so whether the name is taken is known. */
-  readonly namesRead: boolean;
-  /** Why the skill cannot be added under its name; null when it can. */
-  readonly nameRefused: string | null;
+  readonly reviewer: boolean;
+  readonly newSkillsMode: NewSkillsMode;
   readonly pending: boolean;
+  readonly refusal: AddRefusal | null;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
-  readonly onMode: (mode: SkillMode) => void;
   readonly onReplace: () => void;
   readonly onCancel: () => void;
-  readonly onAdd: () => void;
+  readonly onAdd: (mode: SkillMode, becomesPullRequest: boolean) => void;
 }): ReactNode {
-  const { skill } = props;
+  const { skill, list, pending } = props;
   const count = skill.files.length;
   const appliesToLabel = useId();
-  const changesLabel = useId();
-  const [choosing, setChoosing] = useState(false);
+  // What the reviewer set for this skill; null while it starts as new skills here do.
+  const [pickedMode, setPickedMode] = useState<SkillMode | null>(null);
+  const mode = pickedMode ?? props.newSkillsMode;
+  const proposes = list !== null && list.newSkillsIn !== null;
+  const repository =
+    props.repositories.find(
+      ({ sourceId }) => sourceId === list?.newSkillsIn?.sourceId,
+    ) ?? null;
+  // Once added, the skill is itself in the list.
+  const nameRefused = pending ? null : whyNameRefused(skill.name, list);
   return (
     <>
       <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
-        <div className="flex min-w-0 items-center gap-2 rounded-md border border-border/60 bg-foreground/3 py-1 ps-2.5 pe-1">
-          <Folder
-            aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <span className="min-w-0 truncate font-mono text-ui-xs">
-            {skill.label}
-          </span>
-          <span className="shrink-0 text-ui-xs text-muted-foreground">
-            · {count} {count === 1 ? "file" : "files"}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="ms-auto"
-            disabled={props.pending}
-            onClick={props.onReplace}
-          >
-            Replace
-          </Button>
-        </div>
+        <GivenLine
+          icon={Folder}
+          label={skill.label}
+          detail={
+            <span className="shrink-0 text-ui-xs text-muted-foreground">
+              · {count} {count === 1 ? "file" : "files"}
+            </span>
+          }
+          action="Replace"
+          disabled={pending}
+          onAction={props.onReplace}
+        />
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-3.5">
           <dt className="text-muted-foreground">Name</dt>
           <dd className="flex min-w-0 flex-col gap-1">
             <span className="font-mono wrap-anywhere">{skill.name}</span>
-            {props.nameRefused === null ? null : (
-              <span className="text-ui-xs text-destructive">
-                {props.nameRefused}
-              </span>
+            {nameRefused === null ? null : (
+              <span className="text-ui-xs text-destructive">{nameRefused}</span>
             )}
           </dd>
           <dt className="text-muted-foreground">Description</dt>
@@ -939,65 +763,71 @@ function ReadSkillForm(props: {
           <dt id={appliesToLabel} className="text-muted-foreground">
             Applies to
           </dt>
-          <dd className="min-w-0">
-            <AppliesToPopover
+          <dd className="flex min-w-0 flex-wrap items-center gap-2">
+            <NewSkillAppliesTo
               environment={props.environment}
+              labelledBy={appliesToLabel}
               appliesTo={props.appliesTo}
-              appliesNow={null}
-              place={{ labelledBy: appliesToLabel }}
-              trigger={null}
-              open={choosing}
-              onOpenChange={setChoosing}
-              disabled={props.pending}
-              unavailable={null}
-              pending={false}
-              onApply={(appliesTo) => {
-                setChoosing(false);
-                props.onAppliesTo(appliesTo);
-              }}
+              disabled={pending}
+              onApply={props.onAppliesTo}
             />
-          </dd>
-          <dt id={changesLabel} className="text-muted-foreground">
-            Changes
-          </dt>
-          <dd className="min-w-0">
-            <SkillModeSelect
-              value={props.mode}
-              source={null}
-              personal={props.environment.personal}
-              disabled={props.pending}
-              memberReadOnly={props.memberReadOnly}
-              pending={false}
-              ariaLabel="Changes"
-              onChange={props.onMode}
-            />
+            {proposes ? null : (
+              <SkillModeSelect
+                value={mode}
+                options={skillModeOptions(null, props.environment.personal)}
+                disabled={pending}
+                memberReadOnly={!props.reviewer}
+                pending={false}
+                ariaLabel="Skill setting"
+                onChange={setPickedMode}
+              />
+            )}
           </dd>
         </dl>
+        {proposes ? (
+          <PullRequestLine
+            repository={repository}
+            repositories={props.repositories}
+            unread={props.repositoriesUnread}
+          />
+        ) : null}
       </div>
-      <DialogFooter>
-        <Button
-          type="button"
-          variant="outline"
-          size="default-touch"
-          disabled={props.pending}
-          onClick={props.onCancel}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          size="default-touch"
-          disabled={
-            !props.namesRead || props.nameRefused !== null || props.pending
-          }
-          onClick={props.onAdd}
-        >
-          {props.pending ? <MutedAgentSpinner /> : null}
-          Add
-        </Button>
-      </DialogFooter>
+      <AddSkillFooter
+        refusal={props.refusal?.words ?? null}
+        label={proposes ? "Open pull request" : "Add"}
+        ready={
+          list !== null &&
+          nameRefused === null &&
+          (!proposes || repository !== null)
+        }
+        pending={pending}
+        onCancel={props.onCancel}
+        onSubmit={() => props.onAdd(mode, proposes)}
+      />
     </>
   );
+}
+
+/** Where the pull request goes, or why that is not known, which keeps "Open pull request" off. */
+function PullRequestLine(props: {
+  readonly repository: SkillRepository | null;
+  readonly repositories: readonly SkillRepository[];
+  readonly unread: boolean;
+}): ReactNode {
+  const { repository } = props;
+  if (repository !== null)
+    return (
+      <p className="text-muted-foreground wrap-anywhere">
+        Becomes a pull request in{" "}
+        {followedRepositoryName(props.repositories, repository)}
+        {repository.isPublic === true ? ", which is public" : ""}.
+      </p>
+    );
+  return props.unread ? (
+    <p role="alert" className="text-ui-xs text-destructive">
+      Couldn't read which repository it goes to. Close this and try again.
+    </p>
+  ) : null;
 }
 
 /** One thing given, by its name, with its files still being read. */
@@ -1161,7 +991,7 @@ function useSkillGithub({
       ? () => {
           if (github.busy) return;
           connectRead.current = latestRead.current;
-          github.connect();
+          github.connect(null);
         }
       : null;
 

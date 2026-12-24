@@ -229,6 +229,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
       }),
       "epic.createCommentThread": keyed("epic.createCommentThread", () => ({
         threadId: `thread-${++threads}`,
+        commentId: "comment-1",
       })),
     }));
     onTestFinished(() => host.dispose());
@@ -251,7 +252,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
         },
         bridge,
         frame,
-        source: null,
+        board: { adoptedText: null, source: null },
         queryClient,
         isCurrent: () => true,
       });
@@ -370,7 +371,7 @@ async function pick(marker: number, tid: string | null): Promise<void> {
       },
       bridge,
       frame: document.createElement("iframe"),
-      source: null,
+      board: { adoptedText: null, source: null },
       queryClient: new QueryClient(),
       isCurrent: () => true,
     }),
@@ -423,7 +424,10 @@ function cloudThatShowsThePageFirst(afterWrite: () => void) {
       "epic.createCommentThread",
       ({ anchor }: CreateCommentThreadRequest) => {
         saved.push(anchor?.kind === "element" ? anchor.elementId : null);
-        return { threadId: `thread-${String(saved.length)}` };
+        return {
+          threadId: `thread-${String(saved.length)}`,
+          commentId: "comment-1",
+        };
       },
     ),
   }));

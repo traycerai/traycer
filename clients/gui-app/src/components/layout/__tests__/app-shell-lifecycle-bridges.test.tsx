@@ -347,12 +347,16 @@ describe("<AppShell /> across a form change", () => {
     expect(screen.queryByTestId("phone-tab-commands-stub")).toBeNull();
   }
 
-  // The installed app mounts a drawer beside the strip so the edge swipe still
-  // has one to open, and a pending confirmation outlives the drawer it left.
-  it("mounts the swipe drawer beside the strip and keeps a pending sign-out confirmation across a rotation in the installed app", async () => {
+  // A pending confirmation outlives the menu it was opened from.
+  it("holds the hidden sidebar in the swipe drawer and keeps a pending sign-out confirmation across a rotation in the installed app", async () => {
     await rotateToStrip();
 
-    expect(screen.getByTestId("mobile-nav-drawer-stub")).not.toBeNull();
+    expect(screen.queryByTestId("mobile-nav-drawer-stub")).toBeNull();
+    expect(
+      screen
+        .getByTestId("mobile-nav-drawer")
+        .contains(screen.getByTestId("side-tab-strip")),
+    ).toBe(true);
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
   });
 

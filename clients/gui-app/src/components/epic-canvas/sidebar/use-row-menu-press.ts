@@ -7,8 +7,11 @@ import {
   type TouchEvent,
 } from "react";
 
-/** Radix `ContextMenuTrigger`'s touch and pen long-press delay. */
-const LONG_PRESS_MS = 700;
+/**
+ * Radix `ContextMenuTrigger`'s touch and pen long-press delay. A task panel
+ * row lifts for a drag at the same moment (`EpicCanvasTouchSensor`).
+ */
+export const LONG_PRESS_MS = 700;
 
 /** A gesture that asks for a row's menu: what made it, where, on which row. */
 export interface RowMenuPress {

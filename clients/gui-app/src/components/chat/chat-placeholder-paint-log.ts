@@ -1,4 +1,11 @@
-import { createContext, use, useEffect, type RefObject } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type RefObject,
+} from "react";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { appLogger } from "@/lib/logger";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -20,18 +27,33 @@ export const PlaceholderPaintLogContext =
   createContext<PlaceholderPaintLogSource | null>(null);
 
 /**
- * Records a placeholder painted in front of a reader at the end of the chat:
- * what it stood for, the index's state, and how long it stayed. Rows a reader
- * scrolled to are expected to load and are not recorded.
+ * Whether placeholders keep their space but paint nothing. Set at the end of a
+ * bot's chat, under a message already drawn: most rows there draw nothing once
+ * loaded, so a painted one would only flash. A reader who scrolls up to rows
+ * still loading sees them painted.
+ */
+export const BlankPlaceholdersContext = createContext(false);
+
+/**
+ * Records a placeholder in front of a reader at the end of the chat: what it
+ * stood for, whether it was painted, the index's state, and how long it stayed.
+ * Rows a reader scrolled to are expected to load and are not recorded.
  */
 export function usePlaceholderPaintLog(
   rowRef: RefObject<HTMLElement | null>,
   entry: RowSkeletonEntry | null,
   ordinal: number,
+  painted: boolean,
 ): void {
   const source = use(PlaceholderPaintLogContext);
   const rowId = entry?.rowId ?? null;
   const role = entry?.role ?? null;
+  // Read when the row comes on screen. Observing again on a change would record
+  // a row the reader had already scrolled to.
+  const paintedRef = useRef(painted);
+  useLayoutEffect(() => {
+    paintedRef.current = painted;
+  }, [painted]);
   useEffect(() => {
     const row = rowRef.current;
     if (source === null || !source.visible || row === null) return;
@@ -46,6 +68,7 @@ export function usePlaceholderPaintLog(
         ordinal,
         rowId,
         role,
+        painted: paintedRef.current,
         rowCount: transcript.rowCount,
         epoch: transcript.epoch,
         invalidated: transcript.invalidated,

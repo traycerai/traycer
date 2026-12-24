@@ -54,7 +54,10 @@ import {
   hostPolicyWritable,
   useHostPolicyWriteRoute,
 } from "@/hooks/auth/use-host-policy-write-route";
-import type { HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
+import {
+  hostOverviewTabFillsPane,
+  type HostOverviewTab,
+} from "@/components/settings/panels/host-overview.definitions";
 import {
   HostOverviewHeaderActions,
   HostOverviewNameAction,
@@ -70,6 +73,7 @@ import {
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
+import { sandboxWakeIdentity } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import {
@@ -183,7 +187,10 @@ import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import type { HostRestartRequestResult } from "@traycer-clients/shared/platform/runner-host";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
+import {
+  hostListedOffline,
+  isHostScopeUsable,
+} from "@/components/settings/host-scope/host-scope-status";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
   isUnenrolledSandboxOption,
@@ -288,8 +295,18 @@ export function HostOverviewPanel(props: {
   const focusKey = useHostsPageStore((state) => state.focusKey);
   const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
+  // Another host the account lists as offline is not asked for its held plan: the
+  // read needs only an address, which an offline host keeps, so it would dial it.
+  // This app failing to reach a host is not enough: one that holds a plan refuses
+  // ordinary sessions, and its owner needs the notice to remove it.
+  const accountListsOffline =
+    host !== null &&
+    hostListedOffline(host) &&
+    host.item?.status.connectivity === "offline";
   // Only the owner or a team Admin or Editor can read a held plan.
-  const previousAccount = useHostPreviousAccount(scope.hostId);
+  const previousAccount = useHostPreviousAccount(
+    accountListsOffline ? null : scope.hostId,
+  );
   const localDoor = useHostDoorState(
     host?.isLocalMachine || host?.entry?.kind === "local" ? host.hostId : null,
   );
@@ -463,10 +480,13 @@ export function HostOverviewPanel(props: {
     setRestartConfirm(restartViaForceFallback ? "bridge" : "cooperative");
   };
 
+  const sandboxSummary = host?.sandbox?.summary ?? null;
   const statusQuery = useHostOverviewStatusQuery({
     client,
     enabled: usable,
     hostId: scope.hostId,
+    cacheKeyIdentity:
+      sandboxSummary === null ? undefined : sandboxWakeIdentity(sandboxSummary),
   });
   useRefreshOverviewStatusOnSessionActivity({
     hostId: scope.hostId,
@@ -2109,6 +2129,11 @@ export function HostOverviewPanel(props: {
       isLocalSettingsHost={isLocalSettingsHost}
       retryInventory={retryInventory}
       sandbox={host.sandbox}
+      sessions={
+        usable && !statusQuery.isError
+          ? (statusQuery.data?.sessions ?? null)
+          : null
+      }
       inventoryBinding={inventoryBinding}
       about={
         registryItem === null
@@ -2183,7 +2208,7 @@ export function HostOverviewPanel(props: {
     />
   );
   const worktreesTab = (
-    <HostOverviewTabSections>
+    <HostOverviewTabSections fillsPane>
       <HostWorktreesTab scope={scope} />
     </HostOverviewTabSections>
   );
@@ -2317,6 +2342,7 @@ export function HostOverviewPanel(props: {
         healthAction={<HostUpdateRequiredSlot host={host} />}
         lifecycleLine={host.isLocalMachine ? <HostLifecycleModeLine /> : null}
         embedded={embedded}
+        fillsPane={hostOverviewTabFillsPane(props.tab)}
       >
         {notices}
         {host.sandbox === null ? null : (

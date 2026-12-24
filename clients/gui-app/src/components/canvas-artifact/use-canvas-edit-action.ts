@@ -3,31 +3,22 @@ import type {
   ArtboardEdit,
   EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
+import { BoardStillSavingError } from "@/lib/comments/board-file-order";
+import { MAY_BE_IN_FILE } from "./artboard-edit-refusals";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import { useArtboardEdit } from "./use-artboard-edit";
-import { isCanvasStructureEdit } from "./canvas-structure-identity";
 import {
-  sameCanvasElement,
+  isSelectedOnCanvas,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "./canvas-selection-store";
 
 export function canvasSelectionIsCurrent(target: CanvasSelection): boolean {
-  const state = useCanvasSelectionStore.getState();
-  const current = state.selection;
   return (
-    state.pendingPick === null &&
-    current !== null &&
-    current.artifactId === target.artifactId &&
-    current.boardPath === target.boardPath &&
-    current.servedSha256 === target.servedSha256 &&
-    sameCanvasElement(current.element, target.element)
+    useCanvasSelectionStore.getState().pendingPick === null &&
+    isSelectedOnCanvas(target)
   );
 }
-
-const MAY_BE_IN_FILE: ReadonlySet<string> = new Set([
-  "outcome-unknown",
-  "accepted-pending",
-]);
 
 type SavedCanvasEdit = Extract<EpicEditArtboardResponse, { ok: true }>;
 
@@ -43,16 +34,19 @@ const EDIT_MAY_BE_SAVED =
   "The change may have been saved. Check the page before making another edit.";
 
 /** The message for an edit that failed without the host's refusal. */
-export function canvasEditFailureMessage(mayBeSaved: boolean): string {
+function canvasEditFailureMessage(mayBeSaved: boolean): string {
   return mayBeSaved
     ? EDIT_MAY_BE_SAVED
     : "The change could not be saved. Try again.";
 }
 
-export function useCanvasEditAction(artifactId: string) {
+export function useCanvasEditAction(
+  artifactId: string,
+  revisions: LiveBoardRevisions,
+) {
   // An edit can outlive the control that sent it, so the save runs even after
   // unmount; only its message is then moot.
-  const mutation = useArtboardEdit(artifactId);
+  const mutation = useArtboardEdit(artifactId, revisions);
   const [message, setMessage] = useState<string | null>(null);
   const attempt = async (
     selection: CanvasSelection,
@@ -67,39 +61,24 @@ export function useCanvasEditAction(artifactId: string) {
     }
     try {
       setMessage(null);
-      const result = await mutation.mutateAsync({
-        selection,
-        edit,
-        ...(isCanvasStructureEdit(edit)
-          ? {
-              structureGeneration:
-                useCanvasSelectionStore.getState().generation,
-            }
-          : {}),
-      });
+      const result = await mutation.mutateAsync({ selection, edit });
       if (result.ok) return result;
       setMessage(result.detail);
       return MAY_BE_IN_FILE.has(result.reason) ? "unknown" : null;
     } catch (error) {
       const mayBeSaved = mutation.mayBeSaved(error);
-      setMessage(canvasEditFailureMessage(mayBeSaved));
+      setMessage(
+        error instanceof BoardStillSavingError
+          ? error.message
+          : canvasEditFailureMessage(mayBeSaved),
+      );
       return mayBeSaved ? "unknown" : null;
     }
   };
-  /** The host's answer once it saved the edit, else `null`. */
-  const apply = async (
-    selection: CanvasSelection,
-    edit: ArtboardEdit,
-  ): Promise<SavedCanvasEdit | null> => {
-    const result = await attempt(selection, edit);
-    return result === "unknown" ? null : result;
-  };
   return {
     attempt,
-    apply,
     message,
     setMessage,
     pending: mutation.isPending,
-    computerNeeded: mutation.computerNeeded,
   };
 }

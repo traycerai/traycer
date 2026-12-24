@@ -387,6 +387,20 @@ export interface DocCoverageAckEvent {
 }
 
 /**
+ * The authority took in nothing of the placing `placedId`, nor of anything this
+ * client sent after it, and takes in nothing more on this subscription: it has
+ * taken in another server's revision since the copy the edits were placed on.
+ * The replica starts over on a fresh copy.
+ */
+export interface DocPlacedRefusedEvent {
+  readonly kind: "doc-placed-refused";
+  readonly authorityEpoch: string;
+  readonly docId: string;
+  readonly docGuid: string;
+  readonly placedId: string;
+}
+
+/**
  * Presence for one doc. Ephemeral by class - never replayed from a durable
  * store - but buffered briefly for a cold doc so a collaborator already sitting
  * in the body is visible the moment it materialises instead of after their next
@@ -497,6 +511,7 @@ export type DocReplicaEvent =
   | DocSnapshotEvent
   | DocUpdateEvent
   | DocCoverageAckEvent
+  | DocPlacedRefusedEvent
   | DocAwarenessEvent
   | DocReadyEvent
   | DocUnavailableEvent

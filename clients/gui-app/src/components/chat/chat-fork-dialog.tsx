@@ -49,8 +49,8 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
-  hostRunsOlderTraycer,
-  olderComputerCreateRefusal,
+  hostNeedsUpdateToStart,
+  useNeedsUpdateToStartNotice,
   useOlderTraycerHostIds,
 } from "@/lib/bots-in-tasks/older-computer";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
@@ -513,9 +513,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // Ahead of every build and publication fact, a same-computer fork included:
   // nothing started there could be written to from here.
   const destinationOlderRefusal =
-    destinationHostId !== null && olderHostIds.has(destinationHostId)
-      ? olderComputerCreateRefusal(epicId, destinationHostId)
-      : null;
+    useNeedsUpdateToStartNotice(destinationHostId);
   let selectedHostSupport: ChatForkTargetSupport = { kind: "supported" };
   if (destinationOlderRefusal !== null) {
     selectedHostSupport = {
@@ -1310,7 +1308,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       onSelect: selectHostId,
       refusalByHostId: hostRefusals,
       canPickAtDispatch: (hostId) => {
-        if (hostRunsOlderTraycer(hostId)) return false;
+        if (hostNeedsUpdateToStart(hostId)) return false;
         if (hostId === tabHostId) return true;
         if (
           chatForkTargetSupport(

@@ -244,6 +244,7 @@ vi.mock("../../browser-view/browser-view-manager", async () => {
         const debugSessions = new BrowserViewDebugSessions({
           onDetached: () => undefined,
           isOnScreen: () => false,
+          isPageChanging: () => false,
         });
         let births = 0;
         this.provisioning = new BrowserViewProvisioning({

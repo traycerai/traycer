@@ -7,6 +7,7 @@ import {
   captureDraftOwnerLifetime,
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
+import { insertedText } from "@/lib/comments/board-file-order";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
   attachCanvasAnnotation,
@@ -28,7 +29,11 @@ export function canvasSelectionAnnotationRecord(
   source: EpicReadArtifactObjectResponse | undefined,
   comment: string,
 ): CanvasAnnotationRecord {
-  if (!selection.element.generated && source?.kind !== "text")
+  // The computer reports a text it saved, or an id, seconds later.
+  const text =
+    insertedText(selection, selection.servedSha256) ??
+    (source?.kind === "text" ? source.text : null);
+  if (!selection.element.generated && text === null)
     throw new Error("The artboard source is still loading. Try again.");
   return {
     kind: "browser-annotation",
@@ -43,12 +48,7 @@ export function canvasSelectionAnnotationRecord(
     capturedAt: Date.now(),
     comment,
     counts: { elements: 1, regions: 0, strokes: 0 },
-    elements: [
-      canvasAnnotationElement(
-        selection,
-        source?.kind === "text" ? source.text : null,
-      ),
-    ],
+    elements: [canvasAnnotationElement(selection, text)],
     imageFileName: null,
     imageHash: null,
     droppedElementCount: 0,

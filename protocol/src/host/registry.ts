@@ -770,13 +770,19 @@ import {
 } from "@traycer/protocol/host/port-forward";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
-import { chatFindV10 } from "@traycer/protocol/host/chat-find/contracts";
+import {
+  chatFindUpgradeV10ToV11,
+  chatFindV10,
+  chatFindV11,
+} from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
   chatSearchUpgradeV11ToV12,
+  chatSearchUpgradeV12ToV13,
   chatSearchV10,
   chatSearchV11,
   chatSearchV12,
+  chatSearchV13,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   a2aReviewDecideV10,
@@ -830,10 +836,12 @@ import {
   hostUsageSummaryUpgradeV10ToV20,
   hostUsageSummaryUpgradeV20ToV30,
   hostUsageSummaryUpgradeV30ToV40,
-  hostUsageSummaryDowngradeV40ToV10,
-  hostUsageSummaryDowngradeV40ToV20,
-  hostUsageSummaryDowngradeV40ToV30,
+  hostUsageSummaryUpgradeV40ToV41,
+  hostUsageSummaryDowngradeV41ToV10,
+  hostUsageSummaryDowngradeV41ToV20,
+  hostUsageSummaryDowngradeV41ToV30,
   hostUsageSummaryV40,
+  hostUsageSummaryV41,
   hostUsageSummaryV10,
   hostUsageSummaryV20,
   hostUsageSummaryV30,
@@ -938,8 +946,10 @@ import {
   epicCreateCommentThreadV11,
   epicCreateCommentThreadV12,
   epicCreateCommentThreadV13,
+  epicCreateCommentThreadV14,
   epicCreateCommentThreadUpgradeV11ToV12,
   epicCreateCommentThreadUpgradeV12ToV13,
+  epicCreateCommentThreadUpgradeV13ToV14,
   epicCreateCommentThreadUpgradeV10ToV11,
   epicCreateV10,
   epicCreateV11,
@@ -995,7 +1005,9 @@ import {
   epicListChatRecordsV115,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
+  epicReadThreadStartsUpgradeV10ToV11,
   epicReadThreadStartsV10,
+  epicReadThreadStartsV11,
   epicListChatPublicationTargetsV10,
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV13,
@@ -1234,6 +1246,7 @@ import {
   browserSessionsV29,
   browserSessionsV210,
   browserSessionsV211,
+  browserSessionsV212,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -8677,17 +8690,21 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
     },
     4: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostUsageSummaryV40,
           upgradeFromPreviousVersion: hostUsageSummaryUpgradeV30ToV40,
         },
+        1: {
+          contract: hostUsageSummaryV41,
+          upgradeFromPreviousVersion: hostUsageSummaryUpgradeV40ToV41,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostUsageSummaryDowngradeV40ToV10,
-        2: hostUsageSummaryDowngradeV40ToV20,
-        3: hostUsageSummaryDowngradeV40ToV30,
+        1: hostUsageSummaryDowngradeV41ToV10,
+        2: hostUsageSummaryDowngradeV41ToV20,
+        3: hostUsageSummaryDowngradeV41ToV30,
       },
     },
   },
@@ -9089,9 +9106,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.find": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatFindV10, upgradeFromPreviousVersion: null },
+        // A request names the text to match.
+        1: {
+          contract: chatFindV11,
+          upgradeFromPreviousVersion: chatFindUpgradeV10ToV11,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -9101,7 +9123,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
         // The `reply` tier and the `person` role filter. Response growth is
@@ -9116,6 +9138,11 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         2: {
           contract: chatSearchV12,
           upgradeFromPreviousVersion: chatSearchUpgradeV11ToV12,
+        },
+        // Each match says what kind of chat it is in, and of which bot.
+        3: {
+          contract: chatSearchV13,
+          upgradeFromPreviousVersion: chatSearchUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -10771,11 +10798,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // old peer answers E_HOST_UNSUPPORTED and the app claims nothing either way.
   "epic.readThreadStarts": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicReadThreadStartsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicReadThreadStartsV11,
+          upgradeFromPreviousVersion: epicReadThreadStartsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10899,7 +10930,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicCreateCommentThreadV10,
@@ -10919,6 +10950,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         3: {
           contract: epicCreateCommentThreadV13,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV12ToV13,
+        },
+        // 1.4 adds the caller's ids and the element id insert. An older host
+        // drops `ids` and mints its own. It drops `insert` but keeps
+        // `anchor.elementId` (1.2 and 1.3; below that the whole anchor goes),
+        // so it saves a comment on an id it never wrote to the page.
+        4: {
+          contract: epicCreateCommentThreadV14,
+          upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -16939,7 +16978,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16989,6 +17028,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         9: { contract: browserSessionsV29 },
         10: { contract: browserSessionsV210 },
         11: { contract: browserSessionsV211 },
+        12: { contract: browserSessionsV212 },
       },
     },
   },

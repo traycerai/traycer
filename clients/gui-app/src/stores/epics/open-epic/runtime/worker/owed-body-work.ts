@@ -14,7 +14,17 @@ import type {
   ServedBlock,
 } from "@/lib/editor/place-uncovered-body-changes";
 import type { ServedBody } from "./served-body";
-import type { ArrivedEdits } from "../session-records";
+import type {
+  ArrivedEdits,
+  SessionRecords,
+  UnansweredDeletes,
+} from "../session-records";
+import {
+  OwnBodyEdits,
+  type OwnEditId,
+  type OwnEditPlacement,
+  type PlacedSessions,
+} from "./own-body-edits";
 import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   bodyBatchContainsProof,
@@ -199,8 +209,8 @@ export interface PlacedEditNotes {
   /** Starts to note a place. Nothing waits for it. */
   readonly add: (placement: EditPlacement) => void;
   /**
-   * The device has neither the newest note nor a mark that it is missing:
-   * after a restart the edit would seem never to have been placed there.
+   * The device does not have the newest note yet: after a restart the edit
+   * would seem never to have been placed there.
    */
   readonly areLost: () => boolean;
 }
@@ -256,6 +266,7 @@ interface BodyPeerMatch {
   readonly sequence: number;
   readonly kind: "peer-match";
   readonly sourceGuid: string;
+  readonly placedIn: string;
   readonly after: Y.Snapshot;
   readonly seed: Y.Snapshot;
 }
@@ -448,7 +459,7 @@ interface PlacementTarget {
   readonly attempt?: BodyCarryAttempt | undefined;
   readonly served?: ServedBody | undefined;
   /** Undefined where the server said which edits of the source arrived. */
-  readonly takenBack?: Y.Snapshot["ds"] | undefined;
+  readonly unanswered?: UnansweredDeletes | undefined;
   readonly readSource: ReadSnapshot;
   readonly raw: Uint8Array | undefined;
   readonly authority: Y.Snapshot | null;
@@ -460,11 +471,8 @@ export interface BodyReplayBlocks {
   readonly translated: Map<string, BodyBlockTarget>;
   readonly served: ServedBlock | undefined;
   readonly client: number | undefined;
-  /**
-   * What the writer typed and deleted again, where the server does not say
-   * which of their edits arrived. It is not typed again.
-   */
-  readonly takenBack: Y.Snapshot["ds"] | undefined;
+  /** Undefined where the server said which of the writer's edits arrived. */
+  readonly unanswered: UnansweredDeletes | undefined;
 }
 
 type Translate = (
@@ -474,11 +482,26 @@ type Translate = (
 ) => Translation;
 
 interface BindingWork {
+  readonly binding: string | undefined;
+  readonly own: OwnBodyEdits;
   /** The kept edits, by their sequence. */
   readonly followed: Map<number, FollowedEdit>;
   readonly writes: BodyWrite[];
   readonly correspondence: Map<string, BlockCorrespondence[]>;
   readonly covered: Map<string, number>;
+}
+
+function ownPlacement(
+  { binding }: BindingWork,
+  proof: PlacementProof,
+): readonly [OwnEditId, OwnEditPlacement] {
+  const { placedIn, sequence, sourceGuid } = proof;
+  const id = { binding, docGuid: sourceGuid, sequence };
+  if (proof.kind === "peer-match")
+    return [id, { kind: "recognised", placedIn }];
+  return proof.native
+    ? [id, { kind: "native", placedIn }]
+    : [id, { kind: "translated", placedIn, update: proof.bytes }];
 }
 
 /** Notes where a whole edit went, unless that is where it was typed. */
@@ -498,6 +521,7 @@ function retainPlacement(
     binding.writes.push(proof);
     notePlacement(binding, proof);
   }
+  binding.own.place(...ownPlacement(binding, proof));
   for (const [source, target] of blocks ?? []) {
     const previous = binding.correspondence.get(source);
     const entry = { target, proof };
@@ -521,6 +545,13 @@ export class BodyCarryAttempt {
     const earlier = this.pending.get(binding);
     if (earlier === undefined) this.pending.set(binding, [placement]);
     else earlier.push(placement);
+  }
+
+  /** What this attempt placed and has not offered. */
+  reserved(): (readonly [OwnEditId, OwnEditPlacement])[] {
+    return [...this.pending].flatMap(([binding, placements]) =>
+      placements.map(({ proof }) => ownPlacement(binding, proof)),
+    );
   }
 
   offered(): void {
@@ -914,6 +945,13 @@ function namesContent({ structs, deletes }: BodyBatchProof): boolean {
   return structs.size > 0 || deletes.clients.size > 0;
 }
 
+/** An edit to place once more, from before its refused placing. */
+export interface RefusedEdit {
+  readonly binding: string | undefined;
+  readonly source: ArtifactBodyReplaySource;
+  readonly raw: Uint8Array | undefined;
+}
+
 /** Whether an edit is shown to have arrived at one of `places`. */
 function arrivedAt(
   places: readonly EditPlacement[],
@@ -948,11 +986,93 @@ function showsArrivals(
 export class OwedBodyWork {
   pendingApplication: Promise<void> | null = null;
   private readonly bindings = new Map<string | undefined, BindingWork>();
+  /** Writes the server refused. Only a document that holds one can reuse it. */
+  private readonly refused = new WeakSet<BodyWrite>();
+  private own = new OwnBodyEdits();
+
+  /** Work on this window's edits of an artifact, which outlive the work. */
+  static on(own: OwnBodyEdits): OwedBodyWork {
+    const work = new OwedBodyWork();
+    work.own = own;
+    return work;
+  }
+
+  /** Records an edit as the writer typed it, for {@link readPlaced}. */
+  noteTyped(
+    binding: string | undefined,
+    source: ArtifactBodyReplaySource,
+    update: Uint8Array,
+  ): void {
+    const { sourceDocGuid, includedLocalSequence, restored } = source;
+    this.own.typed(
+      { binding, docGuid: sourceDocGuid, sequence: includedLocalSequence },
+      update,
+      restored,
+    );
+  }
+
+  /**
+   * The edits whose placing in `docGuid` the server refused and that were not
+   * placed there again, in the order they were placed.
+   */
+  refusedEdits(docGuid: string): RefusedEdit[] {
+    return [...this.bindings].flatMap(([binding, { writes }]) => {
+      const placed = new Map<string, BodyWrite[]>();
+      for (const write of writes) {
+        if (write.placedIn !== docGuid) continue;
+        const key = JSON.stringify([write.sourceGuid, write.sequence]);
+        placed.set(key, [...(placed.get(key) ?? []), write]);
+      }
+      return [...placed.values()].flatMap((edit) => {
+        if (!edit.every((write) => this.refused.has(write))) return [];
+        const { sourceGuid, sequence, start } = edit[0];
+        const { endpoint } = edit[edit.length - 1];
+        const own = this.own.read({ binding, docGuid: sourceGuid, sequence });
+        const source: ArtifactBodyReplaySource = {
+          sourceDocGuid: sourceGuid,
+          includedLocalSequence: sequence,
+          baseUpdate: start,
+          localUpdate: endpoint,
+          restored: own?.restored,
+        };
+        return [{ binding, source, raw: own?.typed ?? undefined }];
+      });
+    });
+  }
+
+  /** What this window can state of its earlier documents, placed on `doc`. */
+  readPlaced(
+    doc: Y.Doc,
+    docGuid: string,
+    {
+      records,
+      attempt,
+    }: { records: SessionRecords; attempt: BodyCarryAttempt | undefined },
+  ): PlacedSessions {
+    return this.own.readPlaced(
+      { docGuid, holds: Y.snapshot(doc), records },
+      attempt?.reserved() ?? [],
+    );
+  }
+
+  /** The server refused a placing in `docGuid`, whose copy now is `holds`. */
+  refusePlaced(docGuid: string, holds: Y.Snapshot | null): void {
+    this.own.refuse(docGuid);
+    for (const { writes } of this.bindings.values())
+      for (const write of writes)
+        if (
+          write.placedIn === docGuid &&
+          (holds === null || !snapshotContainsBodyProof(holds, write.proof))
+        )
+          this.refused.add(write);
+  }
 
   private retainBinding(binding: string | undefined) {
     const retained = this.bindings.get(binding);
     if (retained !== undefined) return retained;
     const created: BindingWork = {
+      binding,
+      own: this.own,
       followed: new Map(),
       writes: [],
       correspondence: new Map(),
@@ -994,11 +1114,15 @@ export class OwedBodyWork {
       }
   }
 
-  /** The documents this work was placed in, the oldest first. */
+  /**
+   * The documents this window's edits were typed or placed in, the oldest
+   * first.
+   */
   placedDocuments(): Set<string> {
     const documents = new Set<string>();
     for (const { places } of this.notedEarlier())
       for (const { docGuid } of places) documents.add(docGuid);
+    for (const docGuid of this.own.documents()) documents.add(docGuid);
     for (const { writes } of this.bindings.values())
       for (const { placedIn } of writes) documents.add(placedIn);
     return documents;
@@ -1404,7 +1528,7 @@ export class OwedBodyWork {
             }),
             translated,
             ...servedBlocks(plan.target.served),
-            takenBack: plan.target.takenBack,
+            unanswered: plan.target.unanswered,
           },
         );
         if (result.kind === "unplaced") return false;
@@ -1423,6 +1547,7 @@ export class OwedBodyWork {
               kind: "peer-match",
               sequence: source.includedLocalSequence,
               sourceGuid: source.sourceDocGuid,
+              placedIn: staging.candidateGuid,
               after: to,
               seed: candidate,
             },
@@ -1489,6 +1614,11 @@ export class OwedBodyWork {
       // Without the server's copy only this candidate can show the write.
       if (available === null)
         return !write.native && snapshotContainsBodyProof(seed, write.proof);
+      if (
+        this.refused.has(write) &&
+        !snapshotContainsBodyProof(available, write.proof)
+      )
+        return false;
       if (write.native)
         return snapshotExtendsNatively(available, write.before, write.after);
       return (

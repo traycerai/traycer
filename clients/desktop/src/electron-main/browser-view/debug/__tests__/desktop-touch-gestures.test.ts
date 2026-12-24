@@ -38,7 +38,8 @@ const ROW_HEIGHT = 20;
 /**
  * The offset a page finds at a point of text it drew in `rows`, 8 px a
  * character, the point counted from the text's corner. At a row's left edge it
- * is that row's first offset, which at a break is where the row above ends.
+ * is that row's first offset, which at a break is where the row above ends. At
+ * a row's right edge it is the offset before that row's line break.
  */
 function offsetInRows(rows: readonly string[], x: number, y: number): number {
   const row = Math.max(
@@ -46,7 +47,8 @@ function offsetInRows(rows: readonly string[], x: number, y: number): number {
     Math.min(rows.length - 1, Math.floor(y / ROW_HEIGHT)),
   );
   const rowStart = rows.slice(0, row).join("").length;
-  const column = Math.max(0, Math.min(rows[row].length, Math.round(x / 8)));
+  const end = rows[row].replace(/\n$/, "").length;
+  const column = Math.max(0, Math.min(end, Math.round(x / 8)));
   return rowStart + column;
 }
 
@@ -115,6 +117,8 @@ class FakeNode {
   clientHeight = 32;
   offsetHeight = 32;
   scrollHeight = 32;
+  /** A right-to-left row is drawn mirrored in the box. */
+  rightToLeft = false;
   scrollLeft = 0;
   scrollTop = 0;
   firstChild: FakeNode | null = null;
@@ -232,6 +236,10 @@ class TouchGesturesVmHarness {
   } | null = null;
   /** How often the page was asked for the caret under a point. */
   caretAsks = 0;
+  /** Something lies over the page from this x rightwards. */
+  coveredFromX = Number.POSITIVE_INFINITY;
+  /** The width `measureText` gives each character. */
+  charWidth = 8;
   private heldAnswer: {
     readonly matches: (command: RecordedCommand) => boolean;
     readonly reached: () => void;
@@ -240,6 +248,8 @@ class TouchGesturesVmHarness {
   private hitResolver: (x: number, y: number) => FakeNode;
   private bindingName: string | null = null;
   private nextContextId = 20;
+  /** Whether the tab is on its way to another document. */
+  pageChanging = false;
   private gestureContextId: number | null = null;
   private vmScope: Record<string, unknown> | null = null;
   private unsubGestures: (() => void) | null = null;
@@ -302,6 +312,10 @@ class TouchGesturesVmHarness {
       webContents: this.webContents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => this.pageChanging,
+    });
+    Object.defineProperty(this.webContents, "mainFrame", {
+      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
     });
     const sink: DesktopTouchGesturesObserverSink = {
       touchGesture: (report) => {
@@ -660,6 +674,10 @@ class TouchGesturesVmHarness {
       string,
       Array<(event: Record<string, unknown>) => void>
     >();
+    const fontListeners = new Map<
+      string,
+      Array<(event: Record<string, unknown>) => void>
+    >();
     const self = this;
     const selectionObj = this.buildSelectionObject();
 
@@ -703,7 +721,9 @@ class TouchGesturesVmHarness {
         getContext() {
           return {
             font: "",
-            measureText: (text: string) => ({ width: text.length * 8 }),
+            measureText: (text: string) => ({
+              width: text.length * self.charWidth,
+            }),
           };
         }
       },
@@ -729,6 +749,7 @@ class TouchGesturesVmHarness {
         paddingBottom: "0px",
         lineHeight: "20px",
         whiteSpace: el.style.whiteSpace,
+        direction: el.rightToLeft ? "rtl" : "ltr",
       }),
       addEventListener: (
         type: string,
@@ -742,6 +763,16 @@ class TouchGesturesVmHarness {
         documentElement: this.html,
         body: this.body,
         designMode: "off",
+        fonts: {
+          addEventListener: (
+            type: string,
+            fn: (event: Record<string, unknown>) => void,
+          ) => {
+            const list = fontListeners.get(type) ?? [];
+            list.push(fn);
+            fontListeners.set(type, list);
+          },
+        },
         get activeElement() {
           return self.activeElement;
         },
@@ -757,6 +788,9 @@ class TouchGesturesVmHarness {
         caretPositionFromPoint: (x: number, y: number) => {
           self.caretAsks += 1;
           if (self.caretUnderPoint !== undefined) return self.caretUnderPoint;
+          if (x >= self.coveredFromX) {
+            return { offsetNode: self.paragraphText, offset: 0 };
+          }
           if (self.drawnText !== null) {
             const { offsetNode, element, rows } = self.drawnText;
             const { rect, scrollLeft, scrollTop } = element;
@@ -765,9 +799,10 @@ class TouchGesturesVmHarness {
               rect.left +
               element.clientLeft +
               parseFloat(element.style.paddingLeft);
+            const across = x - textLeft + scrollLeft;
             const offset = offsetInRows(
               rows,
-              x - textLeft + scrollLeft,
+              element.rightToLeft ? element.clientWidth - across : across,
               y - rect.top + scrollTop,
             );
             return { offsetNode, offset };
@@ -867,6 +902,7 @@ class TouchGesturesVmHarness {
         };
         for (const fn of docListeners.get(evType) ?? []) fn(ev);
         for (const fn of winListeners.get(evType) ?? []) fn(ev);
+        for (const fn of fontListeners.get(evType) ?? []) fn(ev);
         return ev;
       },
     };
@@ -1111,6 +1147,7 @@ function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
   const debugSessions = new BrowserViewDebugSessions({
     onDetached: () => undefined,
     isOnScreen: () => false,
+    isPageChanging: () => false,
   });
   const annotations = new BrowserViewAnnotationHost({
     entries,
@@ -1189,6 +1226,35 @@ function dispatchTouch(
   };
   session.touchArrived(command);
   return session.dispatch(ROOT_TARGET, command);
+}
+
+/** The page finished loading, and its gesture script runs. */
+async function settlePage(harness: TouchGesturesVmHarness): Promise<void> {
+  harness.session.notifyTouchNavigationSettled();
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** A finger flicks up and lifts; the page's scrolls that follow are its glide. */
+async function flick(harness: TouchGesturesVmHarness): Promise<void> {
+  await dispatchTouch(harness.session, "touchStart", [
+    { id: 4, x: 200, y: 400 },
+  ]);
+  await dispatchTouch(harness.session, "touchMove", [
+    { id: 4, x: 200, y: 300 },
+  ]);
+  await dispatchTouch(harness.session, "touchEnd", []);
+}
+
+/** The page's second scroll after a lift is what tells a glide from a settle. */
+function coast(harness: TouchGesturesVmHarness): void {
+  harness.emitGuestEvent("scroll", undefined);
+  harness.emitGuestEvent("scroll", undefined);
+}
+
+/** As the tab's commit is told: the old page took touches until now. */
+function commitNavigation(harness: TouchGesturesVmHarness): void {
+  harness.session.notifyTouchNavigationStarted();
+  harness.session.notifyDocumentCommitted();
 }
 
 describe("DesktopTouchGestures", () => {
@@ -1347,6 +1413,33 @@ describe("DesktopTouchGestures", () => {
         (command) => command.method === "Input.dispatchMouseEvent",
       ),
     ).toEqual([]);
+    release();
+  });
+
+  it("starts no long press from a finger that met a page load, one that ended without a new page too, and starts one from the next", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    // A download, or a 204: the load stops and the page stays.
+    harness.pageChanging = false;
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 1, x: 42, y: 170 },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(harness.contextMenuClicks).toHaveLength(1);
     release();
   });
 
@@ -1591,6 +1684,106 @@ describe("DesktopTouchGestures", () => {
     harness.session.notifyTouchNavigationStarted();
 
     expect(menuReports(harness)).toEqual([]);
+    release();
+  });
+
+  it("reports a glide that begins while the next page loads", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+
+    await flick(harness);
+    coast(harness);
+    expect(harness.glideEvents).toEqual([true]);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("does not report a running glide as ended when a navigation starts", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    await flick(harness);
+    coast(harness);
+
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    expect(harness.glideEvents).toEqual([true]);
+
+    // The old page is still the one on screen, and says when it came to rest.
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("ends a running glide once when the next page commits", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    await flick(harness);
+    coast(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    expect(harness.glideEvents).toEqual([true]);
+
+    harness.pageChanging = false;
+    commitNavigation(harness);
+    expect(harness.glideEvents).toEqual([true, false]);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("takes no glide report from the old page once the next one committed", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await flick(harness);
+
+    harness.pageChanging = false;
+    commitNavigation(harness);
+    coast(harness);
+
+    expect(harness.glideEvents).toEqual([]);
+    release();
+  });
+
+  it("reports the page's glides after a load that stopped without a new page, before and after its script is installed again", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await flick(harness);
+
+    // A download, or a 204: the load stops and the page stays.
+    harness.pageChanging = false;
+    const install = harness.holdAnswer(
+      ({ method, params }) =>
+        method === "Runtime.addBinding" &&
+        String(params["name"]).includes("TouchGesture"),
+    );
+    harness.session.notifyTouchNavigationSettled();
+    await install.reached;
+    coast(harness);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+
+    install.release();
+    await vi.advanceTimersByTimeAsync(0);
+    await flick(harness);
+    coast(harness);
+    expect(harness.glideEvents).toEqual([true, false, true]);
     release();
   });
 
@@ -2714,6 +2907,186 @@ describe("DesktopTouchGestures", () => {
         release();
       },
     );
+
+    // Only the first row shows: the end is on it, or hidden below the box.
+    it.each([
+      {
+        name: "puts the end handle below the textarea when a blank line follows the visible row",
+        rows: ["a\n", "\n", "b"],
+        width: 120,
+        selected: [0, 3],
+        press: { x: 28, y: 110 },
+        expected: handles(20, 100, 20, 140),
+      },
+      {
+        name: "puts the end handle below the textarea when a line break and a space follow the visible row",
+        rows: ["abc\n", " def"],
+        width: 120,
+        selected: [0, 5],
+        press: { x: 36, y: 110 },
+        expected: handles(20, 100, 28, 120),
+      },
+      {
+        name: "keeps the end handle on the visible row when only its line break follows",
+        rows: ["abc\n", "def"],
+        width: 120,
+        selected: [0, 4],
+        press: { x: 36, y: 110 },
+        expected: handles(20, 100, 52, 100),
+      },
+      {
+        // The space hangs past the box's right edge.
+        name: "keeps the end handle on the visible row when a space and its line break follow",
+        rows: ["abc \n", "def"],
+        width: 24,
+        selected: [0, 5],
+        press: { x: 36, y: 110 },
+        expected: handles(20, 100, 60, 100),
+      },
+    ] as const)("$name", async ({ rows, width, selected, press, expected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, { rows, width, height: ROW_HEIGHT });
+
+      const release = await pressSelection(harness, selected, press);
+
+      expect(selections(harness).at(-1)).toEqual(expected);
+      release();
+    });
+
+    it("measures again once a font has loaded", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["alpha beta"],
+        width: 200,
+        height: 32,
+      });
+      const release = await pressSelection(harness, [6, 10], {
+        x: 84,
+        y: 110,
+      });
+      expect(selections(harness).at(-1)).toEqual(handles(68, 100, 100, 100));
+
+      harness.charWidth = 10;
+      harness.emitGuestEvent("loadingdone", undefined);
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(handles(80, 100, 120, 100));
+      release();
+    });
+
+    it("counts the rows once the textarea's direction turns right to left", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["abcdefghij", "klm"],
+        width: 80,
+        height: 40,
+      });
+      const release = await pressSelection(harness, [10, 13], {
+        x: 28,
+        y: 130,
+      });
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 44, 120));
+
+      harness.input.rightToLeft = true;
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
+      release();
+    });
+
+    it.each([
+      {
+        name: "keeps the handles of a right-to-left row on that row",
+        textarea: { rows: ["alpha beta"], width: 200, height: 32 },
+        selected: [6, 10],
+        press: { x: 156, y: 110 },
+        top: 100,
+      },
+      {
+        name: "puts the handles on the second of three right-to-left rows",
+        textarea: { rows: ["abc\n", "def\n", "ghi"], width: 120, height: 60 },
+        selected: [5, 7],
+        press: { x: 124, y: 130 },
+        top: 120,
+      },
+      {
+        name: "puts the handles on the last visible of three right-to-left rows",
+        textarea: { rows: ["abc\n", "def\n", "ghi"], width: 120, height: 40 },
+        selected: [5, 7],
+        press: { x: 124, y: 130 },
+        top: 120,
+      },
+    ] as const)("$name", async ({ textarea, selected, press, top }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, textarea);
+      harness.input.rightToLeft = true;
+
+      const release = await pressSelection(harness, selected, press);
+
+      expect(selections(harness).at(-1)).toMatchObject({
+        start: { y: top },
+        end: { y: top },
+      });
+      release();
+    });
+
+    it("keeps them on the drawn rows when only a left-to-right textarea's right edge is covered", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, WRAPPED);
+      harness.coveredFromX = 136;
+
+      const release = await pressSelection(harness, [12, 21], {
+        x: 36,
+        y: 130,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 92, 120));
+      release();
+    });
+
+    it("counts the rows of a textarea that holds right-to-left letters", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: [
+          "\u05d0\u05d1\u05d2\u05d3\u05d4\u05d5\u05d6\u05d7\u05d8\u05d9",
+          "\u05da\u05db\u05dc",
+        ],
+        width: 80,
+        height: 40,
+      });
+
+      const release = await pressSelection(harness, [10, 13], {
+        x: 28,
+        y: 130,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
+      release();
+    });
+
+    it("reads the drawn rows of left-to-right text that holds a byte order mark", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["abcdefghij", "klm\n", "\uFEFF"],
+        width: 80,
+        height: 60,
+      });
+
+      const release = await pressSelection(harness, [10, 13], {
+        x: 28,
+        y: 130,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 44, 120));
+      release();
+    });
   });
 
   // Selected from "charlie", ending the upper row, to "delta", starting the lower.

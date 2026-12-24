@@ -8,6 +8,8 @@ import {
 import {
   GITHUB_ACCOUNT_COPY as COPY,
   githubAccountActions,
+  githubAccountStart,
+  githubStandsConnected,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
@@ -242,7 +244,21 @@ function AccountRow({
   const loginId = useId();
   const login = account.accountLogin ?? COPY.account;
   const actions = githubAccountActions(account.status, account.statusReason);
+  const start = githubAccountStart(account);
   const manageUrl = repositoriesUrl(account);
+  // An approved request is finished or cancelled; an account that was
+  // connected comes back or is disconnected.
+  const wording = actions.cancel
+    ? {
+        start: COPY.connect,
+        end: COPY.cancelRequest,
+        endName: COPY.cancel(login),
+      }
+    : {
+        start: COPY.reconnect,
+        end: COPY.disconnect,
+        endName: `${COPY.disconnect} ${login}`,
+      };
   return (
     <li className="flex min-w-0 flex-wrap items-center justify-end gap-2">
       <AccountSummary account={account} loginId={loginId} login={login} />
@@ -254,17 +270,24 @@ function AccountRow({
           describedBy={loginId}
         />
       ) : null}
-      {canEdit && actions.connect && !needsOwner(account) ? (
+      {canEdit && start !== null ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
-          disabled={connection.busy}
+          // Opening the account's page on GitHub takes no write slot.
+          disabled={start.kind === "start" && connection.busy}
           aria-describedby={loginId}
-          onClick={onConnect}
+          onClick={
+            start.kind === "start"
+              ? onConnect
+              : () => void open(start.url, "account", null)
+          }
         >
-          {pending === "connect" ? <MutedAgentSpinner /> : null}
-          {COPY.connect}
+          {start.kind === "start" && pending === "connect" ? (
+            <MutedAgentSpinner />
+          ) : null}
+          {wording.start}
         </Button>
       ) : null}
       {canEdit && (actions.cancel || actions.disconnect) ? (
@@ -273,13 +296,11 @@ function AccountRow({
           variant="outline"
           size="sm"
           disabled={connection.busy}
-          aria-label={
-            actions.cancel ? COPY.cancel(login) : `${COPY.disconnect} ${login}`
-          }
+          aria-label={wording.endName}
           onClick={(event) => onDisconnect(account, event.currentTarget)}
         >
           {pending === "disconnect" ? <MutedAgentSpinner /> : null}
-          {actions.cancel ? COPY.cancelRequest : COPY.disconnect}
+          {wording.end}
         </Button>
       ) : null}
     </li>
@@ -406,11 +427,11 @@ export function GithubConnectorRow({
                   disabled={connection.busy}
                   onClick={() => {
                     setPressed("add");
-                    connection.connect();
+                    connection.connect(null);
                   }}
                 >
                   {pending === "add" ? <MutedAgentSpinner /> : null}
-                  {focused || connection.row?.events.status !== "connected"
+                  {focused || !githubStandsConnected(accounts)
                     ? COPY.connect
                     : COPY.add}
                 </Button>
@@ -434,7 +455,7 @@ export function GithubConnectorRow({
                 }
                 onConnect={() => {
                   setPressed({ kind: "connect", linkId: account.linkId });
-                  connection.connect();
+                  connection.connect(account);
                 }}
                 onDisconnect={pressDisconnect}
                 canEdit={canEdit ? !focused : false}

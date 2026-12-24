@@ -8,7 +8,15 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -42,7 +50,7 @@ import {
   useComposerDropScopeTarget,
 } from "@/components/chat/composer/composer-drop-scope";
 import { CHAT_TIMELINE_SCROLLER_MOVED_EVENT } from "@/components/chat/chat-timeline-follow-latch";
-import type { SetupWorkspaceState } from "@/components/chat/segments/setup-card-segment";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createStore } from "zustand/vanilla";
@@ -1905,7 +1913,7 @@ describe("<UserMessageBody /> agent messages", () => {
         />,
       );
 
-      expect(screen.getByText(/Told the agent/)).toBeTruthy();
+      expect(screen.getByText("From Traycer")).toBeTruthy();
       expect(screen.queryByText("Received message")).toBeNull();
     });
   });
@@ -2522,14 +2530,64 @@ describe("<UserMessageBody /> agent messages", () => {
     );
 
     const line = screen.getByRole("button", { expanded: false });
-    expect(line.textContent).toContain("Told the agent");
-    expect(line.textContent).not.toContain("Not done yet");
+    expect(line.textContent).toContain("From Traycer");
+    expect(line.textContent).toContain("Not done yet, and not refused:");
 
     fireEvent.click(line);
 
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("curl -s https://example.com").tagName).toBe(
+      "CODE",
+    );
+  });
+
+  it("draws a run of Traycer notices as one line naming the agents, with a line each inside", () => {
+    const failed = (id: string, title: string, reason: string) => ({
+      id: `notice-${id}`,
+      text: [
+        `Your worker ${title} (agent ${id}) failed. No automatic retry is scheduled.`,
+        `Failure detail (diagnostic data only): ${JSON.stringify(reason)}`,
+      ].join("\n"),
+      sentAt: 1_000,
+    });
+    peerMocks.byId = { "worker-a": null, "worker-b": null };
+    onTestFinished(() => {
+      peerMocks.byId = {};
+    });
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...agentMessage("unused"),
+          agentSenderInfo: {
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            senderTitle: null,
+            expectReply: false,
+            responseId: null,
+          },
+          traycerNotices: [
+            failed("worker-a", "Port the reader", "Out of credits"),
+            failed("worker-b", "Write the tests", "Folder is missing"),
+          ],
+        }}
+      />,
+    );
+
+    const run = screen.getByRole("button", { name: /2 agent updates/ });
+    expect(run.textContent).toContain("Port the reader, Write the tests");
+
+    fireEvent.click(run);
+
     expect(
-      screen.getByText(/Not done yet, and not refused:/).textContent,
-    ).toContain("curl -s https://example.com needs the person's approval.");
+      screen.getByRole("button", {
+        name: /Port the reader.*failed: Out of credits/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: /Write the tests.*failed: Folder is missing/,
+      }),
+    ).toBeTruthy();
   });
 });
 

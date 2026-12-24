@@ -2,7 +2,10 @@ import type { ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CommentThreadWire,
+  CreateCommentThreadResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
@@ -59,7 +62,7 @@ function openHost(addressing: "local" | "pool"): KeyedLostAnswerHost {
   const opened = createKeyedLostAnswerHost(addressing, (keyed) => ({
     "epic.createCommentThread": keyed(
       "epic.createCommentThread",
-      (): { threadId: string } => {
+      (): CreateCommentThreadResponse => {
         const threadId = `thread-${String(threads.length + 1)}`;
         threads.push({
           threadId,
@@ -68,7 +71,7 @@ function openHost(addressing: "local" | "pool"): KeyedLostAnswerHost {
           comments: [],
           data: { createdByUserId: "user-1", quotedText: "quoted" },
         });
-        return { threadId };
+        return { threadId, commentId: "comment-1" };
       },
     ),
     "epic.listCommentThreads": () => ({ threads }),
@@ -135,7 +138,7 @@ describe("a comment is posted once", () => {
 
     const response = await act(() => result.current.mutateAsync(comment()));
 
-    expect(response).toEqual({ threadId: "thread-1" });
+    expect(response).toEqual({ threadId: "thread-1", commentId: "comment-1" });
     expect(opened.arrivals).toHaveLength(2);
     const [first, second] = keysOf(opened);
     expect(first).not.toBeNull();
@@ -161,7 +164,7 @@ describe("a comment is posted once", () => {
     // Post pressed again on the same draft.
     const response = await act(() => result.current.mutateAsync(submission));
 
-    expect(response).toEqual({ threadId: "thread-1" });
+    expect(response).toEqual({ threadId: "thread-1", commentId: "comment-1" });
     const [first, second] = keysOf(opened);
     expect(first).not.toBeNull();
     expect(second).toBe(first);
@@ -235,7 +238,7 @@ function openWritesHost(addressing: "local" | "pool"): {
   const opened = createKeyedLostAnswerHost(addressing, (keyed) => ({
     "epic.createCommentThread": keyed("epic.createCommentThread", () => {
       state.applied.push("create");
-      return { threadId: "thread-1" };
+      return { threadId: "thread-1", commentId: "comment-1" };
     }),
     "epic.replyToCommentThread": keyed("epic.replyToCommentThread", () =>
       ok("reply"),

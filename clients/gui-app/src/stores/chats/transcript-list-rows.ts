@@ -15,6 +15,7 @@ import {
 import {
   assistantRowId,
   assistantRowTurnKey,
+  assistantSliceRowId,
   projectTranscriptRows,
   type TranscriptRowDescriptor,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -38,7 +39,6 @@ import {
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
-const EMPTY_ROW_IDS: ReadonlySet<string> = new Set<string>();
 const NO_PART_CUTS: readonly string[] = [];
 
 /**
@@ -1102,9 +1102,9 @@ function seatStaleRows(input: StaleRowSeats): void {
 
 function seatCarriedRows(input: StaleRowSeats): void {
   const { window } = input;
-  // A user or assistant row may have drawn from a sibling before its
-  // own range was served. Keep the old seat until the replacement index
-  // names the message or takes that ordinal for another row.
+  // A user or assistant row may have drawn from a sibling, or from its live
+  // copy, before its own range was served. Keep the old seat until the
+  // replacement index names the message or takes that ordinal for another row.
   if (
     window.carriedSkeleton.length === 0 &&
     window.interruptedSendOrdinals === null
@@ -1126,9 +1126,10 @@ function seatCarriedRows(input: StaleRowSeats): void {
     )
       continue;
     if (
-      model.role === "assistant"
+      !input.isLiveBacked(model) &&
+      (model.role === "assistant"
         ? !holdsSlice(model, ordinal)
-        : !holdsPersonRecord(window, model) && !input.isLiveBacked(model)
+        : !holdsPersonRecord(window, model))
     )
       continue;
     input.modelByOrdinal.set(ordinal, model);
@@ -1152,29 +1153,34 @@ function seatCarriedRows(input: StaleRowSeats): void {
  * stale ordinal and the slices, unnamed, fall to the tail: the interjection
  * draws above the turn it interrupted, beside the message before it.
  *
- * The evidence is exact: the renderer produced split slices for the turn, the
- * skeleton names the turn's unsplit row and none of the slices, and a live
- * record backs the slices (so the split is the host's own, delivered whole, not
- * an inference from a partially-hydrated span). Every rendered row from the
+ * The evidence is exact: the records project to split slices for the turn, the
+ * index names the turn's unsplit row and none of the slices, and a live record
+ * backs one of the slices (so the split is the host's own, delivered whole, not
+ * an inference from a partially-hydrated span; a slice before it can still draw
+ * from the range that served the unsplit turn). Every projected row from the
  * turn's first slice to its last is the unit - a nested steer row is only ever
- * drawn between slices of its turn. The ordinals the stale skeleton assigned to
+ * drawn between slices of its turn. The ordinals the stale index assigned to
  * the unit (the unsplit row's, and the steered user's old top-level one) are
  * suppressed so no placeholder holds a position the unit has left.
  *
- * Reads only ids, no records: proportional to `rendered`, not to the chat,
+ * The host answers a split by voiding the index, so the carried index counts as
+ * the index here ({@link indexedOrdinalLookup}): the void is when the unsplit
+ * row would otherwise come back as a placeholder.
+ *
+ * Reads only ids, no records: proportional to `projected`, not to the chat,
  * which keeps it off the per-token cost this module is arranged around.
  */
 function preSplitSkeletonTurnRows(input: {
-  readonly rendered: readonly ChatMessageModel[];
+  readonly projected: readonly ChatMessageModel[];
   readonly isLiveBacked: (model: ChatMessageModel) => boolean;
-  readonly skeletonOrdinals: ReadonlyMap<string, number>;
+  readonly indexedOrdinal: (rowId: string) => number | undefined;
   readonly suppressedOrdinals: Set<number>;
 }): ReadonlyMap<string, number> {
   const sliceRangeByTurnKey = new Map<
     string,
     { first: number; last: number }
   >();
-  input.rendered.forEach((model, index) => {
+  input.projected.forEach((model, index) => {
     const turnKey = assistantRowTurnKey(model.id);
     // The bare `assistant:<key>` id is the unsplit row, not a slice.
     if (turnKey === null || model.id === assistantRowId(turnKey)) return;
@@ -1187,27 +1193,128 @@ function preSplitSkeletonTurnRows(input: {
   });
   const held = new Map<string, number>();
   for (const [turnKey, range] of sliceRangeByTurnKey) {
-    const unsplitOrdinal = input.skeletonOrdinals.get(assistantRowId(turnKey));
+    const unsplitOrdinal = input.indexedOrdinal(assistantRowId(turnKey));
     if (unsplitOrdinal === undefined) continue;
-    const unit = input.rendered.slice(range.first, range.last + 1);
-    const skeletonNamesASlice = unit.some(
-      (model) =>
-        input.skeletonOrdinals.has(model.id) &&
-        assistantRowTurnKey(model.id) === turnKey,
+    const unit = input.projected.slice(range.first, range.last + 1);
+    const slices = unit.filter(
+      (model) => assistantRowTurnKey(model.id) === turnKey,
     );
-    if (skeletonNamesASlice) continue;
-    // The unit's first row is its first slice by construction (a non-empty
-    // range); its backing is what says the split is the host's own.
-    const first = unit.at(0);
-    if (first === undefined || !input.isLiveBacked(first)) continue;
+    if (slices.some((slice) => input.indexedOrdinal(slice.id) !== undefined))
+      continue;
+    if (!slices.some(input.isLiveBacked)) continue;
     input.suppressedOrdinals.add(unsplitOrdinal);
     for (const model of unit) {
       held.set(model.id, unsplitOrdinal);
-      const ordinal = input.skeletonOrdinals.get(model.id);
+      const ordinal = input.indexedOrdinal(model.id);
       if (ordinal !== undefined) input.suppressedOrdinals.add(ordinal);
     }
   }
   return held;
+}
+
+/**
+ * Seat a turn still held UNSPLIT whose slices the skeleton already names: the
+ * reverse of {@link preSplitSkeletonTurnRows}, when the index hears of a steer
+ * before the turn's records do. The one held body stands at the first slice,
+ * and the later slices, whose text it still contains, draw nothing until the
+ * split records arrive.
+ */
+function seatUnsplitTurns(input: {
+  readonly rowCount: number;
+  readonly rendered: readonly ChatMessageModel[];
+  readonly skeletonOrdinals: ReadonlyMap<string, number>;
+  readonly modelByOrdinal: Map<number, ChatMessageModel>;
+  readonly placedRowIds: Set<string>;
+  readonly suppressedOrdinals: Set<number>;
+}): void {
+  const { skeletonOrdinals, modelByOrdinal } = input;
+  for (const model of input.rendered) {
+    const turnKey = assistantRowTurnKey(model.id);
+    if (
+      turnKey === null ||
+      model.id !== assistantRowId(turnKey) ||
+      skeletonOrdinals.has(model.id) ||
+      input.placedRowIds.has(model.id)
+    )
+      continue;
+    const sliceOrdinal = (slice: number): number | undefined =>
+      skeletonOrdinals.get(assistantSliceRowId(turnKey, slice, true));
+    const first = sliceOrdinal(0);
+    // A stale entry past `rowCount` draws nothing, so a row seated there would
+    // leave the screen instead of falling to the tail.
+    if (
+      first === undefined ||
+      first >= input.rowCount ||
+      modelByOrdinal.has(first)
+    )
+      continue;
+    modelByOrdinal.set(first, model);
+    input.placedRowIds.add(model.id);
+    let slice = 1;
+    let ordinal = sliceOrdinal(slice);
+    while (ordinal !== undefined) {
+      input.suppressedOrdinals.add(ordinal);
+      slice += 1;
+      ordinal = sliceOrdinal(slice);
+    }
+  }
+}
+
+/**
+ * The ordinal the index gives a row: the authoritative skeleton's, or, where it
+ * has not described that ordinal yet, the carried one's.
+ */
+function indexedOrdinalLookup(
+  window: TranscriptWindow,
+): (rowId: string) => number | undefined {
+  const skeletonOrdinals = skeletonOrdinalByRowId(window.skeleton);
+  const carriedOrdinals = skeletonOrdinalByRowId(window.carriedSkeleton);
+  return (rowId) => {
+    const ordinal = skeletonOrdinals.get(rowId);
+    if (ordinal !== undefined) return ordinal;
+    const carried = carriedOrdinals.get(rowId);
+    return carried !== undefined && window.skeleton[carried] === undefined
+      ? carried
+      : undefined;
+  };
+}
+
+/**
+ * Where the ordinals the live tail stands for begin, while a replacement index
+ * streams.
+ *
+ * A replacement longer than the index it replaces counts the rows added since,
+ * which the client holds live and draws without an ordinal. Until the index
+ * names them, the ordinals past the old index ARE those rows, so a placeholder
+ * there would draw a row that is already on screen a second time.
+ */
+function liveTailStart(input: {
+  readonly window: TranscriptWindow;
+  readonly projected: readonly ChatMessageModel[];
+  readonly isLiveBacked: (model: ChatMessageModel) => boolean;
+  readonly indexedOrdinal: (rowId: string) => number | undefined;
+  readonly heldPreSplitRows: ReadonlyMap<string, number>;
+}): number {
+  const { window, heldPreSplitRows } = input;
+  if (window.skeletonComplete || window.carriedSkeleton.length === 0)
+    return window.rowCount;
+  // A held unit already takes its turn's one unsplit ordinal.
+  let unnamed = -new Set(heldPreSplitRows.values()).size;
+  for (const model of input.projected) {
+    if (input.indexedOrdinal(model.id) !== undefined) continue;
+    if (heldPreSplitRows.has(model.id) || input.isLiveBacked(model))
+      unnamed += 1;
+  }
+  let start = window.rowCount;
+  while (
+    unnamed > 0 &&
+    start > window.carriedSkeleton.length &&
+    window.skeleton[start - 1] === undefined
+  ) {
+    start -= 1;
+    unnamed -= 1;
+  }
+  return start;
 }
 
 /**
@@ -1255,10 +1362,11 @@ function matchesAvailableSlice(
   );
 }
 
-// A range serving one assistant slice carries the durable records for the
-// entire turn. A running turn still needs its own range for each visible
-// slice. Draw the held copy during that wait, including while an update has
-// demoted the serving span. Neither span coverage nor edit authority changes.
+// A range serving one assistant slice, or the turn before a steer split it,
+// carries the durable records for the entire turn. A running turn still needs
+// its own range for each visible slice. Draw the held copy during that wait,
+// including while an update has demoted the serving span. Neither span coverage
+// nor edit authority changes.
 function heldSliceLookup(window: TranscriptWindow) {
   const held = new Map<string, boolean>();
   return (model: ChatMessageModel, ordinal: number): boolean => {
@@ -1280,11 +1388,7 @@ function heldSliceLookup(window: TranscriptWindow) {
     if (known !== undefined) return known;
     const ids = model.turnMessageIds ?? [model.persistentMessageId];
     const servesTurn = (span: TranscriptWindow["spans"][number]): boolean => {
-      if (
-        !span.rowIds.some(
-          (id) => id !== assistantRowId(key) && assistantRowTurnKey(id) === key,
-        )
-      )
+      if (!span.rowIds.some((id) => assistantRowTurnKey(id) === key))
         return false;
       const records = new Set(span.messageIds);
       return ids.every((id) => {
@@ -1382,9 +1486,18 @@ function seatLiveRecords(input: {
 function invalidatedTranscriptListRows(
   window: TranscriptWindow,
   rendered: readonly ChatMessageModel[],
+  projected: readonly ChatMessageModel[],
   splitLongTurns: boolean,
 ): readonly TranscriptListRow[] {
   const isLiveBacked = liveBackingLookup(window, rendered);
+  const indexedOrdinal = indexedOrdinalLookup(window);
+  const splitOrdinals = new Set<number>();
+  const heldPreSplitRows = preSplitSkeletonTurnRows({
+    projected,
+    isLiveBacked,
+    indexedOrdinal,
+    suppressedOrdinals: splitOrdinals,
+  });
   // The rows a retained span DRAWS, not what its records could back. A row
   // already drawn as an identity-free placeholder must not also be appended;
   // a record merely riding in `span.messages` to render a sibling row is not
@@ -1392,6 +1505,14 @@ function invalidatedTranscriptListRows(
   const retainedSpanRowIds = spanRowIds(window.spans);
   const staleByOrdinal = new Map<number, ChatMessageModel>();
   const staleSeatedRowIds = new Set<string>();
+  seatUnsplitTurns({
+    rowCount: window.rowCount,
+    rendered,
+    skeletonOrdinals: skeletonOrdinalByRowId(window.skeleton),
+    modelByOrdinal: staleByOrdinal,
+    placedRowIds: staleSeatedRowIds,
+    suppressedOrdinals: splitOrdinals,
+  });
   seatStaleRows({
     isLiveBacked,
     window,
@@ -1407,14 +1528,22 @@ function invalidatedTranscriptListRows(
     // neither list draws) so LegendList keeps its measurements and the chat
     // cannot flash the empty state. Dropping one would shorten the list to buy
     // the absence of a row the reader cannot tell from its neighbours anyway.
-    suppressedOrdinals: new Set<number>(),
-    excludedRowIds: EMPTY_ROW_IDS,
+    // The ordinals a split turn left are the exception: its unit draws there.
+    suppressedOrdinals: new Set(splitOrdinals),
+    excludedRowIds: heldPreSplitRows,
   });
   const isDisplacedSend = displacedSendLookup(window);
   const displaced: ChatMessageModel[] = [];
   const live: ChatMessageModel[] = [];
+  const heldByOrdinal = new Map<number, ChatMessageModel[]>();
   const tailRowIds = new Set<string>();
   for (const model of rendered) {
+    const heldOrdinal = heldPreSplitRows.get(model.id);
+    if (heldOrdinal !== undefined) {
+      holdAtOrdinal(heldByOrdinal, heldOrdinal, model);
+      tailRowIds.add(model.id);
+      continue;
+    }
     if (staleSeatedRowIds.has(model.id) || retainedSpanRowIds.has(model.id))
       continue;
     if (isDisplacedSend(model)) displaced.push(model);
@@ -1427,6 +1556,13 @@ function invalidatedTranscriptListRows(
     (rowId) => staleSeatedRowIds.has(rowId) || tailRowIds.has(rowId),
   );
   const greetingEndRowId = courierGreetingEndRowId(window);
+  const tailStart = liveTailStart({
+    window,
+    projected,
+    isLiveBacked,
+    indexedOrdinal,
+    heldPreSplitRows,
+  });
   const rows: TranscriptListRow[] = [];
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const model = staleByOrdinal.get(ordinal);
@@ -1445,12 +1581,13 @@ function invalidatedTranscriptListRows(
     // length rather than adding a spacer, and a target, the settled list
     // never draws.
     if (omitsReactionPlaceholder(window, ordinal, greetingEndRowId)) continue;
+    if (splitOrdinals.has(ordinal) || ordinal >= tailStart) continue;
     rows.push(placeholderAt(ordinal));
   }
-  appendRowsWithoutOrdinals(
+  appendUnplacedRenderedRows(
     window,
+    { heldByOrdinal, displaced, unplaced: live, rowIds: tailRowIds },
     rows,
-    { displaced, unplaced: live },
     rendered,
   );
   return expandAssistantTurnParts(splitLongTurns, rows);
@@ -1468,6 +1605,11 @@ export function transcriptListRows(input: {
   readonly window: TranscriptWindow | null;
   readonly rendered: readonly ChatMessageModel[];
   /**
+   * Every row the held records project to, for a view that hides some of them
+   * from `rendered`: a hidden row still says which ordinals are accounted for.
+   */
+  readonly projected?: readonly ChatMessageModel[] | undefined;
+  /**
    * Whether a long assistant turn may be drawn as several list items
    * ({@link expandAssistantTurnParts}). `false` for a bot's channel or thread:
    * it draws one framed, sender-lined message per row, which a part cannot be
@@ -1484,7 +1626,12 @@ export function transcriptListRows(input: {
 }): readonly TranscriptListRow[] {
   const { window, rendered, splitLongTurns, oldHistory } = input;
   return foldOldHistory(
-    unfoldedTranscriptListRows(window, rendered, splitLongTurns),
+    unfoldedTranscriptListRows(
+      window,
+      rendered,
+      input.projected ?? rendered,
+      splitLongTurns,
+    ),
     oldHistory,
     window,
   );
@@ -1599,6 +1746,7 @@ function isPersonReactionRow(
 function unfoldedTranscriptListRows(
   window: TranscriptWindow | null,
   rendered: readonly ChatMessageModel[],
+  projected: readonly ChatMessageModel[],
   splitLongTurns: boolean,
 ): readonly TranscriptListRow[] {
   // The legacy line has no ordinal space at all.
@@ -1616,7 +1764,12 @@ function unfoldedTranscriptListRows(
   }
 
   if (window.invalidated) {
-    return invalidatedTranscriptListRows(window, rendered, splitLongTurns);
+    return invalidatedTranscriptListRows(
+      window,
+      rendered,
+      projected,
+      splitLongTurns,
+    );
   }
 
   const modelsById = new Map(rendered.map((model) => [model.id, model]));
@@ -1631,12 +1784,23 @@ function unfoldedTranscriptListRows(
   // user row at its pre-split ordinal was served under the SAME pre-split
   // index the skeleton is stale against, so it is not newer evidence than the
   // live record that carries the marker.
+  const indexedOrdinal = indexedOrdinalLookup(window);
   const heldPreSplitRows = preSplitSkeletonTurnRows({
-    rendered,
+    projected,
     isLiveBacked,
-    skeletonOrdinals,
+    indexedOrdinal,
     suppressedOrdinals,
   });
+  // A notice folded into another row has no row of its own, whether or not a
+  // span has served it yet and whether or not this view draws the other.
+  for (const model of projected) {
+    for (const notice of model.traycerNotices ?? []) {
+      const ordinal = skeletonOrdinals.get(notice.id);
+      if (notice.id !== model.id && ordinal !== undefined) {
+        suppressedOrdinals.add(ordinal);
+      }
+    }
+  }
   for (const span of window.spans) {
     span.rowIds.forEach((rowId, offset) => {
       const ordinal = span.fromOrdinal + offset;
@@ -1677,6 +1841,15 @@ function unfoldedTranscriptListRows(
       placedRowIds.add(model.id);
     });
   }
+
+  seatUnsplitTurns({
+    rowCount: window.rowCount,
+    rendered,
+    skeletonOrdinals,
+    modelByOrdinal,
+    placedRowIds,
+    suppressedOrdinals,
+  });
 
   // A live record the index has just started naming, seated at the ordinal it
   // names rather than dropped.
@@ -1744,6 +1917,13 @@ function unfoldedTranscriptListRows(
     (rowId) => placedRowIds.has(rowId) || tail.rowIds.has(rowId),
   );
 
+  const tailStart = liveTailStart({
+    window,
+    projected,
+    isLiveBacked,
+    indexedOrdinal,
+    heldPreSplitRows,
+  });
   const rows: TranscriptListRow[] = [];
   const greetingEndRowId = courierGreetingEndRowId(window);
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
@@ -1764,6 +1944,7 @@ function unfoldedTranscriptListRows(
     // A person's reaction is a mark under a bot's bubble, never a row: held,
     // the view withholds it after its projection; cold, its entry says so.
     if (omitsReactionPlaceholder(window, ordinal, greetingEndRowId)) continue;
+    if (ordinal >= tailStart) continue;
     rows.push(placeholderAt(ordinal));
   }
   appendUnplacedRenderedRows(window, tail, rows, rendered);
@@ -1796,6 +1977,16 @@ export function omitsReactionPlaceholder(
   if (!skeletonEntryIsPersonReaction(window, ordinal)) return false;
   const entry = window.skeleton[ordinal] ?? window.carriedSkeleton[ordinal];
   return entry?.rowId !== greetingEndRowId;
+}
+
+function holdAtOrdinal(
+  heldByOrdinal: Map<number, ChatMessageModel[]>,
+  ordinal: number,
+  model: ChatMessageModel,
+): void {
+  const unit = heldByOrdinal.get(ordinal);
+  if (unit === undefined) heldByOrdinal.set(ordinal, [model]);
+  else unit.push(model);
 }
 
 /** What {@link unplacedRenderedRows} decided, for the merge after the loop. */
@@ -1890,9 +2081,7 @@ function unplacedRenderedRows(input: {
     }
     rowIds.add(model.id);
     if (heldOrdinal !== undefined) {
-      const unit = heldByOrdinal.get(heldOrdinal) ?? [];
-      unit.push(model);
-      heldByOrdinal.set(heldOrdinal, unit);
+      holdAtOrdinal(heldByOrdinal, heldOrdinal, model);
       continue;
     }
     unplaced.push(model);

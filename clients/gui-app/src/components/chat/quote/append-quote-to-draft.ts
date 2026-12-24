@@ -7,6 +7,7 @@ import {
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   createEmptyNewConversationContent,
+  recordNewChatAuthoredEdit,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 
@@ -99,6 +100,7 @@ export function appendBlocksToNewConversationDraft(
     createEmptyNewConversationContent();
   store.setContent(epicId, appendBlocks(current, blocks));
   store.clearSelection(epicId);
+  recordNewChatAuthoredEdit(epicId);
 }
 
 function quoteCodeBlockNode(text: string, language: string): JsonContent {

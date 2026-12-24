@@ -20,6 +20,7 @@ interface PlayProbe {
     readonly now: string;
   };
   readonly publishStampedBoardA: () => boolean;
+  readonly rewriteBoardA: () => void;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -326,6 +327,22 @@ test("a board says that its pictures are loading, and shows them without a reloa
       .locator("#sheet")
       .evaluate((element) => getComputedStyle(element).backgroundImage),
   ).toBe("none");
+});
+
+test("a board that loads again behind the one on screen gets its pictures too", async ({
+  page,
+}) => {
+  await open(page, "away");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  await page.evaluate(() =>
+    (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+  );
+  await expect(board(page).locator('[data-tid="name"]')).toHaveText("A2");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  await setPicture(page, "there");
+  await expect
+    .poll(() => paintedIn(page, ["large", "sheet"]), { timeout: 30_000 })
+    .toEqual([GREEN, GREEN]);
 });
 
 test("a style block with an import keeps the rule that the board's script added", async ({

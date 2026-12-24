@@ -12,6 +12,7 @@ import {
 } from "./skill-dialog-words";
 import { SkillDialogFrame, SkillDialogMenu } from "./skill-dialog";
 import { TraycerSkillFilesTab } from "./skill-files-tab";
+import { useViewerLock } from "./viewer-lock";
 
 /**
  * One of Traycer's skills over the list: its text, and Remove. It always has
@@ -28,21 +29,22 @@ export function TraycerSkillDialog(props: {
   const [asking, setAsking] = useState(false);
   const change = useTraycerSkillChange(environmentId, skill.name);
   const changing = useTraycerSkillChanging(environmentId, skill.name);
+  const locked = useViewerLock();
+  if (asking && locked !== null) setAsking(false);
   return (
     <SkillDialogFrame
       name={skill.name}
-      description={skill.description}
-      marks={{ chips: [TRAYCER_SKILL_MARK], derivedFrom: null }}
+      marks={{ team: null, chips: [TRAYCER_SKILL_MARK], derivedFrom: null }}
       appliesTo={null}
       controls={
         <SkillDialogMenu
           canRemove
-          waiting={false}
+          unavailable={locked}
           disabled={changing}
           onRemove={() => setAsking(true)}
         />
       }
-      line={null}
+      lines={null}
       files={
         <TraycerSkillFilesTab environmentId={environmentId} skill={skill} />
       }

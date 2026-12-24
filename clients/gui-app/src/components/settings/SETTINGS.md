@@ -95,6 +95,8 @@ Two rules for a stacked page:
 - **A group holds at least two rows.** A heading and a border around one row
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
+  So are the Skills page's Settings tab's groups, whose rows come and go with
+  the repositories, and whose "Traycer's skills" says its count in its heading.
 - **Detail appears when a setting is being changed.** A long choice is a
   dropdown with a sentence per option (General ▸ When you quit Traycer), not a
   permanent block of radios.
@@ -732,8 +734,8 @@ Supporting pieces, all viewport-agnostic where possible:
   on interactive content: source order is the only order.
 - Below `md`, Providers and host Providers show the provider list first.
   Picking one opens its detail with a Back bar that names the provider; a phone
-  that opens a named provider directly skips the list. Local Skills and
-  Connectors keep a Provider select. The provider detail stays mounted across
+  that opens a named provider directly skips the list. Local Connectors
+  keeps a Provider select. The provider detail stays mounted across
   widths, so narrowing a window keeps the detail and any unsaved edit. Its
   Section picker stays inside the hidden detail until a provider is chosen.
   When shown, the Section dropdown names the active section and its panel names
@@ -1001,6 +1003,18 @@ window memory while Settings observes them and for up to 30 minutes after the
 last observer leaves, while the environment inventory remains in memory. After a restart or on a first visit without a report,
 an offline computer has no account row or signed-out verdict.
 
+**One profile dialog.** On Personal and teams, Manage opens **Edit profile**:
+name, color, the agents switch, **Open from terminal** and **Switch account**.
+**Sign in again** opens the same form, held, titled **Sign in to <profile>**,
+with the sign-in running inside it; it has no X and cannot be dismissed until
+the sign-in settles. **Switch account** closes the dialog and opens **Add a
+profile**: another account is another profile, never a rebind of this one.
+**Open from terminal** names a directory on one computer, so its host picker
+changes only which computer's command shows. It starts on this computer, or on
+another connected one when this profile is not here. Computers Traycer is not
+connected to are listed but cannot be picked, sandboxes are left out, and a
+single computer is named without a picker.
+
 ## Scope: the organising idea
 
 Settings is grouped by WHAT A SETTING BELONGS TO, and the grouping is
@@ -1038,11 +1052,13 @@ Account; the rest is the app itself.
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
   pick hides Sandboxes, Storage and Members while keeping Providers, Connectors
-  (local `MCP` rail), Skills (local provider-folder skills badged `Local`),
-  Permissions, Agents, Model routing, Variables & shells and Secrets. On
-  Personal or a team, `Skills` is scoped to the active environment (its cloud
-  Skill Store plus tasks and bots in that environment) and `SkillsSidebarCount`
-  counts waiting approvals for the active environment only. Browser agent access
+  (local `MCP` rail), Skills, Permissions, Agents, Model routing, Variables &
+  shells and Secrets. `Skills` is scoped to the active environment (its cloud
+  Skill Store), and `SkillsSidebarCount` counts waiting approvals for that one
+  only. A Local computer is in no environment and shows Personal's, whatever
+  Traycer version it runs, and the line under the title names it as using them;
+  its own folder skills are in Providers, under each provider's Skills tab.
+  Browser agent access
   is the Browser tab of Permissions (a region below the policy on a team, whose
   page has no tabs). `agent-definitions`, `browser-agent-access` and
   `machine-setup` are retired (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to
@@ -1073,13 +1089,56 @@ thing it held: its route, a remembered section and a host's "hooks removed"
 row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
 entries. The hooks' wire methods stay registered for released peers.
 
-Sandboxes (`sandboxes`) names the environment once in its header. Editors see
-the shape, idle and removal controls with **Save defaults** on arrival; viewers
-see read-only defaults. Viewers see the named editors and admins, with loading,
-failure and retry states, plus **Members**. The list heading is **Your
-sandboxes**, or **{team}'s sandboxes**. The line under it is the count and
-today's cost (UTC day), or the filter summary while a filter applies. Each row
-gives the full name its own wrapping line, then starter and keeper. The
+Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
+sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
+link to a row, or a search result on a tab, selects its tab first
+(`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
+**Setup**. Every tab stays mounted, so a row's result and an unsaved edit
+survive a look at another tab; picking another configuration or leaving the page
+drops them. The tab, the segment, the filter and the search are kept for the
+session, each configuration's its own
+(`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
+longer reaches it: the last page then takes its place for good. **Nothing
+running** can therefore reopen on page 1, since its rows match only once their
+hosts have answered. A host picker's **Manage sandboxes in Settings** opens the
+list whichever tab was last used, with the rest kept. A dot on **Setup** says a
+script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
+when idle for** and **Destroy when asleep for** rows with **Save defaults**;
+viewers see the same rows read-only. Viewers see the named editors and admins,
+with loading, failure and retry states, plus **Members**.
+
+Above the list, a strip answers what is awake and what it costs (an empty
+Personal list that cost nothing today has none): **Awake now**; **Costing**, the
+awake rows' price ranges added up, over **{cost} today** and, on a team, **Team
+usage and credits**; and **Awake with nothing running**, whose **Review**
+filters the list to those rows. **Costing** reads **from {sum}** when an awake
+row has no known price, and **—** over **Billed by the hour while awake** when
+none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
+resuming or starting, not out of credits and not waiting for a machine. The
+strip, the **Awake** segment and the order all use it, and **Asleep** is every
+other row. The counts cover the whole list whatever the filter hides, so a
+hidden row still reads its host and publishes what it found
+(`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
+the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
+suspended and stopped sandboxes shown, on every page.
+
+The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
+drawn once there is a second page. Every row of the configuration stays mounted
+whatever the page and the filter: one that is not shown draws nothing, and keeps
+its host read, its unfinished action, its failure and its open dialog. A row
+the person is acting on (a dialog open, or an action not settled) keeps its
+place, and stays even when that action ends its match with the filter; the
+others sort and filter around it (`lib/sandboxes/sandbox-row-placement.ts`). It
+takes its sorted place once the action settles, and the person's own change of
+filter lets go of it at once. A new segment, filter or search opens page 1;
+picking the current one again changes nothing. A page that empties gives way to
+the last one for good, under every filter, so a row that joins later does not
+move the person on. Changing page with the pager brings the top of the list
+into view. A link to a row clears the segment, the filter and the search, then
+opens the row's page. An Automations row that has not started yet is first on
+page 1.
+
+Each row gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or
 **created by {agent} for {task}** on an agent sandbox. A personal Automations
@@ -1115,10 +1174,11 @@ Destroy shows only where that action is offered now, and its **Retry** asks
 for the confirmation again. The host card's confirmations close once it no
 longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults shape
-control is the operating system, the resources, that rate, and how waking
-behaves (**Suspend keeps memory**, or **Suspend keeps the disk; processes
-restart on resume**). The out-of-credits chat
+the suspended and stopped rates beside the selection. The defaults size
+control is the operating system, the resources and that rate. Each of its
+options has what the size grows to under it. **never** is a unit of **Destroy
+when asleep for**, here and in a row's **Idle settings…**; an empty number is
+refused. The out-of-credits chat
 footer keeps the lifecycle state beside **Out of credits**, then the list's
 whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
 credits**. Blocking lifecycle overlays on other tiles hide the underlying body
@@ -1184,7 +1244,8 @@ off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
 viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
 Microsoft Teams, beside Connect until the row is connected. After that press
 the page rereads the services on each return to the app until Teams is
-connected.
+connected. It does the same while a GitHub account is suspended, but a Connect
+view doesn't.
 Disconnect ends the sign-in; for a pasted credential, or a server that needs
 none, it asks first and then removes the server, or disconnects the whole
 service where its events are connected. A connector added by hand shows
@@ -1201,9 +1262,67 @@ server is refused one. Remove asks first, naming where the server goes from,
 and says whether its secret stays on Secrets (picked) or is deleted with it
 (added with the server, `credential.owned`).
 
-The Skills page (`skill-store/skills-settings-page.tsx`) has two tabs, Skills
-and Deleted, both read from the team's skill store through the shell's
-`skillsRequest`, so neither needs a computer.
+The Skills page (`skill-store/skills-settings-page.tsx` picks the environment,
+`skill-store/skills-page.tsx` is the page) has five tabs: Skills, Needs
+approval, Activity, Deleted and Settings. All are read from the environment's
+skill store through the shell's `skillsRequest`, so none needs a computer. The
+Skills tab is one table of every skill, Traycer's included, one row each
+(`skill-table.tsx`, its rules in `skill-table-model.ts`). A click on a column's
+name sorts by it, the funnel beside "Who gets it" and "Source" ticks their
+values, and "Group by" puts the rows under headings of one of those two. The
+page holds what the person set on the list (`skill-list-view.ts`), so a visit
+to another tab keeps it, and what Add skill is open on. From elsewhere on the
+page, `showList` opens the list with given ticks, `openAddSkill` opens Add
+skill on a repository, and `moveToTab` shows another tab with the keyboard on
+its button. A bot's **Browse** (`task-bots/bot-skills-field.tsx`) opens the
+list of the bot's environment with "Who gets it" ticked to what reaches the
+bot. The page follows the environment picked in the sidebar and reads its lists
+again every three minutes while it is on screen, when the window gets the
+focus, and when a skill is opened.
+
+A team's viewer reads all of it and changes nothing by hand. What every other
+member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
+the environment list and only once that says viewer (`useKnownTeamViewer`); the
+store refuses the rest. Not by `useCanEditConfiguration`, which is also false in
+Personal on a team's computer, where a person changes their own skills as
+anywhere.
+
+Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
+those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
+or imported. While new skills go to a repository (`newSkillsIn`), a skill from
+a file becomes a pull request there and the page then shows Activity; anything
+else added leads back to the list. Why adding failed stands in the dialog, above
+its buttons, not in a notice. Given a `repository`, the dialog opens on it found,
+to import more of it.
+
+Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
+happened in the period, a change to a skill, a change an admin accepted or
+declined, or a pull request raised, merged or closed, newest first by time only
+(`whatHappened`). Saves one bot or person made of one skill in a row on one day
+are one row. A dot marks what is new to the person and moves nothing. A decision
+names the admin, and muted behind its words whose change it was.
+Every row of a pull request names who proposed it, since nobody knows who merged
+or closed it. Needs approval (`skill-store/needs-approval.tsx`) holds no heading
+or count of its own: its tab says both.
+
+The Settings tab (`skill-store/skills-settings-tab.tsx`) starts with the switch
+for the environment's skills. Off locks what is under it (`inert`, as a
+read-only Personal page is locked) and nothing on the other tabs, which say so
+in one line (`skills-off-note.tsx`). Under the switch:
+
+- **New skills** (`new-skills-settings.tsx`): how one made here starts, and how
+  one that a followed repository adds does. The pull request choice, Folder and
+  the second line are there only while Traycer may raise pull requests in a
+  followed repository, or new skills already go to one.
+- **Traycer's skills**: how many are on, and whether one Traycer adds later
+  arrives on.
+- **Repositories** (`skill-repositories-settings.tsx`), not drawn with none: a
+  row each for those followed and imported. How a skill is set is changed on the
+  skill, never on its repository's row.
+
+Only an admin changes any of it; anyone else sees the values, off. A change sends
+only what the person changed, and changes go one after the other: a control stays
+on while it saves, so that it keeps the keyboard.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
@@ -1574,6 +1693,15 @@ Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
+Personal counts this computer once its own status has answered. With no
+route to its host there is nothing to ask, so Personal's host list decides,
+as it does for every other computer that is away. A status read that failed
+moves nothing either. While the list names the computer it keeps its Personal
+row wherever Personal's hosts are listed (`useListedHosts`: the Hosts page,
+its sidebar count, the Environments page), marked "Can't reach", and has no
+Local row in the Environment dropdown. The row stays through a Try again
+(`statusReadStandsFailed`). Choosing it shows its account row with Try
+again; a pending entry's request is never displaced by that choice.
 An explicit selection that leaves membership stays vanished, with its picked
 name and a Forget control; loading or failed membership selects nothing. On a
 team it is never vanished and never replaced by another member while
@@ -6118,11 +6246,31 @@ set-state-in-effect` forbids the effect form, and an effect would also
   keep their own editors. Direct field links and filtered comparisons can
   still open a host editor in place for Save and next.
 
-  A sandbox host's Overview opens with a titled **Sandbox** group (size, region
-  when known, the other rate — awake rate while resting, storage rate
-  otherwise — idle policy including what a suspend keeps, last active,
-  and, on a team sandbox, created by, plus the team pod's
-  room line). On a sandbox, Secrets keeps grants, readiness and network
+  A sandbox host's Overview opens with a titled **Sandbox** group: created for
+  (with **Open task**, and no row when the server does not name the task to
+  this viewer), started by, kept by, size, region when known, the other rate
+  (awake rate while resting, storage rate otherwise), when idle including what
+  a suspend keeps, when asleep unless it is out of credits, the day it is
+  destroyed once one is set, last active, settings, support reference with
+  **Copy**, and the team pod's room line. **Change** beside when idle and when
+  asleep opens the one Idle settings dialog. Settings is how many of its steps
+  the sandbox applied, counting those still arriving, and which, read from its
+  own host only while it is awake.
+  Then **Running N**, on any host that reports its sessions, a computer
+  included: the ones named to this viewer, three at first. It reads the page's
+  own `host.status`. Then a sandbox's **Activity**: its last operation if that
+  failed, with its support reference, and its history, newest first, four at
+  first. While the account's host list shows a sandbox offline, as it does once
+  suspended, its Overview reads only the cloud and sends its host nothing. The
+  page asks no other host the account lists as offline for a previous account's
+  settings either, so that notice waits until the list shows the host reachable.
+  Neither holds for a host this app is connected to, expects back from a restart
+  (**Restarting…**) or finds too old (**Update required**): it can still be asked.
+  A host the account lists as reachable is asked even when this app cannot reach
+  it, and this computer is always asked. A sandbox's More menu adds **Keep this
+  sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
+  sandbox waiting for capacity included.
+  On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts
   with the page rather than on a Secrets tab. Only a registry-confirmed
@@ -6155,7 +6303,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   ledger.
 
   - **Frame.** The header, notices, settings source, tab bar and active body
-    share one surface. On desktop only the active tab body scrolls; no wrapper
+    share one surface. On desktop only the active tab body scrolls, and it is
+    as tall as its content up to the pane; Worktrees fills the pane, so its
+    list uses the height the header and toolbar leave. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
     select follows the header. Visited tabs retain their drafts until the host
     changes or the page closes; unvisited bodies do not mount.

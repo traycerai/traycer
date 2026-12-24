@@ -1,5 +1,6 @@
 import {
   artifactSeedCoverageSchema,
+  type ArtifactPlacing,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
@@ -206,8 +207,12 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 32 adds the session records call. A v31 worker would leave it
  * unserved, and every held edit would be placed again.
+ *
+ * Version 33 adds `body/placed-refused`, the position of a materialized copy
+ * and what a carry or replay states of the edits it places. A v32 renderer
+ * would keep showing a copy the host refused.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 32;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 33;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -486,6 +491,15 @@ export interface BodyOffered {
   readonly offered: boolean;
 }
 
+/**
+ * The host refused a placing in `docGuid`. None of what this client placed
+ * there or typed on it since is in the document.
+ */
+export interface BodyPlacedRefused {
+  readonly docKey: string;
+  readonly docGuid: string;
+}
+
 export type WorkerToMainEvent =
   | { readonly kind: "ready"; readonly protocolVersion: number }
   | { readonly kind: "log"; readonly entry: RuntimeWorkerLogEntry }
@@ -558,6 +572,7 @@ export type WorkerToMainEvent =
     }
   | ({ readonly kind: "body/cuts-covered" } & BodyCutCoverage)
   | ({ readonly kind: "body/offered" } & BodyOffered)
+  | ({ readonly kind: "body/placed-refused" } & BodyPlacedRefused)
   | {
       /** A remote presence frame for one body, for main's `Awareness`. */
       readonly kind: "body/awareness-in";
@@ -945,6 +960,7 @@ const WORKER_TO_MAIN_EVENT_COVERAGE: {
   "body/doc-in": true,
   "body/cuts-covered": true,
   "body/offered": true,
+  "body/placed-refused": true,
   "body/awareness-in": true,
 };
 
@@ -1114,6 +1130,8 @@ export interface RuntimeWorkerCallMap {
        * ruled that a null watermark is a state with its own meaning.
        */
       readonly hostStateVector: string | null;
+      /** The position the server named for the copy these bytes are. */
+      readonly publishedSeq?: number;
       /**
        * The room's currently-known REMOTE peers, for main's fresh `Awareness`.
        *
@@ -1228,6 +1246,8 @@ export interface RuntimeWorkerCallMap {
       readonly generation: number;
       readonly update: Uint8Array | null;
       readonly seedSnapshot: Uint8Array;
+      /** What `update` places of earlier documents, when that can be said. */
+      readonly placed?: ArtifactPlacing;
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
@@ -1397,6 +1417,8 @@ export type CutUse = Readonly<{
 export type ReplayCompletion = Readonly<{
   id: CompletionId;
   target: BodyTarget;
+  /** What is stated of the edits placed here, for the server. */
+  placed?: ArtifactPlacing;
   sources: readonly CutUse[];
   rendererSequences: readonly number[];
   rendererUpdates?: readonly Readonly<{
@@ -2029,6 +2051,8 @@ export function isWorkerToMainFrame(
         isBodyIdentity(value.event.docKey) &&
         typeof value.event.offered === "boolean"
       );
+    if (kind === "body/placed-refused")
+      return isBodyIdentity(value.event.docKey) && isBodyIdentity(docGuid);
     if (
       (kind === "body/doc-in" || kind === "body/awareness-in") &&
       attachment !== undefined
@@ -2123,6 +2147,7 @@ export const CALL_RESPONSE_PARSERS: {
       docGuid,
       seedMode,
       hostStateVector,
+      publishedSeq,
       awarenessFrames,
       replay,
       hold,
@@ -2136,6 +2161,8 @@ export const CALL_RESPONSE_PARSERS: {
       authoritySnapshot !== undefined &&
       (!isUint8Array(authoritySnapshot) || attachment === undefined)
     )
+      return null;
+    if (publishedSeq !== undefined && !isBodySequence(publishedSeq))
       return null;
     if (docKey !== null && typeof docKey !== "string") return null;
     if (update !== null && !isUint8Array(update)) return null;
@@ -2210,6 +2237,7 @@ export const CALL_RESPONSE_PARSERS: {
       docGuid,
       seedMode,
       hostStateVector,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
       awarenessFrames: frames,
       ...(hold === undefined ? {} : { hold }),
       ...(attachment === undefined ? {} : { attachment }),

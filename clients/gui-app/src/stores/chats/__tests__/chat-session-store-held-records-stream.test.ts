@@ -150,7 +150,7 @@ interface Sequence {
 const SEQUENCES: readonly Sequence[] = [
   {
     name: "three reindexes and rebuilds before the first answer lands",
-    counts: { below: 8, on: 7 },
+    counts: { below: 7, on: 7 },
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       const first = openAtSavedRow(harness, host);
@@ -184,7 +184,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "an answer a reindex discards, then a rebuild at the turn's edge",
-    counts: { below: 3, on: 1 },
+    counts: { below: 2, on: 1 },
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       const first = openAtSavedRow(harness, host);

@@ -196,23 +196,9 @@ vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
 vi.mock("@/components/canvas-artifact/canvas-editing-overlay", () => ({
   CanvasEditingOverlay: () => null,
 }));
-vi.mock("@/components/canvas-artifact/canvas-clipboard-controls", () => ({
-  CanvasClipboardBoundary: (props: { readonly children: ReactNode }) =>
-    props.children,
-}));
-vi.mock("@/components/canvas-artifact/canvas-editing-panel", () => ({
-  CanvasEditingPanel: () => null,
-  CanvasElementEditingPanel: () => null,
-}));
 vi.mock("@/components/canvas-artifact/canvas-annotation-action", () => ({
   CanvasAnnotationAction: () => null,
   CanvasSelectionAction: () => null,
-}));
-vi.mock("@/components/canvas-artifact/canvas-properties-panel", () => ({
-  CanvasPropertiesPanel: () => null,
-}));
-vi.mock("@/components/canvas-artifact/canvas-board-panel", () => ({
-  CanvasBoardPanel: () => null,
 }));
 vi.mock("@/components/canvas-artifact/canvas-comments", () => ({
   CanvasCommentIndex: () => null,
@@ -279,6 +265,7 @@ function endpointWithBehavior(
       return (
         behavior.createThread?.(params) ?? {
           threadId: `thread-${hostId}`,
+          commentId: `comment-${hostId}`,
         }
       );
     },
@@ -1098,7 +1085,10 @@ describe("a framed create settling after a session handover", () => {
 
       committedThreads = [threadWire("thread-committed")];
       await act(async () => {
-        originalReply.resolve({ threadId: "thread-committed" });
+        originalReply.resolve({
+          threadId: "thread-committed",
+          commentId: "comment-thread-committed",
+        });
         await originalReply.promise;
       });
       const key = commentThreadsQueryKey(

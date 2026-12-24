@@ -36,6 +36,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { domMax, LazyMotion } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "../../../../__tests__/with-test-router";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { setMobileApp } from "@/lib/mobile-app";
 import * as TabNav from "@/lib/tab-navigation";
@@ -117,7 +118,7 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
 }));
 
-// The drawer's Notifications row opens the phone's notification centre, whose
+// The drawer's bell opens the phone's notification centre, whose
 // bell state reads the host binding; these rows are not under test here.
 vi.mock("@/hooks/notifications/use-open-mobile-notification-center", () => ({
   useOpenMobileNotificationCenter: () => () => {},
@@ -136,7 +137,8 @@ vi.mock("@/providers/use-runner-host", () => {
   };
 });
 
-vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useSystemTabModalActions: () => ({
     openSettings: () => undefined,
     openHistory: () => undefined,
@@ -178,7 +180,9 @@ function renderDrawer(): void {
     <QueryClientProvider client={new QueryClient()}>
       <LazyMotion features={domMax}>
         <TestRouterProvider>
-          <MobileNavDrawer />
+          <TooltipProvider>
+            <MobileNavDrawer />
+          </TooltipProvider>
         </TestRouterProvider>
       </LazyMotion>
     </QueryClientProvider>,

@@ -56,6 +56,10 @@ import {
   confirmDisconnect,
 } from "./environment-connectors-support";
 import {
+  headingOver,
+  rowActions,
+} from "./environment-connectors-plain-row-support";
+import {
   WIRE_LAUNCH_NONCE,
   WIRE_PHASE_ID,
   connectorReturnSteps,
@@ -356,11 +360,10 @@ describe("Unified catalogue service rows", () => {
         throw new Error("The selected catalogue server row was not rendered.");
       const customRow = serverRow("Work Linear custom");
 
-      expect(
-        within(selectedListItem).getByRole("button", {
-          name: connected ? "Disconnect" : "Connect",
-        }),
-      ).toBeTruthy();
+      expect(rowActions(selectedListItem)).toEqual(
+        connected ? ["Disconnect"] : ["Reconnect", "Disconnect"],
+      );
+      expect(headingOver(selectedListItem).startsWith("Connected")).toBe(true);
       if (connected) {
         expect(
           within(selectedListItem).getByText("Connected", { exact: true }),
@@ -370,12 +373,10 @@ describe("Unified catalogue service rows", () => {
           within(selectedListItem).queryByText("Connected", { exact: true }),
         ).toBeNull();
       }
-      expect(
-        within(customRow).getByRole("button", { name: "Connect" }),
-      ).toBeTruthy();
-      expect(
-        within(customRow).getByRole("button", { name: "Disconnect" }),
-      ).toBeTruthy();
+      expect(rowActions(customRow)).toEqual([
+        "Connect",
+        "Remove Work Linear custom",
+      ]);
       expect(
         harness.cloudRequests.some(
           (request) =>
@@ -923,7 +924,7 @@ describe("Connector sign-in", () => {
     });
   });
 
-  it("offers Connect and Disconnect for a legacy OAuth row without a relay PAT", async () => {
+  it("offers Connect and Remove, and no Disconnect, under Available for a legacy OAuth row without a relay PAT", async () => {
     negotiateMethods(ALL_METHODS);
     const declaration = declaredServer({
       serverId: "srv-legacy-oauth",
@@ -954,10 +955,8 @@ describe("Connector sign-in", () => {
 
     await screen.findByRole("button", { name: "Remove Legacy Notion" });
     const row = serverRow("Legacy Notion");
-    expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
-    expect(
-      within(row).getByRole("button", { name: "Disconnect" }),
-    ).toBeTruthy();
+    expect(rowActions(row)).toEqual(["Connect", "Remove Legacy Notion"]);
+    expect(headingOver(row).startsWith("Available")).toBe(true);
   });
 
   it.each(["pat", "headers", "none"] as const)(

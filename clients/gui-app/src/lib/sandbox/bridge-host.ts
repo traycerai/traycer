@@ -5,10 +5,6 @@ import {
   type CanvasZoomGesture,
 } from "./canvas-bridge";
 import {
-  parseCanvasSiblingLayout,
-  type CanvasSiblingLayout,
-} from "./canvas-layout-bridge";
-import {
   canvasRecord,
   parseCanvasBox,
   parseCanvasElement,
@@ -546,6 +542,7 @@ export class SandboxBridgeHost {
   /** This frame's claim on {@link linkConfirmOwner}. */
   private readonly linkConfirmKey = {};
   private loadWatchdog: number | null = null;
+  private waitingOffScreen = false;
   private pageHandshakeTimer: number | null = null;
   private readonly queuedNotifications: { method: string; params: unknown }[] =
     [];
@@ -672,6 +669,31 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Takes back a stamped tid that its source never got. */
+  unstampTid(params: { readonly tid: string }): Promise<boolean> {
+    return this.canvasRequest("unstamp-tid", params).then(
+      (result) => result?.unstamped === true,
+    );
+  }
+
+  /**
+   * Has the page take in a text its file has by now: one of the element's own
+   * text nodes, while it reads `before`, the element's id and the shifts of all
+   * that comes after. Null `marker` finds the element by the id.
+   */
+  setText(params: {
+    readonly marker: number | null;
+    readonly tid: string;
+    readonly index: number;
+    readonly before: string;
+    readonly after: string;
+    readonly shifts: readonly { readonly at: number; readonly delta: number }[];
+  }): Promise<boolean> {
+    return this.canvasRequest("set-text", params).then(
+      (result) => result?.changed === true,
+    );
+  }
+
   /** Moves live source markers past an adopted splice by its length delta. */
   shiftMarkers(params: {
     readonly at: number;
@@ -679,14 +701,6 @@ export class SandboxBridgeHost {
   }): Promise<boolean> {
     return this.canvasRequest("shift-markers", params).then(
       (result) => result?.shifted === true,
-    );
-  }
-
-  siblingLayout(
-    locator: CanvasElementLocator,
-  ): Promise<CanvasSiblingLayout | null> {
-    return this.canvasRequest("sibling-layout", locator).then((result) =>
-      parseCanvasSiblingLayout(result?.layout),
     );
   }
 
@@ -924,6 +938,7 @@ export class SandboxBridgeHost {
    */
   private armLoadWatchdog(): void {
     this.clearTimer(this.loadWatchdog);
+    if (this.waitingOffScreen) return;
     const timer = window.setTimeout(() => {
       this.timers.delete(timer);
       this.loadWatchdog = null;
@@ -1089,6 +1104,30 @@ export class SandboxBridgeHost {
       return method !== null && BEFORE_DOCUMENT_PROOF.has(method);
     }
     return true;
+  }
+
+  /**
+   * A page loading out of sight behind the one it replaces may take as long as
+   * it needs: only a page the reader is looking at is called crashed for never
+   * finishing its load or not answering, so its health is asked once it is on
+   * screen.
+   */
+  setWaitingOffScreen(waiting: boolean): void {
+    this.waitingOffScreen = waiting;
+    if (waiting) this.clearTimer(this.loadWatchdog);
+    else if (this.status === "ready") this.checkHealth();
+  }
+
+  /**
+   * The served document proved itself, its frame finished loading it, and no
+   * query navigation is about to load another in its place.
+   */
+  documentSettled(): boolean {
+    return (
+      this.status === "ready" &&
+      this.canvasReload === null &&
+      this.loads >= this.documents
+    );
   }
 
   /** Stable for in-place edits, invalidated by a new page or teardown. */
@@ -1608,6 +1647,10 @@ export class SandboxBridgeHost {
         params: missed,
       });
     }
+    if (!this.waitingOffScreen) this.checkHealth();
+  }
+
+  private checkHealth(): void {
     const pinged = this.documents;
     this.request("ping", {}, PING_TIMEOUT_MS, (answered) => {
       // The reader may have moved on: the next page is not the one that hung.

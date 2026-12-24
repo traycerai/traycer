@@ -47,6 +47,8 @@ export interface WorldOptions {
   ) => Y.Doc;
   /** What the servers say they took in, by the document it was made in. */
   readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
+  /** Gets the delivery of each answer about that, which is otherwise made at once. */
+  readonly deliverSessionRecords?: (deliver: () => void) => void;
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -119,12 +121,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       return pending;
     };
   }
-  const kept = Object.keys(localStorage)
-    .filter((key) => key.includes("held-body-unnoted:"))
-    .map((key) => [key, localStorage.getItem(key) ?? ""] as const);
   restoreWorld = rigModule.prepareHeldBodyReleaseWorld();
-  // The rig starts on empty storage; what the journal left there stays.
-  for (const [key, value] of kept) localStorage.setItem(key, value);
   const open = () =>
     rigModule.openReleaseRig({
       name: options.name,
@@ -141,6 +138,9 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       ...(options.sessionRecords === undefined
         ? {}
         : { sessionRecords: options.sessionRecords }),
+      ...(options.deliverSessionRecords === undefined
+        ? {}
+        : { deliverSessionRecords: options.deliverSessionRecords }),
       ...(options.typeOnceShown === undefined
         ? {}
         : { typeOnceShown: options.typeOnceShown }),

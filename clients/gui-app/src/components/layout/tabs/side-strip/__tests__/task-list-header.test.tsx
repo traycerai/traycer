@@ -25,9 +25,11 @@ import {
   grantedToMe,
   inTeam,
   mine,
+  mineFactory,
   openMenu,
   openTabs,
   resetWorld,
+  rowsOf,
   sectionKeys,
   sharedWithMe,
   world,
@@ -161,8 +163,8 @@ afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
 });
 
-describe("the Tasks line", () => {
-  it("says Tasks and counts the tasks open, not the draft", async () => {
+describe("the Tabs line", () => {
+  it("says Tabs and counts the tasks open, not the draft", async () => {
     openTabs(
       [epicTab("a"), draftTab("d"), epicTab("b")],
       [mine("a"), mine("b")],
@@ -171,7 +173,7 @@ describe("the Tasks line", () => {
     await renderList();
 
     const header = screen.getByTestId("task-list-header");
-    expect(within(header).getByText("Tasks")).toBeTruthy();
+    expect(within(header).getByText("Tabs")).toBeTruthy();
     expect(screen.getByTestId("task-list-count").textContent).toBe("2");
   });
 
@@ -190,7 +192,8 @@ describe("the Tasks line", () => {
 describe("the view options", () => {
   const OWN_IN_ONE_ENVIRONMENT = [mine("a"), mine("b")];
 
-  it("are drawn with the three groupings over one environment of the person's own tasks", async () => {
+  it("are drawn with None and the three groupings over one environment of the person's own tasks", async () => {
+    useSideTabStripStore.setState({ groupBy: "none" });
     openTabs([epicTab("a"), epicTab("b")], OWN_IN_ONE_ENVIRONMENT, "a");
     await renderList();
 
@@ -200,7 +203,7 @@ describe("the view options", () => {
 
     expect(
       screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(["Task / Factory", "Ownership", "Environment"]);
+    ).toEqual(["None", "Task / Factory", "Ownership", "Environment"]);
     expect(screen.queryAllByRole("menuitem")).toEqual([]);
   });
 
@@ -220,7 +223,6 @@ describe("the view options", () => {
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     await renderList();
     expect(sectionKeys()).toEqual(["tasks"]);
-    expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
 
     chooseGrouping("Ownership");
 
@@ -235,17 +237,28 @@ describe("the view options", () => {
     ).toBe("true");
   });
 
-  it("returns to the default Task / Factory grouping", async () => {
+  it("returns to one flat list, factories and tasks in the strip's order, with None", async () => {
     useSideTabStripStore.setState({ groupBy: "environment" });
-    openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
+    openTabs(
+      [epicTab("a"), epicTab("f"), epicTab("s")],
+      [mine("a"), mineFactory("f"), sharedWithMe("s")],
+      "a",
+    );
     await renderList();
     expect(sectionKeys()).toEqual(["personal", "shared"]);
 
-    chooseGrouping("Task / Factory");
+    chooseGrouping("None");
 
-    expect(sectionKeys()).toEqual(["tasks"]);
+    expect(sectionKeys()).toEqual(["all"]);
+    expect(document.querySelector("[data-section-fold]")).toBeNull();
+    expect(rowsOf("all")).toEqual([
+      ["all", "tab-epic-a"],
+      ["all", "tab-epic-f"],
+      ["all", "tab-epic-s"],
+    ]);
+    expect(screen.getByTestId("task-list-header").textContent).toBe("Tabs3");
     expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
-    expect(useSideTabStripStore.getState().groupBy).toBe("kind");
+    expect(useSideTabStripStore.getState().groupBy).toBe("none");
   });
 
   it("keep drawing the stored grouping's heading while it is the only one, and a second as one comes", async () => {

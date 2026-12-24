@@ -20,6 +20,7 @@ import { buildShortHostIds } from "@/components/settings/environments/environmen
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import { useListedHosts } from "@/components/settings/environment/use-listed-hosts";
 import { SandboxRemoveOfflineDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
@@ -348,6 +349,8 @@ function useHostsPageInventory(
     [isPersonalPick, pickerModel.picker.localRows],
   );
 
+  const personalMembers = useListedHosts(membership);
+
   const { envHosts, stillLocalHosts, latestVersion } = useMemo(
     () =>
       isLocalPick
@@ -355,7 +358,7 @@ function useHostsPageInventory(
         : buildHostsPageRows({
             isTeamEnvironment: isTeamPick,
             envRecords: listedHosts?.hosts ?? [],
-            fallbackMembers: isPersonalPick ? membership.hosts : [],
+            fallbackMembers: isPersonalPick ? personalMembers : [],
             stillLocalRows,
             scopeHosts: globalScope.hosts,
             listedSandboxes,
@@ -368,7 +371,7 @@ function useHostsPageInventory(
       isPersonalPick,
       isTeamPick,
       listedSandboxes,
-      membership.hosts,
+      personalMembers,
       stillLocalRows,
       summaryByHostId,
     ],
@@ -675,9 +678,9 @@ function useHostsSelectionAndDetailScope(input: {
   });
   const selectedRow =
     selectedHostId === null ? null : (rowById.get(selectedHostId) ?? null);
-  // A saved Personal computer with unreadable status also appears under Still
-  // local. Keep its offline details and Retry action. A live preview would
-  // remount the failed status read every time the fallback row appears.
+  // A Local row the scope already shows from its account row keeps that
+  // row's offline details and Retry action. A live preview would remount the
+  // failed status read every time the fallback row appears.
   const activeStillLocalRow =
     selectedRow?.isStillLocal &&
     !(scope.shownFromRow && selectedRow.hostId === scope.hostId)

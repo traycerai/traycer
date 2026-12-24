@@ -76,6 +76,12 @@ export type SandboxSetupVersionIntent = z.infer<
   typeof versionActionPressSchema
 >["action"];
 
+/** A press the service refused, so that it changed nothing. */
+export interface SandboxSetupRefusal {
+  readonly action: SandboxSetupVersionIntent;
+  readonly code: string;
+}
+
 type VersionActionInput = Omit<SandboxSetupVersionDecision, "environmentId"> & {
   readonly action: SandboxSetupVersionIntent;
 };
@@ -149,7 +155,27 @@ export function useSandboxSetupVersionAction(
       },
     },
   );
-  return useSharedSetupAction(key, mutation.mutate, versionActionOutcomeSchema);
+  const { error, ...action } = useSharedSetupAction(
+    key,
+    mutation.mutate,
+    versionActionOutcomeSchema,
+  );
+  const code = refusalCode(action.data, error);
+  const refusal: SandboxSetupRefusal | null =
+    code === null || action.lastAction === undefined
+      ? null
+      : { action: action.lastAction, code };
+  return { ...action, refusal };
+}
+
+function refusalCode(
+  outcome: VersionActionOutcome | undefined,
+  error: unknown,
+): string | null {
+  if (outcome?.kind === "refused") return outcome.code;
+  return error instanceof SandboxSetupAccountError && error.status < 500
+    ? error.code
+    : null;
 }
 
 function useSharedSetupAction<TData, TError, TVariables>(
@@ -169,10 +195,8 @@ function useSharedSetupAction<TData, TError, TVariables>(
   );
   const parsed =
     last?.status === "success" ? schema.safeParse(last.data) : null;
-  const working =
-    last?.status === "pending"
-      ? versionActionPressSchema.safeParse(last.variables)
-      : null;
+  const press = versionActionPressSchema.safeParse(last?.variables);
+  const lastAction = press.success ? press.data.action : undefined;
   const mutate: UseMutateFunction<TData, TError, TVariables> = (
     input,
     options,
@@ -183,8 +207,10 @@ function useSharedSetupAction<TData, TError, TVariables>(
   return {
     mutate,
     isPending: last?.status === "pending",
-    pendingAction: working?.success === true ? working.data.action : undefined,
+    lastAction,
+    pendingAction: last?.status === "pending" ? lastAction : undefined,
     isError: last?.status === "error",
+    error: last?.error ?? null,
     data: parsed?.success === true ? parsed.data : undefined,
   };
 }

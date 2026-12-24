@@ -58,6 +58,8 @@ function threadMarks(answerLoaded: boolean): CourierThreadMarks {
     otherPersonRows: new Map([[ANSWER_ID, OWNER_ID]]),
     cardRunTime: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
 }
 

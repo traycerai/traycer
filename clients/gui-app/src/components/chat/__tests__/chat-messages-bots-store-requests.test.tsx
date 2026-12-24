@@ -78,7 +78,10 @@ function doc(text: string): JsonContent {
   };
 }
 
-function person(messageId: string, timestamp: number): Message {
+function person(
+  messageId: string,
+  timestamp: number,
+): Extract<Message, { role: "user" }> {
   return {
     role: "user",
     messageId,
@@ -353,8 +356,8 @@ function skeletonChunk(
   };
 }
 
-/** The bots view over the store: the list reports to it and is fed from it. */
-function mountOverStore(opened: Opened): () => Promise<void> {
+/** A chat view over the store: the list reports to it and is fed from it. */
+function mountOverStore(opened: Opened, botView: boolean): () => Promise<void> {
   const store = opened.handle.store;
   const rendered = (): readonly ChatMessage[] => {
     const state = store.getState();
@@ -384,6 +387,7 @@ function mountOverStore(opened: Opened): () => Promise<void> {
   };
   const view = mount({
     ...scene(null, rendered()),
+    courierSkin: botView,
     transcriptWindow: store.getState().transcriptWindow,
     onVisibleOrdinalRangeChange: (range) =>
       store.getState().reportVisibleTranscriptRange(range),
@@ -527,7 +531,7 @@ describe("the bots view over the session store", () => {
         .getState()
         .transcriptWindow.liveMessages.map((message) => message.messageId),
     ).toEqual(["transient-live-assistant:first-send"]);
-    const refresh = mountOverStore(opened);
+    const refresh = mountOverStore(opened, true);
 
     // A bounded snapshot serves only the silent turn that follows, and a
     // non-echo update advertises the finished send at ordinal 2.
@@ -606,7 +610,7 @@ describe("the bots view over the session store", () => {
       ]),
     );
     startSilentTurn(callbacks, "running");
-    const refresh = mountOverStore(opened);
+    const refresh = mountOverStore(opened, true);
     const greyOrdinalsAfter = async (change: () => void) => {
       act(change);
       await refresh();
@@ -679,6 +683,186 @@ describe("the bots view over the session store", () => {
     opened.handle.dispose();
   });
 
+  /**
+   * A person's message sent into a running reply splits that reply's row in
+   * two, and the host answers by rebuilding the index. The steer reaches the
+   * client before the rebuild (`live`) or only after it (`late`), and the
+   * reply's own body can be loaded, loaded in part, or never loaded.
+   */
+  const STEERS = (["live", "late"] as const).flatMap((steer) =>
+    (["silent", "bubble"] as const).flatMap((reply) =>
+      (["never", "whole", "in part"] as const).flatMap((loaded) =>
+        [true, false].map((botView) => ({ steer, reply, loaded, botView })),
+      ),
+    ),
+  );
+
+  it.each(STEERS)(
+    "keeps every row drawn, and no other, while a message splits a running reply: $steer steer, $reply reply loaded $loaded, bot view $botView",
+    async ({ steer, reply, loaded, botView }) => {
+      const opened = openStore();
+      const callbacks = opened.callbacks();
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount: 2,
+          tailFromOrdinal: 0,
+          tail: [sendTurn("sent", 1), person("p-1", 2)],
+        }),
+      );
+      callbacks.onSkeletonChunk(
+        skeletonChunk([
+          turnEntry("sent", 1, "d-sent"),
+          personEntry("p-1", 2, {}),
+        ]),
+      );
+      startSilentTurn(callbacks, "running");
+      const refresh = mountOverStore(opened, botView);
+      const step = async (run: () => void): Promise<readonly string[]> => {
+        act(run);
+        await refresh();
+        return Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '[data-row-key], [data-testid="chat-transcript-placeholder-row"]',
+          ),
+          (row) => row.dataset.rowKey ?? `grey ${row.dataset.ordinal}`,
+        ).sort();
+      };
+      const steerSubmitted = (): void =>
+        callbacks.onBlockDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "steer.submitted",
+            blockId: "steer:q",
+            timestamp: 9,
+            queueItemId: "q",
+            messageId: "p-steer",
+            content: doc("p-steer"),
+            mode: "safe_point",
+            sender: { type: "user", userId: OWNER_ID },
+          },
+        });
+      const expectEveryRowOnce = (rows: readonly string[]): void => {
+        expect(rows).toEqual(
+          expect.arrayContaining(["assistant:sent", "p-1", "p-steer"]),
+        );
+        expect(new Set(rows).size).toBe(rows.length);
+        expect(rows.filter((row) => row.startsWith("grey"))).toEqual([]);
+      };
+      const indexChanged = (
+        rowCount: number,
+        indexRevision: number,
+        changes: Parameters<
+          ChatStreamCallbacks["onIndexChanged"]
+        >[0]["changes"],
+      ): void =>
+        callbacks.onIndexChanged({
+          kind: "indexChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          epoch: 1,
+          rowCount,
+          indexRevision,
+          changes,
+        });
+
+      await step(() =>
+        indexChanged(3, 1, [
+          {
+            type: "appended",
+            entries: [turnEntry("running", 5, "d-running-1")],
+          },
+        ]),
+      );
+      const request = opened.requests.at(-1);
+      if (request === undefined)
+        throw new Error("the running reply was not asked for");
+      if (loaded !== "never") {
+        const running = ["assistant:running"];
+        await step(() =>
+          callbacks.onRange({
+            kind: "range",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            range: {
+              requestId: request.requestId,
+              epoch: 1,
+              fromOrdinal: 2,
+              rowIds: running,
+              incompleteRowIds: loaded === "in part" ? running : [],
+              messages: [
+                reply === "silent"
+                  ? silentTurn("running", 5)
+                  : sendTurn("running", 5),
+              ],
+              events: [],
+              rowContext: {},
+              reachedStart: false,
+              reachedEnd: true,
+            },
+          }),
+        );
+      }
+      let drawn = await step(() =>
+        callbacks.onMessageAccepted({
+          kind: "messageAccepted",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          message: person("p-steer", 9),
+        }),
+      );
+      if (steer === "live") drawn = await step(steerSubmitted);
+      expectEveryRowOnce(drawn);
+
+      expect(
+        await step(() => indexChanged(4, 2, [{ type: "reindexed" }])),
+      ).toEqual(drawn);
+      expect(opened.handle.store.getState().transcriptWindow.invalidated).toBe(
+        true,
+      );
+      const rebuilt = snapshot({ rowCount: 4, tailFromOrdinal: 4, tail: [] });
+      const { activeTurn } = opened.handle.store.getState();
+      expect(
+        await step(() =>
+          callbacks.onWindowedSnapshot({
+            ...rebuilt,
+            snapshot: { ...rebuilt.snapshot, runStatus: "running", activeTurn },
+          }),
+        ),
+      ).toEqual(drawn);
+      expect(
+        await step(() =>
+          callbacks.onSkeletonChunk(
+            skeletonChunk([
+              turnEntry("sent", 1, "d-sent"),
+              personEntry("p-1", 2, {}),
+              {
+                ...turnEntry("running", 5, "d-running-2"),
+                rowId: "assistant:running:part:0",
+              },
+              personEntry("p-steer", 9, {}),
+            ]),
+          ),
+        ),
+      ).toEqual(drawn);
+      if (steer === "late") {
+        const split = await step(steerSubmitted);
+        expectEveryRowOnce(split);
+        // The reply is still on screen, now in parts.
+        expect(split.some((row) => row.startsWith("assistant:running"))).toBe(
+          drawn.some((row) => row.startsWith("assistant:running")),
+        );
+      }
+      opened.handle.dispose();
+    },
+  );
+
   it("does not ask for a person's reaction that is not loaded, and draws nothing for it", async () => {
     const opened = openStore();
     const callbacks = opened.callbacks();
@@ -693,7 +877,7 @@ describe("the bots view over the session store", () => {
     callbacks.onSkeletonChunk(
       skeletonChunk([personEntry("p-0", 1, {}), turnEntry("send-1", 3, "d-s")]),
     );
-    const refresh = mountOverStore(opened);
+    const refresh = mountOverStore(opened, true);
 
     // The person reacts to the bot's send; a silent turn follows. Only the
     // silent turn is served, so the reaction at ordinal 2 is not loaded.
@@ -833,7 +1017,7 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
         turnEntry("greeted", 3, "d-greeted"),
       ]),
     );
-    return { opened, refresh: mountOverStore(opened) };
+    return { opened, refresh: mountOverStore(opened, true) };
   }
 
   /** A same-epoch snapshot whose tail holds only the failed turn at ordinal
@@ -959,7 +1143,7 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
             turnEntry("failed", 6, "d-failed"),
           ]),
         );
-        const refresh = mountOverStore(opened);
+        const refresh = mountOverStore(opened, true);
         await refresh();
 
         // The reaction ended the greeting's turn: the error is the failed

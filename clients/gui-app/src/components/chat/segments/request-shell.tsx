@@ -374,6 +374,14 @@ const TONE_CLASS: Record<OutcomeTone, string> = {
   muted: "text-muted-foreground",
 };
 
+/** An agent's name can be any length, so it gives way, up to half the line. */
+type VerdictKind = "words" | "name";
+
+const VERDICT_CLASS: Record<VerdictKind, string> = {
+  words: "",
+  name: "max-w-1/2 truncate",
+};
+
 /**
  * A settled request, or anything else that is history, as one line: icon,
  * verdict, what it was about, the time at the column's edge, and a chevron
@@ -385,6 +393,7 @@ export function OutcomeLine(props: {
   readonly icon: LucideIcon;
   readonly tone: OutcomeTone;
   readonly verdict: string;
+  readonly verdictKind: VerdictKind;
   /** What it was about, cut to the line. */
   readonly subject: ReactNode;
   /** Whether the subject is a command or a name, set in mono. */
@@ -392,8 +401,16 @@ export function OutcomeLine(props: {
   readonly at: number | null;
   /** What opens under the line; `null` for a line with nothing more. */
   readonly details: ReactNode;
+  /**
+   * `when-opened` leaves details that are heavy to draw out until the line
+   * first opens, and keeps them from then on.
+   */
+  readonly detailsMount: "with-line" | "when-opened";
   readonly notice: ReactNode;
-  /** Opened at mount: a row a reader asked to see in an activity group. */
+  /**
+   * Open at mount: a row a reader asked to see in an activity group. Turning
+   * true later opens the line; turning false leaves it as the reader has it.
+   */
   readonly initiallyOpen: boolean;
   /**
    * The row's find unit, for a line find indexes (its verdict and subject);
@@ -401,7 +418,7 @@ export function OutcomeLine(props: {
    */
   readonly findUnitId: string | null;
 }): ReactNode {
-  const [open, setOpen] = useState(props.initiallyOpen);
+  const [open, setOpen] = useLineOpen(props.initiallyOpen);
   // In an activity group's bounded live window the line does not open where
   // it stands: the click opens the group with this line opened in it.
   const promote = useLiveActivityPromote();
@@ -414,7 +431,12 @@ export function OutcomeLine(props: {
         className={cn("size-3.5 shrink-0 self-center", TONE_CLASS[props.tone])}
         aria-hidden
       />
-      <span className="shrink-0 font-medium whitespace-nowrap text-foreground">
+      <span
+        className={cn(
+          "shrink-0 font-medium whitespace-nowrap text-foreground",
+          VERDICT_CLASS[props.verdictKind],
+        )}
+      >
         {props.verdict}
       </span>
       <span
@@ -496,13 +518,36 @@ export function OutcomeLine(props: {
           >
             {/* Indented to the verdict: the row's inset, the icon, the gap. */}
             <div className="flex min-w-0 flex-col gap-2 pt-1 pr-1 pb-1.5 pl-6.5 text-ui-sm">
-              {props.details}
+              <LineDetails open={open} mount={props.detailsMount}>
+                {props.details}
+              </LineDetails>
             </div>
           </div>
         </div>
       ) : null}
     </div>
   );
+}
+
+function useLineOpen(initiallyOpen: boolean) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const [asked, setAsked] = useState(initiallyOpen);
+  if (initiallyOpen !== asked) {
+    setAsked(initiallyOpen);
+    if (initiallyOpen) setOpen(true);
+  }
+  return [open, setOpen] as const;
+}
+
+function LineDetails(props: {
+  readonly open: boolean;
+  readonly mount: "with-line" | "when-opened";
+  readonly children: ReactNode;
+}): ReactNode {
+  const shown = props.open || props.mount === "with-line";
+  const [opened, setOpened] = useState(shown);
+  if (shown && !opened) setOpened(true);
+  return opened ? props.children : null;
 }
 
 /** One fact under a line or in a shell's body, in the detailed view. */

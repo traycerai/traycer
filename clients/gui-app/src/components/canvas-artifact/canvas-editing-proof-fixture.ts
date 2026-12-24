@@ -15,7 +15,7 @@ export const CANVAS_PROOF_VIEW_TAB_ID = "canvas-proof-view";
 const BOARDS = [
   {
     title: "Welcome",
-    body: '<h1 data-tid="welcome-title">Welcome</h1><p data-tid="welcome-text">Select this text to format it or send it to an agent.</p><p>Double-click the selected heading to retype it.</p>',
+    body: '<h1 data-tid="welcome-title">Welcome</h1><p data-tid="welcome-text">Select this text to comment on it or send it to a bot.</p><p>Double-click the selected heading to retype it.</p>',
     style: "",
     script: "",
   },
@@ -33,15 +33,15 @@ const BOARDS = [
       'window.addEventListener("load", () => { throw new Error("Canvas proof: page failed on load"); });',
   },
   {
-    title: "Theme tweaks",
-    body: '<h1>Theme tweaks</h1><p id="theme-sample">Change the accent, spacing, or greeting in Tweaks.</p>',
+    title: "Theme variables",
+    body: '<h1>Theme variables</h1><p id="theme-sample">The accent and spacing come from variables declared on the root.</p>',
     style:
       ':root{--accent-color:#6366f1;--sample-spacing:24px;--greeting:"Hello"}#theme-sample{border-left:6px solid var(--accent-color);padding:var(--sample-spacing)}',
     script: "",
   },
   {
-    title: "Image swap",
-    body: '<h1>Image swap</h1><img data-tid="proof-image" src="../assets/image.svg" alt="Canvas proof illustration" width="200" height="120"><p>Select the illustration to replace or paste an image.</p>',
+    title: "Image",
+    body: '<h1>Image</h1><img data-tid="proof-image" src="../assets/image.svg" alt="Canvas proof illustration" width="200" height="120"><p>This illustration is a file of the same artifact.</p>',
     style: "",
     script: "",
   },

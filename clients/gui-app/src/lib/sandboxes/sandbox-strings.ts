@@ -151,8 +151,22 @@ export function sandboxShapeLabel(cpus: number, memoryMb: number): string {
 }
 
 /**
- * `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`. A fixed shape (`grows` `null`),
- * or a start already at what it grows to, reads as its size alone.
+ * `grows to 16 vCPU · 64 GB`; `null` for a fixed shape (`grows` `null`) or a
+ * start already at what it grows to.
+ */
+export function sandboxGrowthLabel(
+  cpus: number,
+  memoryMb: number,
+  grows: SandboxGrowth | null,
+): string | null {
+  return grows === null || (grows.cpus === cpus && grows.memoryMb === memoryMb)
+    ? null
+    : `grows to ${sandboxShapeLabel(grows.cpus, grows.memoryMb)}`;
+}
+
+/**
+ * `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`, or the size alone where it does
+ * not grow.
  */
 export function sandboxSizeLabel(
   cpus: number,
@@ -160,9 +174,8 @@ export function sandboxSizeLabel(
   grows: SandboxGrowth | null,
 ): string {
   const start = sandboxShapeLabel(cpus, memoryMb);
-  return grows === null || (grows.cpus === cpus && grows.memoryMb === memoryMb)
-    ? start
-    : `${start}, grows to ${sandboxShapeLabel(grows.cpus, grows.memoryMb)}`;
+  const growth = sandboxGrowthLabel(cpus, memoryMb, grows);
+  return growth === null ? start : `${start}, ${growth}`;
 }
 
 /**
@@ -486,14 +499,6 @@ export function sentenceCase(clause: string): string {
   return clause.charAt(0).toUpperCase() + clause.slice(1);
 }
 
-/** `Suspends after 10 idle min · destroyed after 7 days suspended or stopped`. */
-export function idleAndRestingLine(
-  idleMinutes: number,
-  destroyAfterRestingMinutes: number | null,
-): string {
-  return `${idleLine(idleMinutes)} · ${restingClause(destroyAfterRestingMinutes)}`;
-}
-
 /** `destroyed after 7 days suspended or stopped`, or `kept until you destroy it`. */
 export function restingClause(
   destroyAfterRestingMinutes: number | null,
@@ -538,7 +543,6 @@ export function restingPeriodLabel(minutes: number): string {
 }
 
 export const KEPT_UNTIL_YOU_DESTROY_IT = "kept until you destroy it";
-export const CHANGE_LABEL = "Change";
 
 // ── Chip ──────────────────────────────────────────────────────────────────
 
@@ -585,10 +589,32 @@ export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
 
 // ── Shape sheet ───────────────────────────────────────────────────────────
 
-export const SHAPE_SHEET_DESCRIPTION =
-  "Used for this sandbox and remembered for your next one.";
-export const SANDBOX_REGION_LABEL = "Sandbox region";
-export const USE_THIS_SHAPE = "Use this shape";
+export const SHAPE_SHEET_NOTE =
+  "Created when you send your message. Remembered for your next sandbox.";
+export const USE_THESE_SETTINGS = "Use these settings";
+/** {@link WINDOWS_SANDBOX_LIMITATION}, under the switch that says Windows. */
+export const NO_DESKTOP_ON_WINDOWS = "No desktop or Computer Use on Windows.";
+export const DISK_SET_BY_SIZE = "Set by the size.";
+
+/** `Between 10 and 200 GB.`: a disk outside what the provider offers. */
+export function diskOutOfRangeLine(minGb: number, maxGb: number): string {
+  return `Between ${minGb} and ${maxGb} GB.`;
+}
+
+/** Whose credits pay, as a value: `Your credits`, `Acme's credits`. */
+export function paidFromLabel(configuration: SandboxConfigurationCopy): string {
+  return configuration.kind === "personal"
+    ? "Your credits"
+    : `${teamPossessive(configuration.teamName)} credits`;
+}
+
+/** `$0.03`, or `under $0.01` where that would read `$0.00`. */
+export function restingRateDollars(mcPerHour: number): string {
+  const dollars = formatSandboxDollars(mcPerHour);
+  return mcPerHour > 0 && dollars === formatSandboxDollars(0)
+    ? UNDER_A_CENT
+    : dollars;
+}
 
 // ── Refusals at send ──────────────────────────────────────────────────────
 
@@ -905,7 +931,7 @@ export const STOP = "Stop";
 
 /** The settled line's idle rule, with the configured period. */
 export function idleRuleLine(idleMinutes: number): string {
-  return `After ${idleMinutes} minutes with no agent turn, command at work or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.`;
+  return `After ${idleMinutes} minutes with no agent turn, command at work, forwarded port in use or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.`;
 }
 
 // ── Who: started, kept, paid ──────────────────────────────────────────────

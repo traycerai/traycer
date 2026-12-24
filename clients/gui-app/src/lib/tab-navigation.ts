@@ -92,6 +92,7 @@ import {
 } from "@/lib/history-search-admission";
 import { parseHistoryScope } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
+import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
@@ -758,6 +759,25 @@ export function prepareSystemPageModal(
     .getState()
     .setSection(settingsSectionFromPath(location.pathname));
   return "settings";
+}
+
+/**
+ * Selects the tab a retired settings page became. Both the phone page and the
+ * wide-window modal start at its committed redirect. Internal activations
+ * spread the previous entry's state, so neither those nor a history step should
+ * replay its one-shot tab hint.
+ */
+function applyRetiredSectionHint(location: TabNavigationLocation): void {
+  const { pathname, state } = location;
+  if (!isRecord(state) || HISTORY_ENVELOPE_KEY in state) return;
+  if (pathname === "/settings/sandboxes" && state.retiredMachineSetup === true)
+    revealSandboxesSetup();
+  if (pathname !== "/settings/host") return;
+  const tab = state.retiredHostTab;
+  if (tab !== "diagnostics" && tab !== "worktrees") return;
+  const hosts = useHostsPageStore.getState();
+  hosts.selectTab(tab);
+  if (isMobileViewport()) hosts.openMobileDetail();
 }
 
 /** The system modal `search` has open, if any. */
@@ -1923,22 +1943,7 @@ export class TabNavigationController {
       return;
     }
     const ref = routed.ref;
-    // Both the phone page and the wide-window modal start at this committed
-    // redirect. Internal activations spread the previous entry's state, so
-    // neither those nor a history step should replay its one-shot tab hint.
-    if (
-      !historyStep &&
-      location.pathname === "/settings/host" &&
-      isRecord(location.state) &&
-      !(HISTORY_ENVELOPE_KEY in location.state)
-    ) {
-      const tab = location.state.retiredHostTab;
-      if (tab === "diagnostics" || tab === "worktrees") {
-        const hosts = useHostsPageStore.getState();
-        hosts.selectTab(tab);
-        if (isMobileViewport()) hosts.openMobileDetail();
-      }
-    }
+    if (!historyStep) applyRetiredSectionHint(location);
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);
       if (intent !== null)

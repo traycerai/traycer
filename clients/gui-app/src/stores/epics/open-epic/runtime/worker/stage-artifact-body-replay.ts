@@ -10,14 +10,17 @@ import {
   PassOutput,
   type BodyReplayBlocks,
   type OwedBodyWork,
+  type RefusedEdit,
 } from "./owed-body-work";
 import { intersectRanges, readBodyBatchProof } from "../body-update-coverage";
 import {
   ArrivedEdits,
   NO_SESSION_RECORDS,
   type SessionRecords,
+  type UnansweredDeletes,
 } from "../session-records";
 import { ServedBody } from "./served-body";
+import { statePlacing } from "./own-body-edits";
 import { BodyCarrySourceReader } from "./body-carry-source-reader";
 import {
   AcknowledgedBodyCutReader,
@@ -55,12 +58,13 @@ type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
 
-/** Reads `update` into `doc`, with what is in `takenBack` deleted. */
+/** Reads `update` into `doc`, without what the writer typed and took back. */
 function readWithout(
   doc: Y.Doc,
   update: Uint8Array,
-  takenBack: Y.Snapshot["ds"] | undefined,
+  unanswered: UnansweredDeletes | undefined,
 ): void {
+  const takenBack = unanswered?.takenBack;
   if (!takenBack?.clients.size) {
     Y.applyUpdate(doc, update);
     return;
@@ -92,13 +96,13 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   replay: readonly Uint8Array[] | BodyReplayBlocks,
 ): ArtifactBodyReplayPlacement {
-  const takenBack = "translated" in replay ? replay.takenBack : undefined;
+  const unanswered = "translated" in replay ? replay.unanswered : undefined;
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
     try {
-      readWithout(base, source.baseUpdate, takenBack);
-      readWithout(local, source.localUpdate, takenBack);
+      readWithout(base, source.baseUpdate, unanswered);
+      readWithout(local, source.localUpdate, unanswered);
       if (!("translated" in replay))
         for (const update of replay) Y.applyUpdate(local, update);
     } catch {
@@ -249,7 +253,7 @@ function stageSingleCut(
     raw: Uint8Array | undefined;
     binding: string | undefined;
     served: ServedBody;
-    takenBack: Y.Snapshot["ds"] | undefined;
+    unanswered: UnansweredDeletes | undefined;
   },
 ) {
   if (input.work === null) {
@@ -277,6 +281,10 @@ function stageSingleCut(
 interface BodyObligation extends BodyPlacementInput {
   readonly authority?: Y.Snapshot | null;
   readonly records?: SessionRecords | undefined;
+  /** The server refused what was last placed on this document. */
+  readonly refused?: boolean | undefined;
+  /** The position the server named for the copy `fresh` was read from. */
+  readonly publishedSeq?: number | undefined;
   readonly sources: readonly OwedSource[];
   readonly edits: readonly OwedRendererEdit[];
 }
@@ -284,6 +292,7 @@ interface BodyObligation extends BodyPlacementInput {
 /** What the records and the document itself say of the edits owed to it. */
 function readArrivedEdits(
   { records, target, sources, edits, work }: BodyObligation,
+  refused: readonly RefusedEdit[],
   head: Y.Snapshot,
   updateOf: (source: OwedSource) => Uint8Array,
 ): ArrivedEdits {
@@ -293,16 +302,47 @@ function readArrivedEdits(
   });
   for (const source of sources)
     arrived.hold(source, () => readBodyBatchProof(updateOf(source)));
-  for (const { source, update, cut } of edits)
+  for (const { source, raw } of refused)
+    arrived.hold(source, () => readBodyBatchProof(authoredUpdate(source, raw)));
+  for (const { source, sequence, update, cut } of edits)
     arrived.hold(
       {
         sourceDocGuid: source.docGuid,
         restored: cut?.readHeld?.()?.basis.restored,
+        includedLocalSequence: sequence,
+        get localUpdate() {
+          return cut?.capture()?.localUpdate;
+        },
       },
       () => readBodyBatchProof(update),
     );
   work?.holdPlaced(arrived);
   return arrived;
+}
+
+/** The edits of a refused placing that `head` does not hold. */
+function takeRefusedEdits(
+  { refused, work, target }: BodyObligation,
+  head: Y.Snapshot,
+): readonly RefusedEdit[] {
+  if (refused !== true || work === null) return [];
+  work.refusePlaced(target.docGuid, head);
+  return work.refusedEdits(target.docGuid);
+}
+
+/** What goes with `update` about the edits it places, once they are in `fresh`. */
+function statementOf(
+  { work, fresh, target, publishedSeq, records }: BodyObligation,
+  update: Uint8Array,
+): Pick<ReplayCompletion, "placed"> {
+  if (update.byteLength === 0 || work === null) return {};
+  const placed = statePlacing(publishedSeq, () =>
+    work.readPlaced(fresh, target.docGuid, {
+      records: records ?? NO_SESSION_RECORDS,
+      attempt: undefined,
+    }),
+  );
+  return placed === undefined ? {} : { placed };
 }
 
 /** Place the immutable lineage cuts in authorship order in one detached seed. */
@@ -351,7 +391,8 @@ export function stageBodyObligation(
   };
   const head = Y.snapshot(fresh);
   const served = new ServedBody({ authority: head, start: head });
-  const arrived = readArrivedEdits(input, head, (source) =>
+  const refused = takeRefusedEdits(input, head);
+  const arrived = readArrivedEdits(input, refused, head, (source) =>
     authoredUpdate(replaySource(source).replay, undefined),
   );
   function placeSource(source: OwedSource): boolean {
@@ -366,7 +407,7 @@ export function stageBodyObligation(
         raw,
         binding: input.binding,
         served,
-        takenBack: arrived.takenBack(source.sourceDocGuid),
+        unanswered: arrived.unansweredDeletes(source.sourceDocGuid),
       }).wrote;
     for (const [index, edit] of tail.entries()) {
       rendererUpdates.push({
@@ -377,6 +418,20 @@ export function stageBodyObligation(
       });
     }
     return wrote;
+  }
+  /** What was typed since a refused placing was typed on the edits in it. */
+  function placeRefused(): void {
+    for (const { binding, source, raw } of refused) {
+      if (input.work?.hasArrived(binding, source, raw, arrived) === true)
+        continue;
+      const staged = stageSingleCut(input, source, editPass, {
+        raw,
+        binding,
+        served,
+        unanswered: arrived.unansweredDeletes(source.sourceDocGuid),
+      });
+      editsPlaced.wrote ||= staged.wrote;
+    }
   }
   function placeEdit(edit: OwedRendererEdit): void {
     if (edit.cut === undefined) {
@@ -389,17 +444,19 @@ export function stageBodyObligation(
     if (capture === null || input.work === null)
       throw new Error("The renderer's body edit is no longer owed");
     const { binding } = edit.cut;
+    input.work.noteTyped(binding, capture, edit.update);
     if (input.work.hasArrived(binding, capture, edit.update, arrived)) return;
     if (capture instanceof SequentialRendererCut) read.inspect([capture]);
     const staged = stageSingleCut(input, capture, editPass, {
       raw: edit.update,
       binding,
       served,
-      takenBack: arrived.takenBack(edit.source.docGuid),
+      unanswered: arrived.unansweredDeletes(edit.source.docGuid),
     });
     editsPlaced.wrote ||= staged.wrote;
   }
   try {
+    placeRefused();
     for (const item of ordered) {
       if ("source" in item)
         wroteSource = placeSource(item.source) || wroteSource;
@@ -426,6 +483,7 @@ export function stageBodyObligation(
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),
     target,
+    ...statementOf(input, update),
     sources: sources.map((source) => ({
       cutId: source.cutId,
       throughLocalSequence: source.includedLocalSequence,
@@ -639,7 +697,7 @@ function prepareMarkdownPlacement({
     const placement = placeAuthoredBodyChanges(original, edited, seed, {
       previous: blocks?.previous,
       served: blocks?.served,
-      answered: blocks?.takenBack === undefined,
+      unanswered: blocks?.unanswered,
     });
     shadow.transact(() => {
       writeBodyChildren(

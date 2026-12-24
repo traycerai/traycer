@@ -410,13 +410,13 @@ const censusRows: ReadonlyArray<{
         name: "Document stream update",
         source: "../shared/host-transport/artifact-stream-client.ts",
         evidence:
-          "applyUpdate(docGuid: string, updateBytes: Uint8Array): void {",
+          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n  ): void {",
       },
       {
         name: "Canvas stream update",
         source: "../shared/host-transport/artifact-stream-client.ts",
         evidence:
-          "applyUpdate(docGuid: string, updateBytes: Uint8Array): void {",
+          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n  ): void {",
       },
     ],
   },
@@ -658,6 +658,11 @@ const methodCensus: readonly (readonly [
       "epic.setCommentThreadResolved": 1,
       "epic.deleteCommentThread": 1,
     },
+  ],
+  [
+    "src/lib/comments/pending-comment-sender.ts",
+    "Task session comment sends that outlive their surface",
+    { "epic.createCommentThread": 1 },
   ],
   [
     "src/components/layout/tabs/use-strip-tab-item.ts",

@@ -8,6 +8,7 @@ import {
   chatSearchRequestSchemaV11,
   chatSearchResponseSchema,
   chatSearchResponseSchemaV10,
+  chatSearchResponseSchemaV12,
 } from "@traycer/protocol/host/chat-search/schemas";
 
 /**
@@ -33,7 +34,7 @@ export const chatSearchV11 = defineRpcContract({
   method: "chat.search",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: chatSearchRequestSchemaV11,
-  responseSchema: chatSearchResponseSchema,
+  responseSchema: chatSearchResponseSchemaV12,
 });
 
 export const chatSearchUpgradeV10ToV11 = defineUpgradePath<
@@ -55,7 +56,7 @@ export const chatSearchV12 = defineRpcContract({
   method: "chat.search",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: chatSearchRequestSchema,
-  responseSchema: chatSearchResponseSchema,
+  responseSchema: chatSearchResponseSchemaV12,
 });
 
 export const chatSearchUpgradeV11ToV12 = defineUpgradePath<
@@ -66,4 +67,32 @@ export const chatSearchUpgradeV11ToV12 = defineUpgradePath<
   to: chatSearchV12.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+/** `1.3`: each match says what kind of chat it is in, and of which bot. */
+export const chatSearchV13 = defineRpcContract({
+  method: "chat.search",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: chatSearchRequestSchema,
+  responseSchema: chatSearchResponseSchema,
+});
+
+export const chatSearchUpgradeV12ToV13 = defineUpgradePath<
+  typeof chatSearchV12,
+  typeof chatSearchV13
+>({
+  from: chatSearchV12.schemaVersion,
+  to: chatSearchV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    chatMatches: response.chatMatches.map((match) => ({
+      ...match,
+      mark: null,
+    })),
+    messageMatches: response.messageMatches.map((match) => ({
+      ...match,
+      mark: null,
+    })),
+  }),
 });

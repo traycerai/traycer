@@ -190,7 +190,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         method: "Input.dispatchTouchEvent",
         params: {
           type: "touchStart",
-          touchPoints: [{ x: 12, y: 24, id: 7 }],
+          touchPoints: [{ x: 12, y: 24, id: 0 }],
         },
       }),
     );
@@ -2519,5 +2519,136 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       });
       expect(harness.webContents.reloads).toEqual([]);
     });
+  });
+});
+
+describe("BrowserDebugSession's phone density on one attachment", () => {
+  const SET = "Emulation.setDeviceMetricsOverride";
+  const WIDER = { ...PHONE_DENSITY, width: 400 };
+
+  interface PhoneTab {
+    readonly harness: BrowserDebugSessionHarness;
+    readonly browserDebugger: FakeDebugger;
+    readonly ready: () => Promise<void>;
+    /** The width of each phone density sent, in order. */
+    readonly widthsSent: () => unknown[];
+  }
+
+  async function phoneTab(): Promise<PhoneTab> {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const ready = (): Promise<void> => harness.session.acquire().ready();
+    const widthsSent = (): unknown[] =>
+      browserDebugger.commands
+        .filter(
+          (command) =>
+            command.method === SET && command.params["scale"] === 2.5,
+        )
+        .map((command) => command.params["width"]);
+    await ready();
+    return { harness, browserDebugger, ready, widthsSent };
+  }
+
+  it.each([
+    {
+      after: "a new attachment",
+      change: async (tab: PhoneTab): Promise<void> => {
+        tab.browserDebugger.emitDetach("external detach");
+      },
+      widths: [390, 390],
+    },
+    {
+      after: "a different value",
+      change: (tab: PhoneTab) =>
+        tab.harness.session.setViewportDensityOverride(WIDER),
+      widths: [390, 400],
+    },
+    {
+      after: "a set that failed",
+      change: async (tab: PhoneTab): Promise<void> => {
+        tab.browserDebugger.failures.set(SET, new Error("Refused"));
+        await expect(
+          tab.harness.session.setViewportDensityOverride(WIDER),
+        ).rejects.toThrow("Refused");
+        tab.browserDebugger.failures.delete(SET);
+      },
+      widths: [390, 400, 400],
+    },
+    {
+      after: "a clear and a new set",
+      change: async (tab: PhoneTab): Promise<void> => {
+        await tab.harness.session.setViewportDensityOverride(null);
+        await tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+      },
+      widths: [390, 390],
+    },
+    {
+      after: "an agent's own metrics override",
+      change: async (tab: PhoneTab): Promise<void> => {
+        await tab.harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+      },
+      widths: [390, 390],
+    },
+  ])(
+    "sends it once, not again when readied, and again after $after",
+    async ({ change, widths }) => {
+      const tab = await phoneTab();
+      await tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+      await tab.ready();
+      expect(tab.widthsSent()).toEqual([390]);
+
+      await change(tab);
+      await tab.ready();
+      await tab.ready();
+
+      expect(tab.widthsSent()).toEqual(widths);
+    },
+  );
+
+  it("sends a density chosen before the debugger was attached once, with the attachment", async () => {
+    const harness = createHarness();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+
+    await harness.session.acquire().ready();
+    await harness.session.acquire().ready();
+
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (command) => command.method === SET,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("sends none of its own for a ready during the enable that sends it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.deferResponse(SET, undefined);
+
+    const first = harness.session.acquire().ready();
+    const second = harness.session.acquire().ready();
+    browserDebugger.resolveResponse(SET, undefined, {});
+    await Promise.all([first, second]);
+
+    expect(
+      browserDebugger.commands.filter((command) => command.method === SET),
+    ).toHaveLength(1);
+  });
+
+  it("waits for a set that is in flight, and does not send it twice", async () => {
+    const tab = await phoneTab();
+    tab.browserDebugger.deferResponse(SET, undefined);
+    const set = tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    let isReady = false;
+    const ready = tab.ready().then(() => {
+      isReady = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(isReady).toBe(false);
+
+    tab.browserDebugger.resolveResponse(SET, undefined, {});
+    await Promise.all([set, ready]);
+
+    expect(tab.widthsSent()).toEqual([390]);
   });
 });

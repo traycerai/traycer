@@ -8,13 +8,14 @@ import {
   useCanvasEditAction,
 } from "./use-canvas-edit-action";
 import {
+  CANVAS_SCRIPT_TEXT_NOTE,
   canvasRetypeEdit,
   canvasRetypeReversal,
   type CanvasRetypeChange,
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextField } from "./canvas-inline-text-field";
-import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 
 /** Whether `field` has the keyboard, in the app's page or in a canvas page. */
 function hasKeyboard(field: HTMLTextAreaElement): boolean {
@@ -30,6 +31,7 @@ function hasKeyboard(field: HTMLTextAreaElement): boolean {
  * refusal shows in it, wherever the person has clicked meanwhile.
  */
 export function CanvasInlineTextEditor(props: {
+  readonly revisions: LiveBoardRevisions;
   readonly selection: CanvasSelection;
   readonly target: CanvasRetypeTarget;
   readonly readText: () => Promise<string | null>;
@@ -46,7 +48,10 @@ export function CanvasInlineTextEditor(props: {
   readonly onUnanswered: (text: string) => void;
 }) {
   const draft = useCanvasEditDraft(props.target.text);
-  const action = useCanvasEditAction(props.selection.artifactId);
+  const action = useCanvasEditAction(
+    props.selection.artifactId,
+    props.revisions,
+  );
   const input = useRef<HTMLTextAreaElement>(null);
   const [saved, setSaved] = useState(false);
   const committing = useRef(false);

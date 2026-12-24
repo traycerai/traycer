@@ -21,6 +21,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -68,7 +69,7 @@ describe("the sidebar's number beside Skills", () => {
     expect(screen.getByText("waiting")).toBeTruthy();
   });
 
-  it("counts unique waiting skills in the active environment only and hides the count on Local", async () => {
+  it("counts unique waiting skills in the active environment only, which is Personal with a computer picked", async () => {
     const shell = new SkillStoreShell();
     shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
       skillWaiting("own-notes", 2, true),
@@ -100,7 +101,11 @@ describe("the sidebar's number beside Skills", () => {
         hostName: "Local Mac",
       });
     });
-    expect(screen.queryByTestId("settings-skills-waiting-count")).toBeNull();
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("settings-skills-waiting-count").textContent,
+      ).toBe("2 waiting");
+    });
   });
 
   it("shows no number to a person who reviews none of what waits", async () => {
@@ -149,7 +154,7 @@ describe("every word on the page", () => {
 
   /** The Needs approval row button for `name`. */
   async function reviewButtonOf(name: string): Promise<HTMLElement> {
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     return needsApprovalRowButton(strip, name, false);
   }
 

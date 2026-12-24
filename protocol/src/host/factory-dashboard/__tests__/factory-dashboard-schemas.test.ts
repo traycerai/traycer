@@ -28,6 +28,7 @@ const NO_FILTERS: Query["filters"] = {
 const WORK_QUERY: Query = {
   queryId: "work",
   metric: "work.firstDeliveries",
+  per: null,
   bucket: "total",
   groupBy: null,
   filters: NO_FILTERS,
@@ -36,10 +37,27 @@ const WORK_QUERY: Query = {
 const MESSAGES_QUERY: Query = {
   queryId: "messages",
   metric: "messages.received",
+  per: null,
   bucket: "total",
   groupBy: "origin",
   filters: NO_FILTERS,
 };
+
+const COST_QUERY: Query = {
+  queryId: "cost",
+  metric: "usage.cost",
+  per: null,
+  bucket: "total",
+  groupBy: null,
+  filters: NO_FILTERS,
+};
+
+const COST_PER_DELIVERY: Query = {
+  ...COST_QUERY,
+  per: "work.firstDeliveries",
+};
+
+const AREA_LABELS = [{ key: "area", value: "x" }];
 
 function request(queries: readonly unknown[]) {
   return { epicId: "epic-1", timezone: "UTC", windowDays: 7, queries };
@@ -64,6 +82,99 @@ describe("factory dashboard schemas", () => {
   });
 
   it.each([
+    ["model cost alone", COST_QUERY],
+    ["tokens alone", { ...COST_QUERY, metric: "usage.tokens" }],
+    ["turns alone", { ...COST_QUERY, metric: "usage.turns" }],
+    ["cost per delivery", COST_PER_DELIVERY],
+    [
+      "filtered external inputs per delivery",
+      {
+        ...MESSAGES_QUERY,
+        per: "work.firstDeliveries",
+        groupBy: null,
+        filters: {
+          ...NO_FILTERS,
+          traffic: "external",
+          kinds: ["answer"],
+          labels: AREA_LABELS,
+        },
+      },
+    ],
+    [
+      "cost per external input",
+      {
+        ...COST_PER_DELIVERY,
+        per: "messages.received",
+        filters: { ...NO_FILTERS, traffic: "external" },
+      },
+    ],
+  ])("accepts %s", (_name, query) => {
+    expect(
+      hostFactoryMetricsRequestSchema.safeParse(request([query])).success,
+    ).toBe(true);
+  });
+
+  it("reads a query saved without per as a count alone", () => {
+    const saved = {
+      queryId: "work",
+      metric: "work.firstDeliveries",
+      bucket: "total",
+      groupBy: null,
+      filters: NO_FILTERS,
+    };
+
+    expect(
+      hostFactoryMetricsRequestSchema.parse(request([saved])).queries,
+    ).toEqual([WORK_QUERY]);
+  });
+
+  it.each([
+    ["a usage query with a grouping", { ...COST_QUERY, groupBy: "kind" }],
+    [
+      "a usage query with kinds",
+      { ...COST_QUERY, filters: { ...NO_FILTERS, kinds: ["answer"] } },
+    ],
+    [
+      "a usage query with labels",
+      { ...COST_QUERY, filters: { ...NO_FILTERS, labels: AREA_LABELS } },
+    ],
+    [
+      "a usage query with external traffic",
+      { ...COST_QUERY, filters: { ...NO_FILTERS, traffic: "external" } },
+    ],
+    [
+      "cost per delivery with labels",
+      {
+        ...COST_PER_DELIVERY,
+        filters: { ...NO_FILTERS, labels: AREA_LABELS },
+      },
+    ],
+    [
+      "deliveries per cost with kinds",
+      {
+        ...WORK_QUERY,
+        per: "usage.cost",
+        filters: { ...NO_FILTERS, kinds: ["answer"] },
+      },
+    ],
+    [
+      "a ratio with a grouping",
+      { ...WORK_QUERY, per: "work.iterations", groupBy: "kind" },
+    ],
+    ["a metric over itself", { ...WORK_QUERY, per: "work.firstDeliveries" }],
+    [
+      "the defect rate over a count",
+      { ...COST_QUERY, metric: "work.defectRate", per: "work.iterations" },
+    ],
+    ["a count over the defect rate", { ...WORK_QUERY, per: "work.defectRate" }],
+    [
+      "a work ratio with origins",
+      {
+        ...WORK_QUERY,
+        per: "work.iterations",
+        filters: { ...NO_FILTERS, origins: ["human"] },
+      },
+    ],
     [
       "a messages query with labels",
       {

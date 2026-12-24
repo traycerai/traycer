@@ -52,6 +52,7 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import { isOlderVersion } from "@traycer/protocol/framework/compat-helpers";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   clockSkewStreamReason,
@@ -202,6 +203,7 @@ import { PLAIN_MUX_CHANNEL, type MuxChannel } from "./mux-channel";
 import {
   RelaySocket,
   type RelayKillReason,
+  RELAY_CLIENT_CLOSE_REASONS,
   RELAY_RELINK_CLOSE_CODE,
   RELAY_RELINK_CLOSE_REASON,
   type RelayLegEnd,
@@ -6961,7 +6963,13 @@ export class RemoteSession<
       // still `not-host-evidence`, still `indeterminate`.
       this.raiseReconnectBackoffToMax();
     }
-    this.handleConnectionLost(generation, `peer-gone:${reason}`, provenance);
+    // The cause is logged, closes the leg and becomes the next dial's `prev`,
+    // so it names the reason only from the known set.
+    this.handleConnectionLost(
+      generation,
+      `peer-gone:${relayKillReasonForCause(reason)}`,
+      provenance,
+    );
   }
 
   /**
@@ -7919,9 +7927,11 @@ export class RemoteSession<
       return;
     }
     // One-shot, not throttled: terminal means the loop is OVER, so the
-    // absence of further retry lines must not read as recovery.
+    // absence of further retry lines must not read as recovery. The reason
+    // is the other end's text: it reaches the person through the errors
+    // below, and this line gives only its length.
     console.warn(
-      `[remote-session] remote session (host ${this.options.hostId}) closed terminally: ${details.code}: ${details.reason}`,
+      `[remote-session] remote session (host ${this.options.hostId}) closed terminally: code=${remoteCodeForLog(details.code)} reasonChars=${details.reason.length}`,
     );
     this.terminalFatalDetails = details;
     this.phase = "closed";
@@ -9971,6 +9981,30 @@ function attachGrantExpiresAt(grant: AttachGrant, requestedAt: number): number {
 }
 
 /**
+ * A close reason as the log carries it: named when this client wrote it. One
+ * the other end sent can be any text, so it reads `other` with its length.
+ */
+function closeReasonForLog(reason: string): string {
+  if (reason === "") return "";
+  return RELAY_CLIENT_CLOSE_REASONS.has(reason)
+    ? ` reason=${reason}`
+    : ` reason=other reasonChars=${reason.length}`;
+}
+
+/** A relay kill reason that costs the connection, or `other` for one this build does not know. */
+function relayKillReasonForCause(reason: RelayKillReason): string {
+  switch (reason) {
+    case "reauth_timeout":
+    case "host_gone":
+    case "policy_violation":
+    case "session_reset":
+      return reason;
+    default:
+      return "other";
+  }
+}
+
+/**
  * A `DialFailureLog` cause for a relay-socket close. The browser WebSocket
  * strips the discriminating fault: a DNS failure (the outage this logging was
  * written for was a relay hostname with NO DNS record), a refused/blocked
@@ -9984,8 +10018,7 @@ function describeSocketClose(
   phase: SessionPhase,
   info: { readonly code: number; readonly reason: string },
 ): string {
-  const reason = info.reason === "" ? "" : ` reason=${info.reason}`;
-  const base = `the relay socket closed (code=${info.code}${reason})`;
+  const base = `the relay socket closed (code=${info.code}${closeReasonForLog(info.reason)})`;
   if (phase === "connecting") {
     return `${base} before attach_ack - a DNS failure, a refused/blocked connection, and a relay-rejected upgrade (bad or wrong-environment grant) all look exactly like this`;
   }
