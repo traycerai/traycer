@@ -54,6 +54,7 @@ describe("metricValue and formatMetricFigure", () => {
     expect(figure("work.iterations", "usage.turns", 1, 300).text).toBe(
       "0.0033",
     );
+    expect(figure("usage.tokens", "usage.turns", 1, 300).text).toBe("0.0033");
   });
 
   it("reads a cost that divides in dollars", () => {

@@ -238,15 +238,11 @@ function messagesNotes(input: WorkNotesInput): readonly string[] {
   return notes;
 }
 
-function costNotes(result: FactoryMetricsOkResult): readonly string[] {
+function unpricedTurnNotes(result: FactoryMetricsOkResult): readonly string[] {
   const missing = result.turnsWithoutCost ?? 0;
+  if (missing === 0) return [];
   return [
-    "If billed at full API rate.",
-    ...(missing === 0
-      ? []
-      : [
-          `Leaves out ${describeSide("usage.turns", missing, "all")} with no recorded cost.`,
-        ]),
+    `Leaves out ${describeSide("usage.turns", missing, "all")} with no recorded cost.`,
   ];
 }
 
@@ -256,7 +252,8 @@ function costNotes(result: FactoryMetricsOkResult): readonly string[] {
  * classification began are not in any count, so a window reaching further
  * back says where counting starts. Defect figures name their cohort. Cost is
  * an estimate at list prices, and says how many turns it is missing. A pair
- * with nothing to divide by says only that, where the figure itself does not.
+ * with nothing to divide by says so where the figure itself does not, and
+ * names the missing turns only when the cost they lack is what it divides by.
  */
 export function workWidgetNotes(input: WorkNotesInput): readonly string[] {
   const { widget, result } = input;
@@ -268,7 +265,9 @@ export function workWidgetNotes(input: WorkNotesInput): readonly string[] {
   if (sides.includes("messages.received")) notes.push(...messagesNotes(input));
   if (result === null) return notes;
   if (metricValue(query, result.total) !== null) {
-    if (sides.includes("usage.cost")) notes.push(...costNotes(result));
+    if (sides.includes("usage.cost")) {
+      notes.push("If billed at full API rate.", ...unpricedTurnNotes(result));
+    }
     return notes;
   }
   const saysSoItself =
@@ -277,5 +276,6 @@ export function workWidgetNotes(input: WorkNotesInput): readonly string[] {
   if (query.per !== null && !saysSoItself) {
     notes.push(`${noDenominatorCopy(query, query.filters.traffic)}.`);
   }
+  if (query.per === "usage.cost") notes.push(...unpricedTurnNotes(result));
   return notes;
 }

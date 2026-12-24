@@ -356,7 +356,10 @@ export const factoryMetricResultSchema = lazySchema(() =>
     z.object({
       queryId: z.string().min(1).max(64),
       status: z.literal("ok"),
-      /** Non-zero cells only, sorted by day then group. */
+      /**
+       * Sorted by day then group. A cell is left out when its count and its
+       * denominator are both zero or absent.
+       */
       rows: z.array(factoryMetricRowSchema).max(FACTORY_METRIC_ROWS_MAX),
       total: z.object({
         count: nonNegativeIntSchema,

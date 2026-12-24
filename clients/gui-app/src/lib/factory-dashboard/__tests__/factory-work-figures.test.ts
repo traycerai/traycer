@@ -164,6 +164,30 @@ describe("figures for usage and ratios", () => {
     expect(notesOf(costPerDelivery("stat"), 0, 2)).toEqual([]);
   });
 
+  it.each([
+    {
+      visualization: "stat" as const,
+      notes: ["Leaves out 2 turns with no recorded cost."],
+    },
+    {
+      visualization: "bars" as const,
+      notes: [
+        "No model cost in this period.",
+        "Leaves out 2 turns with no recorded cost.",
+      ],
+    },
+  ])(
+    "says turns have no recorded cost when the cost divided by is none, under $visualization",
+    ({ visualization, notes }) => {
+      const widget = dividedBy(
+        ungrouped("work.firstDeliveries", visualization),
+        "usage.cost",
+      );
+
+      expect(notesOf(widget, 0, 2)).toEqual(notes);
+    },
+  );
+
   it("keeps the cost notes on a ratio that has a figure", () => {
     expect(notesOf(costPerDelivery("stat"), 4, 2)).toEqual([
       "If billed at full API rate.",

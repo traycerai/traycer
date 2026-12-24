@@ -72,15 +72,16 @@ export function formatMetricFigure(
   switch (query.metric) {
     case "usage.cost":
       return formatUsd(value);
-    case "usage.tokens":
-      return formatMetricValue(value, "tokens");
     case "work.defectRate":
       return formatPercent(value);
     default:
-      if (query.per === null) return formatCount(value);
-      return (value < 1 ? SMALL_PER_UNIT_FORMAT : PER_UNIT_FORMAT).format(
-        value,
-      );
+      if (query.per !== null && value < 1)
+        return SMALL_PER_UNIT_FORMAT.format(value);
+      if (query.metric === "usage.tokens")
+        return formatMetricValue(value, "tokens");
+      return query.per === null
+        ? formatCount(value)
+        : PER_UNIT_FORMAT.format(value);
   }
 }
 
