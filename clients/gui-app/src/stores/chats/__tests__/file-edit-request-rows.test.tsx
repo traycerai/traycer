@@ -239,6 +239,7 @@ describe("a file edit that became a permission request", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
+        isBotConversationRow: () => false,
       })
         .flatMap((row) => row.units.map((unit) => unit.text))
         .join("\n");
