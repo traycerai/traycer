@@ -6360,26 +6360,70 @@ describe("the setup's repositories", () => {
     ).toBe("true");
   });
 
-  it("leaves a picker opened again open when the earlier one's change lands", async () => {
-    serveLinux(linux);
-    serveGithub([widget]);
-    serveApproval(4);
-    const client = queryClient();
-    renderSettings(client);
-    await openPicker();
-    fireEvent.click(await option(widget));
-    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
-    await openPicker();
-    await writeSettles(client);
+  it.each([
+    {
+      change: "an add",
+      start: async () => {
+        await openPicker();
+        fireEvent.click(await option(widget));
+      },
+      dismissed: () => screen.getByRole("combobox"),
+      approved: [both, widget],
+    },
+    {
+      change: "a remove",
+      start: async () => {
+        fireEvent.click(await openRemove(both));
+      },
+      dismissed: () => screen.getByRole("dialog"),
+      approved: [],
+    },
+  ])(
+    'shows "Add repository" busy from $change until the settings shown have it',
+    async ({ start, dismissed, approved }) => {
+      serveLinux(linux);
+      serveGithub([widget]);
+      serveApproval(4);
+      state.heldOperations.add("repositories");
+      const client = queryClient();
+      renderSettings(client);
+      await start();
+      await act(() => callsReach(() => callsOf("repositories").length > 0));
+      fireEvent.keyDown(dismissed(), { key: "Escape" });
+      const expectBusy = async () => {
+        const add = await addButton();
+        expect(add.getAttribute("aria-busy")).toBe("true");
+        expect(add.getAttribute("aria-disabled")).toBe("true");
+        // The plus icon is an svg; the spinner that takes its place is not.
+        expect(add.querySelector("svg")).toBeNull();
+        expect(add.querySelector("span[aria-hidden]")).not.toBeNull();
+        fireEvent.click(add);
+        expect(screen.queryByRole("dialog")).toBeNull();
+      };
+      await expectBusy();
 
-    serveLinux({ ...linux, approvalNumber: 4, approved: [both, widget] });
-    await rereadSettings(client);
+      answerHeldChange();
+      await writeSettles(client);
+      await expectBusy();
 
-    expect(
-      within(await repositoryRow(widget)).getByText("Adding"),
-    ).toBeTruthy();
-    expect(picker()).toBeTruthy();
-  });
+      state.accountResponses.set("settings", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      await rereadSettings(client);
+      await expectBusy();
+
+      serveLinux({ ...linux, approvalNumber: 4, approved });
+      await rereadSettings(client);
+      const add = await addButton();
+      expect(add.getAttribute("aria-busy")).toBe("false");
+      expect(add.getAttribute("aria-disabled")).toBeNull();
+      expect(add.querySelector("svg")).not.toBeNull();
+      expect(add.querySelector("span[aria-hidden]")).toBeNull();
+      await openPicker();
+      expect(picker()).toBeTruthy();
+    },
+  );
 
   it.each([
     {

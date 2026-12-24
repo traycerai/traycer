@@ -5005,6 +5005,102 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(await scriptText()).toBe(PERSONAL_SCRIPT);
     });
 
+    it("drops a repository change being saved when another configuration is picked", async () => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-me", username: "me" },
+      });
+      mocks.realSetupReads = true;
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.configurations = [
+        { kind: "personal" },
+        {
+          kind: "team",
+          teamId: "team-acme",
+          teamName: "Acme",
+          environmentId: TEAM_ENV,
+        },
+      ];
+      host.environments = [
+        descriptor(PERSONAL_ENV, "user", "u1", "owner"),
+        descriptor(TEAM_ENV, "organization", "team-acme", "editor"),
+      ];
+      hostPage();
+      const { auth } = requireTeamEnvironmentAuthnBinding();
+      const cloud = auth.environmentCloud();
+      // Setup is drawn only once the builds read, which is not on this
+      // transport, has answered too.
+      Object.assign(auth, {
+        listSandboxSetupBuilds: () =>
+          Promise.resolve({ kind: "ok", value: { builds: [] } }),
+      });
+      const { settings } = approvedLinuxScript(PERSONAL_SCRIPT);
+      const linux = {
+        ...settings,
+        approved: { ...settings.approved, repositories: [setupRepository] },
+      };
+      const changes: unknown[] = [];
+      setTeamEnvironmentCloudOverride({
+        ...cloud,
+        bearer: { kind: "cloud", getBearerToken: () => "setup-token" },
+        onOriginSignIn: () => true,
+        transport: (request) => {
+          if (request.url.endsWith("/api/v3/sandbox-setup/repositories")) {
+            changes.push(request.body);
+            return new Promise<never>(() => undefined);
+          }
+          if (!request.url.endsWith("/api/v3/sandbox-setup/settings"))
+            return cloud.transport(request);
+          const body = JSON.stringify(request.body);
+          return Promise.resolve(
+            body.includes('"linux"')
+              ? { status: 200, text: JSON.stringify(linux) }
+              : { status: 404, text: "{}" },
+          );
+        },
+      });
+      const addButton = () =>
+        screen.findByRole<HTMLButtonElement>("button", {
+          name: "Add repository",
+        });
+      const pressEnter = (view: EditorView) =>
+        fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+      renderPanel([]);
+      openTab(SETUP_TAB);
+      const actions = await screen.findByRole("button", {
+        name: "Actions for acme/api",
+      });
+      const personalAdd = await addButton();
+      await waitFor(() => expect(personalAdd.disabled).toBe(false));
+      fireEvent.pointerDown(actions, { button: 0, ctrlKey: false });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Remove",
+        }),
+      );
+      await waitFor(() => expect(changes).toHaveLength(1));
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      expect((await addButton()).getAttribute("aria-busy")).toBe("true");
+      const locked = await scriptEditor();
+      pressEnter(locked);
+      expect(locked.state.doc.toString()).toBe(PERSONAL_SCRIPT);
+
+      act(() => {
+        useSettingsEnvironmentPickStore.setState({
+          pick: { kind: "team", environmentId: TEAM_ENV },
+        });
+      });
+      const teamAdd = await addButton();
+      await waitFor(() => expect(teamAdd.disabled).toBe(false));
+      expect(teamAdd.getAttribute("aria-busy")).toBe("false");
+      expect(teamAdd.getAttribute("aria-disabled")).toBeNull();
+      const editor = await scriptEditor();
+      pressEnter(editor);
+      expect(editor.state.doc.toString()).not.toBe(PERSONAL_SCRIPT);
+    });
+
     it("keeps an unsaved script while the Personal environment is briefly unread", async () => {
       mocks.catalogue = CATALOGUE;
       mocks.personalEnvironmentId = PERSONAL_ENV;

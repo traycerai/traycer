@@ -54,6 +54,7 @@ export function SandboxSetupRepositoryPicker(props: {
   const blockedReason =
     edit.blocked === null ? null : blockedReasons[edit.blocked];
   const reasonId = useId();
+  const saving = edit.pendingKey !== null;
   return (
     <div className="ms-auto flex flex-wrap items-center justify-end gap-x-2">
       {blockedReason === null ? null : (
@@ -72,9 +73,13 @@ export function SandboxSetupRepositoryPicker(props: {
             variant="ghost"
             size="sm"
             disabled={edit.blocked !== null}
+            // Focusable while a change is saved: the picker or the Remove
+            // dialog, dismissed meanwhile, leaves focus here.
+            aria-disabled={saving || undefined}
+            aria-busy={saving}
             aria-describedby={blockedReason === null ? undefined : reasonId}
           >
-            <Plus aria-hidden />
+            {saving ? <SandboxSetupWorking /> : <Plus aria-hidden />}
             Add repository
           </Button>
         </PopoverTrigger>

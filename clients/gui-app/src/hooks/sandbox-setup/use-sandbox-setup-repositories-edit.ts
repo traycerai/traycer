@@ -33,6 +33,7 @@ export interface SandboxSetupRepositoriesEdit {
   /** Why nothing can be changed now, or null when it can. */
   readonly blocked: SandboxSetupRepositoriesBlock | null;
   readonly surface: SandboxSetupRepositoriesSurface | null;
+  /** Opens a surface, or closes it with null. None opens over a pending change. */
   readonly show: (surface: SandboxSetupRepositoriesSurface | null) => void;
   /** The repository being written, until the setup shown has the change. */
   readonly pendingKey: string | null;
@@ -61,7 +62,6 @@ export function useSandboxSetupRepositoriesEdit(input: {
     useState<SandboxSetupRepositoriesSurface | null>(null);
   const [written, setWritten] = useState<{
     readonly key: string;
-    readonly surface: SandboxSetupRepositoriesSurface | null;
     readonly approvals: readonly SandboxSetupApprovedVersion[];
   } | null>(null);
   const { holder, take } = useWriteSlot<string>();
@@ -76,7 +76,7 @@ export function useSandboxSetupRepositoriesEdit(input: {
     written.approvals.every((approval) => showsApproval(platforms, approval))
   ) {
     setWritten(null);
-    if (surface === written.surface) setSurface(null);
+    setSurface(null);
   }
 
   const refresh = () =>
@@ -106,6 +106,7 @@ export function useSandboxSetupRepositoriesEdit(input: {
     surface,
     show: (next) => {
       if (pendingKey === null) change.reset();
+      else if (next !== null) return;
       setSurface(next);
     },
     pendingKey,
@@ -131,7 +132,7 @@ export function useSandboxSetupRepositoriesEdit(input: {
           add: kind === "add" ? [repository] : [],
           remove: kind === "remove" ? [repository] : [],
         })
-        .then(({ approvals }) => setWritten({ key, surface, approvals }))
+        .then(({ approvals }) => setWritten({ key, approvals }))
         .catch(() => undefined)
         .finally(release);
     },
