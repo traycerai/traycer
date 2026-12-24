@@ -6092,7 +6092,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Worktree inventory.** Host-wide management of the git worktrees Traycer
     creates under `~/.traycer/worktrees/`, presented as a calm
     inspection-and-cleanup list, not a delete console - own bordered card,
-    no heading above it. When a search or a status filter leaves no rows, the
+    no heading above it. When a search or a filter leaves no rows, the
     empty message carries a button that clears it (**Clear filters**, **Clear
     search**, or **Clear search and filters**): both are remembered, so the
     page can open on an empty list. The page's host picker scopes it - the

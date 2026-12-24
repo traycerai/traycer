@@ -6348,22 +6348,44 @@ describe("WorktreesList PR-number search", () => {
   });
 
   it.each([
-    { searchText: "", tierFilters: ["review"], button: "Clear filters" },
-    { searchText: "zzz", tierFilters: [], button: "Clear search" },
+    {
+      searchText: "",
+      tierFilters: ["review"],
+      inactiveDays: null,
+      button: "Clear filters",
+    },
+    // A row whose last activity is unknown is hidden while this filter is on.
+    {
+      searchText: "",
+      tierFilters: [],
+      inactiveDays: 30,
+      button: "Clear filters",
+    },
+    {
+      searchText: "zzz",
+      tierFilters: [],
+      inactiveDays: null,
+      button: "Clear search",
+    },
     {
       searchText: "zzz",
       tierFilters: ["review"],
+      inactiveDays: 30,
       button: "Clear search and filters",
     },
   ] as const)(
-    "brings the rows back with $button when a remembered narrowing hides them all",
-    ({ searchText, tierFilters, button }) => {
+    "brings the rows back with $button for tiers $tierFilters and inactive days $inactiveDays",
+    ({ searchText, tierFilters, inactiveDays, button }) => {
       const landed = entry({
         worktreePath: "/wt/landed",
         branch: "feat-landed",
         branchStatus: { ahead: 0, behind: 0, mergedIntoDefault: true },
       });
-      useWorktreesSettingsViewStore.setState({ searchText, tierFilters });
+      useWorktreesSettingsViewStore.setState({
+        searchText,
+        tierFilters,
+        inactiveDays,
+      });
       renderList({
         hostId: "host-a",
         queryClient: new QueryClient(),
@@ -6386,6 +6408,7 @@ describe("WorktreesList PR-number search", () => {
       expect(useWorktreesSettingsViewStore.getState()).toMatchObject({
         searchText: "",
         tierFilters: [],
+        inactiveDays: null,
       });
     },
   );

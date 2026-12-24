@@ -1248,6 +1248,7 @@ export function WorktreesList(props: {
     () => new Set(tierFilterValues),
     [tierFilterValues],
   );
+  const hasFilters = tierFilters.size > 0 || inactiveDays !== null;
   const searchHaystackByPath = useMemo(
     () => buildWorktreeSearchHaystackByPath(worktrees, taskTitlesByEpicId),
     [worktrees, taskTitlesByEpicId],
@@ -1938,7 +1939,7 @@ export function WorktreesList(props: {
           onDismiss={dismissTerminalBackgrounded}
         />
         {shouldShowWorktreeFilterResolutionStatus(
-          tierFilters.size > 0 || inactiveDays !== null,
+          hasFilters,
           stillCheckingCount,
           unavailableStatusCount,
         ) ? (
@@ -1996,10 +1997,11 @@ export function WorktreesList(props: {
                     )}
                 <WorktreesClearNarrowing
                   searching={deferredSearchText.trim().length > 0}
-                  filtering={tierFilters.size > 0}
+                  filtering={hasFilters}
                   onClear={() => {
                     setSearchText("");
                     clearTierFilters();
+                    setInactiveDays(null);
                   }}
                 />
               </WorktreesStateMessage>
