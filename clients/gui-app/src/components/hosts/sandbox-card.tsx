@@ -70,7 +70,6 @@ import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-co
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
@@ -669,7 +668,7 @@ function SandboxSettingsFact(props: {
     useSandboxList(false).isError,
   );
   const awake = props.state === "awake" && setup?.state === "awake";
-  const status = useSandboxSettingsStatus(awake ? setup : null).data;
+  const status = useSandboxSettingsStatus(awake ? setup : null, true).data;
   if (!awake) {
     return summary.guestConfigured === false ? (
       <SandboxFact
@@ -1773,7 +1772,6 @@ function SandboxHeaderActionSet(props: {
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary);
-  const destroy = useSandboxDestroy(summary);
   const keepOffered = sandboxCardKeepOffered(
     summary,
     sandbox.state,
@@ -1851,23 +1849,16 @@ function SandboxHeaderActionSet(props: {
         onDetails={null}
         onRetry={(pressed) => {
           if (!mounted()) return;
-          const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
-          if (confirmation !== null) setDialog(confirmation);
-          else if (pressed === "destroy")
-            destroy.mutate(
-              operation?.kind === "failed"
-                ? operation.destroyRequest
-                : undefined,
-              {
-                onSuccess: (gone) => {
-                  if (gone) props.onDestroyed?.();
-                },
-              },
-            );
+          const retry = sandboxRetryConfirmation(summary.kind, pressed);
+          if (retry.asks !== null) setDialog(retry.asks);
           else
-            verb.mutate(pressed, {
+            verb.mutate(retry.run, {
               onSuccess: (outcome) =>
-                toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
+                toastSandboxVerbOutcome(
+                  retry.run,
+                  outcome,
+                  summary.displayName,
+                ),
             });
         }}
       />

@@ -321,8 +321,6 @@ export const SECRET_APPLYING_LABEL = "Applying";
 /** A key being removed with the others selected, until its removal settles. */
 export const SECRET_REMOVING_LABEL = "Removing";
 
-export const SECRETS_SELECT_ALL_NAME = "Select all secrets";
-
 /** Some running sandboxes could not be handed the save; Retry hands it over again. */
 export const SECRET_DELIVERY_FAILED_LINE = "Some sandboxes not reached";
 
@@ -331,23 +329,6 @@ export const SECRET_REPLACED_LABEL = "Replaced";
 
 /** Where Add secret sits for a viewer who cannot change the list. */
 export const SECRETS_READ_ONLY_LABEL = "Read only";
-
-/** The list's last row, over the removed keys still being cleaned up. */
-export function removedSecretsLabel(count: number): string {
-  return count === 1 ? "1 removed key" : `${count} removed keys`;
-}
-
-export const REMOVED_SECRETS_CLEANUP = "Cleanup in progress";
-
-/** A host said it couldn't delete its copy of a removed key. */
-export const REMOVED_SECRETS_NEEDS_RETRY = "Cleanup needs a retry";
-
-/** A removed key's copies still held: "Still on 2 sandboxes". */
-export function removedSecretCopiesLine(count: number): string {
-  return count === 1 ? "Still on 1 sandbox" : `Still on ${count} sandboxes`;
-}
-
-export const REMOVED_SECRET_RETRY_LABEL = "Retry cleanup";
 
 export function formatSecretUpdatedDate(updatedAtMs: number): string {
   if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0) return "Recently";

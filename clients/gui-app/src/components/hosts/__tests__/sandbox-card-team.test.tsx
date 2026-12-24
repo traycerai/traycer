@@ -802,6 +802,27 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     });
   });
 
+  it("shows no failed Destroy and no Retry while the sandbox is resuming, where Destroy is not offered", async () => {
+    mocks.binding?.auth.destroySandbox.mockResolvedValue(
+      refusal(502, "provider_failed"),
+    );
+    const ordinary = { environmentId: ENV };
+    const header = renderHeader(sandboxOf("awake", false, ordinary), null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName(NAME);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await screen.findByRole("button", { name: "Retry" });
+
+    header.show(sandboxOf("resuming", false, ordinary));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("asks a pod's first Stop press in the Stop dialog", async () => {
     renderHeader(sandboxOf("awake", false, POD), null);
     fireEvent.click(screen.getByTestId("sandbox-card-stop"));

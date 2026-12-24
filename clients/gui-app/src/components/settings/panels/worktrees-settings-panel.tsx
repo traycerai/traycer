@@ -3198,6 +3198,7 @@ function WorktreeSelectionControl(props: {
       testId="worktree-row-select"
       checked={props.selected}
       canSelect={props.canSelect}
+      atRest="faint"
       onToggle={props.onToggleSelection}
     />
   );

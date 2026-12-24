@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import {
   act,
   fireEvent,
@@ -177,7 +178,9 @@ function FocusSurface(props: {
         }}
       >
         <ArtifactContext.Provider value={rig.documents[0].artifactId}>
-          <EpicShell epicId={rig.epicId} tabId={rig.tabId} active={false} />
+          <EpicSurfaceActiveContext value={false}>
+            <EpicShell epicId={rig.epicId} tabId={rig.tabId} />
+          </EpicSurfaceActiveContext>
         </ArtifactContext.Provider>
       </EpicSessionPresentationContext.Provider>
       <input aria-label="Chat input" />

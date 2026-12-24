@@ -449,15 +449,20 @@ vi.mock(
         report: mocks.report,
         failed: mocks.sessionFailed,
       }),
-      useSandboxRowSessionReport: (summary: SandboxSummary) => {
+      useSandboxRowSessionReport: (
+        summary: SandboxSummary,
+        reading: boolean,
+      ) => {
         mocks.renders.rows += 1;
         useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
-        const real = original.useSandboxRowSessionReport(summary);
+        const real = original.useSandboxRowSessionReport(summary, reading);
         return mocks.realSessions
           ? real
           : {
               report: mocks.reports.get(summary.id) ?? mocks.report,
               failed: mocks.sessionFailed,
+              answered: reading,
+              answeredAt: 1,
               resumePending: mocks.resumePending,
             };
       },
@@ -2594,7 +2599,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(names()).toEqual(["awake-a"]);
     });
 
-    it("asks again on a row Retry from a failed batch instead of destroying a target that woke", async () => {
+    it("asks again on a row Retry from a failed batch, and destroys a target that woke only once confirmed, with no guard", async () => {
       const { binding } = mount([first]);
       binding.auth.destroySandbox.mockResolvedValueOnce(
         refusal(503, "provider-error"),
@@ -2610,13 +2615,26 @@ describe("<SandboxesSettingsPanel />", () => {
         response: { sandboxes: [{ ...first, state: "awake" }] },
       });
       await chooseInRowMenu("idle-a", "Retry destroy");
-      expect(
-        (await screen.findByRole("dialog", { name: "Destroy idle-a?" }))
-          .isConnected,
-      ).toBe(true);
+      const asked = await screen.findByRole("dialog", {
+        name: "Destroy idle-a?",
+      });
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true, true],
       ]);
+
+      await userEvent.type(
+        within(asked).getByTestId("sandbox-confirm-destroy-typed"),
+        "idle-a",
+      );
+      await userEvent.click(
+        within(asked).getByRole("button", { name: "Destroy" }),
+      );
+      await waitFor(() =>
+        expect(binding.auth.destroySandbox.mock.calls).toEqual([
+          [first.id, true, true],
+          [first.id, false, true],
+        ]),
+      );
     });
   });
 
