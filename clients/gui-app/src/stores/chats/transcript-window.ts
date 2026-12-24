@@ -7543,8 +7543,10 @@ function preferFresherHeldMessages(
       heldAuthority.activeTurnId !== null ||
       heldAuthority.writtenTurns.size > 0);
   const substitutions = new Map<number, OpenMessage>();
+  const servedInParts = messageIdsServedInParts(messages);
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return;
+    if (servedInParts.has(message.messageId)) return;
     // A delayed same-epoch range response framed before `turnStateChanged` can
     // still carry the provisional launch `turnId` for the active turn's
     // assistant record after the client already remapped the held copy to the
@@ -7575,6 +7577,25 @@ function preferFresherHeldMessages(
   });
   if (substitutions.size === 0) return messages;
   return messages.map((message, index) => substitutions.get(index) ?? message);
+}
+
+/**
+ * The messages this answer continues in others, `<message id>:cont:<n>`.
+ *
+ * A host stores a long turn's message in such parts and sends it as one
+ * message. A build that does not know them sends each part as a message, so
+ * a copy held from before that build took over already has the blocks the
+ * other parts bring: the served parts replace it.
+ */
+function messageIdsServedInParts(
+  messages: readonly OpenMessage[],
+): ReadonlySet<string> {
+  const continued = new Set<string>();
+  for (const { messageId } of messages) {
+    const part = /^(.+):cont:\d+$/.exec(messageId);
+    if (part !== null) continued.add(part[1]);
+  }
+  return continued;
 }
 
 /**
