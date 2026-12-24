@@ -713,7 +713,7 @@ function stateSlotTitleClass(stateSlot: boolean, taskPane: boolean): string {
   }
   return taskPane
     ? "min-w-[7ch] max-w-60 pr-5"
-    : "min-w-[7ch] max-w-[calc(10rem+1.25rem)] pr-5";
+    : "min-w-[7ch] max-w-[11.25rem] pr-5";
 }
 
 /**
@@ -1506,14 +1506,12 @@ interface TabItemLabelSlotProps {
 /**
  * The title's box with a state slot, its padding the slot: 6px of gap, the
  * 8px dot, then the close button's 12px. Its limits are the plain title's
- * own (`min-w-[7ch]`, then `max-w-60` with `pr-5` in a task pane, else
- * `max-w-40` with no padding) plus the width the padding adds, so a tab with
- * a slot is one fixed width wider than without, whatever its title's length:
- * 6px in a task pane, 26px in any other.
+ * own plus the 6px its padding adds to theirs, so a tab with a slot is 6px
+ * wider than without, whatever its title's length.
  */
 const STATE_SLOT_TITLE_CLASS = {
   taskPane: "pr-[26px] min-w-[calc(7ch+6px)] max-w-[calc(15rem+6px)]",
-  other: "pr-[26px] min-w-[calc(7ch+26px)] max-w-[calc(10rem+26px)]",
+  other: "pr-[26px] min-w-[calc(7ch+6px)] max-w-[calc(11.25rem+6px)]",
 } as const;
 
 function TabItemLabelSlot(props: TabItemLabelSlotProps) {

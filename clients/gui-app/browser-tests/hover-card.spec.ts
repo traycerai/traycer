@@ -126,10 +126,11 @@ test("a hand-off from row to row never paints two cards in one frame", async ({
 
   // First a hand-off at walking pace: each card is fully in before the pointer
   // moves on, so what is being sampled is the exit of one and the entry of the
-  // next, the frames where a fade and an instant open could overlap.
+  // next, the frames where a fade and an instant open could overlap. The split
+  // pair's two names are drawn whole, so its rows have no card to hand over.
   await moveTo(page, centres.alpha);
   await expect(theOpenCard(page)).toContainText(STRIP_TITLES.alpha);
-  for (const id of ["beta", "gamma"]) {
+  for (const id of ["delta", "epsilon"]) {
     await page.mouse.move(centres[id].x, centres[id].y, { steps: 4 });
     await expect(theOpenCard(page)).toContainText(STRIP_TITLES[id]);
     await expect(theOpenCard(page)).toHaveCount(1);
@@ -194,12 +195,12 @@ test("pressing a row whose card is open closes it, and it stays closed", async (
   page,
 }) => {
   await openStrip(page);
-  const gamma = await settledCentreOf(page, stripRow(page, "gamma"));
-  await moveTo(page, gamma);
-  await expect(theOpenCard(page)).toContainText(STRIP_TITLES.gamma);
+  const epsilon = await settledCentreOf(page, stripRow(page, "epsilon"));
+  await moveTo(page, epsilon);
+  await expect(theOpenCard(page)).toContainText(STRIP_TITLES.epsilon);
 
   await resetHoverCardProbe(page);
-  await page.mouse.click(gamma.x, gamma.y);
+  await page.mouse.click(epsilon.x, epsilon.y);
   // The press is what closes it; the rest is a window in which the card must
   // not come back. Its mouse-down also FOCUSES the row: `useFocus` with
   // `visibleOnly` is what keeps that focus from re-opening the card Chrome
@@ -394,7 +395,7 @@ test("focus opens a card only from the keyboard: a mouse or scripted focus opens
 }) => {
   await openStrip(page);
   const alphaRow = stripRow(page, "alpha");
-  const betaRow = stripRow(page, "beta");
+  const deltaRow = stripRow(page, "delta");
   const alpha = await settledCentreOf(page, alphaRow);
 
   // A mouse press focuses the row. That focus is not `:focus-visible`, so it
@@ -414,8 +415,8 @@ test("focus opens a card only from the keyboard: a mouse or scripted focus opens
   // it is not `:focus-visible`, and `useFocus` with `visibleOnly` is the only
   // thing standing between it and a card under a pointer that is far away.
   await page.mouse.click(empty.x, empty.y);
-  await betaRow.focus();
-  await expect(betaRow).toBeFocused();
+  await deltaRow.focus();
+  await expect(deltaRow).toBeFocused();
   expect(
     await framesWithOtherThanOpenCards(page, 0, NO_REOPEN_WINDOW_MS),
     "a focus that was not the keyboard's opened a card",
@@ -438,6 +439,10 @@ test("focus opens a card only from the keyboard: a mouse or scripted focus opens
   expect(firstStop, "Tab must land on a strip row").not.toBe("");
   await expect(theOpenCard(page)).toContainText(STRIP_TITLES[firstStop]);
 
+  // The stop is the row's Close, whose own label is over the card: Escape
+  // takes the topmost first.
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(theOpenCard(page)).toHaveCount(0);
 

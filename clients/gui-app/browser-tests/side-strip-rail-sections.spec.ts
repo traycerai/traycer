@@ -265,12 +265,12 @@ test("opens each run of tiles with a 24px hairline in the rail's 8px rhythm, and
   const axis = first.x + first.width / 2;
 
   // The first run's hairline divides the tiles from the rail's controls,
-  // History the last of them, 8px from each.
-  const history = await boxOf(page.getByTestId("history-button"));
+  // New task the last of them, 8px from each.
+  const newTask = await boxOf(page.getByRole("button", { name: "New task" }));
   const hairlines = page.getByTestId("side-strip-rail-section-separator");
   await expect(hairlines).toHaveCount(4);
   const opening = await boxOf(hairlines.first());
-  expect(opening.y - (history.y + history.height)).toBeCloseTo(8, 0);
+  expect(opening.y - (newTask.y + newTask.height)).toBeCloseTo(8, 0);
   expect(first.y - (opening.y + opening.height)).toBeCloseTo(8, 0);
   await expect(page.getByTestId("side-strip-rail-divider")).toHaveCount(0);
 

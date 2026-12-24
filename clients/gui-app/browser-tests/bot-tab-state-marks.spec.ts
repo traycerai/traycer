@@ -393,7 +393,6 @@ for (const taskPane of [false, true] as const) {
     page,
   }) => {
     await visit(page, "light", { taskPane });
-    const expectedDifference = taskPane ? 6 : 26;
     const titles = {
       short: "X",
       ordinary: "Ordinary worker",
@@ -424,9 +423,7 @@ for (const taskPane of [false, true] as const) {
       expect(workerIconWidth).toBe(14);
       expect(plainIconWidth).toBe(14);
       const difference = workerWidth - plainWidth;
-      expect(Math.abs(difference - expectedDifference)).toBeLessThanOrEqual(
-        0.5,
-      );
+      expect(Math.abs(difference - 6)).toBeLessThanOrEqual(0.5);
 
       await expect(
         worker.getByTestId(`tab-state-slot-${chatId}-tile`),

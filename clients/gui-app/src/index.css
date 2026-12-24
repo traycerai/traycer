@@ -1719,7 +1719,10 @@ html[data-chips-as-twins]
   --search-match-foreground: color-mix(in srgb, var(--foreground) 76%, black);
 }
 
-:root.dark {
+/* A scope that re-declares the dark palette mixes these from it again: a mix is
+   resolved where it is declared, so an inherited one keeps the theme's colours. */
+:root.dark,
+.theme-base-dark {
   --press-scrim: #ffffff1a;
   --destructive-text: oklch(from var(--destructive) max(l, 0.76) c h);
   --git-removed-text: color-mix(in srgb, var(--destructive) 20%, white);

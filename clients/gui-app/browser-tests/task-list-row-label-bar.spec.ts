@@ -124,14 +124,14 @@ const DOT_CONTRAST = `(() => {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 })()`;
 
-test("a five-label bar is on a 32px row with two colour pieces and the dots", async ({
+test("a five-label bar is on a 34px row with two colour pieces and the dots", async ({
   page,
 }) => {
   await openRowWithLabels(page, 5, "light");
 
   const bar = await readBar(page);
 
-  expect(bar.rowHeight).toBe(32);
+  expect(bar.rowHeight).toBe(34);
   expect(bar.pieces).toHaveLength(2);
   expect(bar.dots).toHaveLength(3);
 });

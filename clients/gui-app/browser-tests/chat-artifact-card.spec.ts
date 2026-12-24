@@ -851,7 +851,9 @@ test("Escape in a draft opened while the Comments label is still fading out asks
   await raiseCard(page, CARD_B);
   await openDraft(page, CARD_B, "#known", "typed words");
   await expect(
-    page.locator('[data-slot="tooltip-content"][data-state="closed"]'),
+    page
+      .locator('[data-slot="tooltip-content"][data-state="closed"]')
+      .filter({ hasText: "Comments" }),
   ).toHaveCount(1);
   await expect(draftText(page)).toBeFocused();
 
