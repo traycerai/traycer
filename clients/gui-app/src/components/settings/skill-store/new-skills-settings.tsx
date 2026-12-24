@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { SKILLS } from "@/components/settings/panels/skills.definitions";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
@@ -41,6 +42,7 @@ import { SkillModeSelect } from "./skill-mode-select";
 import {
   repositoryName,
   repositoryNameWithFolder,
+  repositoryRef,
   takesPullRequests,
 } from "./skill-repository";
 
@@ -144,18 +146,32 @@ function madeInTraycer(mode: NewSkillsMode, label: string): MadeHereOption {
   };
 }
 
-/** The Folder line says where in the repository, so its folder is named only where two of one repository are offered. */
+/**
+ * What tells a repository apart from the others offered. The Folder line says
+ * where in it, so its folder is named only where two of one repository are
+ * offered, and its branch only where they have the same folder too.
+ */
+function nameAmong(
+  offered: readonly SkillRepository[],
+  repository: SkillRepository,
+): string {
+  const isShared = (nameOf: (one: SkillRepository) => string): boolean =>
+    offered.filter((other) => nameOf(other) === nameOf(repository)).length > 1;
+  if (!isShared(repositoryName)) return repositoryName(repository);
+  const withFolder = repositoryNameWithFolder(repository);
+  return isShared(repositoryNameWithFolder)
+    ? `${withFolder} · ${repositoryRef(repository)}`
+    : withFolder;
+}
+
 function raisedIn(
   repository: SkillRepository,
   offered: readonly SkillRepository[],
 ): MadeHereOption {
   const { sourceId } = repository;
-  const name = repositoryName(repository);
-  const offeredTwice =
-    offered.filter((other) => repositoryName(other) === name).length > 1;
   return {
     value: sourceId,
-    label: `Pull request in ${offeredTwice ? repositoryNameWithFolder(repository) : name}`,
+    label: `Pull request in ${nameAmong(offered, repository)}`,
     change: {
       mode: undefined,
       createdIn: { sourceId, folder: null },
@@ -261,12 +277,13 @@ function NewSkillsFolder(props: {
   const { sourceId, subpath: followedFolder, follow } = props.repository;
   const folder = props.chosenFolder ?? follow?.newSkillsFolder ?? "";
   const [draft, setDraft] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
   // The field had the keyboard when it closed, so "Change" takes it back.
-  const [closedByKey, setClosedByKey] = useState(false);
+  const [closedWithFocus, setClosedWithFocus] = useState(false);
   const changeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (closedByKey) changeButton.current?.focus();
-  }, [closedByKey]);
+    if (closedWithFocus) changeButton.current?.focus();
+  }, [closedWithFocus]);
   const change = useNewSkillsChange(props.environmentId);
   const errorId = useId();
   const refused =
@@ -274,16 +291,16 @@ function NewSkillsFolder(props: {
       ? `${pathInRepository(followedFolder, change.error.folder)} can't hold skills. Choose another folder.`
       : null;
 
-  const close = (byKey: boolean): void => {
+  const close = (): void => {
     change.reset();
     setDraft(null);
-    setClosedByKey(byKey);
+    setClosedWithFocus(document.activeElement === field.current);
   };
-  const save = (byKey: boolean): void => {
+  const save = (): void => {
     if (draft === null || change.isPending || refused !== null) return;
     const next = draft.trim().replace(/^\/+|\/+$/g, "");
     if (next === folder) {
-      close(byKey);
+      close();
       return;
     }
     change.mutate(
@@ -295,7 +312,7 @@ function NewSkillsFolder(props: {
         },
         value: `${pathInRepository(followedFolder, next)}/`,
       },
-      { onSuccess: () => close(byKey) },
+      { onSuccess: close },
     );
   };
 
@@ -327,7 +344,7 @@ function NewSkillsFolder(props: {
                   aria-label="Change the folder"
                   disabled={!props.reviewer}
                   onClick={() => {
-                    setClosedByKey(false);
+                    setClosedWithFocus(false);
                     setDraft(folder);
                   }}
                 >
@@ -337,6 +354,7 @@ function NewSkillsFolder(props: {
             </>
           ) : (
             <FolderField
+              ref={field}
               followedFolder={followedFolder}
               value={draft}
               saving={change.isPending}
@@ -346,7 +364,7 @@ function NewSkillsFolder(props: {
                 setDraft(typed);
               }}
               onSave={save}
-              onCancel={() => close(true)}
+              onCancel={close}
             />
           )}
         </span>
@@ -357,16 +375,17 @@ function NewSkillsFolder(props: {
 
 /** The folder being typed: Enter or leaving the field saves it, Escape does not. */
 function FolderField(props: {
+  readonly ref: RefObject<HTMLInputElement | null>;
   readonly followedFolder: string;
   readonly value: string;
   readonly saving: boolean;
   /** What says why it was refused; null while it was not. */
   readonly errorId: string | null;
   readonly onType: (typed: string) => void;
-  readonly onSave: (byKey: boolean) => void;
+  readonly onSave: () => void;
   readonly onCancel: () => void;
 }): ReactNode {
-  const field = useRef<HTMLInputElement>(null);
+  const field = props.ref;
   const followedFolderId = useId();
   const cancel = useEffectEvent(props.onCancel);
   useEffect(() => {
@@ -404,12 +423,12 @@ function FolderField(props: {
         readOnly={props.saving}
         value={props.value}
         onChange={(event) => props.onType(event.target.value)}
-        onBlur={() => props.onSave(false)}
+        onBlur={props.onSave}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             // Closing hands the focus to "Change", which this same key would press.
             event.preventDefault();
-            props.onSave(true);
+            props.onSave();
           }
           if (event.key === "Escape" && !event.defaultPrevented) {
             event.preventDefault();
