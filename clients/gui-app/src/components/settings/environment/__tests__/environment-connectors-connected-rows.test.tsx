@@ -321,7 +321,11 @@ describe("Connected catalogue rows", () => {
       await waitForOffer(() => {
         const row = connectorNamed(entry.name);
         expect(isTile(row)).toBe(false);
-        expect(offeredBy(row)).toEqual([`Turn on ${entry.name}`, "Disconnect"]);
+        expect(offeredBy(row)).toEqual([
+          `Turn on ${entry.name}`,
+          "Tools",
+          "Disconnect",
+        ]);
       });
       await settled(harness);
       expect(authnWritesSince(harness, 0)).toEqual([]);
@@ -606,7 +610,7 @@ describe("Connected catalogue rows", () => {
     await waitForOffer(() =>
       expect(offered()).toEqual([
         ["Tools", "Disconnect"],
-        ["Turn on Square", "Disconnect"],
+        ["Turn on Square", "Tools", "Disconnect"],
         ["Reconnect", "Tools", "Disconnect"],
         ["Reconnect", "Disconnect"],
       ]),
@@ -622,7 +626,7 @@ describe("Connected catalogue rows", () => {
     view.rerender(page("viewer"));
 
     await waitForOffer(() =>
-      expect(offered()).toEqual([["Tools"], [], ["Tools"], []]),
+      expect(offered()).toEqual([["Tools"], ["Tools"], ["Tools"], []]),
     );
     expect(standings()).toEqual(asEditor);
   });
@@ -711,6 +715,7 @@ describe("Connected catalogue rows", () => {
       await waitForOffer(() =>
         expect(offeredBy(connectorNamed(name))).toEqual([
           `Turn on ${name}`,
+          "Tools",
           "Disconnect",
         ]),
       );
@@ -776,12 +781,13 @@ describe("Connected catalogue rows", () => {
     await waitForOffer(() => {
       const row = connectorNamed("Linear");
       expect(isTile(row)).toBe(false);
-      expect(offeredBy(row)).toEqual(["Turn on Linear", "Disconnect"]);
+      expect(offeredBy(row)).toEqual(["Turn on Linear", "Tools", "Disconnect"]);
     });
     await settled(harness);
     expect(isTile(connectorNamed("Linear"))).toBe(false);
     expect(offeredBy(connectorNamed("Linear"))).toEqual([
       "Turn on Linear",
+      "Tools",
       "Disconnect",
     ]);
   });

@@ -47,6 +47,7 @@ import { press } from "./environment-connectors-plain-row-support";
 import {
   connectorNamed,
   connectorsNamed,
+  menuOf,
   offeredBy,
   standingOf,
   waitForOffer,
@@ -470,6 +471,7 @@ describe("The MCP servers page", () => {
     expect(offeredBy(connectorNamed("docs"))).toEqual([
       "Turn on docs",
       "Edit",
+      "Tools",
       "Turn on",
       "Remove",
     ]);
@@ -501,6 +503,36 @@ describe("The MCP servers page", () => {
 
     expect(await screen.findByText("No tools listed yet")).toBeTruthy();
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("offers Tools on a custom connector that is switched off, and its panel lists none and writes nothing", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [
+          declaredServer({ serverId: "srv-1", name: "docs", item: null }),
+        ],
+        hostServers: [],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitForOffer(() =>
+      expect(menuOf(connectorNamed("docs"))).toEqual([
+        "Edit",
+        "Tools",
+        "Turn on",
+        "Remove",
+      ]),
+    );
+    const fetchStart = harness.cloudRequests.length;
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(authnWritesSince(harness, fetchStart)).toEqual([]);
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
   });
 
   it("counts the tools a server lists, and drops the count when the host does not list the server", async () => {

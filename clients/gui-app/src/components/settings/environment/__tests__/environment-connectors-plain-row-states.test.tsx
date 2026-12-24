@@ -674,8 +674,18 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
     const context7Row = connectorNamed(context7.name);
 
     await waitForOffer(() => {
-      expect(offeredBy(squareRow)).toEqual(["Connect", "Edit", "Remove"]);
-      expect(offeredBy(context7Row)).toEqual(["Connect", "Edit", "Remove"]);
+      expect(offeredBy(squareRow)).toEqual([
+        "Connect",
+        "Edit",
+        "Tools",
+        "Remove",
+      ]);
+      expect(offeredBy(context7Row)).toEqual([
+        "Connect",
+        "Edit",
+        "Tools",
+        "Remove",
+      ]);
     });
   });
 
@@ -1198,6 +1208,7 @@ describe("A hand-named server at a service's address", () => {
     expect(offeredBy(row)).toEqual([
       "Turn on work-linear",
       "Edit",
+      "Tools",
       "Turn on",
       "Remove",
     ]);

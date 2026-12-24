@@ -319,7 +319,8 @@ function SettledRow(
   const bots = connectorBots(service, page.usage);
   const [open, setOpen] = useRowPanel(bots);
   const { difference, addToTeam } = rowExtras(listing, page);
-  const hasTools = toolsServer !== null && toolsServer.item !== null;
+  // A connector that is off still offers Tools; its panel says none are listed.
+  const hasTools = toolsServer !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
   return (
     <>
