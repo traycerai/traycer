@@ -934,12 +934,84 @@ export const chatRecordSummaryV115Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryV115 = z.infer<typeof chatRecordSummaryV115Schema>;
 
+/**
+ * What a chat's `parentChatId` names, stated by the serving computer from the
+ * task's index and chats, so classifying a chat needs no artifact index:
+ *
+ * - `artifact` - a live artifact of the task.
+ * - `deleted-artifact` - an artifact of the task that is deleted.
+ * - `chat` - a chat of the task.
+ * - `none` - confirmed: no parent, or a parent that is none of the above.
+ *   `parentChatId` still says which.
+ * - `unconfirmed` - the serving computer has not confirmed the parent's kind
+ *   yet (its index or chats are not loaded), or the row came from a peer
+ *   below the minor that carries the field. Never read as `none`.
+ *
+ * The kind can change while the chat does not: its parent artifact is deleted
+ * or restored, or the serving computer comes to hold the index. The chat's
+ * own `revision` does not move then.
+ *
+ * The serving computer must, on such a change:
+ *
+ * - move the task's list stamp, so a `knownRevision` request is never
+ *   answered `unchanged` over the old kind. A server that sends no stamp
+ *   answers every list request with a snapshot, which carries the kind
+ *   anyway;
+ * - upsert the row on the stream under the next list revision, with the
+ *   row's own `revision` unchanged and the new kind.
+ *
+ * A client must take `parentKind`, and only that field, from a row whose
+ * `revision` equals the one it holds from the same `originHostId`, unless the
+ * row says `unconfirmed`: an `unconfirmed` row at an equal revision never
+ * replaces a stated kind. The take is ordered by request: an answer to a list
+ * request sent before the client last took that row, from a delta or another
+ * answer, does not replace it. With no list stamp, two answers are ordered by
+ * when their requests were sent, so a late answer to an older request cannot
+ * put an old kind back.
+ */
+export const chatParentKindSchema = lazySchema(() =>
+  z.enum(["artifact", "deleted-artifact", "chat", "none", "unconfirmed"]),
+);
+export type ChatParentKind = z.infer<typeof chatParentKindSchema>;
+
+/** `artifact`, `deleted-artifact` and `chat` each name a parent. */
+function refineParentKindNamesAParent(
+  row: {
+    readonly parentChatId: string | null;
+    readonly parentKind: ChatParentKind;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    row.parentChatId !== null ||
+    row.parentKind === "none" ||
+    row.parentKind === "unconfirmed"
+  )
+    return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["parentKind"],
+    message: "A parent kind other than none or unconfirmed names a parent.",
+  });
+}
+
+/**
+ * The `@1.16` row: the `@1.15` row plus `parentKind`, required. The list's
+ * upgrade path gives a row from a `@1.15` peer `unconfirmed`.
+ */
+export const chatRecordSummaryV116Schema = lazySchema(() =>
+  chatRecordSummaryV115Schema
+    .safeExtend({ parentKind: chatParentKindSchema })
+    .superRefine(refineParentKindNamesAParent),
+);
+export type ChatRecordSummaryV116 = z.infer<typeof chatRecordSummaryV116Schema>;
+
 /** A list row held by a client that may be connected to an older host. */
 export type CompatibleChatRecordSummary = ChatRecordSummaryV17 &
   Pick<ChatRecordSummaryV115, "ownerEpoch"> &
   Partial<
     Pick<
-      ChatRecordSummaryV115,
+      ChatRecordSummaryV116,
       | "publicId"
       | "appearance"
       | "threadOf"
@@ -951,6 +1023,7 @@ export type CompatibleChatRecordSummary = ChatRecordSummaryV17 &
       | "external"
       | "firstMessageAt"
       | "firstMessageWithoutTime"
+      | "parentKind"
     >
   >;
 
@@ -1026,6 +1099,18 @@ export const listChatRecordsResponseV115Schema = lazySchema(() => {
 });
 export type ListChatRecordsResponseV115 = z.infer<
   typeof listChatRecordsResponseV115Schema
+>;
+
+/** The `@1.15` response with `@1.16` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV116Schema = lazySchema(() => {
+  const [snapshot, unchanged] = listChatRecordsResponseV115Schema.options;
+  return z.discriminatedUnion("kind", [
+    snapshot.extend({ chats: z.array(chatRecordSummaryV116Schema) }),
+    unchanged,
+  ]);
+});
+export type ListChatRecordsResponseV116 = z.infer<
+  typeof listChatRecordsResponseV116Schema
 >;
 
 /**
@@ -1159,6 +1244,20 @@ export const chatRecordSummaryStreamV114Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV114 = z.infer<
   typeof chatRecordSummaryStreamV114Schema
+>;
+
+/**
+ * The `@1.14` stream row plus `parentKind`, required, as on the `@1.16` list
+ * row. A frame below `@1.15` parses at its own minor and carries no key; the
+ * client reads that as `unconfirmed`.
+ */
+export const chatRecordSummaryStreamV115Schema = lazySchema(() =>
+  chatRecordSummaryStreamV114Schema
+    .safeExtend({ parentKind: chatParentKindSchema })
+    .superRefine(refineParentKindNamesAParent),
+);
+export type ChatRecordSummaryStreamV115 = z.infer<
+  typeof chatRecordSummaryStreamV115Schema
 >;
 
 /**
@@ -1771,5 +1870,30 @@ export const hostChatRecordsSubscribeV114 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 14 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV114,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// `host.chatRecords.subscribe@1.15`: the `@1.14` frames, the chat row adding
+// the required `parentKind`, a key a `@1.14` subscriber's schema strips.
+export const hostChatRecordsSubscribeServerFrameSchemaV115 = lazySchema(() => {
+  const [upsert, remove, pong] =
+    hostChatRecordsSubscribeServerFrameSchemaV114.options;
+  return z
+    .discriminatedUnion("kind", [
+      upsert.extend({ record: chatRecordSummaryStreamV115Schema }),
+      remove,
+      pong,
+    ])
+    .superRefine(refineChatUpsertEnvelope);
+});
+export type HostChatRecordsSubscribeServerFrameV115 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV115
+>;
+
+export const hostChatRecordsSubscribeV115 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 15 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV115,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });

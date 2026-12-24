@@ -130,6 +130,11 @@ export class ResumeLedger {
     return this.receivedCount;
   }
 
+  /** Lets the sender retire metadata for frames this ring no longer holds. */
+  retains(index: number): boolean {
+    return this.frames.has(index);
+  }
+
   /**
    * Retain an owned copy of a newly sealed plaintext, even if it is never
    * written. Returns its index (the count before this frame), or null for an

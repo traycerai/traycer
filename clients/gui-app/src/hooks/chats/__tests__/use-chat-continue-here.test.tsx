@@ -1130,7 +1130,7 @@ describe("useChatContinueHere names the chat by its kind", () => {
   const KINDS = [
     ["bot", {}, "bot"],
     ["thread", { chatKind: "thread" }, "thread"],
-    ["agent", { parentId: "parent" }, "worker"],
+    ["agent", { parentId: "parent", parentKind: "chat" }, "worker"],
   ] as const;
 
   it.each(KINDS)(

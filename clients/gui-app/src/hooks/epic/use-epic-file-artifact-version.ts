@@ -3,8 +3,7 @@ import type {
   EpicListFileArtifactVersionsResponse,
   FileArtifactVersion,
 } from "@traycer/protocol/host/epic/file-artifact-versions";
-import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -29,14 +28,17 @@ export interface FileArtifactVersionState extends ArtifactVersionState<
   EpicListFileArtifactVersionsResponse
 > {
   /** The object on show: the pinned version's, else the live file's. */
-  readonly object: ArtifactObjectRef | null;
+  readonly object: EpicIndexLocalObjectRef | null;
 }
 
 /** A file tile's version: the pin its tab holds, which a pick rewrites. */
 export function useEpicFileArtifactVersion(props: {
   readonly epicId: string;
   readonly node: EpicArtifactRef;
-  readonly artifact: ArtifactProjection | null;
+  /** Whether the artifact is a file, whose history is listed. */
+  readonly file: boolean;
+  /** The object the file holds now, `null` where none is known. */
+  readonly live: EpicIndexLocalObjectRef | null;
 }): FileArtifactVersionState {
   const client = useTabHostClient();
   const hostId = useTabHostId();
@@ -49,8 +51,7 @@ export function useEpicFileArtifactVersion(props: {
     ),
   });
   const [before, setBefore] = useState<string | undefined>(undefined);
-  const isFile = props.artifact?.kind === "file";
-  const live = liveFileObject(props.artifact);
+  const { live } = props;
   const list = {
     epicId: props.epicId,
     artifactId: props.node.id,
@@ -70,7 +71,7 @@ export function useEpicFileArtifactVersion(props: {
     params: { ...list, before },
     cacheKeyIdentity,
     options: {
-      enabled: availability === "available" && viewTabId !== null && isFile,
+      enabled: availability === "available" && viewTabId !== null && props.file,
       placeholderData,
     },
   });
@@ -112,13 +113,6 @@ export function useEpicFileArtifactVersion(props: {
   };
 }
 
-function liveFileObject(
-  artifact: ArtifactProjection | null,
-): ArtifactObjectRef | null {
-  if (artifact?.kind !== "file") return null;
-  return artifact.object ?? null;
-}
-
 /**
  * The pin, or `null` for Latest. A pin on the version the file holds now is
  * Latest, so the current version is never tinted or left without a checked
@@ -128,7 +122,7 @@ function liveFileObject(
 function selectedFileVersion(
   pinned: FileArtifactVersion | null,
   currentVersionNumber: number | null,
-  live: ArtifactObjectRef | null,
+  live: EpicIndexLocalObjectRef | null,
 ): FileArtifactVersion | null {
   if (
     pinned === null ||

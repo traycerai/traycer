@@ -1,10 +1,11 @@
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
-import type {
-  SandboxArtifactBridge,
-  SandboxArtifactCancel,
-  SandboxArtifactOriginParts,
-  SandboxArtifactReply,
-  SandboxArtifactRequest,
+import {
+  isSandboxArtifactRepresentationId,
+  type SandboxArtifactBridge,
+  type SandboxArtifactCancel,
+  type SandboxArtifactOriginParts,
+  type SandboxArtifactReply,
+  type SandboxArtifactRequest,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 
@@ -112,7 +113,10 @@ export class MobileSandboxArtifacts implements SandboxArtifactBridge {
       await this.plugin.respond(reply);
       return;
     }
-    if (reply.bytes.byteLength > 4 * 1024 * 1024) {
+    if (
+      !isSandboxArtifactRepresentationId(reply.representationId) ||
+      reply.bytes.byteLength > 4 * 1024 * 1024
+    ) {
       await this.plugin.respond({
         requestId: reply.requestId,
         kind: "unavailable",

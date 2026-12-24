@@ -40,7 +40,10 @@ export interface HtmlArtifactVersionState extends ArtifactVersionState<
 export function useEpicHtmlArtifactVersion(props: {
   readonly epicId: string;
   readonly node: EpicArtifactRef;
-  readonly artifact: ArtifactProjection | null;
+  /** Whether the artifact is an html artifact, whose history is listed. */
+  readonly html: boolean;
+  /** The bundle it serves now, `null` where none is known as a capture. */
+  readonly live: HtmlArtifactVersionSelection | null;
 }): HtmlArtifactVersionState {
   const viewTabId = useEpicViewTabId();
   const pinToTab = useCallback(
@@ -60,7 +63,8 @@ export function useEpicHtmlArtifactVersion(props: {
   const version = useHtmlArtifactVersion({
     epicId: props.epicId,
     artifactId: props.node.id,
-    artifact: props.artifact,
+    html: props.html,
+    live: props.live,
     pinned,
     onSelect: pinToTab,
   });
@@ -106,7 +110,8 @@ export function useEpicHtmlArtifactVersion(props: {
 export function useHtmlArtifactVersion(props: {
   readonly epicId: string;
   readonly artifactId: string;
-  readonly artifact: ArtifactProjection | null;
+  readonly html: boolean;
+  readonly live: HtmlArtifactVersionSelection | null;
   readonly pinned: HtmlArtifactVersionSelection | null;
   readonly onSelect: (version: HtmlArtifactVersionSelection | null) => void;
 }): HtmlArtifactVersionState {
@@ -121,8 +126,8 @@ export function useHtmlArtifactVersion(props: {
     ),
   });
   const [before, setBefore] = useState<string | undefined>(undefined);
-  const liveSelection = liveHtmlArtifactSelection(props.artifact);
-  const pinned = selectedHtmlVersion(props.pinned, props.artifact);
+  const liveSelection = props.live;
+  const pinned = selectedHtmlVersion(props.pinned, liveSelection);
   const list = {
     epicId: props.epicId,
     artifactId: props.artifactId,
@@ -139,9 +144,7 @@ export function useHtmlArtifactVersion(props: {
   });
   const placeholderData = useVersionPagePlaceholder(firstPageHash);
   const enabled =
-    availability === "available" &&
-    viewTabId !== null &&
-    props.artifact?.kind === "html";
+    availability === "available" && viewTabId !== null && props.html;
   const history = useHostQuery({
     client,
     method: "epic.listHtmlArtifactVersions",
@@ -160,7 +163,7 @@ export function useHtmlArtifactVersion(props: {
   });
   const selectedVersion = selectedHtmlVersion(
     listedHtmlVersionWithFiles(pinned, newest.data?.versions ?? []),
-    props.artifact,
+    liveSelection,
   );
   const selectedVersionNumber = numberForHtmlSelection(
     selectedVersion,
@@ -204,26 +207,19 @@ export function useHtmlArtifactVersion(props: {
  */
 export function selectedHtmlVersion(
   pinned: HtmlArtifactVersionSelection | null,
-  artifact: ArtifactProjection | null,
+  live: HtmlArtifactVersionSelection | null,
 ): HtmlArtifactVersionSelection | null {
-  if (pinned === null || isLiveHtmlArtifactVersion(pinned, artifact))
+  if (
+    pinned === null ||
+    (live !== null &&
+      htmlArtifactVersionIdentity(pinned) === htmlArtifactVersionIdentity(live))
+  )
     return null;
   return pinned;
 }
 
-/** Whether `version` is exactly the bundle the artifact serves right now. */
-function isLiveHtmlArtifactVersion(
-  version: HtmlArtifactVersionSelection,
-  artifact: ArtifactProjection | null,
-): boolean {
-  const live = liveHtmlArtifactSelection(artifact);
-  return (
-    live !== null &&
-    htmlArtifactVersionIdentity(version) === htmlArtifactVersionIdentity(live)
-  );
-}
-
-function liveHtmlArtifactSelection(
+/** The bundle a projected html artifact serves right now. */
+export function projectedHtmlArtifactSelection(
   artifact: ArtifactProjection | null,
 ): HtmlArtifactVersionSelection | null {
   if (artifact?.kind !== "html" || artifact.head === undefined) return null;

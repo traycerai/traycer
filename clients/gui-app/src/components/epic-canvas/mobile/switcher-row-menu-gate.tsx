@@ -3,6 +3,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,8 @@ import { useUndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/use-u
 /** The menu root a gate's body mounts around the gate's own trigger. */
 export interface SwitcherRowMenu {
   readonly trigger: ReactElement;
+  /** The trigger's element, which a dialog the menu opens gives focus back to. */
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }
@@ -87,5 +90,5 @@ export function SwitcherRowMenuGate(props: {
       <UndrawnRowMenuTrigger {...triggerProps} {...undrawnProps} />
     );
   if (!mounted) return trigger;
-  return props.children({ trigger, open, onOpenChange: setOpen });
+  return props.children({ trigger, triggerRef, open, onOpenChange: setOpen });
 }

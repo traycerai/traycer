@@ -27,7 +27,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   DeleteChatRequest,
   RenameChatRequest,
@@ -126,11 +126,11 @@ interface MutationCall {
 interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
-  readonly localRecords: ChatRecordSummaryV113[];
-  readonly remoteRecords: ChatRecordSummaryV113[];
-  readonly viewerForeign: ChatRecordSummaryV113[];
+  readonly localRecords: ChatRecordSummaryV116[];
+  readonly remoteRecords: ChatRecordSummaryV116[];
+  readonly viewerForeign: ChatRecordSummaryV116[];
   /** A bot the deletes never touch, so the task keeps one; kept out of `localRecords`. */
-  readonly survivors: ChatRecordSummaryV113[];
+  readonly survivors: ChatRecordSummaryV116[];
   readonly renameChatCalls: MutationCall[];
   readonly deleteChatCalls: MutationCall[];
   readonly selfDeletedAtChatDelete: Record<string, boolean>;
@@ -149,15 +149,17 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV113>,
-): ChatRecordSummaryV113 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: LOCAL.hostId,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -212,10 +214,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV113[] = [];
-  const remoteRecords: ChatRecordSummaryV113[] = [];
-  const viewerForeign: ChatRecordSummaryV113[] = [];
-  const survivors: ChatRecordSummaryV113[] = [];
+  const localRecords: ChatRecordSummaryV116[] = [];
+  const remoteRecords: ChatRecordSummaryV116[] = [];
+  const viewerForeign: ChatRecordSummaryV116[] = [];
+  const survivors: ChatRecordSummaryV116[] = [];
   const renameChatCalls: MutationCall[] = [];
   const deleteChatCalls: MutationCall[] = [];
   const selfDeletedAtChatDelete: Record<string, boolean> = {};

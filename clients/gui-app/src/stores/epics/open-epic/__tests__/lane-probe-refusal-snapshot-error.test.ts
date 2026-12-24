@@ -15,6 +15,7 @@ import {
 } from "../test-support/open-store-for-test";
 import {
   completeHandshake,
+  completeHandshakeServing,
   makeStubSocketFactory,
   makeStubSocketStreamClientAtEndpoint,
   type StubStreamWebSocket,
@@ -22,6 +23,9 @@ import {
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetStreamMethodSupportMemo } from "@traycer-clients/shared/host-transport/stream-method-support-registry";
 import { buildProxiedStreamFactories } from "../runtime/worker/epic-runtime-composition";
+
+/** The status line the upgraded host serves; `laneStatusSnapshot` builds its frames. */
+const STATUS_V13 = { major: 1, minor: 3 };
 
 const INCOMPATIBLE_STATUS_CLOSE: StreamCloseReason = {
   kind: "fatalError",
@@ -374,7 +378,7 @@ describe("required Epic lane refusal", () => {
         title: "Upgraded task",
         permissionRole: "editor",
       });
-      completeHandshake(sockets[2]);
+      completeHandshakeServing(sockets[2], "epic.status.subscribe", STATUS_V13);
       if (mode === "new endpoint") {
         sockets[2].fireText(
           laneStatusSnapshot({
@@ -393,7 +397,13 @@ describe("required Epic lane refusal", () => {
       expect(handle.store.getState().permissionRole).toBeNull();
       expect(handle.store.getState().snapshotFetchError).toBe(refusal);
 
-      if (statusIndex === 3) completeHandshake(sockets[statusIndex]);
+      if (statusIndex === 3) {
+        completeHandshakeServing(
+          sockets[statusIndex],
+          "epic.status.subscribe",
+          STATUS_V13,
+        );
+      }
       const records = sockets[statusIndex + 1];
       completeHandshake(records);
       sockets[statusIndex].fireText(

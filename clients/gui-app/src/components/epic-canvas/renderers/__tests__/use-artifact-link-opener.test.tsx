@@ -224,6 +224,9 @@ beforeEach(() => {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** One function for every render, as the tile's own check is. */
+const alwaysNavigable = (): boolean => true;
+
 describe("useArtifactLinkOpener", () => {
   it("queries roots with the tab client while resolving artifacts with the default client", () => {
     renderHook(
@@ -232,6 +235,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -260,6 +264,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -303,6 +308,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -331,6 +337,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -356,6 +363,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -385,6 +393,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -404,6 +413,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -427,6 +437,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -467,6 +478,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -492,6 +504,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -521,6 +534,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -566,6 +580,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -641,6 +656,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -692,6 +708,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -724,6 +741,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -766,6 +784,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -820,6 +839,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -864,6 +884,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -901,6 +922,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -929,6 +951,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );

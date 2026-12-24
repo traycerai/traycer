@@ -75,7 +75,10 @@ vi.mock("@/providers/windows-bridge-context", () => ({
   useWindowsBridge: () => null,
 }));
 
-vi.mock("@/lib/registries/epic-session-registry", () => ({
+vi.mock("@/lib/registries/epic-session-registry", async () => ({
+  ...(
+    await import("@/lib/registries/test-support/session-controller-load-stubs")
+  ).EPIC_SESSION_REGISTRY_LOAD_STUBS,
   epicHasUnsyncedEdits: (epicId: string) => mockUnsynced.epicIds.has(epicId),
   releaseOpenEpicSessionIfUnused: () => undefined,
   getOpenEpicRegistry: () => ({

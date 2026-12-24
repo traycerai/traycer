@@ -133,7 +133,6 @@ function descendantAgentChats(
 ): ReadonlyArray<ChildRequestChat> {
   const census = censusOf({
     chatIds: chats.allIds,
-    artifactIds: null,
     uncheckedChatIds: [],
   });
   const seen = new Set([rootId]);

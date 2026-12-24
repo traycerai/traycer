@@ -40,10 +40,17 @@ export class LiveBoardRevisions {
       : null;
   }
 
-  /** The board's live document is `next` from here on, as well as its file. */
+  /**
+   * The board's live document is `next` from here on, as well as its file.
+   * `next.authority` is what its text was read under (`canvasSourceAuthority`).
+   */
   adopt(
     path: string,
-    next: { readonly sha256: string; readonly text: string | null },
+    next: {
+      readonly sha256: string;
+      readonly text: string | null;
+      readonly authority: number | null;
+    },
   ): void {
     const { bridge, sha256 } = this.registry.get(path);
     if (bridge === null || sha256 === null) return;
@@ -59,7 +66,13 @@ export class LiveBoardRevisions {
     this.registry.update(path, {
       sha256: next.sha256,
       adoptedText:
-        next.text === null ? null : { sha256: next.sha256, text: next.text },
+        next.text === null
+          ? null
+          : {
+              sha256: next.sha256,
+              text: next.text,
+              authority: next.authority,
+            },
     });
   }
 

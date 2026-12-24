@@ -928,7 +928,11 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
   it.each([
     ["a bot", {}, "New bot"],
     ["a thread", { chatKind: "thread" as const }, "New thread"],
-    ["a worker", { parentId: "root" }, "Untitled worker"],
+    [
+      "a worker",
+      { parentId: "root", parentKind: "chat" as const },
+      "Untitled worker",
+    ],
   ])("reads an untitled %s as %s", (_label, overrides, expected) => {
     openTask("epic-1", [heldChat({ id: "root" }), heldChat(overrides)]);
     renderMessageRow("epic-1");

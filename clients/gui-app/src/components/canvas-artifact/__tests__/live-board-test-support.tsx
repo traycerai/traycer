@@ -18,6 +18,8 @@ import type {
   CreateCommentThreadResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
+import { fenceArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
   pageIn,
@@ -89,6 +91,31 @@ export class BoardFiles {
     };
   };
 
+  /** The reader every head is served through: the unfenced one until replaced. */
+  private reader: ArtifactReadSpan = this.readSpan;
+
+  /**
+   * Serves every head through a new fenced reader (an authority of its own)
+   * from the next `source`.
+   */
+  readThroughNewFencedReader(): void {
+    this.reader = fenceArtifactReadSpan(
+      (hash, offset, length, signal) =>
+        this.readSpan(hash, offset, length, signal),
+      () => true,
+    );
+  }
+
+  /** Serves every head through the unfenced reader again, from the next `source`. */
+  readThroughUnfencedReader(): void {
+    this.reader = this.readSpan;
+  }
+
+  /** What the board's file, as it is now, is read under (`canvasSourceAuthority`). */
+  authorityOf(path: string): number | null {
+    return canvasSourceAuthority(this.source(path, sha256(this.text(path))));
+  }
+
   write(path: string, text: string): string {
     this.texts.set(path, text);
     const hash = sha256(text);
@@ -137,7 +164,7 @@ export class BoardFiles {
               }),
         },
       },
-      readSpan: this.readSpan,
+      readSpan: this.reader,
       resolveOutsideReference: () => null,
     };
   }
