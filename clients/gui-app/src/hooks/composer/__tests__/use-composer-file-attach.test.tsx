@@ -47,7 +47,13 @@ import {
   type ComposerEditorIncarnation,
 } from "@/lib/composer/composer-editor-incarnation";
 import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/landing-image-budget";
-import { sha256Hex } from "@/lib/composer/landing-image-store";
+import {
+  getImageBytes,
+  sha256Hex,
+  startDraftFileWrite,
+} from "@/lib/composer/landing-image-store";
+import { markLandingDraftsReady } from "@/lib/composer/landing-image-gc";
+import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   docOfFileNodes,
   fileNodeAttrs,
@@ -56,6 +62,7 @@ import {
   oversizedFile,
   targetFor,
   uniqueFile,
+  UNUSED_REQUESTER,
 } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
@@ -1285,5 +1292,92 @@ describe("the drop overlay variant", () => {
     fireEvent.dragOver(zone, { dataTransfer: dragOf([PNG, PDF]) });
 
     expect(zone.getAttribute("data-variant")).toBe("imagesAndFiles");
+  });
+});
+
+describe("resumeFileUpload", () => {
+  function readyRoute(rig: Rig): ComposerFileRoute {
+    return {
+      ...rig.route,
+      target: {
+        hostId: rig.hostId,
+        client: {
+          ...UNUSED_REQUESTER,
+          getActiveHost: () => plainHostEntry(rig.hostId),
+          getActiveHostId: () => rig.hostId,
+        },
+      },
+    };
+  }
+
+  it.each<{
+    readonly label: string;
+    readonly route: (rig: Rig) => ComposerFileRoute | null;
+  }>([
+    { label: "no file route", route: () => null },
+    {
+      label: "a route that keeps files locally",
+      route: (rig) => ({
+        ...readyRoute(rig),
+        saveLocal: () => Promise.resolve(),
+      }),
+    },
+    {
+      label: "no target",
+      route: (rig) => ({ ...rig.route, target: null }),
+    },
+    { label: "a host that is not ready", route: (rig) => rig.route },
+  ])("is null with $label", ({ route }) => {
+    const rig = makeRig({ seed: [] });
+    const chosen = route(rig);
+    const { result } = renderHook(() => useRig(rig, chosen, true));
+
+    expect(result.current.resumeFileUpload).toBeNull();
+  });
+
+  it("puts the device's copy on a ready host", async () => {
+    const rig = makeRig({ seed: [] });
+    const route = readyRoute(rig);
+    const bytes = new TextEncoder().encode(crypto.randomUUID());
+    const hash = await sha256Hex(bytes);
+    const write = startDraftFileWrite();
+    await write.put(hash, bytes);
+    write.end();
+    const { result } = renderHook(() => useRig(rig, route, true));
+    const resume = result.current.resumeFileUpload;
+    if (resume === null) throw new Error("expected a way to resume");
+
+    act(() => {
+      resume(fileNodeAttrs({ hash, uploadState: "pending" }));
+    });
+
+    await vi.waitFor(() => expect(rig.put).toHaveBeenCalledTimes(1));
+    expect(rig.put.mock.calls[0][0].request.sha256).toBe(hash);
+  });
+});
+
+describe("the device's copy of a file that did not reach the draft", () => {
+  it.each([
+    { label: "refused by the per-message cap", seeded: 20, movesOn: false },
+    { label: "dropped because the draft moved on", seeded: 0, movesOn: true },
+  ])("is swept when the file is $label", async ({ seeded, movesOn }) => {
+    const rig = makeRig({ seed: seedNodes(seeded) });
+    const { result } = renderHook(() => useRig(rig, rig.route, true));
+    const file = uniqueFile("left-out.txt");
+    const hash = await sha256Hex(new Uint8Array(await file.arrayBuffer()));
+    markLandingDraftsReady();
+
+    act(() => {
+      result.current.attachFiles([file]);
+      if (movesOn) rig.editor.generation += 1;
+    });
+    await vi.waitFor(() => expect(result.current.isAttachingFiles).toBe(false));
+
+    expect(rig.editor.nodes()).toHaveLength(seeded);
+    // The sweep is debounced, so the copy is still here when the pick ends.
+    expect(await getImageBytes(hash)).toBeDefined();
+    await vi.waitFor(async () =>
+      expect(await getImageBytes(hash)).toBeUndefined(),
+    );
   });
 });

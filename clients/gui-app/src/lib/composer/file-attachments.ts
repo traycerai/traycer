@@ -118,6 +118,23 @@ export function fileAttachmentIdentities(
   return keys;
 }
 
+/** The digest of every file attached to `content`. */
+export function fileHashesFromContent(
+  content: JsonContent,
+): ReadonlyArray<string> {
+  const hashes: string[] = [];
+  const visit = (node: JsonContent): void => {
+    if (node.type === FILE_ATTACHMENT_NODE_TYPE) {
+      const hash = stringValue(node.attrs?.hash);
+      if (hash !== null) hashes.push(hash);
+      return;
+    }
+    node.content?.forEach(visit);
+  };
+  visit(content);
+  return hashes;
+}
+
 /** What an upload's outcome does to a file node: stored, or gone. */
 export type FileNodeSettlement =
   | { readonly kind: "stored" }

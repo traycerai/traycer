@@ -153,6 +153,7 @@ import {
   ComposerStartupTileContext,
   type ComposerStartupText,
 } from "./composer-startup-text-context";
+import { FileUploadResumeContext } from "./file-upload-resume-context";
 import { takeStartupKeys } from "@/lib/composer/startup-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -1177,6 +1178,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     isResolvingFilePaths,
     isAttachingFiles,
     runPendingImageJob,
+    resumeFileUpload,
   } = useComposerHashPaste(editorRef, {
     fileDrops: runnerHost.fileDrops,
     mentionRoots: resolvedMentionRoots,
@@ -1632,30 +1634,36 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   }
                   editor={
                     <ComposerStartupTextContext value={startupText}>
-                      <ChatComposerEditorSlot
-                        ref={editorRef}
-                        chatId={taskId}
-                        pickerStore={pickerStore}
-                        initialContent={editorStart}
-                        initialSelection={editorStartSelection}
-                        slashProviderId={harnessId}
-                        hasPastedImageBytes={hasPastedImageBytes}
-                        ingestPastedComposerImages={ingestPastedComposerImages}
-                        isActive={focused}
-                        disabled={false}
-                        onDocumentChange={handleDocumentChangeNotingEdit}
-                        onAuthoredDocumentChange={handleAuthoredDocumentChange}
-                        onUserInput={handleUserInput}
-                        onSelectionChange={saveEditorSelection}
-                        onSubmit={handleSubmitDraft}
-                        steerHintActive={steerHintActive}
-                        introPlaceholder={introPlaceholder}
-                        onPaste={onPaste}
-                        onDragOver={onDragOver}
-                        onDrop={onDrop}
-                        onEditorReady={handleEditorReady}
-                        onFocus={handleComposerFocus}
-                      />
+                      <FileUploadResumeContext value={resumeFileUpload}>
+                        <ChatComposerEditorSlot
+                          ref={editorRef}
+                          chatId={taskId}
+                          pickerStore={pickerStore}
+                          initialContent={editorStart}
+                          initialSelection={editorStartSelection}
+                          slashProviderId={harnessId}
+                          hasPastedImageBytes={hasPastedImageBytes}
+                          ingestPastedComposerImages={
+                            ingestPastedComposerImages
+                          }
+                          isActive={focused}
+                          disabled={false}
+                          onDocumentChange={handleDocumentChangeNotingEdit}
+                          onAuthoredDocumentChange={
+                            handleAuthoredDocumentChange
+                          }
+                          onUserInput={handleUserInput}
+                          onSelectionChange={saveEditorSelection}
+                          onSubmit={handleSubmitDraft}
+                          steerHintActive={steerHintActive}
+                          introPlaceholder={introPlaceholder}
+                          onPaste={onPaste}
+                          onDragOver={onDragOver}
+                          onDrop={onDrop}
+                          onEditorReady={handleEditorReady}
+                          onFocus={handleComposerFocus}
+                        />
+                      </FileUploadResumeContext>
                     </ComposerStartupTextContext>
                   }
                   toolbar={

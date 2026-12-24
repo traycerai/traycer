@@ -6,14 +6,18 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FileAttachmentNode } from "@/components/chat/composer/editor/extensions/file-attachment-extension";
+import { FileUploadResumeContext } from "@/components/chat/composer/file-upload-resume-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   attachFileAttachment,
   readFileAttachmentUploadStatus,
+  resumeFileAttachmentUpload,
   type FileInsertion,
   type FileNodeSettle,
   type PutFileBlob,
+  type ResumeFileUpload,
 } from "@/lib/composer/file-attachment-upload";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   okPut,
   testWritePress,
@@ -23,6 +27,10 @@ import {
   containsPendingFileAttachment,
   type ComposerFileAttachmentAttrs,
 } from "@/lib/composer/file-attachments";
+import {
+  sha256Hex,
+  startDraftFileWrite,
+} from "@/lib/composer/landing-image-store";
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: vi.fn(),
@@ -123,6 +131,7 @@ function chipState(container: HTMLElement): string | null {
 }
 
 beforeEach(() => {
+  installFreshIndexedDb();
   editor = null;
 });
 
@@ -196,5 +205,72 @@ describe("fileAttachment node view", () => {
     expect(
       container.querySelector('[data-composer-chip="file-attachment"]'),
     ).toBeNull();
+  });
+
+  it("asks for a pending node's upload once it has a way to, and again only when that way changes", async () => {
+    const bytes = new TextEncoder().encode(crypto.randomUUID());
+    const attrs: ComposerFileAttachmentAttrs = {
+      ...pendingAttrs("resumed-node"),
+      hash: await sha256Hex(bytes),
+    };
+    const write = startDraftFileWrite();
+    await write.put(attrs.hash, bytes);
+    write.end();
+    const put = vi
+      .fn<PutFileBlob>()
+      .mockRejectedValue(new Error("socket closed"));
+    const attempts: Promise<void>[] = [];
+    const resumer = () =>
+      vi.fn<ResumeFileUpload>().mockImplementation((asked) => {
+        attempts.push(
+          resumeFileAttachmentUpload({
+            attrs: asked,
+            target: targetFor("host-1"),
+            put,
+            settle: settleInEditor,
+            press: testWritePress().press,
+            uploadAdmission: undefined,
+          }),
+        );
+      });
+    const view = (resume: ResumeFileUpload | null) => (
+      <FileUploadResumeContext value={resume}>
+        <Harness content={[attrs]} />
+      </FileUploadResumeContext>
+    );
+    const { container, rerender } = render(view(null));
+    await waitFor(() => expect(chipState(container)).toBe("unconfirmed"));
+
+    const first = resumer();
+    rerender(view(first));
+    expect(first.mock.calls).toEqual([[attrs]]);
+
+    // The attempt takes the chip through "uploading" and back.
+    await act(() => Promise.all(attempts));
+    await waitFor(() =>
+      expect(readFileAttachmentUploadStatus(attrs.id)).toBe("cancelled"),
+    );
+    expect(chipState(container)).toBe("unconfirmed");
+    expect(first).toHaveBeenCalledTimes(1);
+
+    const second = resumer();
+    rerender(view(second));
+    expect(second.mock.calls).toEqual([[attrs]]);
+    await act(() => Promise.all(attempts));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+  });
+
+  it("never asks for a stored node's upload", async () => {
+    const resume = vi.fn<ResumeFileUpload>();
+    const { container } = render(
+      <FileUploadResumeContext value={resume}>
+        <Harness
+          content={[{ ...pendingAttrs("stored-node"), uploadState: null }]}
+        />
+      </FileUploadResumeContext>,
+    );
+
+    await waitFor(() => expect(chipState(container)).toBe("stored"));
+    expect(resume).not.toHaveBeenCalled();
   });
 });

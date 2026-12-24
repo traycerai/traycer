@@ -22,6 +22,8 @@ import {
   awaitLandingImageSizes,
   imageHashKeys,
   imageStore,
+  sha256Hex,
+  startDraftFileWrite,
   startImageWrite,
   setLandingImageSizesHydratedForTests,
   __resetMeasuredLandingImageSizesForTests,
@@ -33,6 +35,10 @@ import {
   freshLandingMirrorState,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import {
+  docOfFileNodes,
+  fileNodeAttrs,
+} from "@/lib/composer/__tests__/file-attachment-fixtures";
 
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock("sonner", () => ({
@@ -134,6 +140,35 @@ describe("reserveLandingImageBudget", () => {
       ]),
     ).toBeNull();
     extraRoots.length = 0;
+  });
+
+  it("charges nothing for an attached file a draft keeps on the device", async () => {
+    installFreshIndexedDb();
+    await awaitLandingImageSizes();
+    extraRoots.length = 0;
+    const bytes = new TextEncoder().encode("an attached file");
+    const hash = await sha256Hex(bytes);
+    const write = startDraftFileWrite();
+    await write.put(hash, bytes);
+    write.end();
+    useLandingDraftStore.setState({
+      drafts: [
+        makeDraft({
+          id: "with-file",
+          content: docOfFileNodes([
+            fileNodeAttrs({ hash, size: 60 * 1024 * 1024 }),
+          ]),
+          lastTouchedAt: 1,
+        }),
+      ],
+    });
+
+    const whole = reserveLandingImageBudget(null, [
+      { hash: "d".repeat(64), bytes: LANDING_IMAGE_BUDGET_BYTES },
+    ]);
+
+    expect(whole).not.toBeNull();
+    whole?.release();
   });
 
   it("charges a resident root it has not MEASURED at the per-image ceiling", async () => {

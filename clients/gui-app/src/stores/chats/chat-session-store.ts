@@ -385,7 +385,10 @@ import {
   collectAnnotationImageHashes,
   parseBrowserAnnotationRecords,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import {
+  registerContentRootSource,
+  registerExtraImageRootSource,
+} from "@/lib/composer/landing-image-budget";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { addWithFifoEviction } from "@/lib/bounded-set";
 import type { RuntimeApprovalDecision } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -4481,13 +4484,13 @@ registerExtraImageRootSource({
  * two answer different questions about the same records, and a reader of
  * either should not have to untangle which half it is looking at.
  */
-function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
-  const hashes: string[] = [];
+function pendingRestoreContents(): ReadonlyArray<JsonContent> {
+  const contents: JsonContent[] = [];
   for (const sessionStore of liveChatSessionStores) {
     const state = sessionStore.getState();
     for (const pending of Object.values(state.pendingActions)) {
       if (pending.restore !== null) {
-        hashes.push(...blobHashesFromContent(pending.restore.content));
+        contents.push(pending.restore.content);
       }
     }
     for (const message of state.pendingUserMessages) {
@@ -4497,21 +4500,19 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
       // Rooting a hash twice costs nothing; rooting one of them not at all
       // deletes bytes the other is still showing.
       if (message.restore !== null) {
-        hashes.push(...blobHashesFromContent(message.restore.content));
+        contents.push(message.restore.content);
       }
-      hashes.push(...blobHashesFromContent(message.content));
+      contents.push(message.content);
     }
     if (state.failedSendRestoration !== null) {
-      hashes.push(
-        ...blobHashesFromContent(state.failedSendRestoration.content),
-      );
+      contents.push(state.failedSendRestoration.content);
     }
     // Held across a cancel the host may still refuse, so the document has the
     // same custody gap as `failedSendRestoration`: the composer cleared on
     // dispatch and nothing else names these hashes until the ack lands.
     for (const entry of Object.values(state.pendingCancelRestorations)) {
       if (entry === undefined) continue;
-      hashes.push(...blobHashesFromContent(entry.restore.content));
+      contents.push(entry.restore.content);
     }
     // The same gap for an edited queued prompt: the composer cleared on
     // dispatch, and if the host refuses the edit this document is what comes
@@ -4519,8 +4520,8 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // returns and the one that went out.
     for (const entry of Object.values(state.queueEditRecords)) {
       if (entry === undefined) continue;
-      hashes.push(...blobHashesFromContent(entry.restore.content));
-      hashes.push(...blobHashesFromContent(entry.wireContent));
+      contents.push(entry.restore.content);
+      contents.push(entry.wireContent);
     }
     // A queued prompt is re-derived from THIS payload at drain time, so its
     // bytes have to outlive every slot above - and no other root names them,
@@ -4533,7 +4534,7 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // A drain releases host queue membership before it releases local bytes.
     for (const item of queueWithDrainingPrompts(state).items) {
       if (item.kind !== "prompt") continue;
-      hashes.push(...blobHashesFromContent(item.message.content));
+      contents.push(item.message.content);
     }
     // A recovery in flight owns bytes nothing else names: its action is
     // settled and gone from `pendingActions`, and a QUEUED send has no
@@ -4542,8 +4543,8 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // a document whose hashes resolve nowhere. BOTH documents: the wire one is
     // what the retry re-inlines, the restore one is what a hand-back returns.
     for (const recovery of Object.values(state.hashOnlyRecoveries)) {
-      hashes.push(...blobHashesFromContent(recovery.wireContent));
-      hashes.push(...blobHashesFromContent(recovery.restore.content));
+      contents.push(recovery.wireContent);
+      contents.push(recovery.restore.content);
     }
     // A LAST-COPY prompt is rooted by nothing else, for the same reason it
     // needed its own collector: the action is settled and gone, the echo is
@@ -4552,16 +4553,16 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // hashes resolve nowhere - which reads to the user as the image being
     // dropped, not as the send having failed.
     for (const prompt of Object.values(state.lastCopyPrompts)) {
-      hashes.push(...blobHashesFromContent(prompt.content));
+      contents.push(prompt.content);
     }
   }
   // Anything a disposal is still CAPTURING. The session's own roots go with it
   // synchronously, but the handoff reads images asynchronously afterwards, so
   // for that window these hashes are named by nothing at all.
   for (const capture of handoffCaptureRoots.values()) {
-    hashes.push(...blobHashesFromContent(capture.content));
+    contents.push(capture.content);
   }
-  return hashes;
+  return contents;
 }
 
 /**
@@ -4582,9 +4583,7 @@ interface HandoffCaptureRoot {
 
 const handoffCaptureRoots = new Map<string, HandoffCaptureRoot>();
 
-registerExtraImageRootSource({
-  hashes: collectPendingRestoreContentImageHashes,
-});
+registerContentRootSource({ contents: pendingRestoreContents });
 
 /** Live sessions this window has built; see `sessionGeneration`. */
 let chatSessionsBuilt = 0;

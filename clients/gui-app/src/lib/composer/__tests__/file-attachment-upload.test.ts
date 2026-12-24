@@ -7,6 +7,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { IDBObjectStore as FakeIDBObjectStore } from "fake-indexeddb";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRpcError,
@@ -21,14 +22,24 @@ import {
   cancelFileAttachmentUpload,
   readFileAttachmentUploadStatus,
   refuseFileAttachment,
+  resumeFileAttachmentUpload,
   showRemoteAttachRefusedToast,
   showTooManyFilesToast,
+  subscribeFileAttachmentUploads,
   type FileInsertion,
   type FileNodeSettle,
   type PutFileBlob,
 } from "@/lib/composer/file-attachment-upload";
 import { type ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
 import {
+  getImageBytes,
+  sessionHashKeys,
+  sha256Hex,
+  startDraftFileWrite,
+} from "@/lib/composer/landing-image-store";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  fileNodeAttrs,
   freshHostId,
   okPut,
   oversizedFile,
@@ -81,6 +92,7 @@ async function attach(input: {
 beforeEach(() => {
   toasts.error.mockClear();
   resetNegotiatedManifests();
+  installFreshIndexedDb();
 });
 
 afterEach(() => {
@@ -370,4 +382,224 @@ describe("attachFileAttachment", () => {
       expect(settle).not.toHaveBeenCalled();
     },
   );
+});
+
+/** Resolves with the status `id` has once it is no longer `uploading`. */
+function uploadEnd(id: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const read = (): boolean => {
+      const status = readFileAttachmentUploadStatus(id);
+      if (status === "uploading") return false;
+      resolve(status);
+      return true;
+    };
+    if (read()) return;
+    const unsubscribe = subscribeFileAttachmentUploads(() => {
+      if (read()) unsubscribe();
+    });
+  });
+}
+
+/** A pending node as a restart leaves it: nothing in this renderer knows it. */
+async function pendingNode(
+  contents: string,
+): Promise<ComposerFileAttachmentAttrs> {
+  return fileNodeAttrs({
+    hash: await sha256Hex(new TextEncoder().encode(contents)),
+    fileName: "kept.csv",
+    mediaType: "text/csv",
+    size: contents.length,
+    uploadState: "pending",
+  });
+}
+
+async function keptNode(): Promise<ComposerFileAttachmentAttrs> {
+  const contents = crypto.randomUUID();
+  const attrs = await pendingNode(contents);
+  const write = startDraftFileWrite();
+  await write.put(attrs.hash, new TextEncoder().encode(contents));
+  write.end();
+  return attrs;
+}
+
+function resume(
+  attrs: ComposerFileAttachmentAttrs,
+  put: PutFileBlob,
+  settle: FileNodeSettle,
+): Promise<void> {
+  return resumeFileAttachmentUpload({
+    attrs,
+    target: targetFor(freshHostId("host")),
+    put,
+    settle,
+    press: testWritePress().press,
+    uploadAdmission: undefined,
+  });
+}
+
+/** A `put` that stays on the wire until `release`. */
+function heldPut(): {
+  readonly put: Mock<PutFileBlob>;
+  readonly started: Promise<void>;
+  readonly release: () => void;
+} {
+  let start: () => void = () => undefined;
+  let release: () => void = () => undefined;
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const answer = new Promise<{ ok: true }>((resolve) => {
+    release = () => resolve({ ok: true });
+  });
+  const put = vi.fn<PutFileBlob>().mockImplementation(() => {
+    start();
+    return answer;
+  });
+  return { put, started, release: () => release() };
+}
+
+/** Resolves once every upload queued before this call has had its turn. */
+async function uploadQueueDrained(): Promise<void> {
+  const last = await keptNode();
+  await resume(last, okPut(), recordingSettle());
+  await uploadEnd(last.id);
+}
+
+describe("the device's copy of an attached file", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is written on attach, and not kept in memory", async () => {
+    const { attrs } = await attach({
+      file: new File(["kept bytes"], "kept.txt", { type: "text/plain" }),
+      hostId: freshHostId("host"),
+      put: okPut(),
+    });
+
+    expect(sessionHashKeys()).not.toContain(attrs.hash);
+    expect(await getImageBytes(attrs.hash)).toEqual(
+      new TextEncoder().encode("kept bytes"),
+    );
+  });
+
+  it("can be refused by the store without stopping the attach or the upload", async () => {
+    vi.spyOn(FakeIDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new DOMException("no room", "QuotaExceededError");
+    });
+    const put = okPut();
+
+    const { attrs, settle } = await attach({
+      file: uniqueFile("a.txt"),
+      hostId: freshHostId("host"),
+      put,
+    });
+    expect(await uploadEnd(attrs.id)).toBe("stored");
+
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(settle).toHaveBeenCalledWith(attrs.id, { kind: "stored" });
+    expect(await getImageBytes(attrs.hash)).toBeUndefined();
+  });
+});
+
+describe("resumeFileAttachmentUpload", () => {
+  it("puts the device's copy and settles the node as stored", async () => {
+    const attrs = await keptNode();
+    const bytes = await getImageBytes(attrs.hash);
+    if (bytes === undefined) throw new Error("expected the file to be kept");
+    const put = okPut();
+    const settle = recordingSettle();
+
+    await resume(attrs, put, settle);
+    expect(await uploadEnd(attrs.id)).toBe("stored");
+
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0].request).toEqual({
+      kind: "file",
+      sha256: attrs.hash,
+      bytesBase64: btoa(new TextDecoder().decode(bytes)),
+      fileName: "kept.csv",
+      mediaType: "text/csv",
+    });
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+  });
+
+  it("does nothing when this device does not have the file", async () => {
+    const attrs = await pendingNode(crypto.randomUUID());
+    const put = okPut();
+    const settle = recordingSettle();
+
+    await resume(attrs, put, settle);
+
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBeNull();
+    await uploadQueueDrained();
+    expect(put).not.toHaveBeenCalled();
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("leaves the node pending without a toast when the upload fails, to be taken up again", async () => {
+    const attrs = await keptNode();
+    const put = vi
+      .fn<PutFileBlob>()
+      .mockRejectedValueOnce(new Error("socket closed"))
+      .mockResolvedValue({ ok: true });
+    const settle = recordingSettle();
+
+    await resume(attrs, put, settle);
+    expect(await uploadEnd(attrs.id)).toBe("cancelled");
+    expect(settle).not.toHaveBeenCalled();
+    expect(toasts.error).not.toHaveBeenCalled();
+
+    await resume(attrs, put, settle);
+    expect(await uploadEnd(attrs.id)).toBe("stored");
+    expect(put).toHaveBeenCalledTimes(2);
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+  });
+
+  it("starts one upload for a node resumed twice, and none for one already running or stored", async () => {
+    const attrs = await keptNode();
+    const { put, started, release } = heldPut();
+    const settle = recordingSettle();
+
+    await Promise.all([resume(attrs, put, settle), resume(attrs, put, settle)]);
+    await started;
+    await resume(attrs, put, settle);
+    release();
+    expect(await uploadEnd(attrs.id)).toBe("stored");
+    await resume(attrs, put, settle);
+    await uploadQueueDrained();
+
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(settle).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a running upload the one that a removal abandons", async () => {
+    const attrs = await keptNode();
+    const { put, started, release } = heldPut();
+
+    await resume(attrs, put, recordingSettle());
+    await started;
+    await resume(attrs, put, recordingSettle());
+    cancelFileAttachmentUpload(attrs.id);
+
+    expect(put.mock.calls[0][0].signal.aborted).toBe(true);
+    release();
+    await uploadQueueDrained();
+  });
+
+  it("puts nothing for a file removed while its upload was queued", async () => {
+    const ahead = await keptNode();
+    const removed = await keptNode();
+    const { put, started, release } = heldPut();
+
+    await resume(ahead, put, recordingSettle());
+    await resume(removed, put, recordingSettle());
+    await started;
+    cancelFileAttachmentUpload(removed.id);
+    release();
+    await uploadQueueDrained();
+
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(readFileAttachmentUploadStatus(removed.id)).toBe("cancelled");
+  });
 });

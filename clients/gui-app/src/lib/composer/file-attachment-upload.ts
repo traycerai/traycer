@@ -33,7 +33,14 @@ import { chatNoun } from "@/lib/display-title";
 import type { HostRpcRegistry } from "@/lib/host";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { isDraftsCapabilityMissing } from "@/lib/drafts/draft-capability";
-import { sha256Hex } from "@/lib/composer/landing-image-store";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import {
+  ensureMeasuredImageSizes,
+  getImageBytes,
+  hasLandingImageBytes,
+  sha256Hex,
+  startDraftFileWrite,
+} from "@/lib/composer/landing-image-store";
 import { bytesToBase64Async } from "@/lib/composer/image-base64";
 import { formatByteSize } from "@/lib/format-byte-size";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -95,7 +102,7 @@ export function uploadDraftFile(input: {
       put,
       press,
       signal,
-      file: file.file,
+      read: () => readFileBytes(file.file),
       identity: file,
     });
     if (outcome !== "stored")
@@ -141,7 +148,8 @@ function hostFileAttachmentSupport(
  * - `stored`: the host acknowledged the bytes; the node drops its pending
  *   state.
  * - `failed`: refused or lost; the node is removed and a toast said why.
- * - `cancelled`: the person removed the node first, or the draft moved on.
+ * - `cancelled`: the person removed the node first, or the draft moved on, or
+ *   an upload taken up again (`resumeFileAttachmentUpload`) did not finish.
  *
  * Kept outside the editor because an upload outlives the composer that started
  * it: a tab switch unmounts the editor, and a large upload over a relay is
@@ -375,6 +383,10 @@ export function refuseFileAttachment(
 
 type PutOutcome = "stored" | "host-outdated" | "failed" | "cancelled";
 
+async function readFileBytes(file: File): Promise<ImageBytes> {
+  return new Uint8Array(await file.arrayBuffer());
+}
+
 function fileUploadIsCurrent(signal: AbortSignal, press: WritePress): boolean {
   return (
     !signal.aborted && hostDispatchIsCurrent(signal) && !writePressEnded(press)
@@ -384,7 +396,7 @@ function fileUploadIsCurrent(signal: AbortSignal, press: WritePress): boolean {
 async function putFile(input: {
   readonly put: PutFileBlob;
   readonly target: FileAttachmentUploadTarget;
-  readonly file: File;
+  readonly read: () => Promise<ImageBytes>;
   readonly identity: {
     readonly hash: string;
     readonly fileName: string;
@@ -393,12 +405,10 @@ async function putFile(input: {
   readonly signal: AbortSignal;
   readonly press: WritePress;
 }): Promise<PutOutcome> {
-  const { put, target, file, identity, signal, press } = input;
+  const { put, target, read, identity, signal, press } = input;
   try {
     if (!fileUploadIsCurrent(signal, press)) return "cancelled";
-    const bytes = new Uint8Array(
-      await untilAborted(file.arrayBuffer(), signal),
-    );
+    const bytes = await untilAborted(read(), signal);
     if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     // Re-read, so a file whose bytes changed on disk since the pick is not
     // sent under the old digest; the host would refuse it anyway.
@@ -466,11 +476,111 @@ export type FileInsertion = (
   attrs: ComposerFileAttachmentAttrs,
 ) => "inserted" | "over-cap" | "dropped";
 
+/** Finishes a pending node's upload that nothing in this renderer is running. */
+export type ResumeFileUpload = (attrs: ComposerFileAttachmentAttrs) => void;
+
+interface FileUpload {
+  readonly attrs: ComposerFileAttachmentAttrs;
+  readonly controller: AbortController;
+  readonly read: () => Promise<ImageBytes>;
+  readonly target: FileAttachmentUploadTarget;
+  readonly put: PutFileBlob;
+  readonly settle: FileNodeSettle;
+  readonly press: WritePress;
+  readonly lifetime: AbortSignal;
+  readonly uploadAdmission: Promise<boolean> | undefined;
+  /** What becomes of the node when the host did not take the file. */
+  readonly onRefused: (outcome: "host-outdated" | "failed") => void;
+}
+
+/** Queue the upload of a node whose registry entry says `uploading`. */
+function queueFileUpload(input: FileUpload): void {
+  const { attrs, controller, lifetime, press } = input;
+  const signal = guardHostDispatch(
+    anyAbortSignal([controller.signal, lifetime]),
+    () => draftMirrorWriteIsCurrent(lifetime),
+  );
+  const upload = async (): Promise<void> => {
+    if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
+    const outcome = await putFile({
+      put: input.put,
+      target: input.target,
+      read: input.read,
+      identity: attrs,
+      signal,
+      press,
+    });
+    if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
+    if (outcome === "cancelled" || !fileUploadIsCurrent(signal, press)) {
+      setUploadEntry(attrs.id, { status: "cancelled", controller });
+      return;
+    }
+    if (outcome === "stored") {
+      setUploadEntry(attrs.id, { status: "stored", controller });
+      input.settle(attrs.id, { kind: "stored" });
+      return;
+    }
+    input.onRefused(outcome);
+  };
+  // A provisional attachment leaves the serial queue free for other composers.
+  if (input.uploadAdmission === undefined) {
+    void runSerially(upload);
+  } else {
+    const cancel = (): void => cancelFileAttachmentUpload(attrs.id);
+    void untilAborted(input.uploadAdmission, signal).then((admitted) => {
+      if (admitted) void runSerially(upload);
+      else cancel();
+    }, cancel);
+  }
+}
+
 /**
- * Attach one already-admitted file: hash it, insert its pending node, and
- * queue the upload. Resolves with the insertion's answer once the node is in
- * the draft (or is not going to be); the upload's outcome reaches the draft
- * through `settle` and the status registry above.
+ * Upload a pending node's file from this device's own copy: a restart ended the
+ * upload that was running, or the person brought a removed node back. Does
+ * nothing where the file is not on this device. A failure leaves the node
+ * pending, to be taken up again the next time it is drawn with a host.
+ */
+export async function resumeFileAttachmentUpload(input: {
+  readonly attrs: ComposerFileAttachmentAttrs;
+  readonly target: FileAttachmentUploadTarget;
+  readonly put: PutFileBlob;
+  readonly settle: FileNodeSettle;
+  readonly press: WritePress;
+  readonly uploadAdmission: Promise<boolean> | undefined;
+}): Promise<void> {
+  const { attrs, press } = input;
+  const lifetime = draftMirrorWriteSignal();
+  await ensureMeasuredImageSizes();
+  const status = readFileAttachmentUploadStatus(attrs.id);
+  if (
+    (status !== null && status !== "cancelled") ||
+    !hasLandingImageBytes(attrs.hash) ||
+    !fileUploadIsCurrent(lifetime, press)
+  )
+    return;
+  const controller = new AbortController();
+  setUploadEntry(attrs.id, { status: "uploading", controller });
+  queueFileUpload({
+    ...input,
+    controller,
+    lifetime,
+    read: async () => {
+      const bytes = await getImageBytes(attrs.hash);
+      if (bytes === undefined)
+        throw new Error("The file is no longer on this device");
+      return bytes;
+    },
+    onRefused: () => {
+      setUploadEntry(attrs.id, { status: "cancelled", controller });
+    },
+  });
+}
+
+/**
+ * Attach one already-admitted file: hash it, keep it on this device, insert its
+ * pending node, and queue the upload. Resolves with the insertion's answer once
+ * the node is in the draft (or is not going to be); the upload's outcome
+ * reaches the draft through `settle` and the status registry above.
  */
 export async function attachFileAttachment(input: {
   readonly saveLocal?: ((file: LocalDraftFile) => Promise<void>) | undefined;
@@ -484,8 +594,8 @@ export async function attachFileAttachment(input: {
   readonly uploadAdmission?: Promise<boolean> | undefined;
 }): Promise<"inserted" | "over-cap" | "dropped"> {
   const { file, target, put, insert, settle } = input;
-  // `crypto.subtle` digests off the JS thread; the buffer is dropped as soon
-  // as the hash exists and re-read for the upload, so a queued file does not
+  // `crypto.subtle` digests off the JS thread; the buffer is dropped once this
+  // device keeps the file and re-read for the upload, so a queued file does not
   // hold its bytes while it waits its turn.
   const lifetime = input.writeSignal ?? draftMirrorWriteSignal();
   if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
@@ -523,53 +633,44 @@ export async function attachFileAttachment(input: {
     if (!fileUploadIsCurrent(lifetime, input.press)) return "dropped";
     return insert({ ...attrs, uploadState: null });
   }
-  const controller = new AbortController();
-  setUploadEntry(attrs.id, { status: "uploading", controller });
-  const placed = insert(attrs);
-  if (placed !== "inserted") {
-    setUploadEntry(attrs.id, { status: "cancelled", controller });
-    return placed;
-  }
-  const signal = guardHostDispatch(
-    anyAbortSignal([controller.signal, lifetime]),
-    () => draftMirrorWriteIsCurrent(lifetime),
-  );
-  const upload = async (): Promise<void> => {
-    if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
-    const outcome = await putFile({
-      put,
-      target,
-      file,
-      identity: attrs,
-      signal,
-      press: input.press,
-    });
-    if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
-    if (outcome === "cancelled" || !fileUploadIsCurrent(signal, input.press)) {
+  const kept = startDraftFileWrite();
+  try {
+    await untilAborted(kept.put(hash, new Uint8Array(bytes)), lifetime).catch(
+      (error: unknown) => {
+        // The host gets the file as well, so the attach goes on without it.
+        appLogger.warn("[file-attachments] keeping the file failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+    if (!fileUploadIsCurrent(lifetime, input.press)) return "dropped";
+    const controller = new AbortController();
+    setUploadEntry(attrs.id, { status: "uploading", controller });
+    const placed = insert(attrs);
+    if (placed !== "inserted") {
       setUploadEntry(attrs.id, { status: "cancelled", controller });
-      return;
+      return placed;
     }
-    if (outcome === "stored") {
-      setUploadEntry(attrs.id, { status: "stored", controller });
-      settle(attrs.id, { kind: "stored" });
-      return;
-    }
-    // Removed, not left pending: no bytes are kept for a retry, so a pending
-    // node could only ever be removed by hand.
-    setUploadEntry(attrs.id, { status: "failed", controller });
-    settle(attrs.id, { kind: "remove" });
-    if (outcome === "host-outdated") showHostOutdatedForFilesToast();
-    else showUploadFailedToast(attrs.fileName);
-  };
-  // A provisional attachment leaves the serial queue free for other composers.
-  if (input.uploadAdmission === undefined) {
-    void runSerially(upload);
-  } else {
-    const cancel = (): void => cancelFileAttachmentUpload(attrs.id);
-    void untilAborted(input.uploadAdmission, signal).then((admitted) => {
-      if (admitted) void runSerially(upload);
-      else cancel();
-    }, cancel);
+    queueFileUpload({
+      attrs,
+      controller,
+      read: () => readFileBytes(file),
+      target,
+      put,
+      settle,
+      press: input.press,
+      lifetime,
+      uploadAdmission: input.uploadAdmission,
+      onRefused: (outcome) => {
+        // Taken off the draft: a node left pending would hold Send.
+        setUploadEntry(attrs.id, { status: "failed", controller });
+        settle(attrs.id, { kind: "remove" });
+        if (outcome === "host-outdated") showHostOutdatedForFilesToast();
+        else showUploadFailedToast(attrs.fileName);
+      },
+    });
+    return "inserted";
+  } finally {
+    kept.end();
   }
-  return "inserted";
 }
