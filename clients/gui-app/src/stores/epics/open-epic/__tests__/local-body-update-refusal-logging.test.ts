@@ -45,6 +45,7 @@ import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/wor
 import {
   createOpenEpicStore,
   type EpicRuntimeBinding,
+  type OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
@@ -98,14 +99,19 @@ function namedBodyProof(generation: number) {
   };
 }
 
-function createWorkerSide(pair: FakeBridgePair): {
+interface WorkerSide {
   readonly pendingBodyUpdateCallIds: number[];
+  /** Every `body/update` request the worker was sent, in order. */
+  readonly bodyUpdateRequests: unknown[];
   setSeedGeneration(generation: number | null): void;
   respondBodyUpdateDropped(reason: string): void;
   respondBodyUpdateError(name: string, message: string): void;
   unsubscribe(): void;
-} {
+}
+
+function createWorkerSide(pair: FakeBridgePair): WorkerSide {
   const pendingBodyUpdateCallIds: number[] = [];
+  const bodyUpdateRequests: unknown[] = [];
   let generation: number | null = 1;
   let nextHold = 0;
   const unsubscribe = pair.worker.subscribe((message) => {
@@ -142,10 +148,12 @@ function createWorkerSide(pair: FakeBridgePair): {
     }
     if (call.kind === "body/update") {
       pendingBodyUpdateCallIds.push(callId);
+      bodyUpdateRequests.push(call.request);
     }
   });
   return {
     pendingBodyUpdateCallIds,
+    bodyUpdateRequests,
     setSeedGeneration: (nextGeneration) => {
       generation = nextGeneration;
     },
@@ -523,6 +531,132 @@ describe("local body/update refusal settlement (open-epic store.ts)", () => {
     } finally {
       worker.unsubscribe();
       handle.dispose();
+    }
+  });
+});
+
+/** The real store over the fake pair, as the cases above build it. */
+function openStore(epicId: string): {
+  readonly worker: WorkerSide;
+  readonly handle: OpenEpicStoreHandle;
+  readonly close: () => void;
+} {
+  const pair = createFakeBridgePair("sync");
+  const worker = createWorkerSide(pair);
+  const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+  const binding: EpicRuntimeBinding = {
+    port: main,
+    command: () => {},
+    awarenessOut: () => {},
+    currentUser: () => {},
+    detach: () => {},
+    dispose: () => {},
+  };
+  const handle = createOpenEpicStore({
+    epicId,
+    userId: null,
+    hostId: "test-host",
+    onWakeTransport: () => undefined,
+    runtime: binding,
+    accounting: createProcessBackedAccountingPort({
+      hostId: "test-host",
+      epicId,
+      environment: createRendererRuntimeEnvironment(),
+    }),
+  });
+  return {
+    worker,
+    handle,
+    close: () => {
+      worker.unsubscribe();
+      handle.dispose();
+    },
+  };
+}
+
+describe("a typed edit with no device copy (open-epic store.ts)", () => {
+  it("a first install that fails after its document became resident leaves no document to type into, and the next install keeps what is typed", async () => {
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
+    const { worker, handle, close } = openStore(`${EPIC_ID}-install-fault`);
+    try {
+      handle.projection.apply({ installedArm: "lanes" }, 1);
+      // The fault: one subscriber of the store throws as the body becomes
+      // resident, after the document is in place and before it is displayed.
+      const before = handle.store.getState().bodyResidencyVersion;
+      let faults = 0;
+      const unsubscribe = handle.store.subscribe((state) => {
+        if (faults > 0 || state.bodyResidencyVersion === before) return;
+        faults += 1;
+        throw new Error("subscriber fault");
+      });
+      const lease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(ARTIFACT_ID, "linger");
+      await drainRejections();
+      unsubscribe();
+
+      expect(faults).toBe(1);
+      expect(errorSpy).toHaveBeenCalledWith(
+        "[open-epic] body obligation could not advance",
+        { docKey: ARTIFACT_ID },
+        expect.any(Error),
+      );
+      // No display was set, so a word typed into this document would be kept
+      // nowhere. There must be no document for an editor to bind.
+      expect(
+        handle.store.getState().getArtifactFragment(ARTIFACT_ID),
+      ).toBeNull();
+
+      handle.store.getState().retryArtifactBody(ARTIFACT_ID);
+      await lease.resident;
+      const fragment = handle.store.getState().getArtifactFragment(ARTIFACT_ID);
+      if (fragment === null) {
+        throw new Error("artifact body did not become resident on the retry");
+      }
+      errorSpy.mockClear();
+      typeInto(fragment, "typed");
+      expect(worker.bodyUpdateRequests).toEqual([
+        expect.objectContaining({ rendererOwned: true }),
+      ]);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      close();
+    }
+  });
+
+  it("logs a typed edit that reaches no display on the lanes arm", async () => {
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
+    const { worker, handle, close } = openStore(`${EPIC_ID}-no-display`);
+    try {
+      // The one way this file has to a resident body with no display: the
+      // body is made resident before the arm is known, so through the lease
+      // bridge and not through the named bodies.
+      const lease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(ARTIFACT_ID, "linger");
+      await lease.resident;
+      handle.projection.apply({ installedArm: "lanes" }, 1);
+      const fragment = handle.store.getState().getArtifactFragment(ARTIFACT_ID);
+      if (fragment === null) {
+        throw new Error("artifact body did not become resident");
+      }
+
+      typeInto(fragment, "typed");
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledWith(
+        "[open-epic] typed body edit has no device copy",
+        { docKey: ARTIFACT_ID, reason: "no-display" },
+        expect.any(Error),
+      );
+      // Reported, and sent as before: the line changes no behaviour.
+      expect(worker.bodyUpdateRequests).toEqual([
+        expect.not.objectContaining({ rendererOwned: true }),
+      ]);
+    } finally {
+      errorSpy.mockRestore();
+      close();
     }
   });
 });

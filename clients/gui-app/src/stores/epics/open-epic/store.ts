@@ -6327,6 +6327,24 @@ export function createOpenEpicStore(
     );
   }
 
+  /**
+   * On the lanes arm the named bodies keep every typed edit for the device
+   * copy until a server confirms it. No key press is known to reach a branch
+   * that leaves them out. This line is how an installed round shows one that
+   * does; it changes nothing about how the edit is sent.
+   */
+  function reportBodyEditWithoutDeviceCopy(
+    docKey: string,
+    reason: "no-display" | "refused" | "no-basis",
+  ): void {
+    // The error is only for its stack, which says how the edit got here.
+    appLogger.error(
+      "[open-epic] typed body edit has no device copy",
+      { docKey, reason },
+      new Error(`typed body edit has no device copy: ${reason}`),
+    );
+  }
+
   function dispatchBodyUpdate(
     docKey: string,
     update: Uint8Array,
@@ -6356,13 +6374,18 @@ export function createOpenEpicStore(
     }));
     const target = namedBodies.displayed(docKey);
     if (target !== null) {
-      namedBodies.sendEdit(
+      const remembered = namedBodies.sendEdit(
         docKey,
         { source: target, sequence: localSequence, update },
         basis,
       );
+      if (!remembered) reportBodyEditWithoutDeviceCopy(docKey, "refused");
+      else if (basis === undefined)
+        reportBodyEditWithoutDeviceCopy(docKey, "no-basis");
       return;
     }
+    if (storeApi?.getState().installedArm === "lanes")
+      reportBodyEditWithoutDeviceCopy(docKey, "no-display");
     const dispatchedGeneration = bodyDocGenerationForDispatch(docKey);
     // Latched BEFORE the call, synchronously - see
     // `pendingBodyUpdateCallCountByGeneration`'s own doc for the window

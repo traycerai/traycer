@@ -1131,6 +1131,20 @@ export function createNamedBodyObligations(options: Options) {
     return null;
   }
 
+  /**
+   * A first install can fail after its document became resident (a subscriber
+   * of the residency change threw). Nothing displays that document, so a word
+   * typed into it would be kept nowhere: drop it, and the next install starts
+   * from none.
+   */
+  function dropUndisplayedDocument(room: Room): void {
+    try {
+      options.docs.drop(room.key);
+    } catch (error: unknown) {
+      options.reportFailure(room.key, error);
+    }
+  }
+
   function installGrant(
     room: Room,
     attempt: Attempt,
@@ -1209,6 +1223,7 @@ export function createNamedBodyObligations(options: Options) {
       room.displayed = previous;
       room.unreadable = undeclaredInstallContent(room.key, seed, frames);
       options.reportFailure(room.key, error);
+      if (previous === null) dropUndisplayedDocument(room);
       settleAcquires(room, "awaiting-seed");
       publishRoomProgress(room.key);
       if (room.unreadable !== null && hasOwedWork(room, seed))
