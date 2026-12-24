@@ -28,6 +28,7 @@ import {
   removedKey,
   rowOf,
   secretRequests,
+  servingComputer,
   setRoleUnknown,
   settled,
   typeNameAndValue,
@@ -197,6 +198,22 @@ async function typeAdd(user: UserEvent): Promise<HTMLElement> {
   return editor;
 }
 
+/** Presses on a held clock, with the page's own poll of the list running on it. */
+async function pressWhilePolling(
+  harness: TeamPageHarness,
+  press: () => void,
+): Promise<void> {
+  // The list is polled only while the window has focus.
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  onTestFinished(() => {
+    focus.mockRestore();
+  });
+  holdClock();
+  press();
+  await advance(2_000);
+  await act(() => pollList(harness));
+}
+
 /**
  * Past a press whose answer is already lost: the page polls while the settling
  * read is held, and `change` is what only the poll sees. Returns the two held
@@ -207,16 +224,7 @@ async function overtakeSettlingRead(
   press: () => void,
   change: () => void,
 ): Promise<Array<() => void>> {
-  // The list is polled only while the window has focus.
-  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  onTestFinished(() => {
-    focus.mockRestore();
-  });
-  holdClock();
-  press();
-  // Puts the list's next poll on the held clock, after the settling read.
-  await advance(2_000);
-  await act(() => pollList(harness));
+  await pressWhilePolling(harness, press);
   await advance(12_000);
   const held = holdLists(harness);
   await advance(1_000);
@@ -224,6 +232,33 @@ async function overtakeSettlingRead(
   await advance(2_500);
   expect(held).toHaveLength(2);
   return held;
+}
+
+/**
+ * Past a press whose answer is already lost: the page polls and sees `change`,
+ * then the settling read fails.
+ */
+async function failSettlingReadAfterPoll(
+  { harness, state }: MountedPage,
+  press: () => void,
+  change: () => void,
+): Promise<void> {
+  await pressWhilePolling(harness, press);
+  change();
+  await advance(12_500);
+  state.plainListFailing = true;
+  await advance(1_000);
+}
+
+/** The reads of the page's list sent after the first create. */
+function listReadsAfterCreate(harness: TeamPageHarness): string[] {
+  const requests = secretRequests(harness);
+  return requests
+    .slice(requests.indexOf("POST /values") + 1)
+    .filter(
+      (request) =>
+        request.startsWith("GET ?") && !request.includes("include=access"),
+    );
 }
 
 async function release(answer: () => void): Promise<void> {
@@ -339,6 +374,170 @@ describe("lost answers beside other reads of the list", () => {
     expect(
       secretRequests(harness).filter((request) => request.endsWith("/destroy")),
     ).toEqual([DESTROY, OTHER_DESTROY.replace(BASE_PATH, "")]);
+  });
+});
+
+describe("a lost answer whose settling read fails", () => {
+  it("closes Add as saved on the key a poll already drew", async () => {
+    const user = userEvent.setup();
+    const mounted = mountSecretsPage({
+      source: personalPoolSource(),
+      secrets: [OTHER],
+    });
+    const { harness, state } = mounted;
+    await environmentRow("OTHER_KEY");
+    const editor = await typeAdd(user);
+    await settled(harness);
+    loseAnswer(harness, CREATE_KEY, () => undefined);
+
+    await failSettlingReadAfterPoll(
+      mounted,
+      () => fireEvent.click(within(editor).getByTestId("secret-editor-submit")),
+      () => {
+        state.secrets = [OTHER, FRESH];
+      },
+    );
+
+    expect(liveNames()).toEqual(["OTHER_KEY", "FRESH_KEY"]);
+    expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
+  });
+
+  it("keeps the form and asks for the list once more when no poll drew the key", async () => {
+    const { harness } = await loseAdd([], (state) => {
+      state.plainListFailing = true;
+    });
+
+    expect(
+      within(screen.getByTestId("secrets-inline-add")).getByTestId(
+        "secret-editor-problem",
+      ).textContent,
+    ).toContain(ADD_UNCONFIRMED);
+    // The settling read, then the one that follows its failure.
+    expect(listReadsAfterCreate(harness)).toHaveLength(2);
+  });
+
+  it("still tells the computers of a Remove a poll already showed", async () => {
+    servingComputer.serves = true;
+    const user = userEvent.setup();
+    const mounted = mountSecretsPage({
+      source: personalPoolSource(),
+      secrets: [STRIPE, OTHER],
+    });
+    const { harness, state } = mounted;
+    await openRowMenuAction(
+      user,
+      await environmentRow("STRIPE_KEY"),
+      "secret-row-remove",
+    );
+    const confirm = await screen.findByTestId("secret-remove-confirm");
+    await settled(harness);
+    loseAnswer(harness, STRIPE_DESTROY, () => undefined);
+
+    await failSettlingReadAfterPoll(
+      mounted,
+      () => fireEvent.click(confirm),
+      () => {
+        state.secrets = [OTHER];
+        state.removed = [
+          removedKey(SECRET_1_ID, "STRIPE_KEY", [
+            host("dev-box", "requested", false),
+          ]),
+        ];
+      },
+    );
+
+    expect(liveNames()).toEqual(["OTHER_KEY"]);
+    expect(state.readNowReceived).toBe(1);
+  });
+});
+
+describe("an Add of a name an earlier Add is done with", () => {
+  it.each([
+    { ended: "was lost and settled as saved", lost: true },
+    { ended: "was accepted", lost: false },
+  ])(
+    "closes as saved on a lost answer, after the first $ended",
+    async ({ lost }) => {
+      const user = userEvent.setup();
+      const { harness, state } = mountSecretsPage({
+        source: personalPoolSource(),
+        secrets: [OTHER],
+      });
+      await environmentRow("OTHER_KEY");
+      const first = await typeAdd(user);
+      await settled(harness);
+      const accept = harness.cloudResponses.get(CREATE_KEY);
+      if (accept === undefined) throw new Error(`No handler for ${CREATE_KEY}`);
+      if (lost) {
+        loseAnswer(harness, CREATE_KEY, () => {
+          state.secrets = [OTHER, FRESH];
+        });
+      }
+      holdClock();
+      fireEvent.click(within(first).getByTestId("secret-editor-submit"));
+      await advance(lost ? REQUEST_LIMIT_MS : 100);
+      await advance(0);
+      expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
+      expect(liveNames()).toEqual(["OTHER_KEY", "FRESH_KEY"]);
+
+      // The key is removed, then added again with another value.
+      state.secrets = [OTHER];
+      await act(() => pollList(harness));
+      await advance(0);
+      loseAnswer(harness, CREATE_KEY, () => {
+        state.secrets = [OTHER, FRESH];
+      });
+      fireEvent.click(screen.getByTestId("secrets-add"));
+      const second = screen.getByTestId("secrets-inline-add");
+      fireEvent.change(within(second).getByTestId("secret-editor-name"), {
+        target: { value: "FRESH_KEY" },
+      });
+      fireEvent.change(within(second).getByTestId("secret-editor-value"), {
+        target: { value: "sk_live_SECOND_VALUE" },
+      });
+      fireEvent.click(within(second).getByTestId("secret-editor-submit"));
+      await advance(REQUEST_LIMIT_MS);
+      await advance(0);
+
+      expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
+      expect(liveNames()).toEqual(["OTHER_KEY", "FRESH_KEY"]);
+    },
+  );
+
+  it("closes as saved on a lost answer after authn refused the first value", async () => {
+    const user = userEvent.setup();
+    const { harness, state } = mountSecretsPage({
+      source: personalPoolSource(),
+      secrets: [OTHER],
+    });
+    await environmentRow("OTHER_KEY");
+    const editor = await typeAdd(user);
+    await settled(harness);
+    harness.cloudResponses.set(CREATE_KEY, () =>
+      authnAnswer(403, { code: "forbidden", error: "Forbidden" }),
+    );
+    holdClock();
+    const submit = (): void => {
+      fireEvent.click(within(editor).getByTestId("secret-editor-submit"));
+    };
+    submit();
+    await advance(100);
+    expect(
+      within(editor).getByTestId("secret-editor-problem").textContent,
+    ).not.toBe("");
+
+    loseAnswer(harness, CREATE_KEY, () => {
+      state.secrets = [OTHER, FRESH];
+    });
+    fireEvent.change(within(editor).getByTestId("secret-editor-value"), {
+      target: { value: "sk_live_SECOND_VALUE" },
+    });
+    submit();
+    await advance(REQUEST_LIMIT_MS);
+    await advance(0);
+
+    expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
+    expect(liveNames()).toEqual(["OTHER_KEY", "FRESH_KEY"]);
   });
 });
 

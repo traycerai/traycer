@@ -912,6 +912,52 @@ describe("a released form's write whose answer is lost", () => {
     expect(screen.getByTestId("add-secret-dialog")).toBeTruthy();
   });
 
+  it("closes Add on the key the page's list already names when the read after it fails", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    const queryClient = renderPage(host);
+    await openApiKeyForm();
+    fillApiKeyForm();
+    const arrived = Promise.withResolvers<void>();
+    const lost = Promise.withResolvers<never>();
+    host.harness.cloudResponses.set(`POST ${SECRETS_PATH}`, () => {
+      host.state.secrets = [secretFixture({ secretId: "sec-new" })];
+      arrived.resolve();
+      return lost.promise;
+    });
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+
+    await arrived.promise;
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByTestId("secret-row");
+    host.state.listError = new Error("Connect to manage secrets.");
+    lost.reject(new Error("The answer was lost."));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
+    });
+  });
+
+  it("closes Add when the same form is saved twice, both answers are lost and the list names the key", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    renderPage(host);
+    await openApiKeyForm();
+    fillApiKeyForm();
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => undefined);
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+    await screen.findByTestId("secret-save-note");
+
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => {
+      host.state.secrets = [secretFixture({ secretId: "sec-new" })];
+    });
+    fireEvent.click(screen.getByTestId("secret-save"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
+    });
+  });
+
   it("closes Remove's dialog and drops the row once the list no longer names the key", async () => {
     const host = buildSecretsHost({ secrets: [secretFixture({})] });
     renderPage(host);

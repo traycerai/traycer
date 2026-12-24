@@ -446,4 +446,41 @@ describe("an opened removed key a trimmed list names no host for", () => {
       ).toContain("Couldn't load details.");
     });
   });
+
+  it("waits for a reopened row's new read instead of saying its last one failed", async () => {
+    const user = userEvent.setup();
+    const { harness } = mountSecretsPage({
+      source: personalPoolSource(),
+      secrets: [],
+      removed: [
+        removedKey(SECRET_1_ID, "WAITING_KEY", [
+          host("dev-box", "requested", false),
+          host("laptop", "requested", false),
+        ]),
+      ],
+      setup: (held) => {
+        held.trimsList = true;
+      },
+    });
+    const key = `GET ${BASE_PATH}/${SECRET_1_ID}/versions`;
+    harness.cloudResponses.set(key, () =>
+      authnAnswer(500, { code: "unavailable", error: "Unavailable" }),
+    );
+    await openRemovedGroup(user);
+    const row = await toggleRemovedRow(user, "WAITING_KEY");
+    const opened = (): HTMLElement =>
+      within(row).getByTestId("removed-secret-row-opened");
+    await waitFor(() => {
+      expect(opened().textContent).toContain("Couldn't load details.");
+    });
+    await toggleRemovedRow(user, "WAITING_KEY");
+
+    harness.cloudResponses.set(key, () => new Promise<never>(() => undefined));
+    await toggleRemovedRow(user, "WAITING_KEY");
+
+    expect(
+      within(opened()).getByTestId("removed-secret-names-loading"),
+    ).toBeTruthy();
+    expect(opened().textContent).not.toContain("Couldn't load details.");
+  });
 });
