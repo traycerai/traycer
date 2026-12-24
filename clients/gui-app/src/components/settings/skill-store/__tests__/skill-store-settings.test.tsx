@@ -423,6 +423,25 @@ describe("how new skills start", () => {
     expect(queryChangeFolder()).toBeNull();
   });
 
+  it("names the branch only where two of one repository have the same folder", async () => {
+    const shell = new SkillStoreShell();
+    shell.repositories = [
+      writableRepository(),
+      { ...writableRepository(), sourceId: "repo-next", ref: "next" },
+      { ...writableRepository(), sourceId: "repo-docs", subpath: "docs" },
+    ];
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+
+    expect(await optionsOf(user, select("Made here"))).toEqual([
+      "Used at once",
+      "Wait for approval",
+      "Pull request in acme/skills · main",
+      "Pull request in acme/skills · next",
+      "Pull request in acme/skills/docs",
+    ]);
+  });
+
   it("sends only what was picked of the settings for what comes later, and writes no skill that is here", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "notes" })];
@@ -994,9 +1013,63 @@ describe("the keyboard on the Settings tab", () => {
       expect(document.activeElement).toBe(button("Change the folder"));
     });
   });
+
+  it("leaves the keyboard where the person went while the folder was saved", async () => {
+    const shell = shellRaisingIn(null);
+    const release = shell.hold("new-skills");
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    await openFolderField(user);
+    await typeFolder(user, "ops");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(shell.callsTo("new-skills")).toHaveLength(1);
+    });
+
+    await user.tab();
+    expect(document.activeElement).toBe(select("From a followed repository"));
+    release();
+
+    await waitFor(() => {
+      expect(queryChangeFolder()).toBeTruthy();
+    });
+    await drawn();
+    expect(document.activeElement).toBe(select("From a followed repository"));
+  });
 });
 
 describe("the folder new skills go to", () => {
+  it("says why a folder is refused once new skills go elsewhere, and shows where the store has them go", async () => {
+    const shell = shellRaisingIn(null);
+    shell.repositories = [
+      writableRepository(),
+      { ...folderRepository(), sourceId: "repo-playbooks" },
+    ];
+    shell.failing.set("new-skills", {
+      kind: "answered",
+      status: 409,
+      text: JSON.stringify({ code: "skill_new_skills_elsewhere" }),
+    });
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    await openFolderField(user);
+    await typeFolder(user, "ops");
+    // Another admin has sent new skills elsewhere meanwhile.
+    shell.newSkillsIn = { sourceId: "repo-playbooks", folder: null };
+
+    await user.keyboard("{Enter}");
+
+    const notice = await findNotice("Couldn't change how new skills start.");
+    expect(
+      within(notice).getByText("New skills no longer go to that repository."),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(within(newSkillsBlock()).getByText("playbooks/")).toBeTruthy();
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Folder" })).toBeNull();
+  });
+
   it.each([
     {
       typed: "a folder",

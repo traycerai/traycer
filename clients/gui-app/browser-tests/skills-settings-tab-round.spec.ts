@@ -64,4 +64,10 @@ test("Tab goes round the Settings window past what is locked while skills are of
 
   await page.keyboard.press("Shift+Tab");
   await expect(skills).toBeFocused();
+
+  // The open tab comes before the switch: the panel between them is no stop.
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    dialog.getByRole("tab", { name: "Settings", exact: true }),
+  ).toBeFocused();
 });
