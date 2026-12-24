@@ -2,6 +2,7 @@ import type {
   ListedSkillSource,
   SkillDerivation,
   SkillMode,
+  SkillOwner,
   SkillSetting,
   SkillSource,
   SkillWithCopy,
@@ -148,18 +149,23 @@ export function whileWaiting(
 
 /**
  * The same for a skill on Self-evolving, where a change is in use while it
- * waits: every other setting takes it out of use until it is accepted.
+ * waits: every other setting takes it out of use until it is accepted. A
+ * team's skill says where that is when the team itself keeps its text.
  */
 export function whileInUse(
   options: readonly SkillSettingOption<SkillMode>[],
   waiting: readonly WaitingChange[],
+  owner: SkillOwner,
 ): readonly SkillSettingOption<SkillMode>[] {
   const inUse = waiting.filter((change) => sourceUpdateName(change) === null);
   if (inUse.length === 0) return options;
+  const onlyMembers =
+    owner.kind === "team" &&
+    inUse.every(({ environment }) => environment.kind === "user");
   const then =
     inUse.length === 1
-      ? "The change in use then waits."
-      : "The changes in use then wait.";
+      ? `The change in use${onlyMembers ? " in a member's Personal" : ""} then waits.`
+      : `The changes in use${onlyMembers ? " in members' Personal" : ""} then wait.`;
   return options.map((each) =>
     each.setting === "self_evolving"
       ? each

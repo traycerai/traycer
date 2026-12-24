@@ -57,6 +57,7 @@ import {
   isListed,
   reviewPositionOf,
   reviewSteps,
+  openOnceClosed,
   type OpenOverList,
   type ReviewSteps,
   type ShownOverList,
@@ -227,6 +228,7 @@ export function SkillsPage(props: {
                     kind: "review",
                     skillId: row.skill.skillId,
                     version: row.changes[0].version,
+                    fromSkill: false,
                   })
                 }
               />
@@ -383,6 +385,7 @@ function OpenedOverTabs(props: {
               kind: "review",
               skillId: shown.skill.skillId,
               version: change.version,
+              fromSkill: true,
             })
           }
           openSource={(source) => {
@@ -529,6 +532,7 @@ function usePageSelection(input: {
           kind: "review",
           skillId: asked.skill.skillId,
           version: asked.version,
+          fromSkill: false,
         });
       else setOpen(asked);
     },
@@ -552,7 +556,8 @@ function usePageSelection(input: {
   const { shown } = queue;
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
-  if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
+  if (queue.afterDecision !== undefined)
+    setOpen(queue.afterDecision ?? openOnceClosed(open, skills));
   else if (goneFromLists(open, list, shown, deletedRead)) {
     setOpen(writing || list === null ? null : { kind: "gone" });
     // One of Traycer's skills leaves the list only for Deleted.
@@ -570,7 +575,7 @@ function usePageSelection(input: {
     steps: queue.steps,
     onDecided: queue.onDecided,
     openManually: show,
-    close: () => setOpen(null),
+    close: () => setOpen(openOnceClosed(open, skills)),
     clear: () => show(null),
     askCount,
   };
@@ -581,7 +586,7 @@ function usePageSelection(input: {
  * listed, and where it goes once its own decision lands. By then the
  * decision's write has read the list again. Only when that read answered does
  * the change after it take its place; otherwise, or with none left, the review
- * closes on Needs approval, which shows what is left.
+ * closes (`openOnceClosed`).
  */
 function useReviewQueue(input: {
   readonly rows: readonly WaitingRow[] | undefined;

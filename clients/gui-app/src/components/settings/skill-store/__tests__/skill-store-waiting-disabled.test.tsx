@@ -247,6 +247,11 @@ describe("what the dropdown says of what waits", () => {
     name: "notes",
     by: byBot("Release bot"),
   });
+  const IN_PERSONAL = waitingChange({
+    version: "notes-w3",
+    name: "notes",
+    environment: { kind: "user", name: "Dana" },
+  });
   const UPDATE = waitingChange({
     version: "notes-u1",
     name: "notes",
@@ -333,6 +338,15 @@ describe("what the dropdown says of what waits", () => {
       ],
     },
     {
+      case: "on Self-evolving, where the change is in use when that is only in a member's Personal",
+      fields: { mode: "self_evolving", waiting: [IN_PERSONAL] },
+      expected: [
+        "Self-evolving Agents change it at once.",
+        "Supervised Nothing changes until an admin accepts it. The change in use in a member's Personal then waits.",
+        "Frozen Agents can't change it. The change in use in a member's Personal then waits.",
+      ],
+    },
+    {
       case: "on Self-evolving, nothing more while only the repository's update waits",
       fields: { mode: "self_evolving", waiting: [UPDATE], source: IMPORTED },
       expected: [
@@ -394,6 +408,27 @@ describe("the dropdown while it is open", () => {
       within(selfEvolving).getByText("Decide on what waits first."),
     ).toBeTruthy();
     expect(screen.getByRole("listbox")).toBe(listbox);
+  });
+
+  it("moves the keyboard to a value still on when the one it was on turns off", async () => {
+    const skill = notes("v1", { mode: "supervised", waiting: [] });
+    const shell = shellOf(skill);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const listbox = openModeSelect(await openNotes(userEvent.setup()));
+    const option = (name: RegExp) =>
+      within(listbox).getByRole("option", { name });
+    act(() => option(/^Self-evolving/).focus());
+
+    await serverMovesOnTo(shell, harness, {
+      ...skill,
+      waiting: [
+        waitingChange({ version: "notes-w1", name: "notes", gone: true }),
+      ],
+    });
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(option(/^Supervised/)),
+    );
   });
 });
 

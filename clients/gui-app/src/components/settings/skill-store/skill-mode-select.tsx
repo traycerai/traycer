@@ -1,4 +1,10 @@
-import { useState, type ReactNode, type RefObject } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   Select,
@@ -49,6 +55,20 @@ export function SkillModeSelect<Setting extends SkillSetting>({
           off: true,
         },
     ) ?? props.options;
+  // An option that turns off while it is highlighted loses the focus, and the
+  // arrows with it: the first one still on takes it over.
+  const list = useRef<HTMLDivElement>(null);
+  const offNow = options.map(({ off }) => off).join();
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (
+      list.current?.contains(focused) === true &&
+      focused?.hasAttribute("data-disabled") === true
+    )
+      list.current
+        .querySelector<HTMLElement>('[role="option"]:not([data-disabled])')
+        ?.focus();
+  }, [offNow]);
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
       <Select
@@ -83,7 +103,7 @@ export function SkillModeSelect<Setting extends SkillSetting>({
             </SelectTrigger>
           </span>
         </TooltipWrapper>
-        <SelectContent align="end" className="w-[min(90vw,24rem)]">
+        <SelectContent ref={list} align="end" className="w-[min(90vw,24rem)]">
           {options.map(({ setting, description, off }) => (
             <SelectItem
               key={setting}
