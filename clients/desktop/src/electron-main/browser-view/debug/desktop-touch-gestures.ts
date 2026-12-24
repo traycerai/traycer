@@ -370,6 +370,72 @@ function desktopTouchGestureSource(): string {
     }
     return { left: bounds.left + x * scale, top: bounds.top + top * scale, width: 0, height: line * scale, covered };
   };
+  // One end of a selection in a text box with right-to-left text, as drawn: at
+  // the outer edge of the first or last letter selected that shows. Null when
+  // the browser cannot say.
+  const drawnCaret = (control, start, end, atStart) => {
+    const style = getComputedStyle(control), bounds = control.getBoundingClientRect(), value = control.value;
+    const scale = bounds.height / control.offsetHeight;
+    const line = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.2;
+    // This runs in every frame: a long run of signs that show nothing ends it.
+    const MOST_ASKS = 12;
+    let asks = 0;
+    const letterAt = (at) => {
+      if (!(at >= 0 && at < value.length) || value[at] === "\n") return null;
+      asks += 1;
+      // It would follow the text for as long as it is held.
+      const range = control.createValueRange(at, at + 1);
+      const drawn = [...range.getClientRects()].find((rect) => rect.width > 0 && rect.height > 0);
+      range.disconnect();
+      return drawn || null;
+    };
+    // A digit runs from left to right in any text, and a sign as the letters
+    // beside it show: first one it touches, then one further along its row.
+    const runsLeft = (at, letter) => {
+      if (/\p{N}/u.test(value[at])) return false;
+      if (/[\p{L}\p{M}]/u.test(value[at])) return RIGHT_TO_LEFT.test(value[at]);
+      const beside = [1, -1].map((step) => {
+        // An emoji is several units with one place.
+        let to = at + step, rect = letterAt(to);
+        while (rect && rect.left === letter.left && rect.top === letter.top && asks <= MOST_ASKS) rect = letterAt(to += step);
+        return { step, rect };
+      }).filter(({ rect }) => rect && rect.left !== letter.left && Math.abs(rect.top - letter.top) < letter.height / 2);
+      const nearest = beside.find(({ rect }) => Math.min(Math.abs(rect.right - letter.left), Math.abs(rect.left - letter.right)) < 0.5) || beside[0];
+      return nearest ? nearest.rect.left < letter.left === nearest.step > 0 : style.direction === "rtl";
+    };
+    try {
+      let at = atStart ? start : end - 1, letter = letterAt(at);
+      while (!letter && value[at] !== "\n") {
+        at += atStart ? 1 : -1;
+        if (at < start || at >= end || asks > MOST_ASKS) return null;
+        letter = letterAt(at);
+      }
+      // A line break is at the end of the text before it, or on an empty row.
+      const onBreak = !letter;
+      let rowsBelow = 0;
+      while (!letter) {
+        at -= 1;
+        if (at < 0 || asks > MOST_ASKS) return null;
+        if (value[at] === "\n") rowsBelow += 1;
+        letter = letterAt(at);
+      }
+      let left;
+      if (rowsBelow > 0) {
+        // No letter shows the side of an empty row. With dir="auto" it runs from left to right.
+        const fromRight = style.direction === "rtl" && style.unicodeBidi !== "plaintext";
+        const share = { left: 0, center: 0.5, right: 1, end: fromRight ? 0 : 1 }[style.textAlign] ?? (fromRight ? 1 : 0);
+        const inset = parseFloat(style.paddingLeft) || 0, room = control.clientWidth - inset - (parseFloat(style.paddingRight) || 0);
+        left = bounds.left + (control.clientLeft + inset + room * share - control.scrollLeft) * scale;
+      } else {
+        left = runsLeft(at, letter) === (atStart && !onBreak) ? letter.right : letter.left;
+      }
+      // Chrome rounds the room above the letters of a row down.
+      const above = Math.floor((line - letter.height / scale) / 2);
+      return { left, top: letter.top + (rowsBelow * line - above) * scale, width: 0, height: line * scale };
+    } catch {
+      return null;
+    }
+  };
   const caretBox = (range, atStart) => {
     const point = range.cloneRange();
     point.collapse(atStart);
@@ -391,11 +457,18 @@ function desktopTouchGestureSource(): string {
       style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily, style.lineHeight, style.whiteSpace, style.direction,
     ].join("|");
     if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
-      controlSelection = { control, key, value: control.value, first: controlCaret(control, start, true), last: controlCaret(control, end, false) };
+      const { value } = control;
+      controlSelection = {
+        control, key, value,
+        first: controlCaret(control, start, true), last: controlCaret(control, end, false),
+        drawn: !!control.createValueRange && control.type !== "password" && (style.direction === "rtl" || RIGHT_TO_LEFT.test(value)),
+      };
     }
     const answer = controlSelection;
     // What covers the rows can go without any of that changing.
     if ((answer.first && answer.first.covered) || (answer.last && answer.last.covered)) controlSelection = null;
+    // The drawn letters can move without any of that changing too.
+    if (answer.drawn && answer.first && answer.last) return { first: drawnCaret(control, start, end, true) || answer.first, last: drawnCaret(control, start, end, false) || answer.last };
     return answer;
   };
   const readSelection = () => {
