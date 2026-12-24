@@ -195,12 +195,15 @@ function TaskSandboxUsage(props: NamedTaskSandboxUsageProps): ReactNode {
   // Charges still arriving are said even before the first one settles.
   const catchingUp = summary?.coverage === "partial";
   const awaited = summary === null && (props.taskRows ?? []).length > 0;
-  if (rows.length === 0 && !catchingUp && !awaited) return null;
+  // Every row read so far can be of a sandbox this app does not place in the
+  // task, with others still to read.
+  const moreToRead = summary !== null && props.paging.hasMore;
+  if (rows.length === 0 && !catchingUp && !awaited && !moreToRead) return null;
   return (
     <TaskSandboxSection
       rows={rows}
       heading={sandboxHeading(
-        !loading && rows.length === 0,
+        !loading && rows.length === 0 && !moreToRead,
         loading,
         formatCharge(summary?.totals?.settledAmountMc),
       )}
@@ -292,7 +295,7 @@ function TaskSandboxSection(props: {
           Couldn&apos;t load more sandboxes.
         </p>
       ) : null}
-      {paging.hasMore && rows.length > 0 ? (
+      {paging.hasMore && (rows.length > 0 || !props.unavailable) ? (
         <Button
           type="button"
           variant="ghost"

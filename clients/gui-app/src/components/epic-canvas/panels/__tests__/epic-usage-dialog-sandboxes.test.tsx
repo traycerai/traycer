@@ -1092,6 +1092,33 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull();
   });
 
+  it("keeps the total and Show more when every row of the first page is of a sandbox outside the task's computers", async () => {
+    const user = userEvent.setup();
+    const charged = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    listCharged(charged);
+    mocks.taskHosts = ["host-1"];
+    renderDialog(usageSummaryResponse, answerFrom(charged));
+    await screen.findByRole("heading", { name: "Sandboxes · $66.00" });
+    expect(screen.queryByText(/^Box /)).toBeNull();
+    const more = screen.getByTestId("task-sandbox-usage-show-more");
+    expect(more.hasAttribute("disabled")).toBe(false);
+    await user.click(more);
+    await screen.findByRole("button", { name: "Box 1" });
+    expect(listedNames()).toEqual(["Box 1"]);
+    expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull();
+  });
+
+  it("draws no sandbox section when every row is of a sandbox outside the task's computers and no page follows", async () => {
+    listCharged([2]);
+    mocks.taskHosts = ["host-1"];
+    const handler = vi.fn(answerFrom([2]));
+    const { queryClient } = renderDialog(usageSummaryResponse, handler);
+    await screen.findByTestId("usage-cost-figure");
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
+  });
+
   it("lists a sandbox on two pages once, with its newest amount in its newest place", async () => {
     const user = userEvent.setup();
     listCharged([30, 20, 18]);
