@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -37,12 +38,14 @@ import { negotiatedListTasksServesLocalFirst } from "@/lib/cloud-epic-tasks-quer
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   useCloudEpicTasksPagesStore,
+  beginCloudEpicTasksNextPageRead,
   cloudEpicTasksHasPendingKeptReopen,
   cloudEpicTasksHasPendingReopen,
   cloudEpicTasksHasPendingResetReopen,
   cloudEpicTasksPageIdentity,
   cloudEpicTasksPageGeneration,
   endCloudEpicTasksKeptPagesRead,
+  hasInFlightCloudEpicTasksNextPage,
   keepCloudEpicTasksRowsLeavingFirstPage,
   readCloudEpicTasksFirstPageKeepingPages,
   registerCloudEpicTasksPageIdentity,
@@ -96,6 +99,8 @@ import {
 } from "@/lib/history-composition/history-row-peer";
 import {
   historyContribution,
+  noteHistoryContribution,
+  startUnfilteredHistoryContributionRead,
   subscribeUnfilteredHistoryContributions,
   type HistoryHostContributionState,
 } from "@/lib/history-composition/history-local-contribution";
@@ -547,31 +552,38 @@ export function useCloudEpicTasksQueryForClient(
     NextPageVariables
   >({
     mutationFn: async (variables) => {
-      const page = await fetchCloudEpicTasksCursorPageByHostId(
-        variables.scope.hostId,
-        variables.scope.userId,
-        {
-          request: variables.request,
-          cursor: variables.cursor,
-          abortSignal: variables.signal,
-          queryClient,
-        },
+      const releaseNextPage = beginCloudEpicTasksNextPageRead(
+        variables.identity,
       );
-      const cursor = resolveNextCursor(page);
-      if (
-        variables.visitedCursors !== null &&
-        page.hasMore &&
-        (cursor === null || variables.visitedCursors.has(cursor))
-      ) {
-        throw new HostRpcError({
-          code: "RPC_ERROR",
-          message: "History pagination did not return a new cursor.",
-          requestId: "history-select-all",
-          method: "epic.listTasks",
-          fatalDetails: null,
-        });
+      try {
+        const page = await fetchCloudEpicTasksCursorPageByHostId(
+          variables.scope.hostId,
+          variables.scope.userId,
+          {
+            request: variables.request,
+            cursor: variables.cursor,
+            abortSignal: variables.signal,
+            queryClient,
+          },
+        );
+        const cursor = resolveNextCursor(page);
+        if (
+          variables.visitedCursors !== null &&
+          page.hasMore &&
+          (cursor === null || variables.visitedCursors.has(cursor))
+        ) {
+          throw new HostRpcError({
+            code: "RPC_ERROR",
+            message: "History pagination did not return a new cursor.",
+            requestId: "history-select-all",
+            method: "epic.listTasks",
+            fatalDetails: null,
+          });
+        }
+        return page;
+      } finally {
+        releaseNextPage();
       }
-      return page;
     },
     onSuccess: (page, variables) => {
       if (
@@ -1045,10 +1057,59 @@ export function useCloudEpicTasksQueryForClient(
     return queryRefetch();
   }, [identity, initialLegRefused, mayDispatchInitialLegNow, queryRefetch]);
 
+  const currentTargetRef = useRef<{
+    readonly identity: string;
+    readonly hostId: string | null;
+    readonly userId: string | null;
+    readonly dispatchable: boolean;
+  } | null>({
+    identity,
+    hostId,
+    userId,
+    dispatchable: initialLeg.dispatchable,
+  });
+  useLayoutEffect(() => {
+    currentTargetRef.current = {
+      identity,
+      hostId,
+      userId,
+      dispatchable: initialLeg.dispatchable,
+    };
+    return () => {
+      currentTargetRef.current = null;
+    };
+  }, [hostId, identity, initialLeg.dispatchable, userId]);
+
+  const isCurrentDispatchableTarget = useCallback((): boolean => {
+    const current = currentTargetRef.current;
+    if (
+      current === null ||
+      !current.dispatchable ||
+      current.identity !== identity ||
+      current.hostId !== hostId ||
+      current.userId !== userId ||
+      userId === null
+    ) {
+      return false;
+    }
+    const auth = useAuthStore.getState();
+    if (
+      !admitsLocalPlane(auth.status) ||
+      auth.contextMetadata?.userId !== userId
+    ) {
+      return false;
+    }
+    return mayDispatchInitialLegNow();
+  }, [hostId, identity, mayDispatchInitialLegNow, userId]);
+
   const keepsPages = cloudEpicTasksRequestKeepsPages(effectiveRequest);
   const refetchKeepingPages = useCallback(
     (notBefore: number) => {
-      if (initialLegRefused || !mayDispatchInitialLegNow()) {
+      if (
+        initialLegRefused ||
+        !initialLeg.dispatchable ||
+        !isCurrentDispatchableTarget()
+      ) {
         return Promise.resolve(undefined);
       }
       if (!keepsPages || hostId === null || userId === null) {
@@ -1060,17 +1121,42 @@ export function useCloudEpicTasksQueryForClient(
         queryKey: cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
         identity,
         notBefore,
+        isTargetCurrent: isCurrentDispatchableTarget,
         // The pages behind the first one follow only this window's own reads.
         mayTakeShared: () =>
-          mayDispatchInitialLegNow() &&
-          !isFetchingNextPage &&
+          isCurrentDispatchableTarget() &&
+          !hasInFlightCloudEpicTasksNextPage(identity) &&
           !cloudEpicTasksHasPendingReopen(identity) &&
           (
             useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity] ??
             EMPTY_PAGES
           ).length === 0,
+        expectedLocalPeerId: () => {
+          if (hostId !== POOL_HOST_ID) return null;
+          const peer = useSelectionAuthorityStore.getState().servingPeer;
+          return peer?.kind === "computer" ? peer.hostId : null;
+        },
+        readLocalContribution: () => {
+          if (hostId !== POOL_HOST_ID) return null;
+          const peer = useSelectionAuthorityStore.getState().servingPeer;
+          if (peer?.kind !== "computer") return null;
+          const state = historyContribution(
+            userId,
+            peer.hostId,
+            effectiveRequest.filters,
+          );
+          if (state === undefined || state.kind === "pending") return null;
+          return { peerId: peer.hostId, contribution: state };
+        },
+        applyLocalContribution: (local) => {
+          noteHistoryContribution(userId, local.peerId, {
+            filters: effectiveRequest.filters,
+            contribution: local.contribution,
+            readStartedAt: startUnfilteredHistoryContributionRead(),
+          });
+        },
         read: () =>
-          mayDispatchInitialLegNow()
+          isCurrentDispatchableTarget()
             ? readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch)
             : Promise.resolve(undefined),
       });
@@ -1079,23 +1165,30 @@ export function useCloudEpicTasksQueryForClient(
       effectiveRequest,
       hostId,
       identity,
+      initialLeg.dispatchable,
       initialLegRefused,
-      isFetchingNextPage,
+      isCurrentDispatchableTarget,
       keepsPages,
-      mayDispatchInitialLegNow,
       queryClient,
       queryRefetch,
       userId,
     ],
   );
   useEffect(() => {
+    if (!initialLeg.dispatchable) return;
     listenForSharedPageReads();
     const readOnShow = (): void => {
+      if (!isCurrentDispatchableTarget()) return;
       if (claimPageReadOnShow(identity)) void refetchKeepingPages(Date.now());
     };
     readOnShow();
     return subscribeDocumentVisibility(readOnShow);
-  }, [identity, refetchKeepingPages]);
+  }, [
+    identity,
+    initialLeg.dispatchable,
+    isCurrentDispatchableTarget,
+    refetchKeepingPages,
+  ]);
 
   if (filterUnsupported !== null) {
     return {

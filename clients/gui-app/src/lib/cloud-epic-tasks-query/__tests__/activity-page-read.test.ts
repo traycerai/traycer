@@ -317,6 +317,205 @@ describe("a task list read for hidden windows", () => {
     expect(hidden.serve).toHaveBeenCalledTimes(1);
   });
 
+  it("does not hand on a page whose cloud half was unavailable", async () => {
+    const other = await openWindow(false);
+    const hidden = await openWindow(false);
+    other.serve.mockResolvedValue({
+      ...page("offline"),
+      completeness: {
+        cloudPage: "unavailable",
+        facets: "partial",
+        localRows: "present",
+        sort: "loaded-union",
+      },
+    });
+    await other.refreshSince(START);
+
+    await hidden.refreshSince(START);
+
+    expect(hidden.serve).toHaveBeenCalledTimes(1);
+  });
+
+  it("carries the computer's local contribution with a pool page and refuses a mismatched peer", async () => {
+    const contribution = {
+      kind: "contributed" as const,
+      read: {
+        complete: true,
+        willComplete: false,
+        localHomeRows: [taskLight("local-only")],
+        preservedRows: [],
+        tombstonedEpicIds: ["deleted-on-host"],
+        localRows: "present" as const,
+      },
+    };
+    const appliedSame: unknown[] = [];
+    const appliedOther: unknown[] = [];
+
+    // Drive three isolated windows directly with pool local-contribution hooks.
+    vi.resetModules();
+    const visA = await import("@/lib/dom/document-visibility");
+    const readsA =
+      await import("@/lib/cloud-epic-tasks-query/activity-page-read");
+    visA.setDesktopWindowOnScreen(false);
+    readsA.listenForSharedPageReads();
+    const qcA = new QueryClient();
+    qcA.setQueryData(QUERY_KEY, page("first"), { updatedAt: START - 60_000 });
+
+    vi.resetModules();
+    const visB = await import("@/lib/dom/document-visibility");
+    const readsB =
+      await import("@/lib/cloud-epic-tasks-query/activity-page-read");
+    visB.setDesktopWindowOnScreen(false);
+    readsB.listenForSharedPageReads();
+    const qcB = new QueryClient();
+    qcB.setQueryData(QUERY_KEY, page("first"), { updatedAt: START - 60_000 });
+
+    vi.resetModules();
+    const visC = await import("@/lib/dom/document-visibility");
+    const readsC =
+      await import("@/lib/cloud-epic-tasks-query/activity-page-read");
+    visC.setDesktopWindowOnScreen(false);
+    readsC.listenForSharedPageReads();
+    const qcC = new QueryClient();
+    qcC.setQueryData(QUERY_KEY, page("first"), { updatedAt: START - 60_000 });
+
+    const serveB = vi.fn(() => Promise.resolve(page("b-own")));
+    const serveC = vi.fn(() => Promise.resolve(page("c-own")));
+
+    await readsA.readPageForActivity({
+      queryClient: qcA,
+      queryKey: QUERY_KEY,
+      identity: IDENTITY,
+      notBefore: START,
+      mayTakeShared: () => true,
+      expectedLocalPeerId: () => "peer-1",
+      readLocalContribution: () => ({ peerId: "peer-1", contribution }),
+      read: () => {
+        qcA.setQueryData(QUERY_KEY, page("pool-fresh"));
+        return Promise.resolve({ status: "success" });
+      },
+    });
+    await readsB.readPageForActivity({
+      queryClient: qcB,
+      queryKey: QUERY_KEY,
+      identity: IDENTITY,
+      notBefore: START,
+      mayTakeShared: () => true,
+      expectedLocalPeerId: () => "peer-1",
+      applyLocalContribution: (local) => appliedSame.push(local),
+      read: async () => {
+        qcB.setQueryData(QUERY_KEY, await serveB());
+        return { status: "success" };
+      },
+    });
+    await readsC.readPageForActivity({
+      queryClient: qcC,
+      queryKey: QUERY_KEY,
+      identity: IDENTITY,
+      notBefore: START,
+      mayTakeShared: () => true,
+      expectedLocalPeerId: () => "peer-2",
+      applyLocalContribution: (local) => appliedOther.push(local),
+      read: async () => {
+        qcC.setQueryData(QUERY_KEY, await serveC());
+        return { status: "success" };
+      },
+    });
+
+    expect(serveB).not.toHaveBeenCalled();
+    expect(appliedSame).toEqual([{ peerId: "peer-1", contribution }]);
+    expect(serveC).toHaveBeenCalledTimes(1);
+    expect(appliedOther).toEqual([]);
+  });
+
+  it("drops a queued turn without reading or writing when its target signs out", async () => {
+    const holder = await openWindow(false);
+    const holderDone = Promise.withResolvers<ListTasksResponse>();
+    holder.serve.mockReturnValue(holderDone.promise);
+    const firstRead = holder.refreshSince(START);
+
+    vi.resetModules();
+    const vis = await import("@/lib/dom/document-visibility");
+    const reads =
+      await import("@/lib/cloud-epic-tasks-query/activity-page-read");
+    vis.setDesktopWindowOnScreen(false);
+    reads.listenForSharedPageReads();
+    const qc = new QueryClient();
+    qc.setQueryData(QUERY_KEY, page("user-a-initial"), {
+      updatedAt: START - 60_000,
+    });
+    let current = true;
+    const ownRead = vi.fn(() => Promise.resolve({ status: "success" }));
+    const queued = reads.readPageForActivity({
+      queryClient: qc,
+      queryKey: QUERY_KEY,
+      identity: IDENTITY,
+      notBefore: START,
+      mayTakeShared: () => true,
+      isTargetCurrent: () => current,
+      read: ownRead,
+    });
+
+    current = false;
+    holderDone.resolve(page("user-a-fresh"));
+    await Promise.all([firstRead, queued]);
+
+    expect(ownRead).not.toHaveBeenCalled();
+    expect(
+      qc.getQueryData<ListTasksResponse>(QUERY_KEY)?.tasks[0]?.epic?.light?.id,
+    ).toBe("user-a-initial");
+    vis.setDesktopWindowOnScreen(true);
+    expect(reads.claimPageReadOnShow(IDENTITY)).toBe(false);
+  });
+
+  it("does not double-dispatch when shown while queued after a taken page", async () => {
+    const first = await openWindow(false);
+    const second = await openWindow(false);
+    await first.refreshSince(START);
+    await second.refreshSince(START);
+
+    const stuck = Promise.withResolvers<ListTasksResponse>();
+    first.serve.mockReturnValue(stuck.promise);
+    void first.refreshSince(START + 10);
+
+    const queued = second.refreshSince(START + 10);
+    second.show();
+    // An active activity read already wakes on show; readOnShow must not fire a second RPC.
+    expect(second.readsOnShow()).toBe(false);
+    await queued;
+
+    expect(second.serve).toHaveBeenCalledTimes(1);
+    expect(second.readsOnShow()).toBe(false);
+  });
+
+  it("keeps read-on-show owed if an attempted read fails", async () => {
+    const first = await openWindow(false);
+    const second = await openWindow(false);
+    await first.refreshSince(START);
+    await second.refreshSince(START);
+
+    second.serve.mockRejectedValueOnce(new Error("offline"));
+    await expect(second.refreshSince(START + 10)).rejects.toThrow("offline");
+
+    second.show();
+    expect(second.readsOnShow()).toBe(true);
+  });
+
+  it("does not broadcast a read that finished after the shared-age limit", async () => {
+    const first = await openWindow(false);
+    const second = await openWindow(false);
+    const delayed = Promise.withResolvers<ListTasksResponse>();
+    first.serve.mockReturnValue(delayed.promise);
+
+    const slowRead = first.refreshSince(START);
+    await vi.advanceTimersByTimeAsync(6_000);
+    delayed.resolve(page("too-late"));
+    await slowRead;
+
+    await second.refreshSince(START);
+    expect(second.serve).toHaveBeenCalledTimes(1);
+  });
+
   it("does not wait for ever behind a read that never ends", async () => {
     const stuck = await openWindow(false);
     const hidden = await openWindow(false);

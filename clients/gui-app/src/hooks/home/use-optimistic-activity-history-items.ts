@@ -694,7 +694,12 @@ function scheduleActivityRefresh(state: RefreshState, delay: number): void {
           state.attempts - 1,
           REFRESH_RETRY_DELAYS_MS.length - 1,
         );
-        scheduleActivityRefresh(state, REFRESH_RETRY_DELAYS_MS[retryIndex]);
+        const retryDelay = REFRESH_RETRY_DELAYS_MS[retryIndex];
+        state.neededSince = Math.max(
+          state.neededSince,
+          now + Math.floor(retryDelay / 2),
+        );
+        scheduleActivityRefresh(state, retryDelay);
       });
   }, delay);
 }

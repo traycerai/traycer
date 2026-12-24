@@ -5,6 +5,7 @@ import {
   subscribeDocumentVisibility,
 } from "@/lib/dom/document-visibility";
 import { isListTasksResponse } from "@/lib/cloud-epic-tasks-query/query";
+import type { HistoryHostContribution } from "@/lib/history-composition/compose-history-page";
 
 /**
  * The task list read an own chat's save asks for, made once for all of a
@@ -26,11 +27,18 @@ const TURN_MAX_MS = 5_000;
 const PAGE_AFTER_TURN_MAX_MS = 250;
 const MAX_REMEMBERED_READS = 4;
 
+export interface SharedLocalContribution {
+  readonly peerId: string;
+  readonly contribution: HistoryHostContribution;
+}
+
 interface SharedPageRead {
   readonly identity: string;
   /** When the read began, on this computer's clock. */
   readonly beganAt: number;
   readonly page: ListTasksResponse;
+  /** Under the pool key, the computer's local-history snapshot from that read. */
+  readonly localContribution?: SharedLocalContribution;
 }
 
 interface PageReadOutcome {
@@ -46,6 +54,14 @@ export interface ActivityPageRead {
   readonly notBefore: number;
   /** Whether replacing the first page alone is safe in this window now. */
   readonly mayTakeShared: () => boolean;
+  /** Whether this observer still targets the same signed-in host/user/identity. */
+  readonly isTargetCurrent?: () => boolean;
+  /** Under the pool key, the computer whose local contribution must travel with the page. */
+  readonly expectedLocalPeerId?: () => string | null;
+  /** Reads the settled local contribution recorded by this window's own fetch. */
+  readonly readLocalContribution?: () => SharedLocalContribution | null;
+  /** Records the shared local contribution before adopting the shared pool page. */
+  readonly applyLocalContribution?: (local: SharedLocalContribution) => void;
   /** This window's own read, or `undefined` where it may not be sent. */
   readonly read: () => Promise<PageReadOutcome | undefined>;
 }
@@ -53,6 +69,8 @@ export interface ActivityPageRead {
 const recentReads = new Map<string, SharedPageRead>();
 /** Pages taken from another window, to be read here once the window shows. */
 const takenIdentities = new Set<string>();
+/** Active activity reads per identity, so show-on-wake does not double-dispatch. */
+const activeActivityReads = new Map<string, number>();
 const arrivals = new Set<() => void>();
 let channel: BroadcastChannel | null = null;
 
@@ -69,47 +87,94 @@ export function listenForSharedPageReads(): void {
 
 /** Answers once, in a window that can be seen, for a page it took hidden. */
 export function claimPageReadOnShow(identity: string): boolean {
-  return isDocumentVisible() && takenIdentities.delete(identity);
+  if (!isDocumentVisible() || (activeActivityReads.get(identity) ?? 0) > 0) {
+    return false;
+  }
+  return takenIdentities.delete(identity);
 }
 
 export function readPageForActivity(
   input: ActivityPageRead,
 ): Promise<PageReadOutcome | undefined> {
   listenForSharedPageReads();
-  if (isDocumentVisible()) {
-    const reading = readAndShare(input);
-    holdTurnDuring(input.identity, reading);
-    return reading;
-  }
-  return inTurn(input.identity, async (followsAnother) => {
-    if (followsAnother && takeable(input) === null) await nextArrival();
-    const recent = takeable(input);
-    if (recent === null) return readAndShare(input);
-    takenIdentities.add(input.identity);
-    // Dated by its read, so a change made here since then is never undone by
-    // an answer that began before it.
-    input.queryClient.setQueryData<ListTasksResponse>(
-      input.queryKey,
-      recent.page,
-      { updatedAt: recent.beganAt },
-    );
-    return { status: "success" };
+  return trackActiveRead(input.identity, () => {
+    if (isDocumentVisible()) {
+      const reading = readAndShare(input);
+      holdTurnDuring(input.identity, reading);
+      return reading;
+    }
+    return inTurn(input.identity, async (followsAnother) => {
+      if (followsAnother && mayTakeNow(input) && takeable(input) === null) {
+        await nextArrival();
+      }
+      const recent = takeable(input);
+      if (recent === null) return readAndShare(input);
+      takenIdentities.add(input.identity);
+      if (recent.localContribution !== undefined) {
+        input.applyLocalContribution?.(recent.localContribution);
+      }
+      // Dated by its read, so a change made here since then is never undone by
+      // an answer that began before it.
+      input.queryClient.setQueryData<ListTasksResponse>(
+        input.queryKey,
+        recent.page,
+        { updatedAt: recent.beganAt },
+      );
+      return { status: "success" };
+    });
   });
 }
 
-function takeable(input: ActivityPageRead): SharedPageRead | null {
-  const recent = recentReads.get(input.identity);
-  if (recent === undefined) return null;
+async function trackActiveRead<Result>(
+  identity: string,
+  run: () => Promise<Result>,
+): Promise<Result> {
+  activeActivityReads.set(
+    identity,
+    (activeActivityReads.get(identity) ?? 0) + 1,
+  );
+  try {
+    return await run();
+  } finally {
+    const remaining = (activeActivityReads.get(identity) ?? 1) - 1;
+    if (remaining <= 0) activeActivityReads.delete(identity);
+    else activeActivityReads.set(identity, remaining);
+  }
+}
+
+function isTargetCurrent(input: ActivityPageRead): boolean {
+  return input.isTargetCurrent === undefined || input.isTargetCurrent();
+}
+
+function mayTakeNow(input: ActivityPageRead): boolean {
   const held = input.queryClient.getQueryState(input.queryKey);
-  const mayTake =
+  return (
     !isDocumentVisible() &&
+    isTargetCurrent(input) &&
     held?.status === "success" &&
     held.fetchStatus === "idle" &&
     !held.isInvalidated &&
+    input.mayTakeShared()
+  );
+}
+
+function takeable(input: ActivityPageRead): SharedPageRead | null {
+  if (!mayTakeNow(input)) return null;
+  const recent = recentReads.get(input.identity);
+  if (recent === undefined) return null;
+  const held = input.queryClient.getQueryState(input.queryKey);
+  if (held === undefined) return null;
+  const localPeerId = input.expectedLocalPeerId?.() ?? null;
+  if (
+    localPeerId !== null &&
+    recent.localContribution?.peerId !== localPeerId
+  ) {
+    return null;
+  }
+  const mayTake =
     recent.beganAt > held.dataUpdatedAt &&
     recent.beganAt >= input.notBefore &&
-    Math.abs(Date.now() - recent.beganAt) <= SHARED_READ_MAX_AGE_MS &&
-    input.mayTakeShared();
+    Math.abs(Date.now() - recent.beganAt) <= SHARED_READ_MAX_AGE_MS;
   return mayTake ? recent : null;
 }
 
@@ -131,18 +196,37 @@ function nextArrival(): Promise<void> {
 async function readAndShare(
   input: ActivityPageRead,
 ): Promise<PageReadOutcome | undefined> {
+  if (!isTargetCurrent(input)) return undefined;
   const beganAt = Date.now();
-  takenIdentities.delete(input.identity);
   const outcome = await input.read();
   if (outcome?.status !== "success") return outcome;
+  takenIdentities.delete(input.identity);
+  if (
+    !isTargetCurrent(input) ||
+    Math.abs(Date.now() - beganAt) > SHARED_READ_MAX_AGE_MS
+  ) {
+    return outcome;
+  }
   const page = input.queryClient.getQueryData<ListTasksResponse>(
     input.queryKey,
   );
-  if (page !== undefined && isSettledPage(page)) {
-    const read: SharedPageRead = { identity: input.identity, beganAt, page };
-    remember(read);
-    channel?.postMessage(read);
+  if (page === undefined || !isSettledPage(page)) return outcome;
+  const localPeerId = input.expectedLocalPeerId?.() ?? null;
+  let read: SharedPageRead;
+  if (localPeerId === null) {
+    read = { identity: input.identity, beganAt, page };
+  } else {
+    const localContribution = input.readLocalContribution?.() ?? null;
+    if (
+      localContribution === null ||
+      localContribution.peerId !== localPeerId
+    ) {
+      return outcome;
+    }
+    read = { identity: input.identity, beganAt, page, localContribution };
   }
+  remember(read);
+  channel?.postMessage(read);
   return outcome;
 }
 
@@ -220,15 +304,61 @@ function remember(read: SharedPageRead): void {
   if (oldest !== undefined) recentReads.delete(oldest);
 }
 
-function isSharedPageRead(value: unknown): value is SharedPageRead {
+function isHistoryHostContribution(
+  value: unknown,
+): value is HistoryHostContribution {
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return false;
+  }
+  if (value.kind === "absent") return true;
+  if (value.kind !== "contributed" || !("read" in value)) return false;
+  const read = value.read;
+  return (
+    typeof read === "object" &&
+    read !== null &&
+    "complete" in read &&
+    read.complete === true &&
+    "localHomeRows" in read &&
+    Array.isArray(read.localHomeRows) &&
+    "preservedRows" in read &&
+    Array.isArray(read.preservedRows) &&
+    "tombstonedEpicIds" in read &&
+    Array.isArray(read.tombstonedEpicIds)
+  );
+}
+
+function isSharedLocalContribution(
+  value: unknown,
+): value is SharedLocalContribution {
   return (
     typeof value === "object" &&
     value !== null &&
-    "identity" in value &&
-    typeof value.identity === "string" &&
-    "beganAt" in value &&
-    typeof value.beganAt === "number" &&
-    "page" in value &&
-    isListTasksResponse(value.page)
+    "peerId" in value &&
+    typeof value.peerId === "string" &&
+    "contribution" in value &&
+    isHistoryHostContribution(value.contribution)
   );
+}
+
+function isSharedPageRead(value: unknown): value is SharedPageRead {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("identity" in value) ||
+    typeof value.identity !== "string" ||
+    !("beganAt" in value) ||
+    typeof value.beganAt !== "number" ||
+    !("page" in value) ||
+    !isListTasksResponse(value.page)
+  ) {
+    return false;
+  }
+  if (
+    "localContribution" in value &&
+    value.localContribution !== undefined &&
+    !isSharedLocalContribution(value.localContribution)
+  ) {
+    return false;
+  }
+  return true;
 }

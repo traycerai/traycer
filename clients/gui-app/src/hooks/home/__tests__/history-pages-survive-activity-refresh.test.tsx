@@ -21,11 +21,19 @@ import {
 } from "@/hooks/home/use-history-query";
 import {
   observeOwnHistoryRecordChange,
+  requestHistoryActivityRefresh,
   useOptimisticActivityHistoryItems,
 } from "@/hooks/home/use-optimistic-activity-history-items";
+import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
+import {
+  beginCloudEpicTasksNextPageRead,
+  cloudEpicTasksPageIdentity,
+  markCloudEpicTasksNextDispatchKeepsPages,
+  useCloudEpicTasksPagesStore,
+} from "@/stores/epics/cloud-epic-tasks-pages-store";
+import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 
 const HOST_ID = "host-test";
 const USER_ID = "user-test";
@@ -554,5 +562,236 @@ describe("history in a hidden window across an activity refresh", () => {
       expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
     });
     expect([...listedIds()].sort()).toEqual(loaded);
+  });
+
+  it("reads for itself when another hook has Show more in flight", async () => {
+    const { result, listedIds } = await mountHistory();
+    const userId = result.current.history.currentUserId;
+    if (userId === null) throw new Error("Expected a signed-in user");
+    await refreshOnce(userId, Date.now() + 1);
+    await secondWindowReads(["from-the-other-window"]);
+    const identity = cloudEpicTasksPageIdentity(
+      HOST_ID,
+      userId,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const releaseNextPage = beginCloudEpicTasksNextPageRead(identity);
+    const readsBefore = mockHostClient.request.mock.calls.length;
+
+    try {
+      act(() => {
+        setDesktopWindowOnScreen(false);
+      });
+      await refreshOnce(userId, Date.now() + 2);
+
+      await waitFor(() => {
+        expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
+      });
+      expect(listedIds()).toEqual(["page-one-a", "page-one-b"]);
+    } finally {
+      releaseNextPage();
+    }
+  });
+
+  it("reads for itself when a pending reopen mark exists for the identity", async () => {
+    const { result, listedIds } = await mountHistory();
+    const userId = result.current.history.currentUserId;
+    if (userId === null) throw new Error("Expected a signed-in user");
+    await refreshOnce(userId, Date.now() + 1);
+    await secondWindowReads(["from-the-other-window"]);
+    const identity = cloudEpicTasksPageIdentity(
+      HOST_ID,
+      userId,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    markCloudEpicTasksNextDispatchKeepsPages(identity);
+    const readsBefore = mockHostClient.request.mock.calls.length;
+
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    await refreshOnce(userId, Date.now() + 2);
+
+    await waitFor(() => {
+      expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
+    });
+    expect(listedIds()).toEqual(["page-one-a", "page-one-b"]);
+  });
+
+  it("refuses a shared page that began before the save edge asked for it", async () => {
+    const { result, listedIds } = await mountHistory();
+    const userId = result.current.history.currentUserId;
+    if (userId === null) throw new Error("Expected a signed-in user");
+    await refreshOnce(userId, Date.now() + 1);
+    await waitFor(() => {
+      expect(heard.length).toBeGreaterThan(0);
+    });
+    // Post a shared page dated BEFORE the save edge below.
+    otherWindow.postMessage({
+      ...heard[0],
+      beganAt: Date.now() - 10,
+      page: { tasks: [taskLight("stale-before-edge")], hasMore: false },
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    const readsBefore = mockHostClient.request.mock.calls.length;
+
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    await refreshOnce(userId, Date.now() + 2);
+
+    await waitFor(() => {
+      expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
+    });
+    expect(listedIds()).toEqual(["page-one-a", "page-one-b"]);
+  });
+
+  it("does not let a disabled observer steal read-on-show from an enabled one", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const { result } = renderHook(
+      () => {
+        // Mounted ahead of History, matching a composer's disabled useMentionItems.
+        const disabled = useCloudEpicTasksQuery(undefined, { enabled: false });
+        const history = useHistoryQuery({
+          search: DEFAULT_HISTORY_SEARCH,
+          nowMs: null,
+        });
+        const items = useOptimisticActivityHistoryItems({
+          items: history.data?.items ?? [],
+          userId: history.currentUserId,
+          hostId: history.hostId,
+          enabled: true,
+          refreshEnabled: true,
+          refreshScope: history.activityRefreshScope,
+          refetch: history.refetchTasks,
+        });
+        return { disabled, history, items };
+      },
+      { wrapper: wrapper(queryClient) },
+    );
+    await waitFor(() => {
+      expect(result.current.history.hasNextPage).toBe(true);
+    });
+    const userId = result.current.history.currentUserId;
+    await refreshOnce(userId, Date.now() + 1);
+    await secondWindowReads(["from-the-other-window"]);
+    const readsBefore = mockHostClient.request.mock.calls.length;
+
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    await refreshOnce(userId, Date.now() + 2);
+    await waitFor(() => {
+      expect(
+        (result.current.history.data?.items ?? []).map((item) => item.epicId),
+      ).toEqual(["from-the-other-window"]);
+    });
+    expect(mockHostClient.request.mock.calls.length).toBe(readsBefore);
+
+    act(() => {
+      setDesktopWindowOnScreen(true);
+    });
+    await waitFor(() => {
+      expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
+    });
+    await waitFor(() => {
+      expect(
+        (result.current.history.data?.items ?? []).map((item) => item.epicId),
+      ).toEqual(["page-one-a", "page-one-b"]);
+    });
+  });
+
+  it("keeps read-on-show owed while auth is unverified and runs it once signed in", async () => {
+    const { result, listedIds } = await mountHistory();
+    const userId = result.current.history.currentUserId;
+    await refreshOnce(userId, Date.now() + 1);
+    await secondWindowReads(["from-the-other-window"]);
+    const readsBefore = mockHostClient.request.mock.calls.length;
+
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    await refreshOnce(userId, Date.now() + 2);
+    await waitFor(() => {
+      expect(listedIds()).toEqual(["from-the-other-window"]);
+    });
+    expect(mockHostClient.request.mock.calls.length).toBe(readsBefore);
+
+    // Show while signed out / unverified, then restore signed-in.
+    act(() => {
+      useAuthStore.setState({ status: "signed-out" });
+      setDesktopWindowOnScreen(true);
+    });
+    expect(mockHostClient.request.mock.calls.length).toBe(readsBefore);
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: {
+          userId: USER_ID,
+          username: "test-user",
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(mockHostClient.request.mock.calls.length).toBeGreaterThanOrEqual(
+        readsBefore + 1,
+      );
+    });
+    await waitFor(() => {
+      expect(listedIds()).toEqual(["page-one-a", "page-one-b"]);
+    });
+  });
+
+  it("advances neededSince across removal retries so pre-backoff reads cannot burn them", async () => {
+    const { result } = await mountHistory();
+    const userId = result.current.history.currentUserId;
+    if (userId === null) throw new Error("Expected a signed-in user");
+    await refreshOnce(userId, Date.now() + 1);
+    await waitFor(() => {
+      expect(heard.length).toBeGreaterThan(0);
+    });
+    const baseMsg = heard[0];
+    const readsBefore = mockHostClient.request.mock.calls.length;
+
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    const start = Date.now();
+    vi.useFakeTimers({ now: start });
+    act(() => {
+      requestHistoryActivityRefresh(userId);
+    });
+    // Two visible windows read right around Attempt 1 (750 ms and 760 ms).
+    otherWindow.postMessage({
+      ...baseMsg,
+      beganAt: start + DEBOUNCE_MS,
+      page: { tasks: [taskLight("attempt-1-v1")], hasMore: false },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    });
+    // Hidden window took Attempt 1 from v1 (no own RPC).
+    expect(mockHostClient.request.mock.calls.length).toBe(readsBefore);
+
+    // Visible window 2 read 10 ms after Attempt 1, well before Attempt 2's 2 s backoff.
+    otherWindow.postMessage({
+      ...baseMsg,
+      beganAt: start + DEBOUNCE_MS + 10,
+      page: { tasks: [taskLight("attempt-1-v2")], hasMore: false },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    // Attempt 2 must NOT accept v2's 760 ms read: it must read for itself.
+    expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
+    vi.useRealTimers();
   });
 });
