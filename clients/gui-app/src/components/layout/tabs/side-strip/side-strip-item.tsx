@@ -140,6 +140,7 @@ function SideTabItem(
         input={input}
         variant={props.variant}
         shape="row"
+        splitGap={null}
         dropIndicator={props.dropIndicator}
         joined={joined}
         group={group}

@@ -73,9 +73,9 @@ export interface SideStripTopBlockProps {
  * lights, whose empty start is where the window is dragged. While Home is on,
  * its fixed row is under that row, above the list.
  *
- * Collapsed, one centred column: the expand toggle, the bell and History,
- * then, while Home is on, a divider and Home's tile. Task titles are not drawn
- * here. The arrows are not drawn either; their shortcuts still work. Settings
+ * Collapsed, one centred column: the expand toggle, the bell, History and New
+ * task, then, while Home is on, a divider and Home's tile. Task titles are
+ * not drawn here. The arrows are not drawn either; their shortcuts still work. Settings
  * stays in the account menu.
  *
  * Over the phone shell's open tabs it draws {@link OpenTabsControls} instead.

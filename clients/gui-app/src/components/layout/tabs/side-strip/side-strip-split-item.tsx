@@ -369,6 +369,9 @@ function SideSplitTabMember(
     props.handlers,
   );
   const { rootRef, ...item } = useStripTabItem(input);
+  let splitGap: "above" | "below" | null = null;
+  if (props.side === "left") splitGap = "below";
+  else if (props.partner === null) splitGap = "above";
   return (
     <SideStripTabRow
       item={item}
@@ -376,6 +379,7 @@ function SideSplitTabMember(
       input={input}
       variant={props.variant}
       shape={props.shape}
+      splitGap={splitGap}
       dropIndicator={props.dropIndicator}
       joined={null}
       group={props.group}
