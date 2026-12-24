@@ -2192,7 +2192,6 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     [expanded, setExpanded],
   );
   useSentBox(draft.id, sent, editorRef, local);
-  const canSubmit = readyToSend(draft, local.content, held || pending, problem);
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
     !picking,
@@ -2200,13 +2199,19 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     !poolUnavailable,
     workspaceCanStart,
   ].every(Boolean);
-  const canSendOpening = [
-    canSubmit,
+  const mayLaunch = [
     launchReady,
     !packGate.blocked,
-    draft.submission === null,
     !(place.away && settingsPending),
   ].every(Boolean);
+  const canSubmit = readyToSend({
+    draft,
+    content: local.content,
+    held: held || pending,
+    problem,
+    mayLaunch,
+  });
+  const canSendOpening = canSubmit && draft.submission === null;
   const prestart = useChatDraftPrestart({
     draft,
     hostId: activeHostId,
@@ -2423,6 +2428,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       draft={draft}
       problem={problem}
       retry={submit}
+      canRetry={canSubmit}
       pending={pending}
       retryMove={draft.transfer !== null ? transferRecovery.move : null}
       moving={transferRecovery.holder !== null}
@@ -2690,13 +2696,24 @@ function BotFoldersNotice(props: { readonly retry: (() => void) | null }) {
   );
 }
 
-function readyToSend(
-  draft: ChatDraft,
-  content: JsonContent,
-  held: boolean,
-  problem: string | null,
-): boolean {
+/** Whether the message may go out, from Send or from Retry. */
+function readyToSend({
+  draft,
+  content,
+  held,
+  problem,
+  mayLaunch,
+}: {
+  draft: ChatDraft;
+  content: JsonContent;
+  held: boolean;
+  problem: string | null;
+  mayLaunch: boolean;
+}): boolean {
   if (held || problem) return false;
+  // One that already went out is sent again as it was, so what the box would
+  // start a chat with doesn't hold it.
+  if (draft.submission === null && !mayLaunch) return false;
   if (draft.issue) return draft.issue.retryable;
   return contentIsSubmittable(content) || draft.browserAnnotations.length > 0;
 }
@@ -2763,6 +2780,7 @@ function DraftNotice({
   draft,
   problem,
   retry,
+  canRetry,
   pending,
   retrySave,
   retryMove,
@@ -2771,6 +2789,7 @@ function DraftNotice({
   draft: ChatDraft;
   problem: string | null;
   retry: () => void;
+  canRetry: boolean;
   pending: boolean;
   retrySave: () => void;
   retryMove: (() => void) | null;
@@ -2787,7 +2806,9 @@ function DraftNotice({
   let issueAction = null;
   if (issue) {
     issueAction = issue.retryable ? (
-      <Button onClick={retry}>Retry</Button>
+      <Button disabled={!canRetry} onClick={retry}>
+        Retry
+      </Button>
     ) : (
       <Button
         onClick={() =>

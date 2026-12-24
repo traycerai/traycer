@@ -106,6 +106,7 @@ function inputWith(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
+    agentInstalling: false,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -335,6 +336,56 @@ function openEdit(input: ChatMessageActionsInput, messageId: string) {
   }
   return { editing: actions.editing, result };
 }
+
+describe("an open edit while the chat's agent is being installed", () => {
+  function pressSave(agentInstalling: boolean) {
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const input = inputWith({
+      agentInstalling,
+      // Unchanged, so it does not lock the other messages' actions.
+      activeInlineEdit: { ...editOf("mine-after"), dirty: false },
+      chatActions: fakeChatActions(editUserMessage),
+      messages: [sentBy("me", "mine", 1), sentBy("me", "mine-after", 2)],
+    });
+    const { editing, result } = openEdit(input, "mine-after");
+    act(() => {
+      editing.onSubmit();
+    });
+    return { editing, editUserMessage, result };
+  }
+
+  it("holds Save and sends nothing, while Delete and another message's Edit stay", () => {
+    const { editing, editUserMessage, result } = pressSave(true);
+
+    expect(editing.canSubmit).toBe(false);
+    expect(editUserMessage).not.toHaveBeenCalled();
+    const open = result.current.messageActionsFor(rowFor("mine-after"));
+    const other = result.current.messageActionsFor(rowFor("mine"));
+    if (open?.type !== "user" || other?.type !== "user") {
+      throw new Error("Expected user actions");
+    }
+    expect(open.onDeleteRequest).toBeInstanceOf(Function);
+    expect(other.onEdit).toBeInstanceOf(Function);
+  });
+
+  it("sends the edit once it is installed", () => {
+    const { editing, editUserMessage } = pressSave(false);
+
+    expect(editing.canSubmit).toBe(true);
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing when the revert question is answered", () => {
+    const { editUserMessage, result } = pressSave(true);
+
+    act(() => {
+      result.current.revertOnEdit.onRevert(true);
+      result.current.revertOnEdit.onDontRevert();
+    });
+
+    expect(editUserMessage).not.toHaveBeenCalled();
+  });
+});
 
 describe("a message whose rows below are not all loaded", () => {
   it("still offers Edit, and sending its edit asks the revert question instead of sending", () => {

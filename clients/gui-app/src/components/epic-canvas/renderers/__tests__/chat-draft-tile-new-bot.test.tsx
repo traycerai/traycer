@@ -566,6 +566,62 @@ describe("ChatDraftTile New bot draft", () => {
     expect(creates()).toHaveLength(1);
   });
 
+  it("sends a message that already went out again from Retry while its agent downloads", async () => {
+    let claudePack: ProviderManagedInstallState = { status: "installed" };
+    const requests: CreateChatRequestV18[] = [];
+    const { queryClient } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "providers.list": () => ({
+          providers: [providerRow("claude-code", claudePack)],
+          native: null,
+        }),
+        "epic.createChat": (request) => {
+          requests.push(request);
+          if (requests.length === 1) {
+            return Promise.reject(new Error("the connection was lost"));
+          }
+          return { chatId: request.chatId, resolution: "created" };
+        },
+      },
+    });
+    const retry = () =>
+      screen.queryByRole<HTMLButtonElement>("button", { name: "Retry" });
+
+    await untilClockless(
+      () => runSettings().model === "model-a" && composerBody().canSubmit,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () => retry() !== null && (locks?.heldNames().length ?? 0) === 0,
+    );
+    expect(requests).toHaveLength(1);
+
+    claudePack = { status: "downloading", percent: 40 };
+    await act(() => queryClient.invalidateQueries());
+    await untilClockless(
+      () =>
+        composerBody().workspaceDisabledHint?.startsWith("Preparing") ?? false,
+    );
+    expect(retry()?.disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(
+      () => requests.length === 2 && (locks?.heldNames().length ?? 0) === 0,
+    );
+    expect(requests[1].chatId).toBe(requests[0].chatId);
+    expect(requests[1].initialMessage).toEqual(requests[0].initialMessage);
+  });
+
   it("switches a New bot with no other bot to another computer in place, and its first Send runs there", async () => {
     const picked: WorktreeFolderIntent = {
       kind: "worktree",
