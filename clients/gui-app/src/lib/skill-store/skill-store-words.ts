@@ -241,6 +241,7 @@ function waitingRowPromptKind(
   if (source !== null) return `update from ${source}`;
   if (isNewSkill(skill)) return "new skill";
   if (change.gone) return "removal";
+  if (isRestore(skill, change)) return "restore";
   return change.changes.places && !change.changes.text
     ? "where it applies"
     : "change";
