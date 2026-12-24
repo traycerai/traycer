@@ -99,7 +99,7 @@ describe("the folder new skills go to", () => {
       await typeFolder(user, text);
       await user.keyboard("{Enter}");
 
-      await findNotice(`New skills: ${line}`);
+      await findNotice(`Folder: ${line}`);
       expect(shell.newSkillsIn).toEqual({
         sourceId: "repo-writable",
         folder: sent,
@@ -121,7 +121,7 @@ describe("the folder new skills go to", () => {
     expect(within(newSkillsBlock()).getByText("playbooks/")).toBeTruthy();
     await user.type(field, "ops{Enter}");
 
-    await findNotice("New skills: playbooks/ops/");
+    await findNotice("Folder: playbooks/ops/");
     expect(shell.newSkillsIn).toEqual({
       sourceId: "repo-writable",
       folder: "ops",
@@ -293,7 +293,7 @@ describe("the folder new skills go to", () => {
       await typeFolder(user, "team/skills");
       expect(screen.queryByRole("alert")).toBeNull();
       await user.keyboard("{Enter}");
-      await findNotice(`New skills: ${next}`);
+      await findNotice(`Folder: ${next}`);
     },
   );
 

@@ -122,9 +122,10 @@ export function useLaterTraycerSkillsChange(environmentId: string) {
   });
 }
 
-/** A change of the setting for new skills, and what the control that sent it calls the value picked. */
+/** A change of the settings for new skills, and what the page calls the one changed and the value picked. */
 export interface NewSkillsPick {
   readonly change: NewSkillsChange;
+  readonly setting: string;
   readonly value: string;
 }
 
@@ -139,7 +140,7 @@ export function useNewSkillsChange(environmentId: string) {
         followedSkillsPropose: held.followedSkillsPropose,
       };
     },
-    notice: ({ value }) => `New skills: ${value}`,
+    notice: ({ setting, value }) => `${setting}: ${value}`,
     failure: () => "Couldn't change how new skills start.",
   });
 }
