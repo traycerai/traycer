@@ -121,9 +121,8 @@ export function NewSkillsSettings(props: {
           environmentId={environmentId}
           reviewer={reviewer}
           mode={list.newSkillsMode}
-          sourceId={target.sourceId}
-          followedFolder={target.subpath}
-          folder={newSkillsIn.folder ?? target.follow?.newSkillsFolder ?? ""}
+          repository={target}
+          chosenFolder={newSkillsIn.folder}
         />
       )}
       {offered.length === 0 ? null : (
@@ -265,13 +264,12 @@ function NewSkillsFolder(props: {
   readonly environmentId: string;
   readonly reviewer: boolean;
   readonly mode: NewSkillsMode;
-  readonly sourceId: string;
-  /** The folder of the repository that is followed; empty for all of it. */
-  readonly followedFolder: string;
-  /** The folder in it that new skills go to; empty for the one followed itself. */
-  readonly folder: string;
+  readonly repository: SkillRepository;
+  /** Counted from the folder followed. Null until one is chosen: they go where most of its skills lie. */
+  readonly chosenFolder: string | null;
 }): ReactNode {
-  const { sourceId, followedFolder, folder } = props;
+  const { sourceId, subpath: followedFolder, follow } = props.repository;
+  const folder = props.chosenFolder ?? follow?.newSkillsFolder ?? "";
   const [draft, setDraft] = useState<string | null>(null);
   // The field had the keyboard when it closed, so "Change" takes it back.
   const [closedByKey, setClosedByKey] = useState(false);
