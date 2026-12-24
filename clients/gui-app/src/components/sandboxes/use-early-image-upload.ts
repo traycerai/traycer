@@ -43,13 +43,14 @@ function hasCaptureImage(send: PendingSandboxSend): boolean {
 }
 
 /**
- * Sends a held message's images to its new sandbox while the settings still
- * apply there. Delivery asks for the same images by hash: it skips one that
+ * Sends a held message's images to its new personal sandbox while the settings
+ * still apply there. Delivery asks for the same images by hash: it skips one that
  * arrived, sends one that had failed by then, and joins one on its way. If one
  * it joined then fails, that image's bytes go inside the message.
  *
- * An existing sandbox gets none early: it may be a team's, and an image sent
- * before a Cancel or a settings failure would stay on its disk.
+ * A team's sandbox, or an existing one, gets none early: the image would stay on
+ * its disk after a Stop or a settings failure, where a teammate's agent may
+ * read it.
  */
 export function useEarlyImageUpload(
   send: PendingSandboxSend,
@@ -60,6 +61,7 @@ export function useEarlyImageUpload(
   const hostId = stage.createdHostId;
   const applying =
     stage.target.kind === "new" &&
+    stage.target.configuration.kind === "personal" &&
     stage.phase === "creating" &&
     stage.step === "applying" &&
     stage.failure === null;
