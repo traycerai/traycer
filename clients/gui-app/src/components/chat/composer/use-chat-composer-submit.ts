@@ -1030,12 +1030,11 @@ export function useChatComposerSubmit(
       );
       // The submit INTENT, captured whole. The incarnation alone cannot answer
       // "is this still the submit the user asked for": `restoreQueuedEditDraft`
-      // and every other document REPLACEMENT go through `replaceDraft`, which
-      // swaps the document via `resetEpoch` WITHOUT recreating the editor. So a
-      // cancelled queue-edit passes an incarnation check, and the continuation
-      // would then send the restored, unrelated draft into the cancelled item's
-      // destination and clear it. `resetEpoch` moves on replacement and NOT on
-      // a keystroke (`setSnapshot` passes `bumpResetEpoch: false`), which is
+      // and every other document REPLACEMENT swap the document via `resetEpoch`
+      // WITHOUT recreating the editor. So a cancelled queue-edit passes an
+      // incarnation check, and the continuation would then send the restored,
+      // unrelated draft into the cancelled item's destination and clear it.
+      // `resetEpoch` moves on replacement and NOT on a keystroke (`setSnapshot` passes `bumpResetEpoch: false`), which is
       // exactly the distinction this needs - ordinary typing must still reach
       // the live-document re-read below.
       //

@@ -4,7 +4,6 @@ import { v4 as uuidv4 } from "uuid";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { useChatHydrateMutation } from "@/hooks/chats/use-chat-hydrate-mutation";
-import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -26,7 +25,7 @@ import {
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { displacedRestorationNotice } from "@/stores/chats/chat-queue-reconciler";
 import type { PendingUserMessage } from "@/stores/chats/chat-session-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { giveBackToComposer } from "@/stores/composer/composer-draft-store";
 
 /** A message held until the chat's host holds the chat again. */
 export interface ParkedEvictedSend {
@@ -137,12 +136,12 @@ function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
     return false;
   }
   const { restore } = send.input;
-  const restored = composerDraftIsEmpty(address);
-  if (restored) {
-    const drafts = useComposerDraftStore.getState();
-    drafts.replaceDraft(address, restore.content, null);
-    drafts.restoreBrowserAnnotations(address, restore.browserAnnotations);
-  } else {
+  const restored = giveBackToComposer(
+    address,
+    restore.content,
+    restore.browserAnnotations,
+  );
+  if (!restored) {
     showErrorNoticeToast(
       displacedRestorationNotice(
         send.row.clientActionId,

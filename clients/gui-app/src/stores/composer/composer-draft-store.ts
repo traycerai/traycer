@@ -51,6 +51,7 @@ import {
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import {
+  isProjectingRoutedStore,
   persistRouted,
   projectRoutedStore,
   routedRecordStorage,
@@ -100,6 +101,7 @@ import {
   parseBrowserAnnotationRecords,
   type BrowserAnnotationRecord,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
@@ -165,8 +167,8 @@ export interface DraftState {
   readonly resetEpoch: number;
   /**
    * Bumped on every real content change - typed/pasted edits via
-   * `setSnapshot` AND external replacements via `replaceDraft` (queue-edit
-   * restore, failed-send handoff, `clearDraft`). A compare-and-swap token for
+   * `setSnapshot` AND external replacements (`replaceDraft`: queue-edit
+   * restore, failed-send handoff; `clearDraft`). A compare-and-swap token for
    * an asynchronous reader that captures it alongside the address and only
    * acts on this draft while the revision it captured still matches, so an
    * edit made while that read was in flight is kept.
@@ -278,18 +280,19 @@ interface ComposerDraftStore {
   ) => void;
   /**
    * Resets a chat's draft to empty in place - empty annotations, then the
-   * same `replaceDraft` broadcast used by queue-edit restore / failed-send
-   * handoff - instead of deleting the map entry. A delete can't reliably
-   * notify every mounted composer for this address (split panes, keep-alive
-   * tabs): a sibling's `resetEpoch` selector falls back to the same `?? 0`
+   * broadcast `replaceDraft` makes - instead of deleting the map entry. A
+   * delete can't reliably notify every mounted composer for this address
+   * (split panes, keep-alive tabs): a sibling's `resetEpoch` selector falls back to the same `?? 0`
    * whether the entry never existed or was just removed, so a delete after
    * routine (non-bumping) keystrokes produces no observable change and the
    * sibling's stale Tiptap document never clears. Bumping `resetEpoch` in
    * place is the only way every mounted `useChatComposerDraft` for this
    * address reliably observes the clear. The explicit empty-document caret
    * applies the reset without invoking `setContent(..., null)`'s focus-at-end
-   * behavior in sibling composers. Going through `replaceDraft` is also what
-   * routes the clear to the host mirror.
+   * behavior in sibling composers. The broadcast is also what routes the
+   * clear to the host mirror. It is not announced to the desktop's main
+   * process as `replaceDraft` is: an announced empty box would replace text
+   * another window has typed since.
    */
   readonly clearDraft: (address: ChatDraftAddress) => void;
   /**
@@ -935,13 +938,12 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       replaceDraft: (address, content, selection) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
-        const draftId = touchLocalComposerDraft(key, {
-          content,
-          selection,
-          bumpRevision: true,
-          bumpResetEpoch: true,
-        });
-        notifyDraftLocalEdit(draftId);
+        replaceComposerRow(key, content, selection, false);
+        // As typing does: after a send the desktop's main process keeps only
+        // an edit announced to it, and its next record would empty the box.
+        // A restore announces its own write.
+        if (!isProjectingRoutedStore(COMPOSER_DRAFTS_KEY))
+          recordComposerAuthoredEdit(address);
       },
       addBrowserAnnotation: (address, record) => {
         const key = writableChatDraftKey(address);
@@ -1011,7 +1013,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       clearDraft: (address) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
-        // Sidecar first, document second: `replaceDraft` is the broadcast
+        // Sidecar first, document second: `replaceComposerRow` is the broadcast
         // (resetEpoch bump + host notify), and the sidecar wipe must already
         // be in the state that broadcast is observed against.
         set((state) => {
@@ -1024,10 +1026,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             },
           };
         });
-        get().replaceDraft(
-          address,
+        replaceComposerRow(
+          key,
           EMPTY_COMPOSER_CONTENT,
           EMPTY_COMPOSER_SELECTION,
+          false,
         );
         scheduleLandingImageReconcile();
       },
@@ -2005,6 +2008,32 @@ export function readComposerDraftSnapshot(
   );
 }
 
+/**
+ * Puts a message that was not sent back in the box at `address` and answers
+ * whether the box took it. Newer text there wins, a sibling window's that this
+ * window has not heard of yet included.
+ */
+export function giveBackToComposer(
+  address: ChatDraftAddress,
+  content: JsonContent,
+  annotations: readonly BrowserAnnotationRecord[],
+): boolean {
+  return (
+    restoreComposerDraft(
+      address,
+      () => {
+        if (contentIsSubmittable(readComposerDraftSnapshot(address).content))
+          return false;
+        const store = useComposerDraftStore.getState();
+        store.replaceDraft(address, content, null);
+        store.restoreBrowserAnnotations(address, annotations);
+        return true;
+      },
+      null,
+    ) === "restored"
+  );
+}
+
 /** A mismatch is an edit, never a queued send. Leave an occupied slot alone,
  * including a sibling window's intervening write on a desktop restore. */
 export function retainUnsentOpening(
@@ -2200,12 +2229,22 @@ export function replaceForeignComposerDraft(
 ): void {
   const key = writableChatDraftKey(address);
   if (key === null) return;
+  replaceComposerRow(key, content, selection, true);
+  recordComposerAuthoredEdit(address);
+}
+
+function replaceComposerRow(
+  key: string,
+  content: JsonContent,
+  selection: DraftSelection | null,
+  fork: boolean,
+): void {
   const draftId = touchLocalComposerDraft(key, {
     content,
     selection,
     bumpRevision: true,
     bumpResetEpoch: true,
-    fork: true,
+    fork,
   });
   notifyDraftLocalEdit(draftId);
 }
