@@ -37,6 +37,7 @@ import {
   type SkillRepositoryFollowInput,
   type SkillRepositoryImportInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { readErrorMessage } from "@/lib/read-error-message";
 import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
@@ -278,8 +279,18 @@ function useAddWrites(props: {
   const mark = useJustAddedSkillStore((state) => state.mark);
   const skillsOfRepository = useSkillsOfRepository(environmentId);
   const [refusal, setRefusal] = useState<string | null>(null);
-  const showFailure = (error: Error, said: string): void =>
-    setRefusal(refusalWords(error, said));
+  const isMountedRef = useRef(false);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  // A write can outlast the dialog, when something else takes the person off the page.
+  const showFailure = (error: Error, said: string): void => {
+    if (isMountedRef.current) setRefusal(refusalWords(error, said));
+    else toastFromAuthError(error, said);
+  };
   const add = useSkillAdd(environmentId, showFailure);
   const repoImport = useSkillRepositoryImport(environmentId, showFailure);
   const follow = useSkillRepositoryFollow(environmentId, showFailure);

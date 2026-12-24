@@ -485,11 +485,13 @@ function SkillsFound(props: {
         <span id={headingId} className="text-ui-sm font-semibold">
           Skills found
         </span>
-        <span className="ms-auto text-ui-xs text-muted-foreground tabular-nums">
-          {ticked === null
-            ? coming
-            : `${String(ticked.size)} of ${String(coming)}`}
-        </span>
+        {coming === 0 ? null : (
+          <span className="ms-auto text-ui-xs text-muted-foreground tabular-nums">
+            {ticked === null
+              ? coming
+              : `${String(ticked.size)} of ${String(coming)}`}
+          </span>
+        )}
       </div>
       <div className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto">
         {skills.map((skill) => {
