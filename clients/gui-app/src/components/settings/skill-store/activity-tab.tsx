@@ -308,7 +308,7 @@ function ActivityBody(props: {
       </p>
     );
   return (
-    <TableBox label="Activity">
+    <TableBox label="Activity" rowCount={1 + props.children.length}>
       <div className="@max-xl/skills:hidden">
         <TableHeads columns={COLUMNS}>
           <span role="columnheader" className="ps-3">
