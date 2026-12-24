@@ -12,6 +12,7 @@ import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   isOpenLandingDraft,
+  landingDraftOpenHere,
   landingDraftRememberSynced,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -391,6 +392,187 @@ describe("several landing draft tabs", () => {
     ).toEqual(expect.arrayContaining(["ancestor", "successor"]));
   });
 
+  it("replaces an open clean replica tab while keeping a typed front tab selected", async () => {
+    const replica = {
+      ...landingDocument("replica-ancestor", 1, "replica words"),
+      origin: "replica" as const,
+      ownerHostId: OTHER_HOST,
+      adoption: { state: "adopted" as const, hostId: OTHER_HOST },
+    };
+    await listDraftsOnHost([replica], [], OWNER_HOST_ID);
+    openByHand("replica-ancestor");
+    openByHand("new-front");
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("new-front", text("words typed in the front tab"), null);
+    await listDraftsOnHost(
+      [
+        {
+          ...landingDocument("replica-successor", 2, "replacement words"),
+          supersedes: "replica-ancestor",
+        },
+      ],
+      [],
+      OTHER_HOST,
+    );
+
+    expect(
+      useTabsStore
+        .getState()
+        .stripOrder.filter((ref) => ref.kind === "draft")
+        .map(({ id }) => id),
+    ).toEqual(["replica-successor", "new-front"]);
+    expect(activeDraftId()).toBe("new-front");
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "new-front")?.content,
+    ).toEqual(text("words typed in the front tab"));
+    const successor = useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === "replica-successor");
+    expect(successor?.content).toEqual(text("replacement words"));
+    if (successor === undefined) throw new Error("expected the successor");
+    expect(landingDraftOpenHere(successor)).toBe(true);
+  });
+
+  it("keeps a typed front tab when a replacement follows a truly absent replica", async () => {
+    const replica = {
+      ...landingDocument("absent-replica", 1, "replica words"),
+      origin: "replica" as const,
+      ownerHostId: OTHER_HOST,
+      adoption: { state: "adopted" as const, hostId: OTHER_HOST },
+    };
+    await listDraftsOnHost([replica], [], OWNER_HOST_ID);
+    openByHand("absent-replica");
+    await listDraftsOnHost([], [], OTHER_HOST);
+    expect(tabIds()).toEqual([]);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+    openByHand("new-front");
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("new-front", text("words typed in the front tab"), null);
+    await listDraftsOnHost(
+      [
+        {
+          ...landingDocument("absent-successor", 2, "replacement words"),
+          supersedes: "absent-replica",
+        },
+      ],
+      [],
+      THIRD_HOST,
+    );
+
+    expect(tabIds()).toEqual(["new-front"]);
+    expect(activeDraftId()).toBe("new-front");
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "new-front")?.content,
+    ).toEqual(text("words typed in the front tab"));
+    const successor = useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === "absent-successor");
+    expect(successor?.content).toEqual(text("replacement words"));
+    if (successor === undefined)
+      throw new Error("expected the successor in Drafts");
+    expect(landingDraftOpenHere(successor)).toBe(false);
+    expect(
+      listDraftInventory({
+        scope: { surface: "landing", activeDraftId: "new-front" },
+        filter: "current",
+        landing: useLandingDraftStore.getState().drafts,
+        composer: {},
+        newChat: {},
+        openChatDraftKeys: new Set(),
+        liveSessionHostIds: new Set(),
+      }).map(({ id }) => id),
+    ).toContain("absent-successor");
+  });
+
+  it.each([
+    { label: "desktop with A in front", mobile: false, openFront: false },
+    { label: "desktop with X in front", mobile: false, openFront: true },
+    { label: "phone with A in front", mobile: true, openFront: false },
+  ])(
+    "keeps a synced predecessor's tab after restart when its successor is listed on $label",
+    async ({ mobile, openFront }) => {
+      setMobileApp(mobile);
+      await landDrafts(["restart-predecessor"]);
+      openByHand("restart-predecessor");
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(
+          "restart-predecessor",
+          text("edited predecessor"),
+          null,
+        );
+      if (openFront) openByHand("restart-front");
+
+      await listDraftsOnHost(
+        [
+          {
+            ...landingDocument("restart-successor", 2, "successor text"),
+            supersedes: "restart-predecessor",
+          },
+        ],
+        ["restart-predecessor"],
+        OTHER_HOST,
+      );
+      expect(tabIds()).toEqual(
+        openFront
+          ? ["restart-front", "restart-predecessor"]
+          : ["restart-predecessor"],
+      );
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === "restart-successor")?.content,
+      ).toEqual(text("successor text"));
+
+      const predecessor = useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "restart-predecessor");
+      if (predecessor === undefined)
+        throw new Error("expected the predecessor");
+      landingDraftRememberSynced(
+        "restart-predecessor",
+        3,
+        predecessor.generation,
+        OWNER_HOST_ID,
+      );
+      await reloadBrowserState();
+      await listDraftsOnHost(
+        [
+          {
+            ...landingDocument("restart-successor", 3, "successor text"),
+            supersedes: "restart-predecessor",
+          },
+        ],
+        [],
+        THIRD_HOST,
+      );
+
+      expect(tabIds()).toEqual(
+        openFront
+          ? ["restart-front", "restart-predecessor"]
+          : ["restart-predecessor"],
+      );
+      expect(activeDraftId()).toBe(
+        openFront ? "restart-front" : "restart-predecessor",
+      );
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === "restart-predecessor")?.content,
+      ).toEqual(text("edited predecessor"));
+      if (mobile && !openFront) {
+        expect(resumableLandingDraftId()).toBe("restart-predecessor");
+      }
+    },
+  );
+
   it.each([
     { label: "desktop", mobile: false },
     { label: "phone", mobile: true },
@@ -628,22 +810,66 @@ describe("several landing draft tabs", () => {
     },
   );
 
-  const openReplacementRuns = [
-    { label: "delete then replacement", deleteFirst: true },
-    { label: "replacement then delete", deleteFirst: false },
-  ].flatMap((delivery) =>
-    [false, true].flatMap((mobile) =>
-      [false, true].map((replica) => ({
-        ...delivery,
-        mobile,
-        replica,
-        sourceLabel: replica ? "replica" : "own",
-      })),
-    ),
+  const cleanReplacementVariants = [false, true].flatMap((mobile) =>
+    [false, true].map((replica) => ({
+      mobile,
+      replica,
+      sourceLabel: replica ? "replica" : "own",
+    })),
   );
-  it.each(openReplacementRuns)(
-    "hands an open clean $sourceLabel predecessor's tab over on $label (phone: $mobile)",
-    async ({ deleteFirst, mobile, replica }) => {
+
+  it.each(cleanReplacementVariants)(
+    "keeps the successor in Drafts after delete then replacement for a clean $sourceLabel on phone: $mobile",
+    async ({ mobile, replica }) => {
+      setMobileApp(mobile);
+      const listedAncestor = landingDocument(
+        "open-ancestor",
+        1,
+        "ancestor text",
+      );
+      const ancestor = replica
+        ? {
+            ...listedAncestor,
+            origin: "replica" as const,
+            ownerHostId: OTHER_HOST,
+            adoption: { state: "adopted" as const, hostId: OTHER_HOST },
+          }
+        : listedAncestor;
+      await listDraftsOnHost([ancestor], [], OWNER_HOST_ID);
+      openByHand("open-ancestor");
+      await listDraftsOnHost([], ["open-ancestor"], OTHER_HOST);
+      const successor = {
+        ...landingDocument("open-successor", 2, "replacement text"),
+        supersedes: "open-ancestor",
+      };
+      await listDraftsOnHost([successor], [], THIRD_HOST);
+
+      expect(tabIds()).toEqual([]);
+      expect(openIds()).toEqual([]);
+      const successorDraft = useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "open-successor");
+      expect(successorDraft?.content).toEqual(text("replacement text"));
+      if (successorDraft === undefined)
+        throw new Error("expected the successor in Drafts");
+      expect(landingDraftOpenHere(successorDraft)).toBe(false);
+      expect(
+        listDraftInventory({
+          scope: { surface: "landing", activeDraftId: null },
+          filter: "current",
+          landing: useLandingDraftStore.getState().drafts,
+          composer: {},
+          newChat: {},
+          openChatDraftKeys: new Set(),
+          liveSessionHostIds: new Set(),
+        }).map(({ id }) => id),
+      ).toContain("open-successor");
+    },
+  );
+
+  it.each(cleanReplacementVariants)(
+    "hands the open clean $sourceLabel predecessor's tab over on replacement then delete (phone: $mobile)",
+    async ({ mobile, replica }) => {
       setMobileApp(mobile);
       const listedAncestor = landingDocument(
         "open-ancestor",
@@ -664,12 +890,7 @@ describe("several landing draft tabs", () => {
         ...landingDocument("open-successor", 2, "replacement text"),
         supersedes: "open-ancestor",
       };
-      if (deleteFirst) {
-        await listDraftsOnHost([], ["open-ancestor"], OTHER_HOST);
-        await listDraftsOnHost([successor], [], THIRD_HOST);
-      } else {
-        await listDraftsOnHost([successor], ["open-ancestor"], OTHER_HOST);
-      }
+      await listDraftsOnHost([successor], ["open-ancestor"], OTHER_HOST);
 
       expect(tabIds()).toEqual(["open-successor"]);
       expect(openIds()).toEqual(["open-successor"]);
@@ -737,7 +958,7 @@ describe("several landing draft tabs", () => {
       })),
     ),
   )(
-    "hands an open tab over after an absent-row listing on $label ($sourceLabel)",
+    "keeps the successor in Drafts after an absent-row listing on $label ($sourceLabel)",
     async ({ mobile, replica }) => {
       setMobileApp(mobile);
       const listedAncestor = landingDocument(
@@ -756,7 +977,7 @@ describe("several landing draft tabs", () => {
       await listDraftsOnHost([ancestor], [], OWNER_HOST_ID);
       openByHand("absent-ancestor");
       resetDraftMirrorCoordinatorForTests();
-      await listDraftsOnHost([], [], OWNER_HOST_ID);
+      await listDraftsOnHost([], [], replica ? OTHER_HOST : OWNER_HOST_ID);
       await listDraftsOnHost(
         [
           {
@@ -768,8 +989,26 @@ describe("several landing draft tabs", () => {
         THIRD_HOST,
       );
 
-      expect(tabIds()).toEqual(["absent-successor"]);
-      expect(openIds()).toEqual(["absent-successor"]);
+      expect(tabIds()).toEqual([]);
+      expect(openIds()).toEqual([]);
+      const successorDraft = useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "absent-successor");
+      expect(successorDraft?.content).toEqual(text("replacement text"));
+      if (successorDraft === undefined)
+        throw new Error("expected the successor in Drafts");
+      expect(landingDraftOpenHere(successorDraft)).toBe(false);
+      expect(
+        listDraftInventory({
+          scope: { surface: "landing", activeDraftId: null },
+          filter: "current",
+          landing: useLandingDraftStore.getState().drafts,
+          composer: {},
+          newChat: {},
+          openChatDraftKeys: new Set(),
+          liveSessionHostIds: new Set(),
+        }).map(({ id }) => id),
+      ).toContain("absent-successor");
     },
   );
 

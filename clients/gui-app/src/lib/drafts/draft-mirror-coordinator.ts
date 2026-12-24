@@ -510,26 +510,6 @@ function rememberCloudDraftRowHost(key: string, hostId: string): boolean {
   return true;
 }
 /**
- * View state of landing rows a successor may inherit, keyed by the
- * superseded id: a row removed while open in this window before the `upsert`
- * naming it arrived, by a host `delete` frame (a host that emits the old frame
- * order, or a delete that raced ahead) or by a listing without it. The
- * successor takes over the tab - open, and active if the ancestor was - so the
- * user keeps looking at what reads as the same draft. The primary path is the
- * in-place re-key (`rekeyLandingTabInPlace`), which needs the ancestor still
- * open here. Consumed on use; bounded.
- */
-const inheritableLandingTabs = new Map<string, { readonly active: boolean }>();
-const INHERITABLE_LANDING_TABS_CAP = 64;
-
-/**
- * Successors that landed beside the draft they name, because it held unsent
- * work here. A later frame of one still names that draft and must not take
- * its tab.
- */
-const successorsKeptApart = new Set<string>();
-
-/**
  * Stash ids whose source row this session has already asked its host to
  * retire. An old host without `drafts.retract` answers the fall-back delete
  * `deleted: false` and keeps listing the row, so without this the same
@@ -907,7 +887,6 @@ const sink: DraftMirrorSink = {
     };
   },
   applyDelete(draftId, revision, hostId) {
-    rememberInheritableLandingTab(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
     if (knownLanding && !desktopLandingSends())
@@ -977,7 +956,7 @@ const sink: DraftMirrorSink = {
     return write;
   },
   dropAbsentFromList(hostId, listedIds) {
-    dropLandingAbsentFromList(hostId, listedIds, rememberInheritableLandingTab);
+    dropLandingAbsentFromList(hostId, listedIds);
     dropComposerAbsentFromList(hostId, listedIds, composerHostByDraftKey);
     dropInterviewAbsentFromList(hostId, listedIds, interviewHostByKey);
     dropNewChatAbsentFromList(hostId, listedIds, newChatHostByEpicId);
@@ -1293,27 +1272,6 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
 }
 
 /**
- * Record the view state of an open landing row about to be removed by a host
- * tombstone or a listing without it, for a successor that names it (see
- * `inheritableLandingTabs`).
- */
-function rememberInheritableLandingTab(draftId: string): void {
-  const { drafts, omittedDrafts, activeDraftId } =
-    useLandingDraftStore.getState();
-  const row =
-    drafts.find((draft) => draft.id === draftId) ?? omittedDrafts.get(draftId);
-  // Already gone: what its removal recorded still stands.
-  if (row === undefined) return;
-  inheritableLandingTabs.delete(draftId);
-  if (!landingDraftOpenHere(row)) return;
-  inheritableLandingTabs.set(draftId, { active: activeDraftId === draftId });
-  for (const key of inheritableLandingTabs.keys()) {
-    if (inheritableLandingTabs.size <= INHERITABLE_LANDING_TABS_CAP) break;
-    inheritableLandingTabs.delete(key);
-  }
-}
-
-/**
  * A landing document that names an ancestor still open in a tab here (the
  * owner's re-mint, whose `upsert` precedes the ancestor's `delete` frame;
  * or a fork echoed by another host's session, whose owner has yet to
@@ -1358,8 +1316,8 @@ function rekeyLandingTabInPlace(
   } catch (error: unknown) {
     // The transaction refused mid-flight (the successor could not be
     // installed, or a listener moved the ancestor underneath it): the
-    // layout and the ancestor are untouched, and the document falls to
-    // the plain apply + inherit path below.
+    // layout and the ancestor are untouched, and the caller applies the
+    // document as an insert.
     appLogger.warn("[draft-mirror] landing re-key refused", {
       draftId: document.draftId,
       supersedes: document.supersedes,
@@ -1367,44 +1325,7 @@ function rekeyLandingTabInPlace(
     });
     return false;
   }
-  if (replaced === null) return false;
-  inheritableLandingTabs.delete(document.supersedes);
-  return true;
-}
-
-/**
- * The fallback for a successor whose ancestor is no longer in the store
- * (removed by a `delete` frame that came first): the successor inherits
- * the view state recorded at that delete - open, and active if the ancestor
- * was. Without a record the row lands as a plain insert.
- */
-function inheritLandingTab(
-  document: Extract<DraftDocument, { kind: "landing" }>,
-): void {
-  if (document.supersedes === null) return;
-  const { drafts, omittedDrafts, activeDraftId } =
-    useLandingDraftStore.getState();
-  const ancestor =
-    drafts.find((draft) => draft.id === document.supersedes) ??
-    omittedDrafts.get(document.supersedes);
-  let view: { readonly active: boolean } | undefined;
-  if (ancestor === undefined) {
-    view = inheritableLandingTabs.get(document.supersedes);
-  } else if (landingDraftOpenHere(ancestor)) {
-    // Open here but with no strip item to re-key (a surface outside the
-    // strip): the successor is activated the same way.
-    view = { active: activeDraftId === ancestor.id };
-  }
-  inheritableLandingTabs.delete(document.supersedes);
-  if (view === undefined) return;
-  reopenLandingDraftView(document.draftId);
-  if (!view.active) return;
-  tabCommandCoordinator.activateTab({
-    kind: "draft",
-    draftId: document.draftId,
-    settings: null,
-    create: false,
-  });
+  return replaced !== null;
 }
 
 /**
@@ -1756,8 +1677,8 @@ function installLandingHostDocument(
 /**
  * Installs a turn's landing documents in arrival order, the plain ones in one
  * store write (`applyLandingHostDocuments`). A successor of another draft
- * re-keys or inherits that draft's tab, so it installs on its own, after the
- * rows before it. A row whose check throws fails alone; a failed write fails
+ * can take over that draft's tab, so it installs on its own, after the rows
+ * before it. A row whose check throws fails alone; a failed write fails
  * the rows written with it.
  */
 function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
@@ -1795,29 +1716,25 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
   installPlain();
 }
 
+/**
+ * A successor takes over a tab only from an ancestor open here that holds no
+ * unsent work. Every other one lands in the Drafts control, with no tab and
+ * no focus. It lands as a draft of its own beside an ancestor whose unsent
+ * work stays, and when it already has a row here.
+ */
 function installLandingSuccessor(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): boolean {
-  // The ancestor keeps its tab and its unsent words, so the successor lands
-  // as a draft of its own, in the Drafts control.
-  if (
-    successorsKeptApart.has(document.draftId) ||
-    supersededDraftHoldsLocalWork(document)
-  ) {
-    successorsKeptApart.add(document.draftId);
-    return applyLandingHostDocument(
-      { ...document, supersedes: null },
-      document.portable.content,
-    );
-  }
-  // A re-key moves the row to this document's id; the row is live and its
-  // hashes are rooted under the new identity.
-  if (rekeyLandingTabInPlace(document)) return true;
-  if (!applyLandingHostDocument(document, document.portable.content)) {
-    return false;
-  }
-  inheritLandingTab(document);
-  return true;
+  const ofItsOwn =
+    supersededDraftHoldsLocalWork(document) ||
+    useLandingDraftStore
+      .getState()
+      .drafts.some((draft) => draft.id === document.draftId);
+  if (!ofItsOwn && rekeyLandingTabInPlace(document)) return true;
+  return applyLandingHostDocument(
+    ofItsOwn ? { ...document, supersedes: null } : document,
+    document.portable.content,
+  );
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
@@ -2586,8 +2503,6 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   cloudDraftHeads.clear();
   cloudDraftRowHosts.clear();
   cloudDraftHeadAbandonListeners.clear();
-  inheritableLandingTabs.clear();
-  successorsKeptApart.clear();
   retiredStashIdsThisSession.clear();
   resetDraftBlobTransportForTests();
   resetCloudDraftImageRecoveryForTests();
@@ -3636,24 +3551,19 @@ export function sweepAbsentCloudDraftMirrors(
   listed: ReadonlyMap<string, ReadonlySet<string>>,
   fenceSeq: number,
 ): readonly string[] {
-  const dropped = dropForeignLandingMirrorsAbsent(
-    hostId,
-    listed,
-    (draft) => {
-      if (cloudDraftFenceSeq(draft.id, draft.ownerHostId) > fenceSeq) {
-        return false;
-      }
-      if (draft.origin === "replica") return true;
-      // A row with no recorded publication state is treated as unpublished.
-      return (
-        draft.publication !== null &&
-        draft.publication.status !== "unpublished" &&
-        draft.adoption.state === "adopted" &&
-        !sessions.has(draft.adoption.hostId)
-      );
-    },
-    rememberInheritableLandingTab,
-  );
+  const dropped = dropForeignLandingMirrorsAbsent(hostId, listed, (draft) => {
+    if (cloudDraftFenceSeq(draft.id, draft.ownerHostId) > fenceSeq) {
+      return false;
+    }
+    if (draft.origin === "replica") return true;
+    // A row with no recorded publication state is treated as unpublished.
+    return (
+      draft.publication !== null &&
+      draft.publication.status !== "unpublished" &&
+      draft.adoption.state === "adopted" &&
+      !sessions.has(draft.adoption.hostId)
+    );
+  });
   // A dropped mirror's head is no longer settled here: the same head listed
   // again later (a row that reappears) is read and applied again.
   if (dropped.length > 0) forgetCloudDraftHeadsOfMirrors(new Set(dropped));

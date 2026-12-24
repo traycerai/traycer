@@ -349,9 +349,7 @@ it.each([
       !Array.isArray(parsed.state.drafts)
     )
       throw new Error("expected account draft rows");
-    expect(parsed.state.severalDraftTabs).toBe(true);
-    const { severalDraftTabs: _severalDraftTabs, ...legacyState } =
-      parsed.state;
+    const { severalDraftTabs: _marker, ...legacyState } = parsed.state;
     const legacyRows = parsed.state.drafts.map((row) => {
       if (!isRecord(row)) throw new Error("expected a draft row");
       const { closedOnThisDevice: _closedOnThisDevice, ...legacy } = row;
@@ -375,12 +373,6 @@ it.each([
         `${key}:device-only`,
         JSON.stringify(introRows),
       );
-    const seeded: unknown = JSON.parse(
-      window.localStorage.getItem(key) ?? "null",
-    );
-    if (!isRecord(seeded) || !isRecord(seeded.state))
-      throw new Error("expected the main-written account entry");
-    expect(seeded.state.severalDraftTabs).toBeUndefined();
     bindOwner(null);
     useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -433,6 +425,78 @@ it.each([
     ).toEqual([ids[expectedIndex], ids[5], ids[6]].sort());
   },
 );
+
+it("keeps the front tab when a marked account adopts open shared rows", async () => {
+  setMobileApp(false);
+  bindOwner(OWNER_A);
+  for (const [id, textValue] of [
+    ["own-background", "own background text"],
+    ["own-front", "own front text"],
+  ] as const) {
+    useLandingDraftStore.getState().createDraftWithId(id, null);
+    useLandingDraftStore.getState().setDraftContent(id, typed(textValue), null);
+    useLandingDraftStore.getState().openDraft(id);
+  }
+  expect(useLandingDraftStore.getState().activeDraftId).toBe("own-front");
+  expect(
+    useLandingDraftStore
+      .getState()
+      .drafts.filter(isOpenLandingDraft)
+      .map(({ id }) => id),
+  ).toEqual(["own-background", "own-front"]);
+  seedSharedEntry([
+    { id: "shared-one", text: "shared one text" },
+    { id: "shared-two", text: "shared two text" },
+  ]);
+
+  const accountKey = landingDraftKey(OWNER_A);
+  const savedAccount = window.localStorage.getItem(accountKey);
+  const shared = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  if (savedAccount === null || shared === null)
+    throw new Error("expected both saved draft entries");
+  expect(savedLandingState(accountKey).severalDraftTabs).toBe(true);
+  resetDraftMirrorCoordinatorForTests();
+  __resetTabSyncCoordinatorForTesting();
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  window.localStorage.setItem(accountKey, savedAccount);
+  window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, shared);
+  installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+  bindOwner(OWNER_A);
+  await useLandingDraftStore.persist.rehydrate();
+  await useTabsStore.persist.rehydrate();
+
+  expect(useTabsStore.getState().stripOrder.map(({ id }) => id)).toEqual([
+    "own-front",
+  ]);
+  expect(
+    useLandingDraftStore
+      .getState()
+      .drafts.filter(isOpenLandingDraft)
+      .map(({ id }) => id),
+  ).toEqual(["own-front"]);
+  for (const [id, content] of [
+    ["own-background", "own background text"],
+    ["own-front", "own front text"],
+    ["shared-one", "shared one text"],
+    ["shared-two", "shared two text"],
+  ] as const) {
+    expect(rowOf(id)?.content).toEqual(typed(content));
+  }
+  expect(rowOf("own-background")?.closedOnThisDevice).toBe(true);
+  expect(rowOf("shared-one")?.closedOnThisDevice).toBe(true);
+  expect(rowOf("shared-two")?.closedOnThisDevice).toBe(true);
+
+  const savedRows = savedLandingState(accountKey).drafts;
+  if (!Array.isArray(savedRows)) throw new Error("expected saved account rows");
+  for (const row of savedRows) {
+    if (!isRecord(row) || typeof row.id !== "string")
+      throw new Error("expected saved draft rows");
+    if (row.id.startsWith("shared-")) {
+      expect(row.closedOnThisDevice).toBeUndefined();
+    }
+  }
+});
 
 it("leaves a row marked by another account's intro in the shared entry until that account loads", () => {
   seedSharedEntry([
@@ -709,7 +773,7 @@ it("keeps another account's remaining device-only row private and preserves its 
   expectSharedEntryGone();
 });
 
-it("keeps the owner's adopted draft readable when saving the remaining shared entry fails", () => {
+it("rolls back the owner's adopted draft when saving the remaining shared entry throws QuotaExceededError", () => {
   seedSharedEntry([
     { id: "shared-plain", text: "plain text" },
     { id: "for-b", text: "b intro text", introFor: OWNER_B },
@@ -728,21 +792,20 @@ it("keeps the owner's adopted draft readable when saving the remaining shared en
 
   bindOwner(OWNER_A);
 
-  expect(draftIds()).toEqual(["shared-plain"]);
+  expect(draftIds()).toEqual([]);
   expect(savedIds(OWNER_A)).toEqual([]);
   expect(sharedIds()).toEqual(["for-b", "shared-plain"]);
 
   vi.restoreAllMocks();
   bindOwner(OWNER_B);
 
-  expect(draftIds()).toEqual(["for-b"]);
-  expect(savedIds(OWNER_B)).toEqual(["for-b"]);
-  expect(sharedIds()).toEqual(["shared-plain"]);
+  expect(draftIds()).toEqual(["for-b", "shared-plain"]);
+  expect(savedIds(OWNER_B)).toEqual(["for-b", "shared-plain"]);
+  expectSharedEntryGone();
 
   bindOwner(OWNER_A);
-  expect(draftIds()).toEqual(["shared-plain"]);
-  expect(savedIds(OWNER_A)).toEqual(["shared-plain"]);
-  expectSharedEntryGone();
+  expect(draftIds()).toEqual([]);
+  expect(savedIds(OWNER_A)).toEqual([]);
 });
 
 it("does not reopen an omitted draft whose close is requested when the shared entry holds an open row with the same id", () => {

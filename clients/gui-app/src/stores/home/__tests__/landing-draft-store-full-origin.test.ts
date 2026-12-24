@@ -124,7 +124,7 @@ describe("the landing draft store on a full origin", () => {
       ...seed.freshLandingMirrorState(),
       adoption: { state: "unadopted" as const },
       hostRevision: 0,
-      generation: 0,
+      generation: 1,
       syncedGeneration: 0,
       ownerHostId: null,
       origin: null,
@@ -192,11 +192,11 @@ describe("the landing draft store on a full origin", () => {
     ).toEqual(text("saved after adoption"));
   });
 
-  it("keeps unreadable shared rows available through writes, reloads, close, delete, and later copy", async () => {
+  it("keeps a new task's longer text after unsynced shared rows are adopted", async () => {
     const seed = await import("@/stores/home/landing-draft-store");
     const rows = Array.from({ length: 300 }, (_, index) => ({
-      id: `quota-legacy-${String(index)}`,
-      content: text(`quota legacy text ${String(index)}`),
+      id: `unsynced-legacy-${String(index)}`,
+      content: text(`legacy text ${String(index)}`),
       selection: null,
       lastTouchedAt: index,
       settings: null,
@@ -204,15 +204,14 @@ describe("the landing draft store on a full origin", () => {
       ...seed.freshLandingMirrorState(),
       adoption: { state: "unadopted" as const },
       hostRevision: 0,
-      generation: 0,
+      generation: 1,
       syncedGeneration: 0,
       ownerHostId: null,
       origin: null,
       supersedes: null,
       publication: null,
-      closed: false,
     }));
-    const originalShared = JSON.stringify({
+    const shared = JSON.stringify({
       state: {
         drafts: rows,
         omittedDrafts: [],
@@ -221,115 +220,48 @@ describe("the landing draft store on a full origin", () => {
       },
       version: seed.useLandingDraftStore.persist.getOptions().version,
     });
-    const sharedKey = seed.LANDING_DRAFT_PERSIST_KEY;
-    const ownerKey = landingDraftKey(BROWSER_OWNER);
-    window.localStorage.setItem(sharedKey, originalShared);
+    window.localStorage.setItem(seed.LANDING_DRAFT_PERSIST_KEY, shared);
     const availableUnits = 20_000;
     const fill = QUOTA - storedUnits() - FILLER_KEY.length - availableUnits;
     window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
     expect(QUOTA - storedUnits()).toBe(availableUnits);
-    expect(availableUnits).toBeLessThan(originalShared.length);
 
-    let cold = await coldStore();
-    expect(cold.useLandingDraftStore.getState().drafts).toHaveLength(300);
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.filter(cold.isOpenLandingDraft),
-    ).toHaveLength(1);
-    expect(window.localStorage.getItem(sharedKey)).toBe(originalShared);
-    expect(window.localStorage.getItem(ownerKey)).toBeNull();
-    expect(window.localStorage.getItem(`${ownerKey}:device-only`)).toBeNull();
+    const cold = await coldStore();
+    const store = cold.useLandingDraftStore.getState();
+    const newTaskId = store.createDraft(null);
+    store.setDraftIntro(newTaskId, {
+      kind: "task",
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      badgeColor: null,
+      openedAt: 1,
+      accountId: BROWSER_OWNER,
+      hostId: null,
+    });
+    expect(() =>
+      store.setDraftContent(newTaskId, text("before"), null),
+    ).not.toThrow();
 
-    const newDraftId = cold.useLandingDraftStore.getState().createDraft(null);
+    for (const row of rows) {
+      expect(() =>
+        cold.adoptLandingDraft(row.id, "placement-host"),
+      ).not.toThrow();
+    }
     expect(() =>
       cold.useLandingDraftStore
         .getState()
-        .setDraftContent(newDraftId, text("new typed draft"), null),
+        .setDraftContent(newTaskId, text("before and after adoption"), null),
     ).not.toThrow();
-    cold = await coldStore();
-    expect(cold.useLandingDraftStore.getState().drafts).toHaveLength(301);
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.filter(cold.isOpenLandingDraft)
-        .map(({ id }) => id)
-        .sort(),
-    ).toEqual(["quota-legacy-299", newDraftId].sort());
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === newDraftId)?.content,
-    ).toEqual(text("new typed draft"));
-    expect(window.localStorage.getItem(sharedKey)).toBe(originalShared);
 
-    cold.useLandingDraftStore
-      .getState()
-      .setDraftContent("quota-legacy-42", text("edited legacy row"), null);
-    cold = await coldStore();
+    const reloaded = await coldStore();
     expect(
-      cold.useLandingDraftStore
+      reloaded.useLandingDraftStore
         .getState()
-        .drafts.filter(({ id }) => id === "quota-legacy-42"),
-    ).toHaveLength(1);
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === "quota-legacy-42")?.content,
-    ).toEqual(text("edited legacy row"));
-
-    const frontId = "quota-legacy-299";
-    cold.useLandingDraftStore.getState().closeDraft(frontId);
-    cold = await coldStore();
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.filter(cold.isOpenLandingDraft),
-    ).toHaveLength(1);
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.filter(cold.isOpenLandingDraft)
-        .map(({ id }) => id),
-    ).toEqual([newDraftId]);
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === frontId)?.closed,
-    ).toBe(true);
-
-    cold.useLandingDraftStore.getState().deleteDraft("quota-legacy-7");
-    cold = await coldStore();
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.some(({ id }) => id === "quota-legacy-7"),
-    ).toBe(false);
-
-    window.localStorage.removeItem(FILLER_KEY);
-    cold = await coldStore();
-    expect(window.localStorage.getItem(sharedKey)).toBeNull();
-    expect(cold.useLandingDraftStore.getState().drafts).toHaveLength(300);
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.filter(cold.isOpenLandingDraft),
-    ).toHaveLength(1);
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.filter(cold.isOpenLandingDraft)
-        .map(({ id }) => id),
-    ).toEqual([newDraftId]);
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === newDraftId)?.content,
-    ).toEqual(text("new typed draft"));
-    expect(
-      cold.useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === frontId)?.closed,
-    ).toBe(true);
+        .drafts.find(({ id }) => id === newTaskId)?.content,
+    ).toEqual(text("before and after adoption"));
   });
 });

@@ -344,7 +344,6 @@ describe("landing draft store: dropForeignLandingMirrorsAbsent", () => {
       "host-a",
       new Map([["listed-foreign", new Set(["host-b"])]]),
       (draft) => draft.origin === "replica",
-      () => undefined,
     );
 
     expect(result).toEqual(["clean-unlisted-foreign"]);
@@ -369,12 +368,7 @@ describe("landing draft store: dropForeignLandingMirrorsAbsent", () => {
       activeDraftId: null,
     });
 
-    dropForeignLandingMirrorsAbsent(
-      "host-a",
-      new Map(),
-      () => false,
-      () => undefined,
-    );
+    dropForeignLandingMirrorsAbsent("host-a", new Map(), () => false);
 
     const ids = useLandingDraftStore.getState().drafts.map((d) => d.id);
     expect(ids).toContain("clean-unlisted-foreign-rejected");
@@ -416,7 +410,6 @@ describe("landing draft store: dropForeignLandingMirrorsAbsent", () => {
         ["null-owner-listed", new Set(["host-b"])],
       ]),
       (draft) => draft.origin === "replica",
-      () => undefined,
     );
 
     const ids = useLandingDraftStore.getState().drafts.map((d) => d.id);
@@ -465,7 +458,6 @@ describe("landing draft store: dropForeignLandingMirrorsAbsent", () => {
         admitCalls.push(draft.id);
         return true;
       },
-      () => undefined,
     );
 
     expect(admitCalls).toEqual([]);
@@ -519,11 +511,7 @@ describe("landing draft store: dropLandingAbsentFromList", () => {
       resumeDraftId: null,
     });
 
-    dropLandingAbsentFromList(
-      "host-a",
-      new Set(["listed-own"]),
-      () => undefined,
-    );
+    dropLandingAbsentFromList("host-a", new Set(["listed-own"]));
 
     expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
       "listed-own",

@@ -875,6 +875,10 @@ function withSharedView(
         omittedDrafts: [...listed(into), ...added],
         activeDraftId: pick("activeDraftId"),
         resumeDraftId: pick("resumeDraftId"),
+        // Nothing says the adopted rows are tabs the person opened, so the
+        // load keeps one draft open (`keepingOneDraftOpen`).
+        severalDraftTabs:
+          adopted.size === 0 ? into.severalDraftTabs : undefined,
       },
     }),
     carried: added.length > 0,
@@ -959,32 +963,16 @@ function pendingCloseOmittedIds(
   return ids;
 }
 
-/**
- * Rows still unsaved for this account: there was no room to copy them, so the
- * shared entry holds them, unchanged since they were read. Saving them again
- * would need that same room, so a save leaves them out. A row that changes is
- * a new object, and that one is saved.
- */
-const heldBySharedEntry = new WeakSet<LandingDraftTab>();
-/**
- * The account shown the shared entry's rows that name none, while there was no
- * room to copy them. No other account is shown them in this page.
- */
-let unnamedRowsReader: string | null = null;
-
 // Every account shared one entry before entries were per account. Its rows
 // with this account's mark or none land here by id before they leave it, so a
-// pass repeated or cut short between the writes makes no second copy. With no
-// room for the copy both entries stay as they were, and the answer is the two
-// joined, for the drafts to be read from; `null` once the account's own entry
-// holds them.
-function adoptSharedLandingDrafts(name: string): string | null {
+// pass repeated or cut short between the writes makes no second copy.
+function adoptSharedLandingDrafts(name: string): void {
   const shared = LANDING_DRAFT_PERSIST_KEY;
   const sharedDeviceKey = deviceOnlyDraftsKey(shared);
   const rawShared = window.localStorage.getItem(shared);
   const rawSharedDevice = window.localStorage.getItem(sharedDeviceKey);
   const sharedEntry = joinDeviceOnlyDrafts(rawShared, rawSharedDevice);
-  if (sharedEntry === null) return null;
+  if (sharedEntry === null) return;
   const rows = entryRows(sharedEntry);
   const sharedState = entryState(sharedEntry);
   const sharedOmitted = sharedState.omittedDrafts;
@@ -992,40 +980,28 @@ function adoptSharedLandingDrafts(name: string): string | null {
     rows.length === 0 &&
     (!Array.isArray(sharedOmitted) || sharedOmitted.length === 0)
   )
-    return null;
+    return;
   const own = readDraftEntry(name);
-  const ownState = entryState(own);
-  const closingOmitted = pendingCloseOmittedIds(ownState);
+  const closingOmitted = pendingCloseOmittedIds(entryState(own));
   const closingOmittedIds = new Set<string | null>(closingOmitted);
   const held = new Set([...entryRows(own).map(rowId), ...closingOmitted]);
-  const takesUnnamed =
-    unnamedRowsReader === null || unnamedRowsReader === browserOwner;
-  const taken = rows.filter((row) => {
-    const account = rowAccount(row);
-    return account === browserOwner || (account === null && takesUnnamed);
-  });
-  // Beside tabs the person opened, these rows open none of their own.
-  // Without such tabs the load keeps one of them open (`keepingOneDraftOpen`).
-  const joinsOwnTabs = ownState.severalDraftTabs === true;
-  const fresh = taken
-    .filter((row) => !held.has(rowId(row)))
-    .map((row) =>
-      joinsOwnTabs && isRecord(row)
-        ? { ...row, closedOnThisDevice: true }
-        : row,
-    );
+  const taken = rows.filter((row) =>
+    [null, browserOwner].some((account) => account === rowAccount(row)),
+  );
+  const fresh = taken.filter((row) => !held.has(rowId(row)));
   const adoptedIds = new Set(
-    joinsOwnTabs
-      ? []
-      : taken.filter((row) => !closingOmittedIds.has(rowId(row))).map(rowId),
+    taken.filter((row) => !closingOmittedIds.has(rowId(row))).map(rowId),
   );
   const view = withSharedView(own, sharedEntry, adoptedIds);
   const merged = joinDeviceOnlyDrafts(view.value, JSON.stringify(fresh));
+  let wroteOwn = false;
+  if ((fresh.length > 0 || view.carried) && merged !== null) {
+    writeDraftEntry(name, merged);
+    wroteOwn = true;
+  }
   const takenRows = new Set(taken);
   const left = rows.filter((row) => !takenRows.has(row));
   try {
-    if ((fresh.length > 0 || view.carried) && merged !== null)
-      writeDraftEntry(name, merged);
     if (left.length > 0) {
       writeDraftEntry(shared, remainingSharedEntry(sharedState, left));
     } else {
@@ -1033,26 +1009,18 @@ function adoptSharedLandingDrafts(name: string): string | null {
       window.localStorage.removeItem(sharedDeviceKey);
     }
   } catch (error) {
-    rollbackOwnBucket(name, own);
+    if (wroteOwn) rollbackOwnBucket(name, own);
     restoreStorageSlot(sharedDeviceKey, rawSharedDevice);
     restoreStorageSlot(shared, rawShared);
-    appLogger.warn("[landing-draft] shared drafts were not copied", {
-      error: describeLogError(error),
-    });
-    if (takesUnnamed) unnamedRowsReader = browserOwner;
-    return JSON.stringify({
-      version: CURRENT_PERSIST_VERSION,
-      state: { ...entryState(merged), heldBySharedEntry: fresh.map(rowId) },
-    });
+    throw error;
   }
-  return null;
 }
 
 const landingDraftStorage: StateStorage = {
   getItem: (name) => {
     if (!ownsBrowserBucket(name)) return null;
     try {
-      return adoptSharedLandingDrafts(name) ?? readDraftEntry(name);
+      adoptSharedLandingDrafts(name);
     } catch (error) {
       // An unreadable shared entry must not keep this account's drafts away.
       appLogger.warn("[landing-draft] shared drafts were not adopted", {
@@ -3266,12 +3234,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
       // drafts) nothing is written, so nothing is serialized either.
       partialize: (state) => {
         const { drafts, omittedDrafts } = localPersistenceEnabled
-          ? persistedLandingMirrors({
-              ...state,
-              drafts: state.drafts.filter(
-                (draft) => !heldBySharedEntry.has(draft),
-              ),
-            })
+          ? persistedLandingMirrors(state)
           : { drafts: [], omittedDrafts: [] };
         return {
           drafts: drafts.map((draft) => ({
@@ -3316,22 +3279,9 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
               ? persisted.resumeDraftId
               : null,
         };
-        const loaded =
-          persisted.severalDraftTabs === true
-            ? restored
-            : keepingOneDraftOpen(restored);
-        const unsaved = new Set<unknown>(
-          Array.isArray(persisted.heldBySharedEntry)
-            ? persisted.heldBySharedEntry
-            : [],
-        );
-        // The draft left open is saved with the rest, so that the next load
-        // still finds it open.
-        for (const draft of loaded.drafts) {
-          if (unsaved.has(draft.id) && !landingDraftOpenHere(draft))
-            heldBySharedEntry.add(draft);
-        }
-        return loaded;
+        return persisted.severalDraftTabs === true
+          ? restored
+          : keepingOneDraftOpen(restored);
       },
     },
   ),
@@ -3737,7 +3687,6 @@ subscribeDraftsClear((revision) => {
 export function resetLandingDraftsForTests(): void {
   landingClearFence = 0;
   failedWriteOwner = null;
-  unnamedRowsReader = null;
   unsavedByAccount.clear();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
 }
@@ -5721,13 +5670,11 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
  * host other than the ingesting one - a dirty row carries a local edit
  * still waiting for its flush. `admit` decides the rest (origin,
  * publication, ingest ordering): see `sweepAbsentCloudDraftMirrors`.
- * `beforeDrop` runs for each row that goes, while it is still in the store.
  */
 export function dropForeignLandingMirrorsAbsent(
   hostId: string,
   listed: ReadonlyMap<string, ReadonlySet<string>>,
   admit: (draft: LandingDraftTab) => boolean,
-  beforeDrop: (draftId: string) => void,
 ): readonly string[] {
   const dropped: string[] = [];
   const drafts = useLandingDraftStore.getState().drafts;
@@ -5746,18 +5693,15 @@ export function dropForeignLandingMirrorsAbsent(
       continue;
     }
     if (!admit(draft) || !landingDraftMayRestore(draft.id)) continue;
-    beforeDrop(draft.id);
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
     dropped.push(draft.id);
   }
   return dropped;
 }
 
-/** `beforeDrop` runs for each row that goes, while it is still in the store. */
 export function dropLandingAbsentFromList(
   hostId: string,
   listedIds: ReadonlySet<string>,
-  beforeDrop: (draftId: string) => void,
 ): void {
   const drafts = useLandingDraftStore.getState().drafts;
   for (const draft of drafts) {
@@ -5765,7 +5709,6 @@ export function dropLandingAbsentFromList(
     if (draft.adoption.hostId !== hostId) continue;
     if (draft.generation > draft.syncedGeneration) continue;
     if (listedIds.has(draft.id) || !landingDraftMayRestore(draft.id)) continue;
-    beforeDrop(draft.id);
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
   }
   const before = useLandingDraftStore.getState().omittedDrafts;

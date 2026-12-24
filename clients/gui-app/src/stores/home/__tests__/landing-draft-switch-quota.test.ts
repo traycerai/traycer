@@ -23,6 +23,8 @@ import {
 
 const OWNER_A = "quota-owner-a";
 const OWNER_B = "quota-owner-b";
+const ORIGIN_QUOTA = 5_000_000;
+const FILLER_KEY = "unrelated-origin-data";
 
 function bindOwner(userId: string | null): void {
   useAuthStore.setState(
@@ -81,6 +83,16 @@ function failStorageWritesFor(owner: string): void {
 function draftContent(id: string) {
   return useLandingDraftStore.getState().drafts.find((draft) => draft.id === id)
     ?.content;
+}
+
+function originUnits(): number {
+  let units = 0;
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index);
+    if (key !== null)
+      units += key.length + (window.localStorage.getItem(key)?.length ?? 0);
+  }
+  return units;
 }
 
 it("brings back an edit that storage refused when its account is signed in again", () => {
@@ -230,32 +242,70 @@ it("keeps a pre-update shared draft across a quota-full sign-in and zero-edit sw
   expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
 });
 
-it("keeps an unowned shared draft with the account that first saw it while copying is refused", () => {
-  seedSharedDraft("draft-unowned", "pre-update unowned text");
-
-  failAllStorageWrites();
-  bindOwner(OWNER_A);
-  expect(draftContent("draft-unowned")).toEqual(
-    typed("pre-update unowned text"),
-  );
-  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).not.toBeNull();
-  expect(savedLandingDraftIds(landingDraftKey(OWNER_A))).toEqual([]);
-
-  bindOwner(OWNER_B);
-  expect(useLandingDraftStore.getState().drafts).toEqual([]);
-
-  vi.restoreAllMocks();
+it("does not expose shared rows to either account until the copy fits after reload", async () => {
+  const seedingOwner = "quota-reload-seed";
+  bindOwner(seedingOwner);
+  const store = useLandingDraftStore.getState();
+  for (let index = 0; index < 300; index += 1) {
+    const id = `quota-reload-${String(index)}`;
+    store.createDraftWithId(id, null);
+    store.setDraftContent(id, typed(`unclaimed text ${String(index)}`), null);
+    if (index === 0) {
+      store.setDraftIntro(id, {
+        kind: "task",
+        environment: {
+          id: "personal",
+          bucket: "personal",
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: null,
+        openedAt: 1,
+        accountId: OWNER_A,
+        hostId: null,
+      });
+    }
+  }
+  moveOwnerEntryToSharedEntry(seedingOwner, LANDING_DRAFT_PERSIST_KEY);
   bindOwner(null);
+  const sharedBefore = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  if (sharedBefore === null) throw new Error("expected the shared entry");
+  const fill = ORIGIN_QUOTA - originUnits() - FILLER_KEY.length - 1_000;
+  window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
+  expect(ORIGIN_QUOTA - originUnits()).toBeLessThan(sharedBefore.length);
+
+  bindOwner(OWNER_A);
+  expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
+    "quota-reload-0",
+  ]);
+  expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   bindOwner(OWNER_B);
   expect(useLandingDraftStore.getState().drafts).toEqual([]);
-  bindOwner(OWNER_A);
 
-  expect(draftContent("draft-unowned")).toEqual(
-    typed("pre-update unowned text"),
+  resetLandingDraftsForTests();
+  bindOwner(OWNER_B);
+  await useLandingDraftStore.persist.rehydrate();
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBe(
+    sharedBefore,
   );
-  expect(savedLandingDraftIds(landingDraftKey(OWNER_A))).toEqual([
-    "draft-unowned",
+
+  resetLandingDraftsForTests();
+  bindOwner(OWNER_A);
+  await useLandingDraftStore.persist.rehydrate();
+  expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
+    "quota-reload-0",
   ]);
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBe(
+    sharedBefore,
+  );
+
+  window.localStorage.removeItem(FILLER_KEY);
+  resetLandingDraftsForTests();
+  bindOwner(OWNER_A);
+  await useLandingDraftStore.persist.rehydrate();
+  expect(useLandingDraftStore.getState().drafts).toHaveLength(300);
+  expect(draftContent("quota-reload-0")).toEqual(typed("unclaimed text 0"));
   expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
 });
 
