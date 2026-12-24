@@ -192,6 +192,7 @@ describe("the mode and update source", () => {
     expect(untouchedRepo.mode).toBe("supervised");
     expect(untouchedRepo.source).toEqual({
       kind: "repo",
+      // A server from before it was sent: the repository was imported.
       home: "traycer",
       label: "acme/skills",
       refKind: "branch",

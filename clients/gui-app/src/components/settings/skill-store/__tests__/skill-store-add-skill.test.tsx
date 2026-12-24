@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
@@ -33,12 +33,14 @@ import {
   noticeIsShown,
   PERSONAL_ENVIRONMENT_ID,
   PERSONAL_PLACE,
+  searchBoxText,
   SIGNED_IN_USER,
   SkillStoreShell,
   tooltipOf,
   unmountSkillsPage,
   WHOLE_ENVIRONMENT,
 } from "./skill-store-test-support";
+import { openAddSkillDialog } from "./skill-repository-import-test-support";
 
 const encoder = new TextEncoder();
 
@@ -83,24 +85,13 @@ function chooseFolder(
   giveFolderPicker(dialog, chosen);
 }
 
-async function openAddDialog(user: UserEvent): Promise<HTMLElement> {
-  // The page draws its button before it knows the environment, and another one after.
-  const button = await waitFor(() => {
-    const shown = screen.getByRole("button", { name: "Add skill" });
-    expect(shown.hasAttribute("disabled")).toBe(false);
-    return shown;
-  });
-  await user.click(button);
-  return screen.findByRole("dialog", { name: "Add skill" });
-}
-
 describe("Add skill dialog", () => {
   it("opens with the environment name and drop area, rejects bad drops, and shows a good drop with file count and Replace", async () => {
     const shell = new SkillStoreShell();
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     expect(within(dialog).getByText("Acme")).toBeTruthy();
     expect(
       within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
@@ -151,7 +142,7 @@ describe("Add skill dialog", () => {
     mountSkillsPageInApp(shell, "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     const md = skillMarkdown("release-check", "Verify release artifacts.");
     dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
 
@@ -193,7 +184,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     dropFiles(dialog, [
       makeFile(
         "SKILL.md",
@@ -223,7 +214,7 @@ describe("Add skill dialog", () => {
       const user = userEvent.setup();
       await findListRow("traycer-review");
 
-      const dialog = await openAddDialog(user);
+      const dialog = await openAddSkillDialog(user);
       dropFiles(dialog, [
         makeFile("SKILL.md", encoder.encode(skillMarkdown(name, "Mine."))),
       ]);
@@ -250,7 +241,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     dropFiles(dialog, [
       makeFile(
         "SKILL.md",
@@ -306,7 +297,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
     await within(dialog).findByText("deploy-notes");
 
@@ -342,6 +333,71 @@ describe("Add skill dialog", () => {
     ]);
   });
 
+  it("then empties the list's search and ticks, opens its headings and brings the new row into view", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      skillOn(TEAM_OWNER, "release-notes", [
+        { ...RELEASE_BOT, taskName: "Release 2.1" },
+      ]),
+      skillOn(TEAM_OWNER, "style-guide", [WHOLE_ENVIRONMENT]),
+    ];
+    shell.onWrite = () => {
+      shell.skills = [
+        ...shell.skills,
+        skillOn(TEAM_OWNER, "deploy-notes", [WHOLE_ENVIRONMENT]),
+      ];
+      return answered({ outcome: "live", skillId: "deploy-notes" });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await findListRow("style-guide");
+    // Grouped, with every heading folded, a bot ticked and a search typed.
+    await user.click(screen.getByRole("button", { name: /^Group by/ }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Who gets it" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Filter Who gets it" }),
+    );
+    const filter = await screen.findByRole("dialog", {
+      name: "Filter Who gets it",
+    });
+    await user.click(within(filter).getByRole("button", { name: "Its bots" }));
+    await user.click(
+      within(filter).getByRole("checkbox", { name: /^Release bot/ }),
+    );
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: /^Group by/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Fold all" }));
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search skills" }),
+      "release",
+    );
+
+    const dialog = await openAddSkillDialog(user);
+    const md = skillMarkdown("deploy-notes", "Checklist before shipping.");
+    dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
+    await within(dialog).findByText("deploy-notes");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    const row = await findListRow("deploy-notes");
+    expect(searchBoxText()).toBe("");
+    expect(
+      screen.getByRole("button", { name: "Filter Who gets it" }).textContent,
+    ).toBe("");
+    const table = screen.getByRole("table", { name: "Skills" });
+    for (const heading of [/^All of Acme/, /^Release 2\.1/])
+      expect(
+        within(table).getByRole("button", { name: heading, expanded: true }),
+      ).toBeTruthy();
+    expect(row.className).toContain("skill-row-added");
+    await waitFor(() => {
+      expect(scrolled.mock.contexts).toContain(row.closest('[role="row"]'));
+    });
+    scrolled.mockRestore();
+  });
+
   it("shows a member how new skills start, locked, sends no mode of theirs, and says Sent for approval on waiting", async () => {
     const shell = new SkillStoreShell();
     shell.reviewer = false;
@@ -350,7 +406,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     dropFiles(dialog, [
       makeFile(
         "SKILL.md",
@@ -385,7 +441,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     dropFiles(dialog, [
       makeFile(
         "SKILL.md",
@@ -422,7 +478,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     dropFiles(dialog, [
       makeFile(
         "SKILL.md",
@@ -482,7 +538,7 @@ describe("Add skill dialog", () => {
     mountSkillsPageInApp(shell, "admin");
     const user = userEvent.setup();
 
-    await openAddDialog(user);
+    await openAddSkillDialog(user);
     act(() => {
       useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
     });
@@ -499,7 +555,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     expect(
       within(dialog).getByRole("button", { name: "Choose folder" }),
     ).toBeTruthy();
@@ -541,7 +597,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     const md = skillMarkdown("deploy-notes", "Checklist before shipping.");
     // Such a picker gives plain files, which a real one marks with an empty path.
     const file = makeFile("SKILL.md", encoder.encode(md));
@@ -572,7 +628,7 @@ describe("Add skill dialog", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const dialog = await openAddDialog(user);
+    const dialog = await openAddSkillDialog(user);
     chooseFolder(dialog, [
       { path: "notes/readme.md", bytes: encoder.encode("Just notes.\n") },
     ]);
@@ -594,7 +650,7 @@ function shellRaisingNewSkills(): SkillStoreShell {
 }
 
 async function giveDeployNotes(user: UserEvent): Promise<HTMLElement> {
-  const dialog = await openAddDialog(user);
+  const dialog = await openAddSkillDialog(user);
   dropFiles(dialog, [
     makeFile(
       "SKILL.md",
