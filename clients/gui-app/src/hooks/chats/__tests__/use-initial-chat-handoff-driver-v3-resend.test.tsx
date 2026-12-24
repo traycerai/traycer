@@ -649,7 +649,7 @@ describe("follow-ups queued under different account contexts", () => {
 });
 
 describe("follow-ups waiting for the first message's delivery", () => {
-  it("holds both messages through pending and preparing, then sends them on started", async () => {
+  it("holds both messages while pending, then sends them once preparing", async () => {
     registerWaitingChatHandoff(textDoc("first message"));
     useInitialChatHandoffStore
       .getState()
@@ -667,16 +667,6 @@ describe("follow-ups waiting for the first message's delivery", () => {
     act(() => {
       handle.store.setState({
         messageDelivery: openingDelivery(2, { phase: "preparing" }),
-      });
-    });
-    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
-    act(() => {
-      handle.store.setState({
-        messageDelivery: openingDelivery(3, {
-          phase: "started",
-          turnId: "turn-1",
-          assistantMessageId: "assistant-1",
-        }),
       });
     });
     await waitFor(() =>
@@ -704,7 +694,7 @@ describe("follow-ups waiting for the first message's delivery", () => {
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
     handle.store.setState({
-      messageDelivery: openingDelivery(1, { phase: "preparing" }),
+      messageDelivery: openingDelivery(1, { phase: "pending" }),
     });
     mountDriver(handle, () => false);
     act(() => {
@@ -745,7 +735,7 @@ describe("follow-ups waiting for the first message's delivery", () => {
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
     handle.store.setState({
-      messageDelivery: openingDelivery(1, { phase: "preparing" }),
+      messageDelivery: openingDelivery(1, { phase: "pending" }),
     });
     mountDriver(handle, () => false);
     act(() => {
@@ -793,7 +783,7 @@ describe("follow-ups waiting for the first message's delivery", () => {
       markSnapshotLoadedAndActable(handle, false);
       handle.store.setState({
         sendSeededUserMessage: () => null,
-        messageDelivery: openingDelivery(1, { phase: "preparing" }),
+        messageDelivery: openingDelivery(1, { phase: "pending" }),
       });
       mountDriver(handle, () => false);
       act(() => {
@@ -1162,7 +1152,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
     handle.store.setState({
-      messageDelivery: openingDelivery(1, { phase: "preparing" }),
+      messageDelivery: openingDelivery(1, { phase: "pending" }),
     });
     const view = renderPanes({ edit: EDIT }, handle);
     act(() => {
@@ -2239,7 +2229,7 @@ describe("an opening whose create answer was lost", () => {
         handles.push(handle);
         markSnapshotLoadedAndActable(handle, false);
         handle.store.setState({
-          messageDelivery: openingDelivery(1, { phase: "preparing" }),
+          messageDelivery: openingDelivery(1, { phase: "pending" }),
         });
         mountReceiptDrivers(handle, USER_ID);
         const withdrawn = phase === "withdrawn";
@@ -2405,7 +2395,7 @@ describe("an opening whose create answer was lost", () => {
       handles.push(handle);
       markSnapshotLoadedAndActable(handle, false);
       handle.store.setState({
-        messageDelivery: openingDelivery(1, { phase: "preparing" }),
+        messageDelivery: openingDelivery(1, { phase: "pending" }),
         accessVerdictEpoch: null,
       });
       const mounted = mountReceiptDrivers(handle, "user-2");
@@ -2453,6 +2443,63 @@ describe("an opening whose create answer was lost", () => {
       expect(handle.store.getState().pendingUserMessages).toHaveLength(3);
     });
 
+    it.each(["started", "withdrawn"] as const)(
+      "sends the follow-ups once while preparing and keeps the opening until it is %s",
+      async (outcome) => {
+        registerLostAnswerHandoff(true);
+        expect(await queueFromComposer(textDoc("first queued"))).toBe(true);
+        const [sent] = selectFollowUps();
+        const handle = buildHandle(false, CHAT_ID);
+        handles.push(handle);
+        markSnapshotLoadedAndActable(handle, false);
+        handle.store.setState({
+          messageDelivery: openingDelivery(1, { phase: "preparing" }),
+        });
+        mountReceiptDrivers(handle, USER_ID);
+        await act(() => locks.idle());
+        const sentIds = () =>
+          handle.store
+            .getState()
+            .pendingUserMessages.map((message) => message.messageId);
+        expect(sentIds()).toEqual([sent.messageId]);
+        expect(selectFollowUps()).toEqual([]);
+
+        // Typed while the worktree is still being created.
+        await act(async () => {
+          expect(await queueFromComposer(textDoc("second queued"))).toBe(true);
+        });
+        await act(() => locks.idle());
+        expect(sentIds()).toHaveLength(2);
+
+        act(() =>
+          handle.store.setState({
+            messageDelivery: openingDelivery(
+              2,
+              outcome === "started"
+                ? STARTED
+                : {
+                    phase: "withdrawn",
+                    code: "MESSAGE_START_INTERRUPTED",
+                    reason: "Not started",
+                    missingHashes: [],
+                    restore: { content: textDoc("first message") },
+                    restoreClaimed: false,
+                  },
+            ),
+          }),
+        );
+        await act(() => locks.idle());
+        expect(sentIds()).toHaveLength(2);
+        expect(draftText()).toBe(outcome === "started" ? "" : "first message");
+        expect(
+          selectInitialChatHandoff(
+            useInitialChatHandoffStore.getState(),
+            SCOPE,
+          ),
+        ).toBeNull();
+      },
+    );
+
     it("restores the opening, the ordered rich queue and newer typing to the draft in one write, sends nothing, and a restart writes nothing again", async () => {
       registerLostAnswerHandoff(true);
       const emptyTab = useInitialChatHandoffStore.getState().handoffs;
@@ -2479,7 +2526,7 @@ describe("an opening whose create answer was lost", () => {
       handles.push(first);
       markSnapshotLoadedAndActable(first, false);
       first.store.setState({
-        messageDelivery: openingDelivery(1, { phase: "preparing" }),
+        messageDelivery: openingDelivery(1, { phase: "pending" }),
       });
       await locks.idle();
       // A sibling queued all three messages after this tab opened.

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
@@ -14,6 +14,7 @@ import type {
   GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -226,6 +227,37 @@ export function githubServicesAnswer(
         github: { ...row.github, selectionVersion: world.selectionVersion },
       },
     ],
+  });
+}
+
+/** Answers the services read from a server that says whether a start may name an account. */
+export function answerWithAccounts(
+  harness: TeamPageHarness,
+  accounts: readonly GithubConnectorAccount[],
+  connectsAccount: boolean,
+): void {
+  const row = githubRow(accounts, false);
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+    json(200, {
+      connectors: [
+        {
+          ...row,
+          github: {
+            ...row.github,
+            ...(connectsAccount && { connectsAccount: true }),
+          },
+        },
+      ],
+    }),
+  );
+}
+
+/** The browser coming back to the app from the trip of `attemptId`. */
+export function comeBack(attemptId: string | null | undefined): void {
+  if (attemptId === undefined || attemptId === null)
+    throw new Error("No attempt was prepared.");
+  act(() => {
+    deliverConnectorReturn({ attemptId, receipt: RECEIPT });
   });
 }
 

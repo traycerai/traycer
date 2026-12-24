@@ -18,7 +18,7 @@ export type ArtboardEditSend = (
 export function EditProbe(props: {
   readonly onSend: (send: ArtboardEditSend) => void;
 }): null {
-  const { mutateAsync } = useArtboardEdit(ARTIFACT_ID);
+  const { mutateAsync } = useArtboardEdit(ARTIFACT_ID, null);
   const { onSend } = props;
   useEffect(() => onSend(mutateAsync), [mutateAsync, onSend]);
   return null;
@@ -28,10 +28,17 @@ export function EditProbe(props: {
 export function LiveBoardStage(props: {
   readonly paths: readonly string[];
   readonly sourceOf: (path: string) => SandboxSource;
+  readonly navigationOf: (path: string) => {
+    readonly search: string;
+    readonly hash: string;
+    readonly visit: number;
+  } | null;
   readonly onEvents: (events: CanvasFrameEvents) => void;
+  /** Whether the boards carry their editing overlays, as selectable ones do. */
+  readonly editing: boolean;
 }): ReactNode {
   const events = useContext(CanvasFrameEventsContext);
-  const { onEvents, paths, sourceOf } = props;
+  const { onEvents, paths, sourceOf, navigationOf, editing } = props;
   useEffect(() => {
     if (events !== null) onEvents(events);
   }, [events, onEvents]);
@@ -46,8 +53,9 @@ export function LiveBoardStage(props: {
             events={events}
             fullscreen={false}
             mode="edit"
+            navigation={navigationOf(path)}
           />
-          {events?.renderOverlay?.(path, false)}
+          {events?.renderOverlay?.(path, editing)}
         </div>
       ))}
       {events?.renderCommentDraft?.()}

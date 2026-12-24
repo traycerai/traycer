@@ -8119,7 +8119,6 @@ export const epicSchemaSurfaceBaseline = {
                                   "required": [
                                     "kind",
                                     "title",
-                                    "assignee",
                                     "status"
                                   ],
                                   "additionalProperties": false
@@ -8317,7 +8316,6 @@ export const epicSchemaSurfaceBaseline = {
                                   "required": [
                                     "kind",
                                     "title",
-                                    "assignee",
                                     "status"
                                   ],
                                   "additionalProperties": false
@@ -8386,7 +8384,6 @@ export const epicSchemaSurfaceBaseline = {
                 "createdManually",
                 "parentId",
                 "artifactRoomId",
-                "assignee",
                 "status"
               ]
             },
@@ -8540,7 +8537,6 @@ export const epicSchemaSurfaceBaseline = {
                                   "required": [
                                     "kind",
                                     "title",
-                                    "assignee",
                                     "status"
                                   ],
                                   "additionalProperties": false
@@ -8609,7 +8605,6 @@ export const epicSchemaSurfaceBaseline = {
                 "createdManually",
                 "parentId",
                 "artifactRoomId",
-                "assignee",
                 "status"
               ]
             },
@@ -8763,7 +8758,6 @@ export const epicSchemaSurfaceBaseline = {
                                   "required": [
                                     "kind",
                                     "title",
-                                    "assignee",
                                     "status"
                                   ],
                                   "additionalProperties": false
@@ -19416,7 +19410,6 @@ export const epicSchemaSurfaceBaseline = {
                                   "required": [
                                     "kind",
                                     "title",
-                                    "assignee",
                                     "status"
                                   ],
                                   "additionalProperties": false
@@ -19619,7 +19612,6 @@ export const epicSchemaSurfaceBaseline = {
                                   "required": [
                                     "kind",
                                     "title",
-                                    "assignee",
                                     "status"
                                   ],
                                   "additionalProperties": false
@@ -19692,7 +19684,6 @@ export const epicSchemaSurfaceBaseline = {
                 "parentId",
                 "layout",
                 "artifactRoomId",
-                "assignee",
                 "status"
               ],
               "additionalProperties": false
@@ -19847,7 +19838,6 @@ export const epicSchemaSurfaceBaseline = {
                                   "required": [
                                     "kind",
                                     "title",
-                                    "assignee",
                                     "status"
                                   ],
                                   "additionalProperties": false
@@ -19920,7 +19910,6 @@ export const epicSchemaSurfaceBaseline = {
                 "parentId",
                 "layout",
                 "artifactRoomId",
-                "assignee",
                 "status"
               ],
               "additionalProperties": false
@@ -20075,7 +20064,6 @@ export const epicSchemaSurfaceBaseline = {
                                   "required": [
                                     "kind",
                                     "title",
-                                    "assignee",
                                     "status"
                                   ],
                                   "additionalProperties": false

@@ -145,8 +145,8 @@ export function RootComponent() {
 
           It does NOT exist during the first boot surface (`HostRuntimeProvider`
           renders its fallback above `RouterProvider`), so it cannot observe a
-          navigation made there - the boot card's `Open settings` escape hatch
-          is exactly that. That navigation survives anyway because it DECLARES
+          navigation made there - the desktop's "Settings…" command is exactly
+          that. That navigation survives anyway because it DECLARES
           itself in history state and this bridge reads the marker off the
           CURRENT location at hydration; see `startup-navigation-intent.ts`.
           Mounting this earlier is not the fix and was measured to cost more

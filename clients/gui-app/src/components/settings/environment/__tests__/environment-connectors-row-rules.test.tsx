@@ -46,6 +46,7 @@ import {
   GITHUB_ACCOUNT_STATUS_REASONS,
   connectorInstallStatusSchema,
   githubAccountActions,
+  githubAccountStart,
 } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
@@ -148,15 +149,17 @@ function cellsOf(service: Service, server: ServerState): SummaryVariant[] {
   ];
 }
 
-// The accounts here differ only in status and reason. Of those two the page
-// reads, to decide a line's buttons, whether the account is connected and what
-// `githubAccountActions` offers for it. The heading and the top button follow
-// from the same values. So two pairs with the same two kinds of line, in either
-// order, can't differ. Each status with each reason is still drawn alone.
+// The accounts here differ only in status and reason. Of an account the page
+// reads, to decide a line's buttons, whether it is connected, what
+// `githubAccountActions` offers for it and what `githubAccountStart` does. The
+// heading and the top button follow from the same values. So two pairs with the
+// same two kinds of line, in either order, can't differ. Each status with each
+// reason is still drawn alone.
 function lineKind(account: GithubState["accounts"][number]): string {
   return JSON.stringify([
     account.status === "connected",
     githubAccountActions(account.status, account.statusReason),
+    githubAccountStart(account)?.kind ?? null,
   ]);
 }
 

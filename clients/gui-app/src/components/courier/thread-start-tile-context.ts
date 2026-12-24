@@ -1,5 +1,8 @@
 import { createContext } from "react";
-import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
+import type {
+  ThreadStart,
+  ThreadStartMessage,
+} from "@traycer/protocol/host/epic/thread-starts";
 import type { TileChatOwner } from "@/components/courier/use-courier-chat";
 
 /**
@@ -20,6 +23,8 @@ export type ThreadStartTile = {
 export type ThreadStartAnswer = {
   readonly chatId: string;
   readonly start: ThreadStart;
+  /** The message it started from, or `null` when it is removed or not known. */
+  readonly message: ThreadStartMessage | null;
 };
 
 export const ThreadStartAnswerContext = createContext<ThreadStartAnswer | null>(

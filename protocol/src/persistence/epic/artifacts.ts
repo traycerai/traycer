@@ -209,7 +209,7 @@ export const ticketArtifactSchema = lazySchema(() =>
     ...baseEpicArtifactFields,
     ...artifactRoomFields,
     ...markdownHeadFields,
-    assignee: z.string(),
+    assignee: z.string().optional(),
     status: ticketStatusSchema,
   }),
 );
@@ -221,7 +221,7 @@ export const storyArtifactSchema = lazySchema(() =>
     ...baseEpicArtifactFields,
     ...artifactRoomFields,
     ...markdownHeadFields,
-    assignee: z.string(),
+    assignee: z.string().optional(),
     status: ticketStatusSchema,
   }),
 );
@@ -239,8 +239,9 @@ export type ReviewArtifact = z.infer<typeof reviewArtifactSchema>;
 
 /**
  * The rows of epic 4.0 and of state minors through 1.6, which predate
- * Cancelled. Every markdown row is pinned, not only a ticket's: a head carries
- * its revision's scalars, and the scalars union names a status.
+ * Cancelled and require a ticket's and a story's assignee. Every markdown row
+ * is pinned, not only a ticket's: a head carries its revision's scalars, and
+ * the scalars union names a status.
  */
 const markdownHeadFieldsPreCancelled = {
   head: lazySchema(() =>
@@ -255,12 +256,14 @@ export const specArtifactSchemaPreCancelled = lazySchema(() =>
 export const ticketArtifactSchemaPreCancelled = lazySchema(() =>
   ticketArtifactSchema.extend({
     ...markdownHeadFieldsPreCancelled,
+    assignee: z.string(),
     status: TicketStatusSchemaPreCancelled,
   }),
 );
 export const storyArtifactSchemaPreCancelled = lazySchema(() =>
   storyArtifactSchema.extend({
     ...markdownHeadFieldsPreCancelled,
+    assignee: z.string(),
     status: TicketStatusSchemaPreCancelled,
   }),
 );
@@ -658,7 +661,7 @@ export function buildDeletedEpicArtifact(
     createdManually: artifact.createdManually,
     assignee:
       artifact.kind === "ticket" || artifact.kind === "story"
-        ? artifact.assignee
+        ? (artifact.assignee ?? null)
         : null,
     status:
       artifact.kind === "ticket" || artifact.kind === "story"
