@@ -135,7 +135,7 @@ async function savedBy(
 async function openIndex(unread: () => boolean): Promise<DesktopStateService> {
   const control = new FsControl();
   control.readFileError = (path) =>
-    unread() && basename(path) === "import.json"
+    unread() && /^import(-copy)?\.json$/.test(basename(path))
       ? Object.assign(new Error("EIO"), { code: "EIO" })
       : null;
   const service = new DesktopStateService({
