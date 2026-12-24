@@ -1,5 +1,6 @@
 import {
   IDS,
+  eventAppendedEnvelope,
   rangeEnvelope,
   snapshotEnvelope,
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
@@ -267,6 +268,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import {
   CONTENT,
+  queuedPrompt,
   SETTINGS,
 } from "@/stores/chats/__tests__/reaction-store-harness";
 import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
@@ -2401,6 +2403,80 @@ describe("a tile holding an open expectation follows the line of the peer servin
     );
     expect(Object.values(state?.pendingActions ?? {})).toMatchObject(
       pendingEdit,
+    );
+    expect(notifications()).toBe(1);
+  });
+
+  /** The chat's queue holds one prompt, paused behind a folder setup that failed. */
+  function holdQueuedPromptWithFailedSetup(open: WireOpen | undefined): string {
+    const row = queuedPrompt({
+      messageId: "queued-message",
+      content: CONTENT,
+      userId: CHAT_PROFILE_USER_ID,
+      status: "pending",
+    });
+    const scope = { epicId: ADDRESS.epicId, chatId: CHAT_ID };
+    act(() => {
+      for (const [timestamp, type, metadata] of [
+        [1, "setup.creating", { triggeringMessageId: row.messageId }],
+        [2, "setup.failed", {}],
+      ] as const) {
+        open?.session.emit(
+          {
+            ...eventAppendedEnvelope({
+              eventId: type,
+              type,
+              timestamp,
+              clientActionId: null,
+              actor: null,
+              message: null,
+              turnId: null,
+              messageId: null,
+              queueItemId: null,
+              approvalId: null,
+              blockId: null,
+              severity: "info",
+              metadata: { workspacePath: "/repo", ...metadata },
+            }),
+            ...scope,
+          },
+          null,
+        );
+      }
+      open?.session.emit(
+        {
+          kind: "queueChanged",
+          hasBinaryPayload: false,
+          ...scope,
+          queue: { status: "paused", items: [row] },
+        },
+        null,
+      );
+    });
+    return row.queueItemId;
+  }
+
+  it("keeps a left sandbox chat holding the prompt of an unanswered cancel of a queued message whose setup failed when its stream ends for good, and notifies", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+    const left = result.current;
+    const queueItemId = holdQueuedPromptWithFailedSetup(opened[0]);
+    act(() => {
+      left?.store.getState().queueCancel(queueItemId);
+    });
+    expect(opened[0]?.session.framesOfKind("queueCancel")).toHaveLength(1);
+    const heldPrompt = [{ queueItemId, restore: { content: CONTENT } }];
+    expect(
+      Object.values(left?.store.getState().pendingCancelRestorations ?? {}),
+    ).toMatchObject(heldPrompt);
+
+    const state = await endForGoodAndReturn(
+      { result, unmount, opened },
+      notifications,
+    );
+    expect(Object.values(state?.pendingCancelRestorations ?? {})).toMatchObject(
+      heldPrompt,
     );
     expect(notifications()).toBe(1);
   });

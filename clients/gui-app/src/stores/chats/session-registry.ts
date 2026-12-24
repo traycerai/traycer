@@ -733,10 +733,11 @@ function holdsUnrecordedPrompt(handle: ChatSessionStoreHandle): boolean {
 
 /**
  * A message the host has not confirmed: a send on the wire and not yet
- * answered, a send answered and not yet in the transcript, or an edit of a
- * sent message not yet answered. Only the store hands a send's text back, and
- * only its report says an edit didn't take, so the store has to hear such a
- * session's stream close.
+ * answered, a send answered and not yet in the transcript, an edit of a sent
+ * message not yet answered, or a queued prompt whose cancel is to hand it back
+ * and is not yet answered. Only the store hands such text back, and only its
+ * report says an edit didn't take, so the store has to hear such a session's
+ * stream close.
  *
  * Apart from {@link holdsUnrecordedPrompt} on purpose: that one also holds off
  * the idle expiry of every chat. This one only keeps a left sandbox chat from
@@ -752,6 +753,9 @@ function holdsUnconfirmedMessage(handle: ChatSessionStoreHandle): boolean {
     ) ||
     Object.values(state.acceptedActions).some(
       acceptedActionHoldsUnrecoveredSend,
+    ) ||
+    Object.values(state.pendingCancelRestorations).some(
+      (held) => held !== undefined,
     )
   );
 }
