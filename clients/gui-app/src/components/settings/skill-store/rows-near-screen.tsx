@@ -8,7 +8,9 @@ const ROW_PX = 52;
 /**
  * A table's rows, drawn only near the screen: with thousands of them, each
  * letter typed in the search would wait for them all. They stay in the page's
- * own flow, in blocks that keep their height while they are empty.
+ * own flow, in blocks that keep their height while they are empty. The app's
+ * other long lists use `@tanstack/react-virtual`, which gives every row a fixed
+ * offset: a heading would no longer stay in view over its rows by itself.
  */
 export function RowsNearScreen(props: {
   readonly rows: readonly ReactNode[];
@@ -48,6 +50,9 @@ function RowBlock(props: {
       (entries) => {
         const { isIntersecting, boundingClientRect } =
           entries[entries.length - 1];
+        // While another tab of the app is in front this one has no layout,
+        // which is not being far away.
+        if (boundingClientRect.width === 0) return;
         // A focused row stays: without it the keyboard would no longer scroll.
         const near = isIntersecting || block.contains(document.activeElement);
         const rowPx = boundingClientRect.height / block.childElementCount;
