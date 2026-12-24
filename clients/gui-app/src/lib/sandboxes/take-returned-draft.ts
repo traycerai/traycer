@@ -4,6 +4,7 @@ import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import { contentHasInput } from "@/lib/composer/composer-content";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   captureDraftOwnerLifetime,
   draftOwnerLifetimeCurrent,
@@ -17,7 +18,9 @@ import {
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
+  draftHasWorkInFlight,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -27,10 +30,18 @@ import { moveReturnedSendToTask } from "@/stores/sandboxes/stopped-sandbox-send-
 type ReturnedDraftMove =
   /** The task's New bot draft holds it, on disk. */
   | "moved"
-  /** Still in the Start-page draft: the New bot draft holds another message. */
+  /** Still in the Start-page draft alone: the New bot draft holds another message. */
   | "occupied"
-  /** Still in the Start-page draft: it could not be saved in the New bot draft. */
+  /**
+   * Still in the Start-page draft alone: it could not be saved in the New bot
+   * draft, or it carries a setup log, which has no place there.
+   */
   | "failed"
+  /**
+   * In the Start-page draft, and in the New bot draft with `typed`: that draft
+   * was edited, or the account changed, before the save was on disk.
+   */
+  | "both"
   /** No Start-page draft came in time. One that comes later stays there until the next call. */
   | "absent";
 
@@ -42,10 +53,12 @@ const DELETE_ATTEMPTS = 3;
  * Takes a returned message out of its Start-page draft into its task's New bot
  * draft, with `typed` below it. The Start-page draft goes only once the New bot
  * draft is on disk, so a quit at any point leaves the message in one of them or
- * in both. Unless it answers "moved", `typed` is still the caller's to keep.
+ * in both. On "moved" and "both" the New bot draft has `typed`; otherwise it is
+ * still the caller's to keep.
  *
  * Call it once the pending send is gone: main ends that record only while the
- * Start-page draft is still there.
+ * Start-page draft is still there. It waits for the disk as long as main takes,
+ * with no limit of its own.
  */
 export async function takeReturnedDraft(message: {
   readonly sendId: string;
@@ -61,6 +74,7 @@ export async function takeReturnedDraft(message: {
   if (lifetime?.owner !== message.userId) return "absent";
   const draft = await returnedDraft(pendingSandboxRecoveryDraftId(sendId));
   if (draft === null || !draftOwnerLifetimeCurrent(lifetime)) return "absent";
+  if (draft.sandboxSetupFixFile !== undefined) return "failed";
   // `giveBackToNewChat` refuses only text of another window.
   if (
     isNewConversationDraftOccupied(newChatDraft(epicId), message.userId) ||
@@ -75,12 +89,17 @@ export async function takeReturnedDraft(message: {
   const placed = newChatDraft(epicId);
   const source =
     placed === undefined ? undefined : newChatDraftTakeSource(epicId, placed);
-  const saved = source !== undefined && (await saveRestoredDraft(source));
-  if (!draftOwnerLifetimeCurrent(lifetime)) return "failed";
+  // Main rejects an edit of a record it cannot write this launch.
+  const saved =
+    source !== undefined &&
+    (await saveRestoredDraft(source).catch(() => false));
+  if (!draftOwnerLifetimeCurrent(lifetime)) return "both";
   if (!saved) {
+    // Main deletes the draft whatever its latest edit is, so newer text stays.
+    if (newChatDraft(epicId)?.draftEditId !== placed?.draftEditId)
+      return "both";
     // Two copies could both be sent.
-    if (newChatDraft(epicId)?.draftEditId === placed?.draftEditId)
-      modal.clearDraft(epicId, null);
+    modal.clearDraft(epicId, null);
     return "failed";
   }
   moveReturnedSendToTask(sendId, {
@@ -90,7 +109,7 @@ export async function takeReturnedDraft(message: {
     parentId,
     placement,
   });
-  await deleteReturnedDraft(draft.id);
+  await deleteReturnedDraft(draft);
   return "moved";
 }
 
@@ -115,29 +134,48 @@ function startPageDraft(draftId: string): LandingDraftTab | null {
 }
 
 /** The returned draft once main has shown it to this window, or `null` in time. */
-function returnedDraft(draftId: string): Promise<LandingDraftTab | null> {
-  const here = startPageDraft(draftId);
-  if (here !== null) return Promise.resolve(here);
+async function returnedDraft(draftId: string): Promise<LandingDraftTab | null> {
+  if (startPageDraft(draftId) === null) await draftShown(draftId);
+  // An edit its open editor has not written yet is part of it.
+  draftRuntimeRegistry.flush(draftId);
+  return startPageDraft(draftId);
+}
+
+/** Resolves once `draftId` is in this window's Start page, or in time. */
+function draftShown(draftId: string): Promise<void> {
   return new Promise((resolve) => {
-    const settle = (draft: LandingDraftTab | null): void => {
+    const settle = (): void => {
       stop();
       clearTimeout(timer);
-      resolve(draft);
+      resolve();
     };
     const stop = useLandingDraftStore.subscribe(() => {
-      const draft = startPageDraft(draftId);
-      if (draft !== null) settle(draft);
+      if (startPageDraft(draftId) !== null) settle();
     });
-    const timer = setTimeout(() => settle(null), RETURNED_DRAFT_WAIT_MS);
+    const timer = setTimeout(settle, RETURNED_DRAFT_WAIT_MS);
   });
 }
 
-/** A deletion that main could not save leaves the row and says nothing. */
-async function deleteReturnedDraft(draftId: string): Promise<void> {
-  for (let attempt = 1; startPageDraft(draftId) !== null; attempt += 1) {
-    if (attempt > 1)
-      await new Promise((next) => setTimeout(next, DELETE_RETRY_MS));
-    useLandingDraftStore.getState().deleteDraft(draftId);
-    if (attempt === DELETE_ATTEMPTS) return;
+/**
+ * Deletes the Start-page draft while it is still what was moved: text changed
+ * there since, or work on its way into it, is in no other draft. A deletion
+ * that main could not save leaves the row and says nothing.
+ */
+async function deleteReturnedDraft(moved: LandingDraftTab): Promise<void> {
+  for (let attempt = 1; stillAsMoved(moved); attempt += 1) {
+    useLandingDraftStore.getState().deleteDraft(moved.id);
+    if (attempt === DELETE_ATTEMPTS || startPageDraft(moved.id) === null)
+      return;
+    await new Promise((next) => setTimeout(next, DELETE_RETRY_MS));
   }
+}
+
+function stillAsMoved(moved: LandingDraftTab): boolean {
+  draftRuntimeRegistry.flush(moved.id);
+  const draft = startPageDraft(moved.id);
+  return (
+    draft !== null &&
+    !draftHasWorkInFlight(draft) &&
+    jsonValuesEqual(draft.content, moved.content)
+  );
 }

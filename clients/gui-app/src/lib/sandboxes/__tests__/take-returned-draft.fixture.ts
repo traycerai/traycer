@@ -25,6 +25,7 @@ import { launchDesktopDraftWindow } from "@/lib/persist/__tests__/desktop-draft-
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
+  type DesktopStateTestBridge,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { composerDoc } from "@/lib/persist/__tests__/mirrored-draft-delivery-test-support";
@@ -38,6 +39,7 @@ import {
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import type { NewConversationModalDraftPatch } from "@/stores/epics/new-conversation-modal-store";
+import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
 
@@ -137,7 +139,18 @@ export async function openWindow(
   { main, ledger, images, sends }: Main,
   windowId: string,
 ): Promise<Window> {
+  // The launch opens this window's preference bridge itself.
+  const opened: DesktopStateTestBridge[] = [];
+  const open = main.openWindow.bind(main);
+  const spy = vi.spyOn(main, "openWindow").mockImplementation((id) => {
+    const next = open(id);
+    opened.push(next);
+    return next;
+  });
   await launchDesktopDraftWindow(main, windowId, images);
+  spy.mockRestore();
+  const bridge = opened.at(0);
+  if (bridge === undefined) throw new Error("no preference bridge");
   const window = ledger.openWindow(windowId);
   const sendsPort = await import("@/lib/persist/undelivered-sends-port");
   sendsPort.installDesktopUndeliveredSends(
@@ -188,15 +201,35 @@ export async function openWindow(
   const receipts =
     await import("@/stores/sandboxes/stopped-sandbox-send-receipt-store");
   const pending = await import("@/stores/sandboxes/pending-sandbox-send-store");
+  const { draftRuntimeRegistry } =
+    await import("@/stores/home/draft-runtime-registry");
   await main.flush();
+  const startPageDrafts = () => landing.useLandingDraftStore.getState().drafts;
+  const editorRuntime = () => {
+    const runtime = draftRuntimeRegistry.getOrHydrate(DRAFT);
+    if (runtime === null) throw new Error("no editor runtime for the draft");
+    return runtime;
+  };
   return {
     windowId,
+    bridge,
     sendsPort,
     takeReturnedDraft,
     receipts,
     pending,
-    startPageIds: () =>
-      landing.useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    startPageDrafts,
+    startPageIds: () => startPageDrafts().map(({ id }) => id),
+    typeInStartPage: (content: JsonContent) => {
+      editorRuntime().setSnapshot(content, null);
+    },
+    beginWorkInStartPage: () => {
+      editorRuntime().beginWork();
+    },
+    signInAs: (userId: string) => {
+      useAuthStore.setState({
+        contextMetadata: { userId, username: userId },
+      });
+    },
     newBot: () =>
       modal.useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC],
     typeInNewBot: (content: JsonContent) => {
@@ -208,11 +241,18 @@ export async function openWindow(
 
 export interface Window {
   readonly windowId: string;
+  readonly bridge: DesktopStateTestBridge;
   readonly sendsPort: typeof import("@/lib/persist/undelivered-sends-port");
   readonly takeReturnedDraft: typeof import("@/lib/sandboxes/take-returned-draft").takeReturnedDraft;
   readonly receipts: typeof import("@/stores/sandboxes/stopped-sandbox-send-receipt-store");
   readonly pending: typeof import("@/stores/sandboxes/pending-sandbox-send-store");
+  readonly startPageDrafts: () => readonly LandingDraftTab[];
   readonly startPageIds: () => readonly string[];
+  /** Types in the draft's editor, which writes it to the draft later. */
+  readonly typeInStartPage: (content: JsonContent) => void;
+  /** Holds the draft busy, as an attachment being read into it does. */
+  readonly beginWorkInStartPage: () => void;
+  readonly signInAs: (userId: string) => void;
   readonly newBot: () => NewConversationModalDraftPatch | undefined;
   readonly typeInNewBot: (content: JsonContent) => void;
 }
@@ -235,16 +275,21 @@ export function recordedSend(content: JsonContent): PendingSandboxSend {
 }
 
 /** Main puts the message into the window's closed Start-page draft. */
-export async function giveBack(
-  { main, ledger }: Main,
+export function giveBack(
+  m: Main,
   windowId: string,
   content: JsonContent,
 ): Promise<boolean> {
-  const record = pendingLandingReturnRecord(
-    JSON.stringify(recordedSend(content)),
-    SEND,
-    USER,
-  );
+  return giveBackSend(m, windowId, recordedSend(content));
+}
+
+/** {@link giveBack} of a send carrying more than its content. */
+export async function giveBackSend(
+  { main, ledger }: Main,
+  windowId: string,
+  send: PendingSandboxSend,
+): Promise<boolean> {
+  const record = pendingLandingReturnRecord(JSON.stringify(send), SEND, USER);
   if (record === null) throw new Error("the send is not one main returns");
   const proposal = pendingLandingReturnProposal(record, DRAFT, Date.now());
   if (proposal === null) throw new Error("main proposes no draft");
@@ -282,12 +327,43 @@ export async function during<T>(m: Main, work: Promise<T>): Promise<T> {
     run.done = true;
   };
   void work.then(settled, settled);
-  while (!run.done) {
+  await until(m, () => run.done);
+  return work;
+}
+
+/** Runs main, and the timers in 10 ms steps, until `reached` holds. */
+export async function until(m: Main, reached: () => boolean): Promise<void> {
+  while (!reached()) {
     await vi.advanceTimersByTimeAsync(10);
     await nextTurn();
     await m.main.flush();
   }
-  return work;
+}
+
+/**
+ * Holds main's answer to the window's next durable save. `answer` lets main
+ * give it, or rejects the save.
+ */
+export function holdSave(w: Window) {
+  const awaitDurable = w.bridge.awaitDurable.bind(w.bridge);
+  const held = { out: false };
+  const gate: { answer: (saved: boolean) => void } = {
+    answer: () => {
+      throw new Error("no save is out");
+    },
+  };
+  vi.spyOn(w.bridge, "awaitDurable").mockImplementationOnce(async (request) => {
+    const saved = new Promise<boolean>((resolve) => {
+      gate.answer = resolve;
+    });
+    held.out = true;
+    if (!(await saved)) throw new Error("main rejected the save");
+    return awaitDurable(request);
+  });
+  return {
+    out: () => held.out,
+    answer: (saved: boolean) => gate.answer(saved),
+  };
 }
 
 /** What each of main's two files holds of the message. */

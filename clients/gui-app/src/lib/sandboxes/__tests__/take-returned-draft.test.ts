@@ -18,6 +18,8 @@ import {
   during,
   everyState,
   giveBack,
+  giveBackSend,
+  holdSave,
   onCleanUp,
   onDisk,
   openWindow,
@@ -27,6 +29,8 @@ import {
   returned,
   startMain,
   survivors,
+  until,
+  type Main,
   type ReturnBinding,
   type Window,
 } from "./take-returned-draft.fixture";
@@ -285,6 +289,178 @@ describe("taking a returned message into its task's New bot draft", () => {
     expect(w.startPageIds()).toEqual([]);
   });
 
+  it("answers failed when a newer build's file keeps main from writing the New bot draft", async () => {
+    const fs: DesktopStateFs = {
+      ...nodeDesktopStateFs,
+      readFile: (path) =>
+        path.includes("new-conversation-drafts")
+          ? Promise.resolve(JSON.stringify({ formatVersion: 999, body: {} }))
+          : nodeDesktopStateFs.readFile(path),
+    };
+    const { m, w } = await returned(fs, composerDoc(FIRST));
+    fakeTimers();
+
+    await expect(during(m, w.takeReturnedDraft(MESSAGE))).resolves.toBe(
+      "failed",
+    );
+
+    expect(w.newBot()).toBeUndefined();
+    expect(w.startPageDrafts()).toMatchObject([
+      { id: DRAFT, content: composerDoc(FIRST) },
+    ]);
+  });
+
+  it.each(["this window", "another window"] as const)(
+    "keeps text %s typed in the New bot draft while a save that fails is out",
+    async (typist) => {
+      const m = await startMain(nodeDesktopStateFs);
+      const other = await openWindow(m, "w2");
+      const w = await openWindow(m, "w1");
+      await giveBack(m, w.windowId, composerDoc(FIRST));
+      const save = holdSave(w);
+      fakeTimers();
+      const took = w.takeReturnedDraft(MESSAGE);
+      await until(m, save.out);
+      if (typist === "this window") {
+        w.typeInNewBot(composerDoc("newer"));
+      } else {
+        await until(m, () => other.newBot() !== undefined);
+        other.typeInNewBot(composerDoc("newer"));
+      }
+      await until(m, () =>
+        JSON.stringify(w.newBot()?.content).includes("newer"),
+      );
+
+      save.answer(false);
+
+      await expect(during(m, took)).resolves.toBe("both");
+      expect(w.newBot()?.content).toEqual(composerDoc("newer"));
+      expect(w.startPageIds()).toEqual([DRAFT]);
+    },
+  );
+
+  it("takes nothing when another account is signed in", async () => {
+    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+    w.signInAs("user-b");
+    fakeTimers();
+
+    await expect(during(m, w.takeReturnedDraft(MESSAGE))).resolves.toBe(
+      "absent",
+    );
+
+    expect(w.newBot()).toBeUndefined();
+    expect(w.startPageIds()).toEqual([DRAFT]);
+  });
+
+  it("takes nothing when the account changes while it waits for the draft", async () => {
+    const m = await startMain(nodeDesktopStateFs);
+    const w = await openWindow(m, "w1");
+    fakeTimers();
+    const took = w.takeReturnedDraft(MESSAGE);
+    w.signInAs("user-b");
+
+    await during(m, giveBack(m, w.windowId, composerDoc(FIRST)));
+
+    await expect(during(m, took)).resolves.toBe("absent");
+    expect(w.newBot()).toBeUndefined();
+    expect(w.startPageIds()).toEqual([DRAFT]);
+  });
+
+  it("keeps the Start-page draft when the account changes while the save is out", async () => {
+    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+    const save = holdSave(w);
+    fakeTimers();
+    const took = w.takeReturnedDraft(MESSAGE);
+    await until(m, save.out);
+
+    w.signInAs("user-b");
+    save.answer(true);
+
+    await expect(during(m, took)).resolves.toBe("both");
+    expect(w.startPageIds()).toEqual([DRAFT]);
+  });
+
+  it("keeps a Start-page draft edited while the save is out", async () => {
+    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+    const save = holdSave(w);
+    fakeTimers();
+    const took = w.takeReturnedDraft(MESSAGE);
+    await until(m, save.out);
+
+    w.typeInStartPage(composerDoc("edited"));
+    save.answer(true);
+
+    await expect(during(m, took)).resolves.toBe("moved");
+    expect(w.newBot()?.content).toEqual(MOVED_CONTENT);
+    expectStartPageEdit(w);
+  });
+
+  it("keeps a Start-page draft with work on its way into it when the move is saved", async () => {
+    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+    const save = holdSave(w);
+    fakeTimers();
+    const took = w.takeReturnedDraft(MESSAGE);
+    await until(m, save.out);
+
+    w.beginWorkInStartPage();
+    save.answer(true);
+
+    await expect(during(m, took)).resolves.toBe("moved");
+    expect(w.newBot()?.content).toEqual(MOVED_CONTENT);
+    expect(w.startPageIds()).toEqual([DRAFT]);
+  });
+
+  it("keeps a Start-page draft edited before the deletion is tried again", async () => {
+    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+    m.ledger.fs.failNext = "write";
+    fakeTimers();
+    const took = w.takeReturnedDraft(MESSAGE);
+    await untilDeletionFailed(m);
+
+    w.typeInStartPage(composerDoc("edited"));
+
+    await expect(during(m, took)).resolves.toBe("moved");
+    expectStartPageEdit(w);
+  });
+
+  it("leaves a returned draft with a setup log where it is", async () => {
+    const m = await startMain(nodeDesktopStateFs);
+    const w = await openWindow(m, "w1");
+    const log = {
+      environmentId: "environment-1",
+      versionId: "version-1",
+      buildId: "build-1",
+      nodeId: "node-1",
+    };
+    await giveBackSend(m, w.windowId, {
+      ...recordedSend(composerDoc(FIRST)),
+      sandboxSetupFixFile: log,
+    });
+    fakeTimers();
+
+    await expect(during(m, w.takeReturnedDraft(MESSAGE))).resolves.toBe(
+      "failed",
+    );
+
+    expect(w.newBot()).toBeUndefined();
+    expect(w.startPageDrafts()).toMatchObject([
+      { id: DRAFT, sandboxSetupFixFile: log },
+    ]);
+  });
+
+  it("moves an edit the Start-page editor has not written yet", async () => {
+    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+    fakeTimers();
+    w.typeInStartPage(composerDoc("edited"));
+
+    await expect(during(m, w.takeReturnedDraft(MESSAGE))).resolves.toBe(
+      "moved",
+    );
+
+    expect(w.newBot()?.content).toEqual(paragraphs("edited", "second, typed"));
+    expect(w.startPageIds()).toEqual([]);
+  });
+
   describe("while main is returning it", () => {
     beforeEach(() => {
       const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
@@ -352,6 +528,17 @@ describe("taking a returned message into its task's New bot draft", () => {
     expectReceiptOnNewBot(w);
   });
 });
+
+/** Advances until main has refused the take's first deletion. */
+function untilDeletionFailed(m: Main): Promise<void> {
+  return until(m, () => m.ledger.fs.failNext === null);
+}
+
+function expectStartPageEdit(w: Window): void {
+  expect(w.startPageDrafts()).toMatchObject([
+    { id: DRAFT, content: composerDoc("edited") },
+  ]);
+}
 
 function expectReceiptOnNewBot(w: Window): void {
   expect(
