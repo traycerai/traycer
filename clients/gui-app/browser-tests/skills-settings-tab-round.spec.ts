@@ -20,14 +20,13 @@ async function openSkillsTurnedOff(page: Page): Promise<void> {
     const { getHostBindingSnapshot } = await import("/src/lib/host/runtime.ts");
     const { useAuthStore } = await import("/src/stores/auth/auth-store.ts");
     const { fakeEnvironmentCloud } = await import("/src/components/settings/host-scope/__tests__/host-access-test-support.ts");
-    const { openSkillsPage } = await import("/src/components/settings/skill-store/open-skills-page.ts");
+    const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
     const { auth } = getHostBindingSnapshot();
     const userId = "keyboard-viewer";
-    const environment = { environmentId: "env-personal", name: "Personal", personal: true };
     const { cloud } = fakeEnvironmentCloud(() => ({ status: 404, body: {} }));
     auth.environmentCloud = () => cloud;
     auth.listEnvironments = async () => ({ kind: "ok", list: { environments: [
-      { environmentId: environment.environmentId, ownerKind: "user", ownerId: userId, roomId: "room-personal", label: environment.name },
+      { environmentId: "env-personal", ownerKind: "user", ownerId: userId, roomId: "room-personal", label: "Personal" },
     ] } });
     const answers = {
       list: { skills: [], reviewer: true, newSkillsMode: "self_evolving", skillsOn: false },
@@ -43,7 +42,7 @@ async function openSkillsTurnedOff(page: Page): Promise<void> {
       status: "signed-in",
       contextMetadata: { userId, username: "Keyboard" },
     });
-    openSkillsPage({ kind: "environment", environment });
+    useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
   })()`);
 }
 
