@@ -65,8 +65,10 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ScopedEpicsListPanel } from "./scoped-panel-harness";
-import type { EpicsListPanelVariant } from "@/components/epics/epics-list-panel";
+import {
+  EpicsListPanel,
+  type EpicsListPanelVariant,
+} from "@/components/epics/epics-list-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import type {
@@ -453,9 +455,7 @@ function renderPanelWithOpenItem(
     getParentRoute: () => rootRoute,
     path: "/",
     component: () => (
-      <ScopedEpicsListPanel
-        initialScope="all"
-        onScopeSpy={null}
+      <EpicsListPanel
         variant={variant}
         className={undefined}
         onSelectEpic={null}

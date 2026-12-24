@@ -30,8 +30,6 @@ const tabsListVariants = cva(
     variants: {
       variant: {
         default: "bg-foreground/8",
-        scope:
-          "relative grid max-w-full shrink-0 grid-cols-[1fr_2fr_3fr] rounded-lg bg-foreground/4 p-0.5",
         // The RULE the strip sits on is part of this variant, not the
         // caller's. Every one of the four `line` lists in the app drew it by
         // hand and they disagreed - `border-border/60` three times and
@@ -42,7 +40,6 @@ const tabsListVariants = cva(
         line: "gap-1 rounded-none border-b border-border/60 bg-transparent px-0 pb-1.5",
       },
       size: {
-        scope: "h-8",
         default: "group-data-[orientation=horizontal]/tabs:h-8",
         sm: "group-data-[orientation=horizontal]/tabs:h-7",
         // A row of icon tabs in a narrow column, drawn as the sidebar rail
@@ -68,13 +65,9 @@ function TabsList({
   className,
   variant = "default",
   size = "default",
-  indicatorIndex,
-  children,
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.List> &
-  VariantProps<typeof tabsListVariants> & {
-    readonly indicatorIndex?: number;
-  }) {
+  VariantProps<typeof tabsListVariants>) {
   return (
     <TabsPrimitive.List
       data-slot="tabs-list"
@@ -82,30 +75,15 @@ function TabsList({
       data-size={size}
       className={cn(tabsListVariants({ variant, size }), className)}
       {...props}
-    >
-      {variant === "scope" ? (
-        <span
-          aria-hidden="true"
-          data-slot="tabs-indicator"
-          className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-md bg-foreground/12 transition-[transform,width] duration-160 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
-          // All has no badge; give Tasks and Messages room for their counts.
-          // The 1:2:3 columns keep the indicator geometry entirely in CSS.
-          style={{
-            width: `calc((100% - 4px) * ${((indicatorIndex ?? 0) + 1) / 6})`,
-            transform: `translateX(${(indicatorIndex ?? 0) * 50}%)`,
-          }}
-        />
-      ) : null}
-      {children}
-    </TabsPrimitive.List>
+    />
   );
 }
 
 /**
  * The rail's tile, in an `icon` list: quiet until pointed at or chosen. A
  * chosen tile takes no fill; its caller draws the rail's own underline inside
- * it. Its own class string, as `scope`'s is, so a plain tab carries none of
- * the tile's states for a surface restyling plain tabs to undo.
+ * it. Its own class string, so a plain tab carries none of the tile's states
+ * for a surface restyling plain tabs to undo.
  */
 const ICON_TRIGGER_CLASS = `relative inline-flex h-9 min-w-6 flex-[0_1_2.25rem] items-center justify-center rounded-md border border-transparent p-0 text-muted-foreground ${CONTROL_TRANSITION} hover:bg-foreground/5 hover:text-foreground active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:text-foreground data-[state=active]:hover:bg-transparent [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`;
 
@@ -114,16 +92,13 @@ function TabsTrigger({
   variant,
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.Trigger> & {
-  readonly variant?: "scope" | "icon";
+  readonly variant?: "icon";
 }) {
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
       className={cn(
         variant === "icon" ? ICON_TRIGGER_CLASS : null,
-        variant === "scope"
-          ? "relative z-1 inline-flex min-h-7 min-w-0 items-center justify-center gap-1 rounded-md px-2 py-1 text-ui-xs whitespace-nowrap text-muted-foreground transition-colors duration-120 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ring data-[state=active]:font-semibold data-[state=active]:text-foreground"
-          : null,
         variant === undefined
           ? cn(
               `relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-ui-sm font-medium whitespace-nowrap text-foreground/60 ${CONTROL_TRANSITION} group-data-[orientation=vertical]/tabs:w-full group-data-[orientation=vertical]/tabs:justify-start hover:text-foreground active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 dark:text-muted-foreground dark:hover:text-foreground group-data-[variant=default]/tabs-list:data-[state=active]:shadow-sm group-data-[variant=line]/tabs-list:data-[state=active]:shadow-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`,

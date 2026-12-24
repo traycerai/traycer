@@ -513,8 +513,6 @@ function renderHistoryPanelWithSearch(
     path: "/",
     component: () =>
       createElement(EpicsListPanel, {
-        scope: "all",
-        onScopeChange: () => {},
         variant: "page",
         className: undefined,
         onSelectEpic: null,
