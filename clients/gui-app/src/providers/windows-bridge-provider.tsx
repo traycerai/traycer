@@ -337,7 +337,7 @@ function installDesktopWindowsBridge(
     agreedDesktopLandingAdmission(appliedLandingAdmission);
   /**
    * Whether the canvas still holds `accountId`'s saved tabs. An account-scoped
-   * window shows an empty layout until its admission is agreed and a non-held
+   * window shows an empty layout until its admission is agreed and its
    * snapshot is applied, and again once it is lost.
    */
   const showsSavedTabsFor = (accountId: string): boolean =>
@@ -347,15 +347,11 @@ function installDesktopWindowsBridge(
     (!accountScopedLanding ||
       (appliedLandingAdmission !== null &&
         appliedLandingAdmission === agreedAdmission()));
-  const recordSavedTabsShown = (
-    tabsShown: boolean | null,
-    snapshot: DesktopPerWindowSnapshot,
-  ): void => {
+  const recordSavedTabsShown = (tabsShown: boolean | null): void => {
     if (tabsShown === null) return;
-    savedTabsShownFor =
-      tabsShown && snapshot.landingTabsHeld !== true
-        ? (useAuthStore.getState().contextMetadata?.userId ?? null)
-        : null;
+    savedTabsShownFor = tabsShown
+      ? (useAuthStore.getState().contextMetadata?.userId ?? null)
+      : null;
   };
   setDesktopEpicOwnershipBridge(bridge);
   setOwnershipAdmission(() => {
@@ -567,7 +563,7 @@ function installDesktopWindowsBridge(
           ),
     );
     if (!stillAdmitted()) return;
-    recordSavedTabsShown(tabsShown, snapshot);
+    recordSavedTabsShown(tabsShown);
     if (accountScopedLanding) {
       appliedLandingAdmission = nextAdmission;
       projectionBridge.setLandingAdmission(nextAdmission);

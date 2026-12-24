@@ -1126,18 +1126,6 @@ describe("<WindowsBridgeProvider />", () => {
       if (!drafts.has(closed.id)) removed.resolve();
     });
     try {
-      // Until main has read its index and bound the window again, the strip it
-      // sends lacks saved tabs.
-      pending.setIndexReadable(true);
-      await act(async () => {
-        await pending.main.service.flush();
-        await pending.windowFile.flush();
-      });
-      await waitFor(() => {
-        expect(
-          pending.perWindow.landingProjection("window-1").landingTabsHeld,
-        ).toBeUndefined();
-      });
       await act(async () => {
         pending.releaseHeldAccountPreferences();
         await removed.promise;
