@@ -927,6 +927,32 @@ describe("unified connector return broker", () => {
       expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID, ATTEMPT_ID]);
     });
 
+    it("lets only the later attempt's Try again start one when both have ended", async () => {
+      const cancelled = { kind: "cancelled" };
+      const test = harness({
+        statusResults: new Map([
+          [ATTEMPT_ID, cancelled],
+          [SECOND_ATTEMPT_ID, cancelled],
+        ]),
+        otherAttemptIds: [SECOND_ATTEMPT_ID],
+      });
+      storeBoth(test);
+      await restoreConnectorReturns(test.runtime, test.press.cloud);
+      await settled(test);
+      expect(returnView(key)).toBeNull();
+
+      deliverConnectorReturn({ attemptId: ATTEMPT_ID, receipt: null });
+      // A new attempt takes the key at once, before it sends anything.
+      expect(returnView(key)).toBeNull();
+
+      deliverConnectorReturn({ attemptId: SECOND_ATTEMPT_ID, receipt: null });
+      await vi.waitFor(() =>
+        expect(returnView(key)?.state.kind).toBe("waiting"),
+      );
+      await settled(test);
+      expect(sentTo(test, "/start")).toHaveLength(1);
+    });
+
     it("keeps an active earlier attempt as the one owner and never reads the later one", async () => {
       const test = harness({ otherAttemptIds: [SECOND_ATTEMPT_ID] });
       storeBoth(test);
@@ -4076,6 +4102,23 @@ describe("a Try again that arrives while the app can't act on it", () => {
       expect(sentTo(test, "/prepare")).toHaveLength(2);
     },
   );
+
+  it("holds over a read that finds the claim undecided, and starts once when it ended", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, wire, attemptId, view } = await startedSlack({
+      statusResult: { kind: "pending" },
+    });
+
+    expect(tryAgain(attemptId)).toBe(true);
+    await advance(0);
+    expect(view().state.kind).toBe("pending");
+    expect(sentTo(test, "/prepare")).toHaveLength(1);
+
+    wire.statusResult = { kind: "cancelled" };
+    await advance(3_000);
+    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+    expect(sentTo(test, "/prepare")).toHaveLength(2);
+  });
 
   it("starts once after the reread that follows a changed connector", async () => {
     const reread = held();
