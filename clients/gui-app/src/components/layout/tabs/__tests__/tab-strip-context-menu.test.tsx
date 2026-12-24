@@ -751,7 +751,7 @@ describe("the Close tabs After item", () => {
     ).not.toBeNull();
   });
 
-  it("is offered when a tab is drawn after the menu's tab and left out on the last one", async () => {
+  it("offers the action when tabs follow and explains why it is unavailable on the last one", async () => {
     renderMenuOnStripTab("first");
     expect(
       await screen.findByRole("menuitem", { name: /^Close tabs/ }),
@@ -760,7 +760,10 @@ describe("the Close tabs After item", () => {
 
     renderMenuOnStripTab("last");
     await screen.findByRole("menu");
-    expect(screen.queryByRole("menuitem", { name: /^Close tabs/ })).toBeNull();
+    const lastItem = screen.getByRole("menuitem", { name: /^Close tabs/ });
+    expect(lastItem.getAttribute("aria-disabled")).toBe("true");
+    expect(lastItem.getAttribute("aria-describedby")).not.toBeNull();
+    expect(screen.getByText("No tabs to close")).not.toBeNull();
   });
 });
 

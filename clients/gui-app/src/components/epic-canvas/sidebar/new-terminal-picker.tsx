@@ -14,7 +14,7 @@ import { useNewTerminalPickerDisabled } from "./use-new-terminal-picker-disabled
  * (explicit row, launch latch) starts fresh every open without an imperative
  * reset. CMD-T uses the inline opener's own fuzzy workspace sub-page.
  */
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,6 +22,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  useColumnOverlayGeometry,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { NewTerminalPickerBody } from "@/components/epic-canvas/sidebar/new-terminal-picker-body";
 import { useTabSurfaceKey } from "@/hooks/host/use-surface-host-pin";
 import {
@@ -51,6 +56,10 @@ interface NewTerminalPickerProps {
 }
 
 export function NewTerminalPicker(props: NewTerminalPickerProps) {
+  const placement = useColumnOverlayPlacement("top");
+  const mobile = useIsMobileViewport();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const { epicId, onLaunched, tabId } = props;
   const surfaceKey = useTabSurfaceKey("new-terminal", tabId);
@@ -59,6 +68,13 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
   const menuOpen = usePanelHeaderMenuOpen(tabId, "terminals", "create");
   const [inlineOpen, setInlineOpen] = useState(false);
   const isOpen = (props.inline ? inlineOpen : menuOpen) && !opening;
+  const geometry = useColumnOverlayGeometry({
+    trigger: triggerRef,
+    content: contentRef,
+    preferred: props.inline || mobile ? undefined : placement?.side,
+    open: isOpen,
+    minimumWidthRem: 28,
+  });
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const setIsOpen = useCallback(
     (open: boolean) => {
@@ -112,6 +128,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
     <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="muted"
           size={props.inline ? "sm" : "icon-sm"}
@@ -128,34 +145,86 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
           {props.inline ? "New terminal" : null}
         </Button>
       </PopoverTrigger>
-      <PopoverContent
-        layout="bare"
-        align={props.inline ? "start" : "end"}
-        className="w-[min(90vw,28rem)]"
-        data-testid="new-terminal-picker-popover"
-        // The host picker's list is a nested Radix popover: it portals OUTSIDE
-        // this content, so every click in it arrives here as an interaction
-        // from outside. Dismissing on those would close the panel the picker
-        // exists to scope, and no host could ever be chosen from it.
-        onInteractOutside={(event) => {
-          if (isHostSwitcherListInteraction(event.target)) {
-            event.preventDefault();
-          }
-        }}
-        // Keep Radix from focusing the first focusable element (a host row);
-        // the workspace search input auto-focuses itself instead so the user
-        // can immediately type/arrow through workspaces.
-        onOpenAutoFocus={(event) => event.preventDefault()}
-      >
-        {isOpen ? (
-          <NewTerminalPickerBody
-            epicId={epicId}
-            surfaceKey={surfaceKey}
-            autoFocusSearch
-            onLaunch={handleLaunch}
-          />
-        ) : null}
-      </PopoverContent>
+      <NewTerminalPickerContent
+        contentRef={contentRef}
+        inline={props.inline === true}
+        mobile={mobile}
+        geometry={geometry}
+        preferredAlign={placement?.align ?? "start"}
+        isOpen={isOpen}
+        epicId={epicId}
+        surfaceKey={surfaceKey}
+        onLaunch={handleLaunch}
+      />
     </Popover>
+  );
+}
+
+function NewTerminalPickerContent({
+  contentRef,
+  inline,
+  mobile,
+  geometry,
+  preferredAlign,
+  isOpen,
+  epicId,
+  surfaceKey,
+  onLaunch,
+}: {
+  readonly contentRef: RefObject<HTMLDivElement | null>;
+  readonly inline: boolean;
+  readonly mobile: boolean;
+  readonly geometry: {
+    readonly side: "left" | "right" | "bottom";
+    readonly offset: number;
+  };
+  readonly preferredAlign: "start" | "end";
+  readonly isOpen: boolean;
+  readonly epicId: string;
+  readonly surfaceKey: string;
+  readonly onLaunch: (target: TerminalLaunchTarget) => void;
+}) {
+  let align = preferredAlign;
+  if (inline) align = "start";
+  else if (mobile || geometry.side === "bottom") align = "end";
+  return (
+    <PopoverContent
+      ref={contentRef}
+      sideOffset={geometry.offset}
+      layout="bare"
+      side={inline || mobile ? "bottom" : geometry.side}
+      align={align}
+      className="w-[min(90vw,28rem)]"
+      data-testid="new-terminal-picker-popover"
+      // The host picker's list is a nested Radix popover: it portals OUTSIDE
+      // this content, so every click in it arrives here as an interaction
+      // from outside. Dismissing on those would close the panel the picker
+      // exists to scope, and no host could ever be chosen from it.
+      onInteractOutside={(event) => {
+        if (isHostSwitcherListInteraction(event.target)) {
+          event.preventDefault();
+        }
+      }}
+      // The workspace search focuses itself when present. While it is still
+      // loading, let Radix put keyboard focus on the first available control.
+      onOpenAutoFocus={(event) => {
+        const content = event.currentTarget;
+        if (
+          content instanceof HTMLElement &&
+          content.querySelector('[data-slot="command-input"]') !== null
+        ) {
+          event.preventDefault();
+        }
+      }}
+    >
+      {isOpen ? (
+        <NewTerminalPickerBody
+          epicId={epicId}
+          surfaceKey={surfaceKey}
+          autoFocusSearch
+          onLaunch={onLaunch}
+        />
+      ) : null}
+    </PopoverContent>
   );
 }

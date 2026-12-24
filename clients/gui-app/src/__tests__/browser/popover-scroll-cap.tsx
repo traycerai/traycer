@@ -39,6 +39,8 @@ const SURFACE =
   new URLSearchParams(window.location.search).get("surface") === "version-menu"
     ? "version-menu"
     : "resources";
+const NO_MEMORY_SHARE =
+  new URLSearchParams(window.location.search).get("noMemoryShare") === "1";
 
 const FIXTURE_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-local",
@@ -116,7 +118,7 @@ if (SURFACE === "resources") {
             sampledAt,
             app: {
               sampledAt,
-              hostTotalMemoryBytes: 32 * 1024 ** 3,
+              hostTotalMemoryBytes: NO_MEMORY_SHARE ? 0 : 32 * 1024 ** 3,
               hostCpuCount: 16,
               process: {
                 pid: 10,

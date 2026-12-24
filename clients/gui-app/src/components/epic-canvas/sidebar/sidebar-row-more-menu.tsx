@@ -1,4 +1,5 @@
 import { MoreHorizontal } from "lucide-react";
+import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -13,6 +14,11 @@ import { UndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/undrawn-
 import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount";
 import { useUndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/use-undrawn-row-menu-trigger";
 import { useMenuAnchorHold } from "@/components/ui/overlay-anchor-hold";
+import {
+  useColumnOverlayGeometry,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /** Keep an untouched row's trigger accessible without mounting a Radix root. */
 export function SidebarRowMoreMenu(props: {
@@ -50,6 +56,16 @@ export function SidebarRowMoreMenu(props: {
     onKeyDown,
   });
   const onCloseAutoFocus = useMenuAnchorHold(open);
+  const placement = useColumnOverlayPlacement("row");
+  const mobile = useIsMobileViewport();
+  const contentRef = useRef<HTMLDivElement>(null);
+  const geometry = useColumnOverlayGeometry({
+    trigger: triggerRef,
+    content: contentRef,
+    preferred: mobile || props.drawn === null ? undefined : placement?.side,
+    open,
+    minimumWidthRem: 13,
+  });
   const triggerProps = {
     ref: triggerRef,
     ...triggerIdProps,
@@ -104,7 +120,14 @@ export function SidebarRowMoreMenu(props: {
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
-        align="end"
+        ref={contentRef}
+        sideOffset={geometry.offset}
+        side={mobile || drawn === null ? undefined : geometry.side}
+        align={
+          mobile || drawn === null || geometry.side === "bottom"
+            ? "end"
+            : (placement?.align ?? "start")
+        }
         className="w-max"
         onCloseAutoFocus={onCloseAutoFocus}
       >

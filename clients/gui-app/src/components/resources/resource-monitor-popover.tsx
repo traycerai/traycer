@@ -245,10 +245,11 @@ const STICKY_SECTION_HEADER =
  * cpu/memory columns share one right edge across headers, owner rows, and
  * process rows. Icon-button sized, so hardcoding the track width is correct.
  */
-const ROW_ACTION_SLOT = "flex w-10 shrink-0 items-center justify-center";
-/** Row actions stay out of the way until the row is hovered or focused. */
+const ROW_ACTION_SLOT =
+  "flex w-10 shrink-0 items-center justify-center md:w-14";
+/** Keep the action discoverable, then emphasize it on hover or focus. */
 const ROW_HOVER_REVEAL =
-  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100";
+  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 md:opacity-40";
 
 /**
  * How this popover is opened, as a discriminated union rather than an
@@ -1614,6 +1615,7 @@ function ResourceMonitorPanel(props: {
                 <HostCpuShareMetric app={projection.app} summary={summary} />
                 <MetricBlock
                   label={resourceMemoryLabel(memoryMetric, desktopApp !== null)}
+                  shortLabel="Memory"
                   value={
                     summary.memoryBytes === null
                       ? null
@@ -1629,7 +1631,19 @@ function ResourceMonitorPanel(props: {
                 />
                 <HostRamShareMetric app={projection.app} summary={summary} />
               </div>
-              <HostRamShareBar app={projection.app} summary={summary} />
+              <div
+                className={cn(
+                  "md:mt-3 md:grid md:grid-cols-3 md:gap-3",
+                  hostMemorySharePercent(
+                    summary.memoryBytes,
+                    projection.app,
+                  ) !== null && "mt-3",
+                )}
+              >
+                <HostCpuShareBar summary={summary} />
+                <div className="hidden md:block" />
+                <HostRamShareBar app={projection.app} summary={summary} />
+              </div>
             </>
           )}
         </div>
@@ -1780,6 +1794,7 @@ function ResourceSearchInput(props: {
  */
 function MetricBlock(props: {
   readonly label: string;
+  readonly shortLabel?: string;
   readonly value: string | null;
   readonly detail: ReactNode;
 }) {
@@ -1794,7 +1809,14 @@ function MetricBlock(props: {
       tabIndex={props.detail === null ? undefined : 0}
     >
       <div className="text-ui-xs font-medium text-muted-foreground">
-        {props.label}
+        {props.shortLabel === undefined ? (
+          props.label
+        ) : (
+          <>
+            <span className="md:hidden">{props.label}</span>
+            <span className="hidden md:inline">{props.shortLabel}</span>
+          </>
+        )}
       </div>
       <div className="mt-1 truncate text-lg tabular-nums text-foreground">
         {props.value === null ? (
@@ -2027,6 +2049,23 @@ function HostCpuShareMetric(props: {
   );
 }
 
+function HostCpuShareBar(props: { readonly summary: HeadlineResourceSummary }) {
+  const percent = props.summary.cpuSharePercent;
+  if (percent === null) return <div className="hidden md:block" />;
+  return (
+    <div
+      aria-hidden
+      data-testid="resource-cpu-bar"
+      className="hidden h-1 overflow-hidden rounded-full bg-foreground/6 md:block"
+    >
+      <div
+        className="h-full rounded-full bg-foreground/40"
+        style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+      />
+    </div>
+  );
+}
+
 function HostRamShareMetric(props: {
   readonly app: AppResourceUsage | null;
   readonly summary: HeadlineResourceSummary | null;
@@ -2058,7 +2097,7 @@ function HostRamShareBar(props: {
   const clamped = Math.min(100, Math.max(0, percent));
   return (
     <div
-      className="mt-3 h-1 w-full overflow-hidden rounded-full bg-foreground/6"
+      className="h-1 w-full overflow-hidden rounded-full bg-foreground/6"
       role="progressbar"
       aria-label="Tracked RAM share"
       aria-valuenow={Math.round(clamped)}
@@ -3163,12 +3202,14 @@ function ProcessRowKillCell(props: {
     return <span className={ROW_ACTION_SLOT} />;
   }
   return (
-    <ConfirmableRowAction
-      target={target}
-      label={props.label}
-      onRun={actions.runOne}
-      isPending={actions.isPending}
-    />
+    <span className={ROW_ACTION_SLOT}>
+      <ConfirmableRowAction
+        target={target}
+        label={props.label}
+        onRun={actions.runOne}
+        isPending={actions.isPending}
+      />
+    </span>
   );
 }
 

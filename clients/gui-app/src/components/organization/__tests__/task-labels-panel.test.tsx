@@ -621,6 +621,20 @@ async function openLabelEditor(
 }
 
 describe("the Labels panel in a task's menu", () => {
+  it("explains an empty label list and updates when a label arrives", () => {
+    publish({ ...viewOf([], []), ready: false });
+    openPanel(EDITOR);
+    expect(screen.queryByText("No labels yet")).toBeNull();
+    publish({ ...viewOf([], []), authenticationRequired: true });
+    expect(screen.queryByText("No labels yet")).toBeNull();
+    publish(viewOf([], []));
+    expect(screen.getByText("No labels yet")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New label" })).toBeTruthy();
+    publish(viewOf([BUG], []));
+    expect(screen.queryByText("No labels yet")).toBeNull();
+    expect(ownRow("Bug")).toBeTruthy();
+  });
+
   describe("opening it", () => {
     /**
      * A clock only the test moves, as the panel hands focus to its search
@@ -1223,6 +1237,14 @@ describe("the Labels panel in a task's menu", () => {
   });
 
   describe("editing a label", () => {
+    it("names the edit control on hover", async () => {
+      const user = openPanel(EDITOR);
+      await user.hover(screen.getByRole("button", { name: "Edit Bug" }));
+      expect(
+        await screen.findByRole("tooltip", { name: "Edit Bug" }),
+      ).toBeTruthy();
+    });
+
     it("opens in place of the row and renames and recolours it", async () => {
       hostTakesCommands();
       const user = openPanel(EDITOR);

@@ -5,6 +5,7 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host";
@@ -155,4 +156,31 @@ describe("WorktreeFolderList path on touch", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
   });
+});
+
+it("starts the keyboard cursor on the current folder and Enter chooses it", async () => {
+  const first = checkingRow();
+  const current = {
+    ...first,
+    runningDir: "/work/second",
+    worktreePath: "/work/second",
+    branch: "second",
+  };
+  const onSelect = vi.fn();
+  render(
+    <WorktreeFolderList
+      rows={[first, current]}
+      selectedRow={current}
+      secondaryLabel={(row) => row.runningDir}
+      rowBadge={() => null}
+      onSelect={onSelect}
+      autoFocusSearch
+      emptyMessage="No directories in this task."
+    />,
+  );
+  const row = screen.getByText("/work/second").closest('[role="option"]');
+  await waitFor(() => expect(row?.getAttribute("aria-selected")).toBe("true"));
+  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+  expect(onSelect).toHaveBeenCalledWith(current);
+  cleanup();
 });

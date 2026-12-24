@@ -34,6 +34,12 @@ import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
+import {
+  findPaneById,
+  type TileLayoutNode,
+  type TilePane,
+} from "@/stores/epics/canvas/tile-tree";
+import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -114,6 +120,7 @@ const CHROME_PARAM = params.get("chrome");
 const CHROME: Chrome =
   CHROME_PARAM === "split" || CHROME_PARAM === "phone" ? CHROME_PARAM : "lone";
 const RECOVERY = params.get("recovery") !== "0";
+const RIGHT_SPLIT = params.get("rightSplit") === "1";
 const LONG_HOST = params.get("longhost") === "1";
 const DELAYED_FORK = params.get("delayedfork") === "1";
 
@@ -414,6 +421,34 @@ __setAgentActivityStateForTests(
 
 function seedBlankPane(): void {
   const blank = makeBlankTileRef();
+  const leftBlank = RIGHT_SPLIT ? makeBlankTileRef() : null;
+  const pane: TilePane = {
+    kind: "pane",
+    id: GROUP_ID,
+    tabInstanceIds: [blank.instanceId],
+    activeTabId: blank.instanceId,
+    previewTabId: null,
+    activationHistory: [blank.instanceId],
+  };
+  const root: TileLayoutNode =
+    leftBlank !== null
+      ? {
+          kind: "group",
+          id: "fixture-split",
+          direction: "horizontal",
+          children: [
+            {
+              kind: "pane",
+              id: "fixture-left",
+              tabInstanceIds: [leftBlank.instanceId],
+              activeTabId: leftBlank.instanceId,
+              previewTabId: null,
+              activationHistory: [leftBlank.instanceId],
+            },
+            pane,
+          ],
+        }
+      : pane;
   useEpicCanvasStore.setState({
     tabsById: {
       [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: EPIC_ID, name: "Task" },
@@ -421,16 +456,12 @@ function seedBlankPane(): void {
     canvasByTabId: {
       [VIEW_TAB_ID]: {
         activePaneId: GROUP_ID,
-        root: {
-          kind: "pane",
-          id: GROUP_ID,
-          tabInstanceIds: [blank.instanceId],
-          activeTabId: blank.instanceId,
-          previewTabId: null,
-          activationHistory: [blank.instanceId],
-        },
-        tilesByInstanceId: { [blank.instanceId]: blank },
-        sizesByGroupId: {},
+        root,
+        tilesByInstanceId:
+          leftBlank !== null
+            ? { [blank.instanceId]: blank, [leftBlank.instanceId]: leftBlank }
+            : { [blank.instanceId]: blank },
+        sizesByGroupId: RIGHT_SPLIT ? { "fixture-split": [0.5, 0.5] } : {},
       },
     },
   });
@@ -619,72 +650,85 @@ export function Pane() {
   const canvas = useEpicCanvasStore(
     (state) => state.canvasByTabId[VIEW_TAB_ID],
   );
-  if (
-    canvas === undefined ||
-    canvas.root === null ||
-    canvas.root.kind !== "pane"
-  )
-    return null;
-  const pane = canvas.root;
+  const pane = canvas?.root ? findPaneById(canvas.root, GROUP_ID) : null;
+  if (canvas === undefined || pane === null) return null;
   const tabs = pane.tabInstanceIds.flatMap((instanceId) => {
     const tile = canvas.tilesByInstanceId[instanceId];
     return tile === undefined ? [] : [tile];
   });
   const activeTab = tabs.find((tile) => tile.instanceId === pane.activeTabId);
   return (
-    <div
-      className="task-ground-scope canvas-token-scope flex h-full w-full flex-col bg-canvas text-foreground"
-      data-mobile-shell-touch-scope={CHROME === "phone" ? "" : undefined}
-    >
-      {CHROME === "split" ? (
-        <TabStrip
-          epicId={EPIC_ID}
-          tabId={VIEW_TAB_ID}
-          groupId={GROUP_ID}
-          tabs={tabs}
-          activeTabId={pane.activeTabId}
-          taskPane
-          onSelectTab={() => undefined}
-          onCloseTab={() => undefined}
-          onPromotePreview={() => undefined}
-          onSplit={() => undefined}
-          onCloseGroup={() => undefined}
-          onOpenBlankTab={() => undefined}
-          canRenameTabs={false}
-          menuHandlers={{
-            onClose: () => undefined,
-            onCloseOthers: () => undefined,
-            onCloseRight: () => undefined,
-            onCloseAll: () => undefined,
-            onSplit: () => undefined,
-            onRevealInSidebar: () => undefined,
-            onRename: () => undefined,
-          }}
+    <>
+      {RIGHT_SPLIT ? (
+        <div
+          data-testid="fixture-left-pane"
+          className="absolute inset-y-0 left-0 w-1/2 border-r border-canvas-border"
         />
       ) : null}
-      <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 min-w-0 flex-1">
-          {activeTab?.type === "blank" ? (
-            <PaneOpener
-              epicId={EPIC_ID}
-              tabId={VIEW_TAB_ID}
-              groupId={GROUP_ID}
-              active
-            />
+      <div
+        data-testid={RIGHT_SPLIT ? "fixture-right-pane" : undefined}
+        className={`task-ground-scope canvas-token-scope flex h-full flex-col bg-canvas text-foreground ${RIGHT_SPLIT ? "ml-auto w-1/2" : "w-full"}`}
+        data-mobile-shell-touch-scope={CHROME === "phone" ? "" : undefined}
+      >
+        {CHROME === "split" ? (
+          <TabStrip
+            epicId={EPIC_ID}
+            tabId={VIEW_TAB_ID}
+            groupId={GROUP_ID}
+            tabs={tabs}
+            activeTabId={pane.activeTabId}
+            taskPane
+            onSelectTab={(groupId, instanceId) =>
+              useEpicCanvasStore
+                .getState()
+                .setActiveTileTab(VIEW_TAB_ID, groupId, instanceId)
+            }
+            onCloseTab={() => undefined}
+            onPromotePreview={() => undefined}
+            onSplit={() => undefined}
+            onCloseGroup={() => undefined}
+            onOpenBlankTab={(groupId) => {
+              useEpicCanvasStore
+                .getState()
+                .prepareOpenBlankTabInPaneFocusTarget(VIEW_TAB_ID, groupId);
+              requestPaneOpenerFocus(VIEW_TAB_ID, groupId);
+            }}
+            canRenameTabs={false}
+            menuHandlers={{
+              onClose: () => undefined,
+              onCloseOthers: () => undefined,
+              onCloseRight: () => undefined,
+              onCloseAll: () => undefined,
+              onSplit: () => undefined,
+              onRevealInSidebar: () => undefined,
+              onRename: () => undefined,
+            }}
+          />
+        ) : null}
+        <div className="flex min-h-0 flex-1">
+          <div className="min-h-0 min-w-0 flex-1">
+            {activeTab?.type === "blank" ? (
+              <PaneOpener
+                epicId={EPIC_ID}
+                tabId={VIEW_TAB_ID}
+                groupId={GROUP_ID}
+                active
+              />
+            ) : null}
+          </div>
+          {secondMounted ? (
+            <div className="min-h-0 min-w-0 flex-1">
+              <PaneOpener
+                epicId={EPIC_ID}
+                tabId={SECOND_TAB_ID}
+                groupId={SECOND_GROUP_ID}
+                active={false}
+              />
+            </div>
           ) : null}
         </div>
-        {secondMounted ? (
-          <div className="min-h-0 min-w-0 flex-1">
-            <PaneOpener
-              epicId={EPIC_ID}
-              tabId={SECOND_TAB_ID}
-              groupId={SECOND_GROUP_ID}
-              active={false}
-            />
-          </div>
-        ) : null}
       </div>
-    </div>
+    </>
   );
 }
 

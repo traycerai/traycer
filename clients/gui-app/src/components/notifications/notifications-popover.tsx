@@ -315,25 +315,26 @@ function clearAllConfirmDescription(input: {
   if (cloudRowsStayBehind && input.hasRetainedHostRows) {
     return (
       "This permanently clears every notification except the cloud ones and " +
-      "notifications retained from an unavailable host. Those stay in the list."
+      "notifications retained from an unavailable host. Those stay in the list. " +
+      "Cleared notifications can include filtered and older items."
     );
   }
   if (cloudRowsStayBehind) {
     return (
       "This permanently clears every notification except the cloud ones, " +
       "which stay in the list. Clear all again once the cloud feed is " +
-      "connected and has loaded to remove them."
+      "connected and has loaded to remove them. Cleared notifications can include filtered and older items."
     );
   }
   if (input.hasRetainedHostRows) {
     return (
       "This permanently clears every notification except notifications " +
-      "retained from an unavailable host. Those stay in the list." +
+      "retained from an unavailable host. Those stay in the list. Cleared notifications can include filtered and older items." +
       reviewNoticeStays
     );
   }
   return (
-    "This permanently clears every notification currently visible in this feed." +
+    "This permanently clears notifications from the whole feed, including filtered and older notifications." +
     reviewNoticeStays
   );
 }
@@ -1009,6 +1010,7 @@ export function NotificationsPopover(
         <div
           ref={assignFeedScroll}
           className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+          style={{ marginTop: "var(--notification-filter-space, 0px)" }}
           data-testid="notifications-feed-scrollport"
         >
           {newArrivalCount > 0 && (
@@ -1035,6 +1037,7 @@ export function NotificationsPopover(
                 />
               }
               attentionLabel={chrome.attentionLabel}
+              hasNeedsYou={needsYouItems.length > 0}
               attentionItems={attentionItems}
               drawSkillRow={drawSkillRow}
               recentItems={recentItems}
@@ -1090,6 +1093,7 @@ interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
   readonly attentionLabel: string;
+  readonly hasNeedsYou: boolean;
   /** Attention's rows as drawn: its notifications, and any skill rows placed among them. */
   readonly attentionItems: readonly NotificationFeedItem[];
   readonly drawSkillRow: (feedId: string) => ReactNode;
@@ -1150,22 +1154,27 @@ function NotificationsFeedSections(
         ) : null}
       </AnimatePresence>
 
-      <m.section
-        layout={sectionLayout}
-        transition={{ layout: { duration: 0.24, ease: "easeOut" } }}
-        className="px-4 pt-3 pb-2"
-      >
-        <SectionLabel>Recent activity</SectionLabel>
-        <RecentSectionBody
-          items={props.recentItems}
-          drawRecentOther={props.drawRecentOther}
-          isFilteredEmpty={props.isRecentFilteredEmpty}
-          onActivate={props.onActivate}
-          onAcknowledge={props.onAcknowledge}
-          onResetFilters={props.onResetFilters}
-          feedWindow={props.feedWindow}
-        />
-      </m.section>
+      {props.isRecentFilteredEmpty &&
+      (props.hasNeedsYou || props.attentionItems.length > 0) ? null : (
+        <m.section
+          layout={sectionLayout}
+          transition={{ layout: { duration: 0.24, ease: "easeOut" } }}
+          className="px-4 pt-3 pb-2"
+        >
+          {props.isRecentFilteredEmpty ? null : (
+            <SectionLabel>Recent activity</SectionLabel>
+          )}
+          <RecentSectionBody
+            items={props.recentItems}
+            drawRecentOther={props.drawRecentOther}
+            isFilteredEmpty={props.isRecentFilteredEmpty}
+            onActivate={props.onActivate}
+            onAcknowledge={props.onAcknowledge}
+            onResetFilters={props.onResetFilters}
+            feedWindow={props.feedWindow}
+          />
+        </m.section>
+      )}
     </LayoutGroup>
   );
 }
@@ -1231,16 +1240,6 @@ function NotificationsPopoverHeader({
           {title}
         </h2>
         <div className="flex shrink-0 items-center gap-0.5">
-          <NotificationFilterMenu
-            unreadOnly={unreadOnly}
-            severities={severities}
-            categories={categories}
-            onUnreadOnlyChange={onUnreadOnlyChange}
-            onToggleSeverity={onToggleSeverity}
-            onToggleCategory={onToggleCategory}
-            onOpenChange={onFilterMenuOpenChange}
-            onPointerDownOutside={onFilterPointerDownOutside}
-          />
           <TooltipWrapper
             label="Mark all read"
             side="bottom"
@@ -1270,34 +1269,41 @@ function NotificationsPopoverHeader({
             </Button>
           </TooltipWrapper>
           {showClearAll ? (
-            <TooltipWrapper
-              label="Clear all…"
-              side="bottom"
-              sideOffset={6}
-              align="end"
-            >
-              <Button
-                type="button"
-                variant="muted"
-                size={mobile ? "icon-sm" : "sm"}
-                onClick={onClearAll}
-                disabled={isClearAllDisabled || isClearingAll}
-                aria-busy={isClearingAll}
-                data-testid="notifications-clear-all"
-                aria-label="Clear all…"
+            <>
+              <span
+                aria-hidden
+                data-testid="notifications-clear-separator"
+                className="mx-1 hidden h-4 w-px bg-border md:block"
+              />
+              <TooltipWrapper
+                label="Clear all…"
+                side="bottom"
+                sideOffset={6}
+                align="end"
               >
-                {isClearingAll ? (
-                  <AgentSpinningDots
-                    className="size-3.5"
-                    testId="notifications-clear-all-spinner"
-                    variant={undefined}
-                  />
-                ) : (
-                  <Trash2 className="size-3.5" aria-hidden />
-                )}
-                <span className="hidden md:inline">Clear all…</span>
-              </Button>
-            </TooltipWrapper>
+                <Button
+                  type="button"
+                  variant={mobile ? "muted" : "muted-destructive"}
+                  size={mobile ? "icon-sm" : "sm"}
+                  onClick={onClearAll}
+                  disabled={isClearAllDisabled || isClearingAll}
+                  aria-busy={isClearingAll}
+                  data-testid="notifications-clear-all"
+                  aria-label="Clear all…"
+                >
+                  {isClearingAll ? (
+                    <AgentSpinningDots
+                      className="size-3.5"
+                      testId="notifications-clear-all-spinner"
+                      variant={undefined}
+                    />
+                  ) : (
+                    <Trash2 className="size-3.5" aria-hidden />
+                  )}
+                  <span className="hidden md:inline">Clear all…</span>
+                </Button>
+              </TooltipWrapper>
+            </>
           ) : null}
           <TooltipWrapper
             label="Notification settings"
@@ -1316,6 +1322,16 @@ function NotificationsPopoverHeader({
               <Settings className="size-3.5" aria-hidden />
             </Button>
           </TooltipWrapper>
+          <NotificationFilterMenu
+            unreadOnly={unreadOnly}
+            severities={severities}
+            categories={categories}
+            onUnreadOnlyChange={onUnreadOnlyChange}
+            onToggleSeverity={onToggleSeverity}
+            onToggleCategory={onToggleCategory}
+            onOpenChange={onFilterMenuOpenChange}
+            onPointerDownOutside={onFilterPointerDownOutside}
+          />
         </div>
       </div>
       {subtitle === null ? null : (

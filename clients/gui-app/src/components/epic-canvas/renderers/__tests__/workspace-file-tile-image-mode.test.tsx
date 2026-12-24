@@ -551,7 +551,7 @@ describe("<WorkspaceFileTile /> image mode", () => {
       );
       expect(screen.getByText("/work/repo/assets/photo.png")).toBeTruthy();
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy file path" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy path" }));
       expect(writeText).toHaveBeenCalledWith("/work/repo/assets/photo.png");
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");

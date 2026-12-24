@@ -34,6 +34,8 @@ import {
   StripTabTitleInput,
 } from "../strip-tab-item-parts";
 import { TabItem } from "../tab-strip-item";
+import { MobileStripFormContext } from "../mobile-strip-form-context";
+import { TaskListInDrawerContext } from "../side-strip/task-list-in-drawer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import {
@@ -1103,7 +1105,7 @@ describe("useStripTabItem through a bare presentation", () => {
     ).toBeNull();
   });
 
-  it("keeps Rename absent for a denied user while the real task-title key is occupied", async () => {
+  it("explains unavailable permissions even while the task-title key is occupied", async () => {
     const handle = registerEditableEpicSession({
       epicId: EPIC_ID,
       title: "Row task",
@@ -1137,10 +1139,17 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
       true,
     );
-    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    const rename = screen.getByRole("menuitem", { name: "Rename" });
+    expect(rename.getAttribute("aria-disabled")).toBe("true");
+    expect(rename.getAttribute("aria-describedby")).toBeTruthy();
+    expect(screen.getByText("Task permissions are unavailable")).toBeTruthy();
+    fireEvent.click(rename);
+    expect(
+      screen.queryByTestId(`tab-title-input-epic-${EPIC_TAB.id}`),
+    ).toBeNull();
   });
 
-  it("keeps Rename absent without a grant while the task-title key is idle", async () => {
+  it("explains unavailable permissions when the task-title key is idle", async () => {
     const handle = registerEditableEpicSession({
       epicId: EPIC_ID,
       title: "Row task",
@@ -1159,8 +1168,34 @@ describe("useStripTabItem through a bare presentation", () => {
     );
     const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
     fireEvent.contextMenu(row);
-    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    const rename = screen.getByRole("menuitem", { name: "Rename" });
+    expect(rename.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Task permissions are unavailable")).toBeTruthy();
   });
+
+  it.each(["rail", "drawer"] as const)(
+    "keeps unavailable Rename absent in the phone %s",
+    async (form) => {
+      const row = <BareRow input={makeInput()} />;
+      await renderInApp(
+        form === "rail" ? (
+          <MobileStripFormContext.Provider value="rail">
+            {row}
+          </MobileStripFormContext.Provider>
+        ) : (
+          <TaskListInDrawerContext.Provider value>
+            {row}
+          </TaskListInDrawerContext.Provider>
+        ),
+        IDLE_LEADER,
+        NO_PROMPT_LIT_INDICATORS,
+      );
+      fireEvent.contextMenu(
+        await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`),
+      );
+      expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    },
+  );
 
   it("shows the Alt-digit badge only while the header-tab scope owns alt", async () => {
     await renderInApp(

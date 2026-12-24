@@ -154,8 +154,8 @@ export function UsageDialogErrorState(
   props: UsageDialogErrorStateProps,
 ): ReactNode {
   return (
-    <div className="flex h-full flex-col justify-center py-6">
-      <div className="mx-auto w-full max-w-md">
+    <div className="flex h-full flex-col py-6">
+      <div className="w-full">
         <UsageErrorCard error={props.error} onRetry={props.onRetry} />
       </div>
     </div>

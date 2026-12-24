@@ -2857,9 +2857,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // this one DELETES them. The whole gesture waits rather than half of it
         // landing.
         if (liveFeedModeSettling.current) return;
-        // The confirmation this sits behind promises "every notification
-        // currently visible in this feed", and in mixed mode the feed renders
-        // four lanes, not one. So the fan-out is the same shape mark-all
+        // The confirmation describes the whole feed, including filtered and
+        // older rows. In mixed mode the feed renders four lanes, not one, so
+        // the fan-out is the same shape mark-all
         // already has: every CLOUD-INDEPENDENT lane runs unconditionally, and
         // the cloud call is the one leg gated on the relay.
         //

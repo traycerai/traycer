@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Bell } from "lucide-react";
 import type { NotificationWatchMode } from "@traycer/protocol/host/notifications/contracts";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -37,8 +37,10 @@ const choices: Record<NotificationWatchMode, string> = {
 
 export function NotificationWatchDialog({
   epicId,
+  taskTitle,
 }: {
   readonly epicId: string;
+  readonly taskTitle: string;
 }) {
   const hostId = useEpicSessionHostId();
   const supported = useHostSupportsMethod(hostId, method);
@@ -57,13 +59,13 @@ export function NotificationWatchDialog({
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Notification settings</DialogTitle>
+          <DialogTitle>Notification settings · {taskTitle}</DialogTitle>
           <DialogDescription>
             You automatically watch tasks and factories you create and threads
             you join. A mention alerts you once.
           </DialogDescription>
         </DialogHeader>
-        <WatchScope epicId={epicId} hostId={hostId} />
+        <WatchScope epicId={epicId} hostId={hostId} taskTitle={taskTitle} />
       </DialogContent>
     </Dialog>
   );
@@ -72,20 +74,16 @@ export function NotificationWatchDialog({
 function WatchScope({
   epicId,
   hostId,
+  taskTitle,
 }: {
   readonly epicId: string;
   readonly hostId: string;
+  readonly taskTitle: string;
 }) {
   const chats = useEpicStore((state) => state.chats);
   const [scope, setScope] = useState("task");
   const selected = scope === "task" ? undefined : chats.byId[scope];
   const target = selected?.hostId ?? hostId;
-  let description = "Watch for updates and new threads.";
-  if (selected?.chatKind === "bot") {
-    description = "Watch for replies across this bot’s threads.";
-  } else if (selected?.chatKind === "thread") {
-    description = "This setting takes priority over the bot and task settings.";
-  }
   return (
     <>
       <Select value={selected?.id ?? "task"} onValueChange={setScope}>
@@ -93,12 +91,14 @@ function WatchScope({
         <SelectTrigger
           id="notification-watch-scope"
           aria-label="Notifications for"
-          className="w-full"
+          className="w-full min-w-0"
         >
-          <SelectValue />
+          <SelectValue className="min-w-0" />
         </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="task">This task or factory</SelectItem>
+        <SelectContent side="top">
+          <SelectItem value="task" className="[&>span:last-child]:min-w-0">
+            <span className="min-w-0 truncate">Task · {taskTitle}</span>
+          </SelectItem>
           {chats.allIds.map((id) => {
             const chat = chats.byId[id];
             if (chat.chatKind !== "thread" && chat.chatKind !== "bot")
@@ -112,7 +112,11 @@ function WatchScope({
           })}
         </SelectContent>
       </Select>
-      <p className="text-sm text-muted-foreground">{description}</p>
+      {selected?.chatKind === "thread" ? (
+        <p className="text-sm text-muted-foreground">
+          This setting takes priority over the bot and task settings.
+        </p>
+      ) : null}
       <WatchMode
         key={JSON.stringify([target, epicId, scope])}
         hostId={target}
@@ -158,6 +162,25 @@ function WatchMode({
       },
     },
   });
+  const saving = useRef(false);
+  const [retrying, setRetrying] = useState(false);
+  const muteDescriptionId = useId();
+  const muteOptionDescriptionId = useId();
+  const submit = (mode: NotificationWatchMode, retry: boolean): void => {
+    if (saving.current || save.isPending) return;
+    saving.current = true;
+    if (retry) setRetrying(true);
+    void save.mutateAsync(mode).then(
+      () => {
+        saving.current = false;
+        setRetrying(false);
+      },
+      () => {
+        saving.current = false;
+        setRetrying(false);
+      },
+    );
+  };
   if (!supported || client === null)
     return (
       <p role="alert">
@@ -204,13 +227,14 @@ function WatchMode({
             value === "mentions" ||
             value === "mute"
           )
-            save.mutate(value);
+            submit(value, false);
         }}
       >
         <Label htmlFor="notification-watch-level">Notification level</Label>
         <SelectTrigger
           id="notification-watch-level"
           aria-label="Notification level"
+          aria-describedby={muteDescriptionId}
           className="w-full"
         >
           <SelectValue />
@@ -224,17 +248,43 @@ function WatchMode({
         </SelectTrigger>
         <SelectContent>
           {Object.entries(choices).map(([id, label]) => (
-            <SelectItem key={id} value={id}>
+            <SelectItem
+              key={id}
+              value={id}
+              aria-describedby={
+                id === "mute" ? muteOptionDescriptionId : undefined
+              }
+            >
               {label}
             </SelectItem>
           ))}
+          <span id={muteOptionDescriptionId} className="sr-only">
+            Mute silences mentions too.
+          </span>
         </SelectContent>
       </Select>
-      <p className="text-sm text-muted-foreground">
-        Mute silences mentions too. Choose Automatic to reset your preference.
+      <p id={muteDescriptionId} className="text-sm text-muted-foreground">
+        Mute silences mentions too.
       </p>
-      {save.isError ? (
-        <p role="alert">Couldn’t save your notification settings. Try again.</p>
+      {save.isError || retrying ? (
+        <div role="alert" className="flex items-center gap-2">
+          <span>
+            {retrying
+              ? "Saving notification settings…"
+              : "Couldn’t save your notification settings."}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={retrying || save.variables === undefined}
+            onClick={() => {
+              if (save.variables !== undefined) submit(save.variables, true);
+            }}
+          >
+            Retry
+          </Button>
+        </div>
       ) : null}
     </>
   );

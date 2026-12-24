@@ -37,6 +37,8 @@ import {
   NotificationIndicatorsContext,
 } from "@/components/notifications/notification-indicator-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
+import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
+import { NewTerminalPicker } from "@/components/epic-canvas/sidebar/new-terminal-picker";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -106,6 +108,7 @@ export interface BotRowProbe {
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
+  readonly setTheme: (mode: "light" | "dark") => void;
   /** The `?surface` bot's name, as its host settles a new one. */
   readonly retitleSurfaceBot: (title: string) => void;
 }
@@ -1264,6 +1267,10 @@ function openedBotIds(): ReadonlyArray<string> {
 function buildProbe(): BotRowProbe {
   return {
     ready: true,
+    setTheme: (mode) => {
+      useSettingsStore.getState().setThemePreset("traycer-green");
+      useSettingsStore.getState().setTheme(mode);
+    },
     openedBotIds,
     openedChatIds,
     settingsOpenFor: () =>
@@ -1343,16 +1350,40 @@ function SurfaceBody(): ReactNode {
       />
     );
   }
+  const edge = PARAMS.get("edge") === "right" ? "right" : "left";
+  const reserve = PARAMS.has("reserve");
+  let marginLeft: string | number | undefined;
+  if (edge === "right") marginLeft = "auto";
+  else if (reserve) marginLeft = 192;
   return (
-    <div data-testid="panel-column" style={{ width: COLUMN_WIDTH }}>
-      <TaskPanelBotsTab
-        epicId={EPIC_ID}
-        tabId={VIEW_TAB_ID}
-        sessionHostId={HOST_ID}
-        bots={BOTS}
-        frontBotId={null}
-      />
-    </div>
+    <ColumnEdgeContext value={edge}>
+      <div
+        data-epic-sidebar-panel
+        data-testid="panel-column"
+        style={{
+          width: COLUMN_WIDTH,
+          marginLeft,
+          marginRight: edge === "right" && reserve ? 192 : undefined,
+        }}
+      >
+        {PARAMS.has("terminal") ? (
+          <div className="flex justify-end">
+            <NewTerminalPicker
+              epicId={EPIC_ID}
+              tabId={VIEW_TAB_ID}
+              onLaunched={null}
+            />
+          </div>
+        ) : null}
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={VIEW_TAB_ID}
+          sessionHostId={HOST_ID}
+          bots={BOTS}
+          frontBotId={null}
+        />
+      </div>
+    </ColumnEdgeContext>
   );
 }
 

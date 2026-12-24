@@ -13,6 +13,7 @@ import {
   Cookie,
   EllipsisVertical,
   ExternalLink,
+  Info,
   Minus,
   Search,
   MonitorSmartphone,
@@ -23,6 +24,7 @@ import {
   SquareMousePointer,
   VenetianMask,
   X,
+  ZoomIn,
 } from "lucide-react";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -45,6 +47,7 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -353,7 +356,7 @@ function BrowserTileToolbarAddress({
       className="flex min-w-0 flex-1 items-center @min-[29rem]/native-tools:basis-1/3"
       onSubmit={onNavigate}
     >
-      <InputGroup className="group/address h-7 border-transparent bg-transparent shadow-none transition-[background-color,border-color,box-shadow] hover:border-input hover:bg-input/20 focus-within:bg-input/20 motion-reduce:transition-none dark:bg-transparent">
+      <InputGroup className="group/address h-7 border-transparent bg-transparent shadow-none transition-[background-color,border-color,box-shadow] hover:border-input hover:bg-input/20 focus-within:bg-input/20 motion-reduce:transition-none dark:bg-transparent md:border-foreground/20 md:bg-input/15 md:dark:bg-input/15">
         <InputGroupInput
           ref={setAddressInput}
           // The rest of the toolbar already honours `disabled`; the address
@@ -437,7 +440,7 @@ function BrowserOpenExternalButton(props: {
         size="icon-xs"
         aria-label="Open in default browser"
         variant="muted"
-        className="pointer-events-none opacity-0 transition-[color,opacity] duration-150 group-hover/address:pointer-events-auto group-hover/address:opacity-100 group-focus-within/address:pointer-events-auto group-focus-within/address:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 motion-reduce:transition-none"
+        className="pointer-events-none opacity-0 transition-[color,opacity] duration-150 group-hover/address:pointer-events-auto group-hover/address:opacity-100 group-focus-within/address:pointer-events-auto group-focus-within/address:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 md:pointer-events-auto md:opacity-100 motion-reduce:transition-none"
         onClick={open}
       >
         <ExternalLink aria-hidden />
@@ -710,7 +713,10 @@ function BrowserMoreMenu(props: {
           />
         ) : null}
         {capabilities.zoom ? (
-          <BrowserZoomControls controller={controller} />
+          <>
+            <BrowserZoomControls controller={controller} />
+            <DropdownMenuSeparator />
+          </>
         ) : null}
         {capabilities.siteInfo ? (
           <BrowserSiteInfoMenu url={controller.url} />
@@ -842,8 +848,9 @@ function BrowserZoomControls(props: { readonly controller: TileController }) {
   return (
     <DropdownMenuGroup
       aria-label={`Zoom controls, current zoom ${String(controller.zoomPercent)}%`}
-      className="-mx-1 my-1 flex items-center gap-1.5 border-y border-border px-2 py-2"
+      className="-mx-1 my-1 flex items-center gap-1.5 px-2 py-2"
     >
+      <ZoomIn aria-hidden className="size-4 shrink-0" />
       <span className="me-auto text-ui-sm">Zoom</span>
       <DropdownMenuItem
         aria-label="Zoom out"
@@ -952,9 +959,10 @@ function BrowserSiteInfoMenu(props: { readonly url: string }) {
     <DropdownMenuSub open={open} onOpenChange={setOpen}>
       <DropdownMenuSubTrigger
         aria-label={`Site information. ${originTitle}. ${originDetail}`}
-        className="grid grid-cols-[minmax(0,1fr)_auto_1rem] items-center [&>svg:last-child]:m-0 [&>svg:last-child]:justify-self-end"
+        className="grid grid-cols-[1rem_minmax(0,1fr)_auto_1rem] items-center [&>svg:last-child]:m-0 [&>svg:last-child]:justify-self-end"
         onClick={() => setOpen(true)}
       >
+        <Info aria-hidden className="size-4" />
         <span className="min-w-0 truncate">Site information</span>
         <span className="min-w-0 truncate text-end text-ui-xs text-muted-foreground group-data-open:text-accent-foreground">
           {originTitle}

@@ -131,6 +131,30 @@ function menuByRole(
 }
 
 describe("buildApplicationMenu", () => {
+  it.each(["darwin", "linux"] as const)(
+    "hides update checks in development on %s",
+    (platform) => {
+      const state = buildState(platform);
+      for (const available of [false, true]) {
+        const menu = template(
+          buildApplicationMenu(
+            { ...state, canCheckForUpdates: available },
+            NO_ACTIONS,
+          ),
+        );
+        const help = menuByLabel(menu, "Help").submenu ?? [];
+        expect(help.some((item) => item.label === "Check for updates")).toBe(
+          available,
+        );
+        if (platform === "darwin") {
+          const app = menuByLabel(menu, "Traycer").submenu ?? [];
+          expect(app.some((item) => item.label === "Check for updates")).toBe(
+            available,
+          );
+        }
+      }
+    },
+  );
   it("assigns stable ids to every renderer-visible Windows submenu", () => {
     const items = template(
       buildApplicationMenu(buildState("win32"), NO_ACTIONS),
@@ -320,6 +344,9 @@ describe("buildApplicationMenu", () => {
       expect(
         viewMenu.filter((item) => item.role === "togglefullscreen"),
       ).toHaveLength(1);
+      expect(menuByRole(viewMenu, "togglefullscreen").label).toBe(
+        "Toggle full screen",
+      );
     }
   });
 
@@ -547,6 +574,7 @@ describe("buildApplicationMenu", () => {
       expect(findPrevious.registerAccelerator).toBeUndefined();
       expect(menuByRole(fileMenu, "quit").registerAccelerator).toBe(false);
       expect(menuByRole(editMenu, "selectAll").registerAccelerator).toBe(false);
+      expect(menuByRole(editMenu, "selectAll").label).toBe("Select all");
       expect(menuByRole(windowMenu, "close").registerAccelerator).toBe(false);
     });
   });

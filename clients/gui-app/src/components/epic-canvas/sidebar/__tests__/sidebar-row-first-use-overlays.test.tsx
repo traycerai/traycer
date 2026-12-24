@@ -696,7 +696,7 @@ describe("sidebar row first-use overlays", () => {
     expect(document.activeElement).toBe(firstItem);
 
     // The next Enter must ACTIVATE that same focused item, not merely leave
-    // it focused: the first addable kind ("ticket") queues a pending-create
+    // it focused: the first addable kind ("spec") queues a pending-create
     // row, which only that item's handler (`performAddChild`) produces.
     //
     // Dispatched with a plain, SYNCHRONOUS `fireEvent` inside `act`, not
@@ -717,7 +717,7 @@ describe("sidebar row first-use overlays", () => {
     expect(screen.getByTestId("epic-sidebar-pending-create")).toBeTruthy();
     expect(
       screen.getByTestId("epic-sidebar-pending-create").textContent,
-    ).toContain("New ticket");
+    ).toContain("New spec");
   });
 
   it("opens the artifact add-child menu on the first Space of a focused add button", async () => {

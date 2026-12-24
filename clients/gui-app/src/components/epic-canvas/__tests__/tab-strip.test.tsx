@@ -436,7 +436,11 @@ function renderTabStripWithSession(
       groupId="group-1"
       tabs={[tab, ...additionalTabs]}
       activeTabId={tab.instanceId}
-      onSelectTab={() => undefined}
+      onSelectTab={(groupId, instanceId) =>
+        useEpicCanvasStore
+          .getState()
+          .setActiveTileTab(VIEW_TAB_ID, groupId, instanceId)
+      }
       onCloseTab={input.onClose}
       onPromotePreview={input.onPromotePreview}
       onSplit={onSplit}
@@ -1094,6 +1098,20 @@ describe("<TabStrip />", () => {
     });
 
     fireEvent.contextMenu(screen.getByTestId(`tab-item-${TAB.instanceId}`));
+    const items = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    const position = (name: string): number =>
+      items.findIndex((text) => text.startsWith(name));
+    expect(position("Reveal in task panel")).toBeGreaterThanOrEqual(0);
+    expect(position("Reveal in task panel")).toBeLessThan(
+      position("Copy path"),
+    );
+    expect(position("Copy path")).toBeLessThan(position("Split right"));
+    expect(position("Split right")).toBeLessThan(position("Split down"));
+    expect(position("Split down")).toBeLessThan(position("Split left"));
+    expect(position("Split left")).toBeLessThan(position("Split up"));
+    expect(position("Split up")).toBeLessThan(position("Close"));
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy path" }));
 
     expect(writeText).toHaveBeenCalledWith("/repo/a.md");
@@ -1448,6 +1466,18 @@ describe("<TabStrip />", () => {
     fireEvent.doubleClick(screen.getByTestId("tab-strip-end"));
 
     expect(onOpenBlankTab).toHaveBeenCalledWith("group-1");
+  });
+
+  it("opens the pane's new-tab chooser from the strip", () => {
+    const onOpenBlankTab = vi.fn();
+    renderTabStrip({
+      onClose: () => undefined,
+      onPromotePreview: () => undefined,
+      onOpenBlankTab,
+      onSplit: undefined,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    expect(onOpenBlankTab).toHaveBeenCalledExactlyOnceWith("group-1");
   });
 
   it("maps vertical wheel movement to horizontal scroll when task tabs overflow", () => {

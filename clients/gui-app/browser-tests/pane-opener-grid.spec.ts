@@ -839,6 +839,30 @@ test.describe("wide pane", () => {
 });
 
 test.describe("split pane", () => {
+  test("New tab opens and focuses one real pane opener on repeated presses", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await openPage(page, `${openerUrl("split", "dark")}&rightSplit=1`);
+    const rightPane = page.getByTestId("fixture-right-pane");
+    const leftBox = await page.getByTestId("fixture-left-pane").boundingBox();
+    const rightBox = await rightPane.boundingBox();
+    if (leftBox === null || rightBox === null)
+      throw new Error("Missing split panes");
+    expect(rightBox.x).toBeGreaterThanOrEqual(leftBox.x + leftBox.width - 1);
+    await option(page, "Worker office").click();
+    await expect(page.getByTestId("pane-opener")).toHaveCount(0);
+    const newTab = page.getByRole("button", { name: "New tab", exact: true });
+    await newTab.click();
+    await expect(page.getByTestId("pane-opener")).toHaveCount(1);
+    await expect(searchField(page)).toBeFocused();
+    const tabs = page.getByTestId("tab-strip").getByRole("tab");
+    await expect(tabs).toHaveCount(2);
+    await newTab.click();
+    await expect(page.getByTestId("pane-opener")).toHaveCount(1);
+    await expect(searchField(page)).toBeFocused();
+    await expect(tabs).toHaveCount(2);
+  });
   test.use({ viewport: { width: 320, height: 620 } });
 
   test("keeps two columns at 320px beside the tab strip", async ({ page }) => {

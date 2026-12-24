@@ -210,6 +210,7 @@ export function ChatOwnershipDetail(props: {
 /** One Artifacts facet, chosen by `detail`. */
 export function ArtifactDetailContent(props: {
   readonly detail: ArtifactViewDetail;
+  readonly desktop?: boolean;
   readonly filterStatuses: readonly ArtifactStatusFilter[];
   readonly filterKinds: readonly EpicArtifactKind[];
   readonly filterRead: ArtifactReadFilter;
@@ -233,9 +234,25 @@ export function ArtifactDetailContent(props: {
     case "status":
       return (
         <>
+          {props.desktop ? (
+            <>
+              <DropdownMenuCheckboxItem
+                indicator="box"
+                checked={props.filterStatuses.length === 0}
+                onCheckedChange={() =>
+                  props.filterStatuses.forEach(props.toggleStatus)
+                }
+                onSelect={(event) => event.preventDefault()}
+              >
+                All
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
           {ARTIFACT_STATUS_OPTIONS.map((status) => (
             <DropdownMenuCheckboxItem
               key={status}
+              indicator={props.desktop ? "box" : "check"}
               checked={props.filterStatuses.includes(status)}
               onCheckedChange={() => props.toggleStatus(status)}
               onSelect={(event) => event.preventDefault()}
@@ -256,6 +273,7 @@ export function ArtifactDetailContent(props: {
         <ArtifactTypeDetail
           filterKinds={props.filterKinds}
           toggleKind={props.toggleKind}
+          desktop={props.desktop === true}
         />
       );
     case "read":
@@ -291,6 +309,7 @@ export function ArtifactDetailContent(props: {
 function ArtifactTypeDetail(props: {
   readonly filterKinds: readonly EpicArtifactKind[];
   readonly toggleKind: (kind: EpicArtifactKind) => void;
+  readonly desktop: boolean;
 }) {
   const artifactIconColors = useSettingsStore(
     (state) => state.artifactIconColors,
@@ -299,7 +318,7 @@ function ArtifactTypeDetail(props: {
     (state) => state.artifactIconColorMode,
   );
 
-  return ARTIFACT_KIND_OPTIONS.map((kind) => {
+  const items = ARTIFACT_KIND_OPTIONS.map((kind) => {
     const TypeIcon = EPIC_NODE_ICONS[kind];
     const iconStyle =
       artifactIconColorMode === "byType"
@@ -308,6 +327,7 @@ function ArtifactTypeDetail(props: {
     return (
       <DropdownMenuCheckboxItem
         key={kind}
+        indicator={props.desktop ? "box" : "check"}
         checked={props.filterKinds.includes(kind)}
         onCheckedChange={() => props.toggleKind(kind)}
         onSelect={(event) => event.preventDefault()}
@@ -324,4 +344,19 @@ function ArtifactTypeDetail(props: {
       </DropdownMenuCheckboxItem>
     );
   });
+  if (!props.desktop) return items;
+  return (
+    <>
+      <DropdownMenuCheckboxItem
+        indicator="box"
+        checked={props.filterKinds.length === 0}
+        onCheckedChange={() => props.filterKinds.forEach(props.toggleKind)}
+        onSelect={(event) => event.preventDefault()}
+      >
+        All
+      </DropdownMenuCheckboxItem>
+      <DropdownMenuSeparator />
+      {items}
+    </>
+  );
 }

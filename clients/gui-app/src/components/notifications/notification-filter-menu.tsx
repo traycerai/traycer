@@ -1,5 +1,12 @@
-import type { ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ListFilter } from "lucide-react";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 import { Button } from "@/components/ui/button";
 import {
@@ -73,36 +80,126 @@ interface NotificationFilterMenuProps {
 export function NotificationFilterMenu(
   props: NotificationFilterMenuProps,
 ): ReactNode {
+  const mobile = useIsMobileViewport();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const reservedSpace = useRef(0);
+  const [open, setOpen] = useState(false);
+  const [placement, setPlacement] = useState<{
+    side: "left" | "right" | "bottom";
+    offset: number;
+  }>({ side: "bottom", offset: 4 });
+  const measure = useCallback(() => {
+    const trigger = triggerRef.current;
+    const feed = trigger?.closest<HTMLElement>("[data-notification-center]");
+    if (trigger === null || feed === null || feed === undefined) return;
+    const button = trigger.getBoundingClientRect();
+    const box = feed.getBoundingClientRect();
+    const width =
+      13 *
+      (Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
+        16);
+    const left = box.left - 12;
+    const right = window.innerWidth - box.right - 12;
+    let next: { side: "left" | "right" | "bottom"; offset: number };
+    if (right >= width)
+      next = {
+        side: "right",
+        offset: Math.max(4, box.right - button.right + 4),
+      };
+    else if (left >= width)
+      next = {
+        side: "left",
+        offset: Math.max(4, button.left - box.left + 4),
+      };
+    else next = { side: "bottom", offset: 4 };
+    const scrollport = feed.querySelector<HTMLElement>(
+      '[data-testid="notifications-feed-scrollport"]',
+    );
+    const content = contentRef.current;
+    if (scrollport !== null) {
+      const baseline =
+        scrollport.getBoundingClientRect().top - reservedSpace.current;
+      const contentBox = content?.getBoundingClientRect();
+      const space =
+        next.side === "bottom" && contentBox !== undefined
+          ? Math.max(0, Math.ceil(contentBox.bottom - baseline + 4))
+          : 0;
+      if (space !== reservedSpace.current) {
+        reservedSpace.current = space;
+        feed.style.setProperty("--notification-filter-space", `${space}px`);
+      }
+    }
+    setPlacement((previous) =>
+      previous.side === next.side && previous.offset === next.offset
+        ? previous
+        : next,
+    );
+  }, []);
+  useEffect(() => {
+    if (!open || mobile) return;
+    const feed = triggerRef.current?.closest<HTMLElement>(
+      "[data-notification-center]",
+    );
+    let frame = 0;
+    const update = () => {
+      measure();
+      frame = requestAnimationFrame(update);
+    };
+    update();
+    return () => {
+      cancelAnimationFrame(frame);
+      feed?.style.removeProperty("--notification-filter-space");
+      reservedSpace.current = 0;
+    };
+  }, [open, mobile, measure]);
   const isDefault =
     !props.unreadOnly &&
     props.severities.size === ALL_NOTIFICATION_SEVERITIES.size &&
     props.categories.size === ALL_NOTIFICATION_CATEGORIES.size;
 
   return (
-    <DropdownMenu onOpenChange={props.onOpenChange}>
-      <TooltipWrapper label="Filter" side="bottom" sideOffset={6} align="end">
+    <DropdownMenu
+      onOpenChange={(next) => {
+        if (next && !mobile) measure();
+        setOpen(next);
+        props.onOpenChange(next);
+      }}
+    >
+      <TooltipWrapper
+        label={isDefault ? "Filter notifications" : "Filters active"}
+        side="bottom"
+        sideOffset={6}
+        align="end"
+      >
         <DropdownMenuTrigger asChild>
           <Button
+            ref={triggerRef}
             type="button"
             variant="muted"
             size="icon-sm"
             data-testid="notifications-filter-trigger"
             aria-label="Filter notifications"
+            aria-description={isDefault ? undefined : "Filters active"}
             className="relative"
           >
             <ListFilter className="size-3.5" aria-hidden />
             {!isDefault && (
               <span
                 aria-hidden
+                data-active-filter-indicator=""
                 data-testid="notifications-filter-active-dot"
-                className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary"
+                className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-foreground bg-primary ring-2 ring-background"
               />
             )}
           </Button>
         </DropdownMenuTrigger>
       </TooltipWrapper>
       <DropdownMenuContent
-        align="end"
+        ref={contentRef}
+        side={mobile ? "bottom" : placement.side}
+        sideOffset={mobile ? 4 : placement.offset}
+        align={mobile || placement.side === "bottom" ? "end" : "start"}
         data-testid="notifications-filter-menu"
         className="w-52"
         onPointerDownOutside={(event) => {

@@ -21,6 +21,12 @@ import {
   HoverCardGroup,
 } from "@/components/ui/hover-card";
 import { Button } from "@/components/ui/button";
+import { MoreHorizontal } from "lucide-react";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/canvas-attributes";
 import {
@@ -35,7 +41,10 @@ import {
   type RailStackJoin,
 } from "@/lib/layout/layout-arrangement";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { RailContextMenuContent } from "@/components/epic-canvas/sidebar/rail-context-menu-content";
+import {
+  RailContextMenuContent,
+  RailDropdownMenuContent,
+} from "@/components/epic-canvas/sidebar/rail-context-menu-content";
 import { DropLine } from "@/components/ui/drop-line";
 import { LeftPanelRailDivider } from "@/components/epic-canvas/sidebar/left-panel-rail-divider";
 import { LeftPanelRailStack } from "@/components/epic-canvas/sidebar/left-panel-rail-stack";
@@ -555,6 +564,28 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
                 orientation={orientation}
               />
             ) : null}
+            <DropdownMenu>
+              <TooltipWrapper
+                label="Show or hide sections"
+                side="bottom"
+                sideOffset={4}
+                align={undefined}
+              >
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="muted"
+                    size="icon-sm"
+                    className="hidden shrink-0 md:inline-flex"
+                    aria-label="Show or hide sections"
+                    data-testid="epic-rail-sections-menu"
+                  >
+                    <MoreHorizontal aria-hidden className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+              </TooltipWrapper>
+              <RailDropdownMenuContent context={availabilityContext} />
+            </DropdownMenu>
           </div>
         </ContextMenuTrigger>
         <RailContextMenuContent

@@ -44,6 +44,7 @@ describe("the Deleted artifacts menu item on a negotiated manifest", () => {
     });
 
     expect(menu()).not.toBeNull();
+    expect(screen.getByRole("separator")).toBeTruthy();
   });
 
   it("is hidden when the host cannot read a preview", () => {
@@ -53,5 +54,6 @@ describe("the Deleted artifacts menu item on a negotiated manifest", () => {
     });
 
     expect(menu()).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
   });
 });

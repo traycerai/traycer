@@ -111,6 +111,7 @@ const dndState = vi.hoisted(() => ({
 
 const browserHostPinState = vi.hoisted(() => ({
   selection: null as string | null,
+  deposed: false,
   setSelection: vi.fn((selection: string | null) => {
     browserHostPinState.selection = selection;
   }),
@@ -152,7 +153,9 @@ vi.mock("@/hooks/host/use-surface-host-pin", () => ({
   useTabSurfaceKey: (kind: string, tabId: string) => `${kind}:${tabId}`,
   useSurfaceHostPin: () => ({
     selection: browserHostPinState.selection,
-    honoredSelection: browserHostPinState.selection,
+    honoredSelection: browserHostPinState.deposed
+      ? null
+      : browserHostPinState.selection,
     setSelection: browserHostPinState.setSelection,
     resolvedHostId: browserHostPinState.selection ?? "host-1",
     followingHostId: "host-1",
@@ -385,6 +388,7 @@ describe("BrowsersPanelBody", () => {
   beforeEach(() => {
     dndState.draggables = [];
     browserHostPinState.selection = null;
+    browserHostPinState.deposed = false;
     browserHostPinState.setSelection.mockClear();
     browserHostOptionsState.hosts = [
       hostScopeOptionFixture({
@@ -1684,6 +1688,7 @@ describe("BrowsersPanelActions", () => {
       handoffToken: null,
     });
     browserHostPinState.selection = null;
+    browserHostPinState.deposed = false;
     browserHostPinState.setSelection.mockClear();
     catalogActions.withOwner.mockReset();
     useBrowserPanelStore.setState({ preferences: {} });
@@ -1864,7 +1869,12 @@ describe("BrowsersPanelActions", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
-    await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
+    expect(
+      screen.getByRole("menuitem", { name: "Open links on Default" }),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole("menuitem", { name: /^Open links on(?: .+)?$/ }),
+    );
     expect(
       screen
         .getByTestId("epic-browsers-panel-filter-menu")
@@ -1884,10 +1894,30 @@ describe("BrowsersPanelActions", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
-    await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
+    expect(
+      screen.getByRole("menuitem", { name: "Open links on Work Mac" }),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole("menuitem", { name: /^Open links on(?: .+)?$/ }),
+    );
     fireEvent.click(screen.getByRole("button", { name: /Follow task host/ }));
 
     expect(browserHostPinState.setSelection).toHaveBeenCalledWith(null);
+  });
+
+  it("does not imply that an unavailable preferred host will receive links", async () => {
+    const user = userEvent.setup();
+    browserHostPinState.selection = "host-2";
+    browserHostPinState.deposed = true;
+    render(
+      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
+    );
+    await user.click(screen.getByRole("button", { name: "Filter browsers" }));
+    expect(
+      screen.getByRole("menuitem", {
+        name: "Open links on Work Mac unavailable",
+      }),
+    ).toBeTruthy();
   });
 
   it("keeps the owner filter inside Open links on and shows paid wake terms before one wake", async () => {
@@ -1928,7 +1958,9 @@ describe("BrowsersPanelActions", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
-    await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /^Open links on(?: .+)?$/ }),
+    );
     const search = screen.getByRole("combobox", { name: "Search hosts" });
     await waitFor(() => expect(document.activeElement).toBe(search));
     await user.click(screen.getByRole("button", { name: "Browse all hosts" }));
@@ -1961,7 +1993,9 @@ describe("BrowsersPanelActions", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
-    await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /^Open links on(?: .+)?$/ }),
+    );
 
     expect(screen.getByText("Loading hosts…")).toBeTruthy();
   });
@@ -2009,6 +2043,7 @@ describe("grouped catalog list", () => {
     window.localStorage.clear();
     useBrowserPanelStore.setState({ preferences: {} });
     browserHostPinState.selection = null;
+    browserHostPinState.deposed = false;
     browserHostOptionsState.isLoading = false;
     browserHostOptionsState.hosts = [
       hostScopeOptionFixture({

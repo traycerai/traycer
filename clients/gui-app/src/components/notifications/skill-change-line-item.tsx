@@ -15,12 +15,12 @@ import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
  * activity's rows: drawn as an unread notification is, in the same words as
  * the line. Only changes after the person's seen moment make a line, so it is
  * always unread, and reading it removes it: pressing it opens that
- * environment's Activity tab, which reads every change there, and its tick
+ * environment's Activity tab, which reads every change there, and its mark-read control
  * reads the changes the line counts. Removed while it holds focus, it hands
  * focus to the center's heading.
  *
  * As on a notification's row, the row itself is where Up and Down land, so
- * they step on from its tick too, and Enter on it opens the line.
+ * they step on from its mark-read control too, and Enter on it opens the line.
  */
 export function SkillChangeLineItem(props: {
   readonly line: SkillChangeLine;
@@ -32,7 +32,7 @@ export function SkillChangeLineItem(props: {
   const { line } = props;
   const row = useRef<HTMLDivElement>(null);
   useHeadingFocusOnRemoval(row);
-  // Only the row's own keys: Enter on the tick reads the line, and must not
+  // Only the row's own keys: Enter on the mark-read control reads the line, and must not
   // also open it.
   const onRowKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.target !== event.currentTarget) return;

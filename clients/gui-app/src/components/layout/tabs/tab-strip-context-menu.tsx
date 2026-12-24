@@ -27,6 +27,7 @@ import {
   ArrowLeftRight,
   CopyPlus,
   ExternalLink,
+  History,
   Maximize2,
   PanelLeftClose,
   PanelRightClose,
@@ -99,6 +100,8 @@ interface TabContextMenuContentProps {
   readonly canCloseOtherTabs: boolean;
   readonly canOpenInNewWindow: boolean;
   readonly canEditTitle: boolean;
+  readonly renameDisabledReason?: string | null | undefined;
+  readonly showUnavailableRename?: boolean | undefined;
   readonly taskPinnedState: TaskPinnedState | null;
   /** Resolved pin state from the task list's Pinned block, when inside it. */
   readonly taskListPin?: TaskListPinOverride | null;
@@ -262,6 +265,8 @@ function resolveTaskListPinState(
 interface EpicTabMenuItemsProps {
   readonly tab: Extract<HeaderTab, { kind: "epic" }>;
   readonly canEditTitle: boolean;
+  readonly renameDisabledReason?: string | null | undefined;
+  readonly showUnavailableRename?: boolean | undefined;
   readonly isTaskPinPending: boolean;
   readonly preservedOrphan: boolean;
   readonly taskListPin?: TaskListPinOverride | null;
@@ -308,16 +313,7 @@ function EpicTabMenuItems(
   const pinUnavailable = pinUnavailableReason !== null;
   return (
     <>
-      {props.canEditTitle ? (
-        <ContextMenuItem
-          disabled={props.onEditTitle === null}
-          onSelect={props.onEditTitle ?? undefined}
-          data-testid={`tab-edit-title-epic-${tabId}`}
-        >
-          <Pencil />
-          Rename
-        </ContextMenuItem>
-      ) : null}
+      <EpicRenameMenuItem {...props} />
       <ContextMenuItem
         // Pin is a cloud-only personal preference. The get-task-contexts
         // cache cannot carry list preservation and is intentionally
@@ -365,8 +361,37 @@ function EpicTabMenuItems(
           />
         ) : null}
       </ContextMenuItem>
-      <ContextMenuSeparator />
     </>
+  );
+}
+
+function EpicRenameMenuItem(props: EpicTabMenuItemsProps): React.ReactNode {
+  if (!props.canEditTitle && !props.showUnavailableRename) return null;
+  let reason: string | null = null;
+  if (!props.canEditTitle)
+    reason = props.renameDisabledReason ?? "Rename is unavailable";
+  else if (props.onEditTitle === null && props.showUnavailableRename)
+    reason = "Wait for the current rename to finish";
+  const disabled =
+    props.canEditTitle &&
+    props.onEditTitle === null &&
+    !props.showUnavailableRename;
+  return (
+    <ContextMenuItem
+      disabledReason={reason}
+      disabled={disabled}
+      onSelect={(event) => {
+        if (!props.canEditTitle || props.onEditTitle === null) {
+          event.preventDefault();
+          return;
+        }
+        props.onEditTitle();
+      }}
+      data-testid={`tab-edit-title-epic-${props.tab.id}`}
+    >
+      <Pencil />
+      Rename
+    </ContextMenuItem>
   );
 }
 
@@ -546,6 +571,8 @@ export function TabContextMenuContent(
     const epicMenuProps = {
       tab,
       canEditTitle,
+      renameDisabledReason: props.renameDisabledReason,
+      showUnavailableRename: props.showUnavailableRename,
       isTaskPinPending,
       preservedOrphan,
       taskListPin,
@@ -581,8 +608,18 @@ export function TabContextMenuContent(
       className="max-w-(--radix-popper-available-width)"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
-      <TabAppearanceMenu tab={tab} />
+      {showOpenInNewWindow ? (
+        <ContextMenuItem
+          disabled={!canOpenInNewWindow}
+          onSelect={() => onOpenInNewWindow(tab)}
+          data-testid={`tab-open-new-window-${tab.kind}-${tab.id}`}
+        >
+          <ExternalLink />
+          Open in new window
+        </ContextMenuItem>
+      ) : null}
       {epicMenu}
+      <TabAppearanceMenu tab={tab} />
       {showDuplicate ? (
         <ContextMenuItem
           onSelect={() => onDuplicateTab(tab)}
@@ -599,17 +636,7 @@ export function TabContextMenuContent(
           )}
         </ContextMenuItem>
       ) : null}
-      {showDuplicate ? <ContextMenuSeparator /> : null}
-      {showOpenInNewWindow ? (
-        <ContextMenuItem
-          disabled={!canOpenInNewWindow}
-          onSelect={() => onOpenInNewWindow(tab)}
-          data-testid={`tab-open-new-window-${tab.kind}-${tab.id}`}
-        >
-          <ExternalLink />
-          Open in new window
-        </ContextMenuItem>
-      ) : null}
+      <TabSplitMenuItems tab={tab} onSplitCommand={onSplitCommand} />
       <ContextMenuSeparator />
       {recovery.available ? (
         <ContextMenuItem
@@ -618,6 +645,7 @@ export function TabContextMenuContent(
             void recovery.reopen();
           }}
         >
+          <History />
           Reopen closed tab
           {reopenChord === null ? null : (
             <ShortcutHint>
@@ -628,8 +656,6 @@ export function TabContextMenuContent(
           )}
         </ContextMenuItem>
       ) : null}
-      <TabSplitMenuItems tab={tab} onSplitCommand={onSplitCommand} />
-      <ContextMenuSeparator />
       {/* The collapsed rail tile draws no hover ×, so for it this item is the
           only pointer close. Offered everywhere so the menu reads the same in
           every placement. */}
@@ -659,6 +685,7 @@ export function TabContextMenuContent(
         </ContextMenuItem>
       ) : null}
       <CloseTabsAfterMenuItem tab={tab} />
+      <TabSplitCloseItems tab={tab} onSplitCommand={onSplitCommand} />
     </ContextMenuContent>
   );
 }
@@ -673,10 +700,17 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
   const { tab } = props;
   const closeTabsAfter = useCloseTabsAfter();
   const placement = useTabStripPlacement();
-  if (tabsDrawnAfter(tab, readTabStripLayout()).length === 0) return null;
+  const available = tabsDrawnAfter(tab, readTabStripLayout()).length > 0;
   return (
     <ContextMenuItem
-      onSelect={() => closeTabsAfter(tab)}
+      disabledReason={available ? null : "No tabs to close"}
+      onSelect={(event) => {
+        if (!available) {
+          event.preventDefault();
+          return;
+        }
+        closeTabsAfter(tab);
+      }}
       data-testid={`tab-close-after-${tab.kind}-${tab.id}`}
     >
       <X />
@@ -686,8 +720,7 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
 }
 
 /**
- * Where the task tabs sit - Top, Left or Right - as one radio group headed
- * "Tabs", shared by a task tab's menu and Home's.
+ * Where the task tabs sit - Top, Left or Right - in Home's "Tabs" group.
  *
  * It reads the STORED placement, not the effective one, because it describes
  * the layout rather than this window. The write is a recorded gesture: a plain
@@ -830,28 +863,25 @@ function TabSplitMenuItems(props: {
         </ContextMenuItem>
       ) : null}
       {showsGroupCommands ? (
-        <>
-          <ContextMenuSeparator />
-          <TabSplitArrangeItems
-            tab={tab}
-            availability={splitAvailability}
-            onSplitCommand={onSplitCommand}
-          />
-        </>
+        <TabSplitArrangeItems
+          tab={tab}
+          availability={splitAvailability}
+          onSplitCommand={onSplitCommand}
+          includeClose={false}
+        />
       ) : null}
     </>
   );
 }
 
 /**
- * The four group-scoped verbs, ordered to match the platform browser: separate,
- * then the per-side closes, then reverse. Shared verbatim by the arrange
- * submenu and by an empty half's own menu, so the two can never drift.
+ * Group-scoped arrangement actions, with closes when an empty half owns the menu.
  */
 function TabSplitArrangeItems(props: {
   readonly tab: HeaderTab;
   readonly availability: TabSplitCommandAvailability;
   readonly onSplitCommand: (id: TabSplitCommandId, tab: HeaderTab) => void;
+  readonly includeClose: boolean;
 }): React.ReactNode {
   const { tab, availability, onSplitCommand } = props;
   return (
@@ -864,24 +894,6 @@ function TabSplitArrangeItems(props: {
         <Maximize2 />
         {TAB_SPLIT_COMMANDS.separate.label}
       </ContextMenuItem>
-      <ContextMenuSeparator />
-      <ContextMenuItem
-        disabled={availability.closeLeft === null}
-        onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.closeLeft.id, tab)}
-        data-testid={`tab-close-left-${tab.kind}-${tab.id}`}
-      >
-        <PanelLeftClose />
-        {TAB_SPLIT_COMMANDS.closeLeft.label}
-      </ContextMenuItem>
-      <ContextMenuItem
-        disabled={availability.closeRight === null}
-        onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.closeRight.id, tab)}
-        data-testid={`tab-close-right-${tab.kind}-${tab.id}`}
-      >
-        <PanelRightClose />
-        {TAB_SPLIT_COMMANDS.closeRight.label}
-      </ContextMenuItem>
-      <ContextMenuSeparator />
       <ContextMenuItem
         disabled={!availability.swap}
         onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.swap.id, tab)}
@@ -889,6 +901,64 @@ function TabSplitArrangeItems(props: {
       >
         <ArrowLeftRight />
         {TAB_SPLIT_COMMANDS.swap.label}
+      </ContextMenuItem>
+      {props.includeClose ? <ContextMenuSeparator /> : null}
+      {props.includeClose ? (
+        <TabSplitCloseItems tab={tab} onSplitCommand={onSplitCommand} />
+      ) : null}
+    </>
+  );
+}
+
+function TabSplitCloseItems(props: {
+  readonly tab: HeaderTab;
+  readonly onSplitCommand: (id: TabSplitCommandId, tab: HeaderTab) => void;
+}): ReactNode {
+  const { tab, onSplitCommand } = props;
+  const availability = resolveTabSplitCommandAvailability({
+    kind: tab.kind,
+    id: tab.id,
+  });
+  if (
+    !availability.swap &&
+    !availability.separate &&
+    availability.closeLeft === null &&
+    availability.closeRight === null
+  )
+    return null;
+  return (
+    <>
+      <ContextMenuItem
+        disabledReason={
+          availability.closeLeft === null ? "This view cannot be closed" : null
+        }
+        onSelect={(event) => {
+          if (availability.closeLeft === null) {
+            event.preventDefault();
+            return;
+          }
+          onSplitCommand(TAB_SPLIT_COMMANDS.closeLeft.id, tab);
+        }}
+        data-testid={`tab-close-left-${tab.kind}-${tab.id}`}
+      >
+        <PanelLeftClose />
+        {TAB_SPLIT_COMMANDS.closeLeft.label}
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabledReason={
+          availability.closeRight === null ? "This view cannot be closed" : null
+        }
+        onSelect={(event) => {
+          if (availability.closeRight === null) {
+            event.preventDefault();
+            return;
+          }
+          onSplitCommand(TAB_SPLIT_COMMANDS.closeRight.id, tab);
+        }}
+        data-testid={`tab-close-right-${tab.kind}-${tab.id}`}
+      >
+        <PanelRightClose />
+        {TAB_SPLIT_COMMANDS.closeRight.label}
       </ContextMenuItem>
     </>
   );
@@ -914,6 +984,7 @@ export function SplitSlotMenuContent(props: {
         tab={props.partner}
         availability={availability}
         onSplitCommand={props.onSplitCommand}
+        includeClose
       />
     </ContextMenuContent>
   );
@@ -944,28 +1015,6 @@ export function SplitQuickActionsMenuContent(props: {
         <Maximize2 />
         {TAB_SPLIT_COMMANDS.separate.label}
       </DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        disabled={availability.closeLeft === null}
-        onSelect={() =>
-          props.onSplitCommand(TAB_SPLIT_COMMANDS.closeLeft.id, props.tab)
-        }
-        data-testid={`split-quick-close-left-${props.tab.kind}-${props.tab.id}`}
-      >
-        <PanelLeftClose />
-        {TAB_SPLIT_COMMANDS.closeLeft.label}
-      </DropdownMenuItem>
-      <DropdownMenuItem
-        disabled={availability.closeRight === null}
-        onSelect={() =>
-          props.onSplitCommand(TAB_SPLIT_COMMANDS.closeRight.id, props.tab)
-        }
-        data-testid={`split-quick-close-right-${props.tab.kind}-${props.tab.id}`}
-      >
-        <PanelRightClose />
-        {TAB_SPLIT_COMMANDS.closeRight.label}
-      </DropdownMenuItem>
-      <DropdownMenuSeparator />
       <DropdownMenuItem
         disabled={!availability.swap}
         onSelect={() =>
@@ -975,6 +1024,39 @@ export function SplitQuickActionsMenuContent(props: {
       >
         <ArrowLeftRight />
         {TAB_SPLIT_COMMANDS.swap.label}
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        disabledReason={
+          availability.closeLeft === null ? "This view cannot be closed" : null
+        }
+        onSelect={(event) => {
+          if (availability.closeLeft === null) {
+            event.preventDefault();
+            return;
+          }
+          props.onSplitCommand(TAB_SPLIT_COMMANDS.closeLeft.id, props.tab);
+        }}
+        data-testid={`split-quick-close-left-${props.tab.kind}-${props.tab.id}`}
+      >
+        <PanelLeftClose />
+        {TAB_SPLIT_COMMANDS.closeLeft.label}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabledReason={
+          availability.closeRight === null ? "This view cannot be closed" : null
+        }
+        onSelect={(event) => {
+          if (availability.closeRight === null) {
+            event.preventDefault();
+            return;
+          }
+          props.onSplitCommand(TAB_SPLIT_COMMANDS.closeRight.id, props.tab);
+        }}
+        data-testid={`split-quick-close-right-${props.tab.kind}-${props.tab.id}`}
+      >
+        <PanelRightClose />
+        {TAB_SPLIT_COMMANDS.closeRight.label}
       </DropdownMenuItem>
     </DropdownMenuContent>
   );

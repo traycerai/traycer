@@ -20,6 +20,7 @@ export interface UsageErrorCardProps {
  * the error first.
  */
 export function UsageErrorCard(props: UsageErrorCardProps): ReactNode {
+  const cause = errorCause(props.error);
   return (
     <div
       className="flex flex-col items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-ui-sm"
@@ -30,7 +31,13 @@ export function UsageErrorCard(props: UsageErrorCardProps): ReactNode {
         <p className="font-medium text-destructive">
           {errorHeadline(props.error)}
         </p>
-        <p className="text-muted-foreground">{errorCause(props.error)}</p>
+        <p className="text-muted-foreground">{cause}</p>
+        {cause === props.error.message ? null : (
+          <details className="mt-1 text-muted-foreground">
+            <summary className="cursor-pointer">Show details</summary>
+            <p className="mt-1 wrap-anywhere">{props.error.message}</p>
+          </details>
+        )}
       </div>
       <Button
         type="button"
@@ -69,7 +76,8 @@ function errorHeadline(error: Error): string {
 
 /**
  * What the person can use of the cause. A message that opens with the name of
- * its request is written for the host's log, so it gives the way on instead.
+ * its request is written for the host's log, so it gives the way on instead,
+ * and the message itself is under Show details.
  */
 function errorCause(error: Error): string {
   return /^host(\.\w+)+: /.test(error.message)

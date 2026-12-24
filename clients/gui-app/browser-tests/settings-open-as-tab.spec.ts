@@ -166,7 +166,7 @@ test("Close tabs below in a grouped list leaves the held Settings tab open", asy
   await lastTask.click({ button: "right" });
   await expect(
     page.getByRole("menuitem", { name: "Close tabs below" }),
-  ).toHaveAttribute("data-disabled", "");
+  ).toHaveAttribute("aria-disabled", "true");
 });
 
 test("History can be promoted to a tab and closed from the strip", async ({

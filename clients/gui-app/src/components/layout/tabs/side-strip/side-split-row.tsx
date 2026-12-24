@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { SplitFocusIcon } from "../split-tab-chrome";
+import { useMobileStripForm } from "../mobile-strip-form-context";
 import type { SideRowFrame, SideTabRowVariant } from "./side-tab-row";
 import {
   SIDE_SPLIT_RAIL_CLASS,
@@ -48,15 +49,14 @@ export function SideSplitIcon(props: {
 }
 
 /**
- * A split pair in the vertical strip, as paint only. Expanded, it is one row:
- * the split icon, then its two halves side by side, each a tab of its own,
- * and the second line under them when a half needs the person or is to
- * review. In the rail it
- * is the icon over the two halves' tiles in one container.
+ * A split pair in the vertical strip, as paint only. On desktop its two tabs
+ * stack beside the split control, while the phone and rail retain their own
+ * compact arrangements. The detail line sits below the pair.
  */
 export function SideSplitRow(props: SideSplitRowProps): ReactNode {
   const { frame } = props;
   const expanded = props.variant === "expanded";
+  const phone = useMobileStripForm() !== null;
   return (
     <div
       {...frame}
@@ -69,10 +69,23 @@ export function SideSplitRow(props: SideSplitRowProps): ReactNode {
     >
       {expanded ? (
         <>
-          <div className={SIDE_SPLIT_ROW_LINE_CLASS}>
+          <div
+            className={cn(
+              SIDE_SPLIT_ROW_LINE_CLASS,
+              !phone && "md:h-auto md:items-start",
+            )}
+          >
             {props.icon}
-            {props.left}
-            {props.right}
+            <div
+              className={cn(
+                "flex min-w-0 flex-1 gap-1",
+                !phone &&
+                  "md:flex-col md:border-l md:border-border md:pl-1 md:[&>*]:flex-none md:[&>*]:basis-auto",
+              )}
+            >
+              {props.left}
+              {props.right}
+            </div>
           </div>
           {props.detail}
         </>

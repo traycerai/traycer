@@ -4,12 +4,14 @@ import type { BrowserCatalogModel } from "@/hooks/browser/use-browser-catalog-in
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { isBrowserDeviceOffline } from "./browser-device-availability";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Plus, RotateCcw } from "lucide-react";
+import { Box, Laptop, Monitor, Plus, RotateCcw } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   Popover,
   PopoverContent,
@@ -432,7 +434,40 @@ export function BrowserCreatePicker(props: {
             onChoose={choose}
             refreshControl={<HostPickerRefreshControl />}
             onDismiss={() => setOpen(false)}
-            renderRow={null}
+            renderRow={(choice) => {
+              let Icon = Monitor;
+              if (choice.kind !== "computer") Icon = Box;
+              else if (choice.local) Icon = Laptop;
+              const short = shortMachineName(choice.name);
+              const ambiguous = choices.some(
+                (other) =>
+                  other.hostId !== choice.hostId &&
+                  shortMachineName(other.name) === short,
+              );
+              return (
+                <TooltipWrapper
+                  label={choice.name}
+                  side="top"
+                  sideOffset={undefined}
+                  align={undefined}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Icon
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                    <span
+                      aria-hidden
+                      data-slot="host-choice-name"
+                      className="min-w-0 truncate"
+                    >
+                      {ambiguous ? choice.name : short}
+                    </span>
+                    <span className="sr-only">{choice.name}</span>
+                  </span>
+                </TooltipWrapper>
+              );
+            }}
             footer={feedback}
           />
         )}

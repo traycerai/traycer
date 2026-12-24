@@ -1492,8 +1492,8 @@ describe("epic sidebar selection mode", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Select artifacts" }));
     expect(
-      screen.getByTestId("epic-sidebar-artifact-selection-count").className,
-    ).toContain("@max-[21rem]:hidden");
+      screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+    ).toBe("0 selected");
     expect(
       section.querySelector('[data-panel-header-mode="selection"]'),
     ).not.toBeNull();
@@ -2249,7 +2249,7 @@ describe("epic sidebar selection mode", () => {
     fireEvent.click(
       screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
     );
-    expect(screen.getByText("Delete 2 selected artifacts?")).toBeTruthy();
+    expect(screen.getByText("Delete 2 artifacts?")).toBeTruthy();
     vanishRecord("ticket-child");
     view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     fireEvent.click(screen.getByTestId("confirm-action"));
@@ -2406,6 +2406,7 @@ describe("epic sidebar selection mode", () => {
 
     openArtifactDeleteDialog(["spec-root"]);
 
+    expect(screen.getByText("Delete spec “Root spec”?")).toBeTruthy();
     expect(
       within(
         await screen.findByTestId("confirm-destructive-dialog"),

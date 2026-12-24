@@ -17,6 +17,7 @@ import {
   Check,
   CheckCircle2,
   FolderX,
+  MailOpen,
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
@@ -54,6 +55,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { notificationPayloadRequiresOriginHost } from "@/hooks/notifications/use-notification-activation";
 import { isTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { useRelativeTimestamp } from "@/lib/relative-time";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import {
   type MergedNotificationRow,
@@ -484,6 +486,14 @@ function NotificationRowMain(props: {
     notificationBody(props.row, state.byHost),
   );
   const reviewQueue = props.row.reviewQueue ?? null;
+  const needsReview =
+    reviewQueue !== null ||
+    (props.row.resolvedAt === null &&
+      ((props.row.requestKind ?? null) !== null ||
+        (props.row.hostKind !== null &&
+          HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(
+            props.row.hostKind,
+          ))));
   const body =
     reviewQueue === null ? (
       <NotificationRowBody
@@ -509,9 +519,9 @@ function NotificationRowMain(props: {
         className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {body}
-        {reviewQueue === null ? null : (
+        {needsReview ? (
           <span className="text-ui-xs text-muted-foreground">Review</span>
-        )}
+        ) : null}
       </button>
     );
   }
@@ -566,18 +576,20 @@ interface NotificationRowControlButtonProps {
   readonly label: string;
   readonly testId: string;
   readonly onClick: () => void;
-  /** Its press is on its way: the tick is disabled and shows dots. */
+  /** Its press is on its way: the mark-read control is disabled and shows dots. */
   readonly isPending: boolean;
   readonly disabled?: boolean;
 }
 
-/** The shared right-edge tick button. Mark-as-read and acknowledge use the
+/** The shared right-edge mark-read button. Mark-as-read and acknowledge use the
  * same affordance visually. It is a sibling of the
  * navigable body button, never nested inside it, so a click can't activate the
  * row. */
 export function NotificationRowControlButton(
   props: NotificationRowControlButtonProps,
 ): ReactNode {
+  const mobile = useIsMobileViewport();
+  const MarkReadIcon = mobile ? Check : MailOpen;
   const isDisabled = props.isPending || props.disabled === true;
   return (
     <TooltipWrapper
@@ -603,7 +615,7 @@ export function NotificationRowControlButton(
             variant={undefined}
           />
         ) : (
-          <Check className="size-3.5" aria-hidden />
+          <MarkReadIcon className="size-3.5" aria-hidden />
         )}
       </button>
     </TooltipWrapper>

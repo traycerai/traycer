@@ -52,6 +52,11 @@ function buildAppMenu(
   if (state.platform !== "darwin") {
     return [];
   }
+  const updates = [
+    ...hostUpdateItems(state, actions),
+    ...restartHostItems(state, actions),
+    ...(state.canCheckForUpdates ? [checkForUpdatesItem(state, actions)] : []),
+  ];
   return [
     {
       label: state.appName,
@@ -64,15 +69,17 @@ function buildAppMenu(
         { type: "separator" },
         settingsItem(state.platform, actions),
         authItem(state, actions),
-        { type: "separator" },
-        ...hostUpdateItems(state, actions),
-        ...restartHostItems(state, actions),
-        checkForUpdatesItem(state, actions),
+        ...(updates.length === 0
+          ? []
+          : [
+              { type: "separator" } satisfies MenuItemConstructorOptions,
+              ...updates,
+            ]),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
         { role: "hide" },
-        { role: "hideOthers" },
+        { role: "hideOthers", label: "Hide others" },
         { role: "unhide" },
         { type: "separator" },
         { role: "quit" },
@@ -243,7 +250,10 @@ function buildViewMenu(
       ? []
       : [
           { type: "separator" } satisfies MenuItemConstructorOptions,
-          { role: "togglefullscreen" } satisfies MenuItemConstructorOptions,
+          {
+            role: "togglefullscreen",
+            label: "Toggle full screen",
+          } satisfies MenuItemConstructorOptions,
         ];
   const submenu: MenuItemConstructorOptions[] = [
     ...viewReloadItems(state.platform).map(
@@ -344,6 +354,10 @@ function buildHelpMenu(
   state: MenuState,
   actions: MenuBuildActions,
 ): MenuItemConstructorOptions {
+  const updates = [
+    ...restartHostItems(state, actions),
+    ...(state.canCheckForUpdates ? [checkForUpdatesItem(state, actions)] : []),
+  ];
   return {
     id: desktopTopLevelMenuItemId("help"),
     label: "Help",
@@ -380,9 +394,12 @@ function buildHelpMenu(
         click: (_item, browserWindow) =>
           actions.command("app.openLogs", browserWindow ?? null),
       },
-      { type: "separator" },
-      ...restartHostItems(state, actions),
-      checkForUpdatesItem(state, actions),
+      ...(updates.length === 0
+        ? []
+        : [
+            { type: "separator" } satisfies MenuItemConstructorOptions,
+            ...updates,
+          ]),
       { type: "separator" },
       {
         label: "About Traycer",
@@ -426,6 +443,7 @@ function terminalConflictingRole(
 ): MenuItemConstructorOptions {
   return {
     role,
+    ...(role === "selectAll" ? { label: "Select all" } : {}),
     registerAccelerator: registerTerminalConflictingAccelerator(platform),
   };
 }

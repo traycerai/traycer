@@ -113,6 +113,8 @@ export function StatusBarUsageScrollFixture(props: {
               testId="status-bar-rate-limit-scroller"
             >
               <StatusBarUsageTrigger
+                hostId={null}
+                providers={[]}
                 cluster={props.cluster}
                 display={display}
                 compact={false}

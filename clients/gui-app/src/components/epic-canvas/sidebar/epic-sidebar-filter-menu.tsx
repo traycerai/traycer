@@ -12,6 +12,7 @@ import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { EPIC_NODE_LABELS } from "@/lib/artifacts/node-display";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -216,6 +217,7 @@ export function ArtifactFilterMenu(props: {
 }) {
   const { epicId } = props;
   const filter = useArtifactFilter(epicId);
+  const mobile = useIsMobileViewport();
   const sort = useArtifactSort(epicId);
   const toggleArtifactStatus = useLeftPanelStore(
     (state) => state.toggleArtifactStatus,
@@ -239,6 +241,7 @@ export function ArtifactFilterMenu(props: {
   const menu = useViewMenuState<ArtifactViewDetail>(props.tabId, "artifacts");
 
   const detailProps = {
+    desktop: !mobile,
     filterStatuses: filter.statuses,
     filterKinds: filter.kinds,
     filterRead: filter.read,

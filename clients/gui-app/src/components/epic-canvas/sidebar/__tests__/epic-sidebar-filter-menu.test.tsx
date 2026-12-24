@@ -91,6 +91,7 @@ describe("<ArtifactFilterMenu />", () => {
 
     const typeItems = screen.getAllByRole("menuitemcheckbox");
     expect(typeItems.map((item) => item.textContent)).toEqual([
+      "All",
       "Spec",
       "Ticket",
       "Story",
@@ -99,9 +100,45 @@ describe("<ArtifactFilterMenu />", () => {
       "Canvas",
       "File",
     ]);
-    expect(typeItems.every((item) => item.querySelector("svg") !== null)).toBe(
-      true,
+    expect(
+      typeItems.slice(1).every((item) => item.querySelector("svg") !== null),
+    ).toBe(true);
+  });
+
+  it("clears only the chosen facet when All is selected", () => {
+    const store = useLeftPanelStore.getState();
+    store.toggleArtifactStatus(EPIC_ID, 0);
+    store.toggleArtifactStatus(EPIC_ID, 2);
+    store.toggleArtifactKind(EPIC_ID, "spec");
+    store.setArtifactRead(EPIC_ID, "unread");
+    renderMenu();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /Filter artifacts/ }),
+      { button: 0 },
     );
+    fireEvent.click(screen.getByText("Status"));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "All" }));
+    const filter = useLeftPanelStore.getState().artifactFilterByEpicId[EPIC_ID];
+    expect(filter.statuses).toEqual([]);
+    expect(filter.kinds).toEqual(["spec"]);
+    expect(filter.read).toBe("unread");
+  });
+
+  it("clears all selected types without changing the status facet", () => {
+    const store = useLeftPanelStore.getState();
+    store.toggleArtifactStatus(EPIC_ID, 0);
+    store.toggleArtifactKind(EPIC_ID, "spec");
+    store.toggleArtifactKind(EPIC_ID, "ticket");
+    renderMenu();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /Filter artifacts/ }),
+      { button: 0 },
+    );
+    fireEvent.click(screen.getByText("Type"));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "All" }));
+    const filter = useLeftPanelStore.getState().artifactFilterByEpicId[EPIC_ID];
+    expect(filter.kinds).toEqual([]);
+    expect(filter.statuses).toEqual([0]);
   });
 
   it("resets filters, ordering, and visibility state from one action", () => {

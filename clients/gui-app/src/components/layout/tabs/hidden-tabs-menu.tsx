@@ -47,7 +47,7 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <TooltipWrapper
-          label={label}
+          label={`${label} · ${props.tabs.length} hidden ${props.tabs.length === 1 ? "tab" : "tabs"}`}
           side="bottom"
           sideOffset={4}
           align={align}
@@ -58,9 +58,15 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
             variant="muted"
             size="icon-sm"
             aria-label={label}
-            className="[-webkit-app-region:no-drag]"
+            aria-description={`${props.tabs.length} hidden ${props.tabs.length === 1 ? "tab" : "tabs"}`}
+            className="w-9 [-webkit-app-region:no-drag]"
           >
-            <ChevronDown className="size-3.5" aria-hidden />
+            <span className="flex items-center">
+              <ChevronDown className="size-3.5" aria-hidden />
+              <span aria-hidden className="text-ui-xs tabular-nums">
+                {props.tabs.length > 99 ? "99+" : props.tabs.length}
+              </span>
+            </span>
           </Button>
         </TooltipWrapper>
       </PopoverTrigger>
@@ -88,9 +94,11 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
             placeholder="Search hidden tabs…"
             aria-label="Search hidden tabs"
           />
-          <CommandList>
+          <CommandList className="max-h-80">
             <CommandNoMatch things="tabs" empty={null} />
-            <CommandGroup heading={label}>
+            <CommandGroup
+              heading={`${props.tabs.length} hidden ${props.tabs.length === 1 ? "tab" : "tabs"}`}
+            >
               {props.tabs.map((tab) => (
                 <HiddenTabMenuItem
                   key={tabRefKey(tab)}
@@ -118,16 +126,19 @@ function HiddenTabMenuItem(props: {
   const Icon = props.tab.icon;
   return (
     <CommandItem
+      className="h-8"
       value={tabRefKey(props.tab)}
       keywords={[displayName]}
       onSelect={props.onActivate}
     >
-      <span
-        aria-hidden
-        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/8"
-      >
-        {Icon === null ? null : <Icon className="size-4" />}
-      </span>
+      {Icon === null ? null : (
+        <span
+          aria-hidden
+          className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/8"
+        >
+          <Icon className="size-3.5" />
+        </span>
+      )}
       <TooltipWrapper
         label={displayName}
         side="right"

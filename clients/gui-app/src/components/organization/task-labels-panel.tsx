@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   useOrganization,
@@ -238,6 +239,12 @@ export function TaskLabelsPanel(props: {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
+      <EmptyLabelCatalog
+        surface={props.surface}
+        labels={labels}
+        search={search}
+        editor={editor}
+      />
       {shown.own.map((label) =>
         editor !== null && label.labelId === shown.editedLabelId ? (
           editorNode(editor, label.name)
@@ -301,7 +308,30 @@ export function TaskLabelsPanel(props: {
 }
 
 /** The task's labels as the panel reads them, and what the person may do. */
+function EmptyLabelCatalog(props: {
+  readonly surface: TaskLabelsSurface;
+  readonly labels: TaskLabels;
+  readonly search: string;
+  readonly editor: OpenEditor | null;
+}): ReactNode {
+  const { labels } = props;
+  if (
+    props.surface.kind !== "menu" ||
+    !labels.ready ||
+    labels.own.length !== 0 ||
+    labels.shared.length !== 0 ||
+    labels.imported !== undefined ||
+    props.search.trim() !== "" ||
+    props.editor !== null
+  )
+    return null;
+  return (
+    <p className="px-2 py-1 text-ui-xs text-muted-foreground">No labels yet</p>
+  );
+}
+
 interface TaskLabels {
+  readonly ready: boolean;
   /** The person's own labels, by name. */
   readonly own: readonly LabelDefinition[];
   /** Labels other people put on the task. */
@@ -320,6 +350,10 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
   const servedByCloud = useServedByCloud();
   const userId = organization?.userId ?? null;
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
+  const ready = useOrganizationView(
+    (view) => view?.ready === true && !view.authenticationRequired,
+    Object.is,
+  );
   const applied = useOrganizationView(
     (view) => view?.taskLabels[target.taskId]?.labels,
     Object.is,
@@ -333,6 +367,7 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
     applied !== undefined &&
     (target.canEdit || (target.poolLabelFallback && servedByCloud));
   return {
+    ready,
     own: (catalog ?? [])
       .filter((label) => label.kind === "custom" && label.ownerId === userId)
       // The host lists them in no particular order, so a new label would
@@ -561,15 +596,22 @@ function OwnLabelLine(props: {
         )}
       </button>
       {props.catalogEditable ? (
-        <Button
-          variant="muted"
-          size="icon-xs"
-          aria-label={`Edit ${props.label.name}`}
-          className="opacity-0 group-hover/label-line:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-          onClick={props.onEdit}
+        <TooltipWrapper
+          label={`Edit ${props.label.name}`}
+          side="right"
+          sideOffset={4}
+          align="center"
         >
-          <Pencil />
-        </Button>
+          <Button
+            variant="muted"
+            size="icon-xs"
+            aria-label={`Edit ${props.label.name}`}
+            className="opacity-0 group-hover/label-line:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+            onClick={props.onEdit}
+          >
+            <Pencil />
+          </Button>
+        </TooltipWrapper>
       ) : null}
     </div>
   );

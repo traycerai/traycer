@@ -2012,7 +2012,7 @@ describe("ResourceMonitorPopover", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resources" }));
     const trigger = screen
-      .getByText("Resident memory (RSS)")
+      .getByText("Memory", { selector: "span" })
       .closest('[data-slot="tooltip-trigger"]');
     if (!(trigger instanceof HTMLElement)) {
       throw new Error("Expected memory detail tooltip trigger");
@@ -2048,6 +2048,8 @@ describe("ResourceMonitorPopover", () => {
     ).not.toBeNull();
     expect(screen.getByText("RAM share: unavailable")).not.toBeNull();
     expect(screen.queryByRole("progressbar")).toBeNull();
+    const meterRow = screen.getByTestId("resource-cpu-bar").parentElement;
+    expect(meterRow?.className.split(" ")).not.toContain("mt-3");
     expect(screen.queryByText("0 B")).toBeNull();
   });
 
@@ -2124,7 +2126,10 @@ describe("ResourceMonitorPopover", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resources" }));
 
-    expect(screen.getByText("Proportional memory (PSS)")).not.toBeNull();
+    expect(screen.getByText("Memory", { selector: "span" })).not.toBeNull();
+    expect(screen.getByText("Proportional memory (PSS)").className).toContain(
+      "md:hidden",
+    );
     // The host tree's PSS, not its 1 GB resident set.
     expect(screen.getByText("512 MB")).not.toBeNull();
     expect(screen.queryByText("1.0 GB")).toBeNull();
@@ -5139,7 +5144,8 @@ describe("ResourceMonitorPopover · host picker", () => {
     );
     expect(
       screen.getByRole("option", {
-        name: "the host Personal · Remote computer",
+        // Two hosts here have one name, so the start of the id follows it.
+        name: /^the host ?b Personal · Remote computer$/,
       }),
     ).not.toBeNull();
   });

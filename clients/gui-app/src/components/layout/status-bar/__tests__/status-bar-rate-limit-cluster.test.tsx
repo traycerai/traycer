@@ -50,6 +50,7 @@ import type { ConfiguredRateLimitProvider } from "@/hooks/rate-limits/use-config
 import type { RateLimitProfileSelection } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import { windowPercentText } from "@/lib/rate-limits/status-bar-window-text";
 import { providerDisplayName } from "@/lib/provider-ordering";
+import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
 import { useRateLimitPopoverStore } from "@/stores/rate-limits/rate-limit-popover-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -58,6 +59,9 @@ import {
 
 interface MockState {
   mobile: boolean;
+  focusedProvider: "codex" | null;
+  focusedHost: string;
+  focusedProfile: string | null;
   cluster: StatusBarRateLimitClusterModel;
   refresh: StatusBarRateLimitRefreshModel;
   retryTargets: ReadonlyArray<StatusBarScheduledTransientRead>;
@@ -82,6 +86,9 @@ const EPISODE = 1_700_000_000_000;
 
 const mocks = vi.hoisted<MockState>(() => ({
   mobile: true,
+  focusedProvider: null,
+  focusedHost: "host-a",
+  focusedProfile: null,
   cluster: { kind: "no-providers" },
   refresh: {
     ephemeralTargets: [],
@@ -98,6 +105,18 @@ const mocks = vi.hoisted<MockState>(() => ({
 
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mocks.mobile,
+}));
+vi.mock("@/hooks/command-palette/use-focused-composer-entry", () => ({
+  useFocusedComposerEntry: () =>
+    mocks.focusedProvider === null
+      ? null
+      : {
+          hostClient: { getActiveHostId: () => mocks.focusedHost },
+          catalogSelection: {
+            harnessId: mocks.focusedProvider,
+            profileId: mocks.focusedProfile,
+          },
+        },
 }));
 
 vi.mock(
@@ -252,6 +271,9 @@ function renderCluster(props: {
 
 beforeEach(() => {
   mocks.mobile = true;
+  mocks.focusedProvider = null;
+  mocks.focusedHost = "host-a";
+  mocks.focusedProfile = null;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   // The retry bound's floor is the WINDOW's, and one vitest file is one
   // window, so a row that stamped a bound would otherwise hand it to the next
@@ -300,6 +322,172 @@ afterEach(() => {
 });
 
 describe("desktop usage", () => {
+  it.each(["another host", "no composer"])(
+    "does not claim an active profile with %s",
+    (situation) => {
+      mocks.mobile = false;
+      mocks.focusedProvider = situation === "no composer" ? null : "codex";
+      mocks.focusedHost = "host-b";
+      mocks.cluster = {
+        kind: "segments",
+        segments: [
+          segmentFixture("codex", {
+            ...windowFixture({ windowKey: "codex:primary", usedPercent: 23 }),
+            severity: "healthy",
+          }),
+        ],
+      };
+      renderCluster({});
+      fireEvent.click(screen.getByRole("button", { name: "Usage" }));
+      expect(useRateLimitPopoverStore.getState().revealProfile).toBeNull();
+    },
+  );
+
+  it.each([
+    ["work", "Work"],
+    ["old-work", "Work"],
+    ["personal", "Personal"],
+  ])("resolves the active profile %s on the watched host", (pin, label) => {
+    mocks.mobile = false;
+    mocks.focusedProvider = "codex";
+    mocks.focusedProfile = pin;
+    const profile = (id: string, aliases: readonly string[]) =>
+      pinProfile({
+        profileId: id,
+        label: id,
+        kind: "managed",
+        enabled: true,
+        authStatus: "authenticated",
+        aliases,
+        personNotice: null,
+        terminalOnThisComputer: false,
+        otherNames: [],
+      });
+    const segment = (id: string, name: string) => ({
+      ...segmentFixture("codex", {
+        ...windowFixture({ windowKey: "codex:primary", usedPercent: 23 }),
+        severity: "healthy" as const,
+      }),
+      profileId: id,
+      account: { profileId: id, label: name, accentColor: null },
+    });
+    mocks.cluster = {
+      kind: "segments",
+      segments: [segment("work", "Work"), segment("personal", "Personal")],
+    };
+    renderCluster({
+      providers: [
+        {
+          providerId: "codex",
+          lane: "ephemeralProcess",
+          profiles: [profile("work", ["old-work"]), profile("personal", [])],
+          fetchEligibility: { ambient: true, managedProfiles: true },
+        },
+      ],
+    });
+    const trigger = screen.getByRole("button", {
+      name: `Usage · Codex · ${label} · 23% used`,
+    });
+    fireEvent.click(trigger);
+    expect(useRateLimitPopoverStore.getState().revealProfile?.profileId).toBe(
+      label === "Work" ? "work" : "personal",
+    );
+  });
+
+  it("keeps the active provider's reading when another provider fails", () => {
+    mocks.mobile = false;
+    mocks.focusedProvider = "codex";
+    const window = {
+      ...windowFixture({ windowKey: "codex:primary", usedPercent: 23 }),
+      severity: "healthy" as const,
+    };
+    mocks.cluster = {
+      kind: "segments",
+      segments: [
+        segmentFixture("codex", window),
+        { ...segmentFixture("grok", null), state: "transient" },
+      ],
+    };
+    renderCluster({});
+    const trigger = screen.getByRole("button", {
+      name: "Usage · Codex · 23% used · Another provider couldn’t load",
+    });
+    expect(trigger.textContent).toContain("Usage · Codex · 23% used");
+    useRateLimitPopoverStore.setState({ activeTab: "codex" });
+    fireEvent.click(trigger);
+    expect(useRateLimitPopoverStore.getState().activeTab).toBe("overview");
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "grok",
+      profileId: null,
+    });
+  });
+
+  it("keeps focus on Usage across failure and gives a same-provider failure its own action", () => {
+    mocks.mobile = false;
+    mocks.focusedProvider = "codex";
+    mocks.focusedProfile = "personal";
+    const healthy = {
+      ...segmentFixture(
+        "codex",
+        windowFixture({ windowKey: "codex:primary", usedPercent: 90 }),
+      ),
+      profileId: "personal",
+    };
+    const failed = {
+      ...segmentFixture("codex", null),
+      profileId: "work",
+      state: "transient" as const,
+    };
+    const otherFailed = {
+      ...segmentFixture("grok", null),
+      state: "transient" as const,
+    };
+    mocks.cluster = { kind: "segments", segments: [healthy] };
+    const view = renderCluster({});
+    const trigger = screen.getByTestId("status-bar-rate-limit-trigger");
+    trigger.focus();
+    mocks.cluster = {
+      kind: "segments",
+      segments: [healthy, failed, otherFailed],
+    };
+    view.rerenderCluster();
+    expect(screen.getByTestId("status-bar-rate-limit-trigger")).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-label")).toContain(
+      "Another profile couldn’t load",
+    );
+    mocks.cluster = { kind: "segments", segments: [healthy] };
+    view.rerenderCluster();
+    expect(document.activeElement).toBe(trigger);
+    mocks.cluster = {
+      kind: "segments",
+      segments: [healthy, failed, otherFailed],
+    };
+    view.rerenderCluster();
+    const warning = screen.getByRole("button", {
+      name: "Review usage failures",
+    });
+    expect(warning.getAttribute("aria-description")).toContain(
+      "2 failed profiles",
+    );
+    fireEvent.click(warning);
+    expect(useRateLimitPopoverStore.getState().activeTab).toBe("overview");
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "codex",
+      profileId: "work",
+    });
+    fireEvent.click(warning);
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "grok",
+      profileId: null,
+    });
+    expect(trigger.getAttribute("data-state")).toBe("open");
+    mocks.cluster = { kind: "segments", segments: [healthy] };
+    view.rerenderCluster();
+    expect(screen.getByTestId("status-bar-rate-limit-trigger")).toBe(trigger);
+    expect(trigger.getAttribute("data-state")).toBe("open");
+  });
+
   it("opens usage from a single neutral item, and names a provider only when it needs attention", () => {
     mocks.mobile = false;
     mocks.cluster = {
@@ -332,7 +520,9 @@ describe("desktop usage", () => {
     };
     view.rerenderCluster();
     expect(
-      screen.getByRole("button", { name: "Usage · Codex · Couldn’t load" }),
+      screen.getByRole("button", {
+        name: "Usage · Another provider couldn’t load",
+      }),
     ).not.toBeNull();
   });
 });
@@ -499,7 +689,9 @@ describe("<StatusBarRateLimitCluster />", () => {
     };
     renderCluster({});
     fireEvent.click(
-      screen.getByRole("button", { name: "Usage · Claude Code · Near limit" }),
+      screen.getByRole("button", {
+        name: "Usage · Claude Code · Near limit · Another provider couldn’t load",
+      }),
     );
     expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
       providerId: "claude-code",

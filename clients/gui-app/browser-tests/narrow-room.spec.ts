@@ -25,6 +25,16 @@ for (const appearance of ["", "?touch"]) {
   });
 }
 
+test("a menu with a long item fits a window at whose edge it opens", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 340, height: 500 });
+  await page.goto(`${fixture("narrow-room")}?end`);
+  await page.getByRole("button", { name: "Open" }).click();
+
+  await expectOnScreen(page, page.getByRole("menu"));
+});
+
 test("a submenu fits in the room beside its menu", async ({ page }) => {
   await page.setViewportSize({ width: 560, height: 500 });
   await page.goto(fixture("narrow-room"));
@@ -91,3 +101,33 @@ test("a Back field with room keeps its search icon", async ({ page }) => {
   await page.goto(`${fixture("narrow-room")}?back=320`);
   await expect(page.locator(".lucide-search")).toBeVisible();
 });
+
+for (const forcedColors of ["none", "active"] as const) {
+  test(`the clear button shows its own focus inside the field (forced colors: ${forcedColors})`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ forcedColors });
+    await page.setViewportSize({ width: 1200, height: 500 });
+    await page.goto(`${fixture("narrow-room")}?back=320`);
+    const field = page.getByRole("combobox");
+    await field.fill("one");
+    const clear = page.getByRole("button", { name: "Clear search" });
+    const edge = () =>
+      clear.evaluate((button) => {
+        const { boxShadow, outlineStyle, outlineWidth } =
+          getComputedStyle(button);
+        return { boxShadow, outline: `${outlineStyle} ${outlineWidth}` };
+      });
+    const rest = await edge();
+
+    // Past Back.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(clear).toBeFocused();
+    await expect.poll(edge).not.toEqual(rest);
+
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("");
+  });
+}

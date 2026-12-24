@@ -285,12 +285,17 @@ describe("<SelectedRepoChanges /> module section state", () => {
 
     expect(screen.getByTestId("git-single-repo-changes")).toBeDefined();
     expect(screen.queryByTestId("git-module-header-root")).toBeNull();
-    expect(screen.getByRole("textbox", { name: "Filter files" })).toBeDefined();
+    expect(
+      screen.getByRole("textbox", { name: "Search changed files" }),
+    ).toBeDefined();
     expect(screen.getByText("src/root-working.ts")).toBeDefined();
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Filter files" }), {
-      target: { value: "development" },
-    });
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Search changed files" }),
+      {
+        target: { value: "development" },
+      },
+    );
     act(() => {
       vi.advanceTimersByTime(200);
     });
@@ -418,7 +423,7 @@ describe("<SelectedRepoChanges /> module section state", () => {
 
     fireEvent.change(
       screen.getByRole("textbox", {
-        name: "Filter submodules and files",
+        name: "Search submodules and files",
       }),
       { target: { value: "needle" } },
     );
@@ -433,7 +438,7 @@ describe("<SelectedRepoChanges /> module section state", () => {
     ).toBe("true");
     expect(screen.getByText("src/needle.ts")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
 
     expect(
       screen

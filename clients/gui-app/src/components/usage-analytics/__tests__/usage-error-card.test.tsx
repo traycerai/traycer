@@ -134,7 +134,7 @@ describe("UsageErrorCard", () => {
     expect(screen.getByText("sqlite: database is locked")).not.toBeNull();
   });
 
-  it("shows nothing of a cause written for the host's log", () => {
+  it("keeps a cause written for the host's log under Show details", () => {
     render(
       <UsageErrorCard
         error={rpcError(
@@ -145,6 +145,8 @@ describe("UsageErrorCard", () => {
       />,
     );
     expect(screen.getByText("Try again in a moment.")).not.toBeNull();
-    expect(screen.queryByText(/503/)).toBeNull();
+    const details = screen.getByText(/503/).closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).toContain("Show details");
   });
 });

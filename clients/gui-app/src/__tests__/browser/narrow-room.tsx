@@ -84,7 +84,9 @@ const back = query.get("back");
 createRoot(root).render(
   <TooltipProvider>
     {back === null ? (
-      <Menu />
+      <div className={query.has("end") ? "flex justify-end" : undefined}>
+        <Menu />
+      </div>
     ) : (
       <BackField
         width={Number(back)}

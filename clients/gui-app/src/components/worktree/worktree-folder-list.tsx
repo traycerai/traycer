@@ -55,6 +55,15 @@ export function WorktreeFolderList(props: WorktreeFolderListProps): ReactNode {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const selectedRowKey =
     props.selectedRow === null ? null : worktreeRowKey(props.selectedRow);
+  const selectedRow = props.rows.find(
+    (row) =>
+      worktreeRowKey(row) === selectedRowKey &&
+      props.rowBadge(row)?.disabled !== true,
+  );
+  const initialValue =
+    selectedRow === undefined
+      ? undefined
+      : `${formatGitWorktreeLabel(selectedRow)} ${props.secondaryLabel(selectedRow)} ${selectedRow.runningDir}`;
 
   useEffect(() => {
     if (selectedRowKey === null) return;
@@ -81,7 +90,11 @@ export function WorktreeFolderList(props: WorktreeFolderListProps): ReactNode {
     >
       <DropdownMenuLabel>Folders</DropdownMenuLabel>
       <FilePathRevealProvider>
-        <Command variant="embedded" selection="flat">
+        <Command
+          variant="embedded"
+          selection="flat"
+          defaultValue={initialValue}
+        >
           <CommandInput
             ref={searchInputRef}
             placeholder="Search repo, branch, or path…"

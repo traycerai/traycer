@@ -464,7 +464,9 @@ describe("overlay cap and scroll classes", () => {
     );
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
     expect(screen.getByText("Show offline hosts")).toBeTruthy();
-    await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /^Open links on(?: .+)?$/ }),
+    );
     expect(await screen.findByText("Follow task host")).toBeTruthy();
     const submenu = requireElement(
       document.querySelector("[data-slot='dropdown-menu-sub-content']"),

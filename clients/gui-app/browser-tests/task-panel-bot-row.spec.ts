@@ -41,6 +41,7 @@ interface BotRowProbe {
   readonly settingsOpenFor: () => string | null;
   readonly clickedControls: () => ReadonlyArray<string>;
   readonly reset: () => void;
+  readonly setTheme: (mode: "light" | "dark") => void;
   readonly retitleSurfaceBot: (title: string) => void;
 }
 
@@ -161,6 +162,40 @@ test('a click at the "…" opens the actions menu, and Edit bot opens settings w
   await expect.poll(() => settingsOpenFor(page)).toBe(IDLE_BOT_ID);
   await nextFrames(page, 2);
   expect(await openedBotIds(page)).toEqual([]);
+});
+
+test("the bot actions menu opens beyond the panel row in light and dark", async () => {
+  const testInfo = test.info();
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((mode) => {
+      window.__botRowProbe?.setTheme(mode);
+    }, theme);
+    const nameBox = await row
+      .getByRole("button", { name: IDLE_BOT_NAME, exact: true })
+      .boundingBox();
+    await clickWhileHovering(
+      page,
+      row,
+      row.getByTestId(`epic-sidebar-more-${IDLE_BOT_ID}`),
+    );
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await expect(menu).toHaveAttribute("data-side", "right");
+    const menuBox = await menu.boundingBox();
+    if (nameBox === null || menuBox === null)
+      throw new Error("Menu or name is missing");
+    expect(menuBox.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
+    await page.screenshot({
+      path: testInfo.outputPath(`bot-menu-${theme}.png`),
+      animations: "disabled",
+      timeout: 10_000,
+    });
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  }
+  await page.evaluate(() => window.__botRowProbe?.setTheme("light"));
 });
 
 test('choosing New thread from the "…" menu does not open the bot', async () => {

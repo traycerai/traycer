@@ -79,6 +79,7 @@ import {
 } from "@/hooks/host/use-host-queries";
 import { providerRateLimitQueryOptions } from "@/hooks/host/provider-rate-limit-query-options";
 import {
+  isTransientUnavailableReason,
   mapResponseToProviderRateLimitEnvelope,
   type ProviderRateLimitEnvelope,
 } from "@/lib/rate-limits/rate-limit-envelope";
@@ -586,6 +587,7 @@ export function RateLimitPopover({
           (target.closest('[data-testid="confirm-destructive-dialog"]') !==
             null ||
             target.closest('[data-slot="dialog-overlay"]') !== null ||
+            target.closest("[data-usage-failure-trigger]") !== null ||
             // The host switcher's own list is a nested Radix popover, so it
             // portals OUTSIDE this content and every click in it reads as an
             // interaction outside. Without this, opening the picker closed the
@@ -1114,6 +1116,7 @@ function RateLimitPopoverScopedBody({
           onClose={onClose}
         />
         <div className="min-h-0 min-w-0 overflow-y-auto p-3">
+          <StatusBarUsageRefreshSlot />
           {resolvedTab === "overview" ? (
             <RateLimitOverview
               railTabs={railTabs}
@@ -1461,7 +1464,6 @@ function RateLimitRail({
           );
         })}
       </div>
-      <StatusBarUsageRefreshSlot />
       {refreshAll === null ? null : (
         <RefreshIconButton
           onRefresh={refreshAll}
@@ -2161,6 +2163,19 @@ function SingleProfileRateLimitProviderBlock({
     isFetching: query.isFetching,
     refetch: query.refetch,
   });
+  const retryPending = useRef(false);
+  const retryUsage = (): void => {
+    if (retryPending.current || isRefreshing) return;
+    retryPending.current = true;
+    void refresh().then(
+      () => {
+        retryPending.current = false;
+      },
+      () => {
+        retryPending.current = false;
+      },
+    );
+  };
   const queryState: ProviderRateLimitQueryState = {
     isPending: query.isPending,
     isFetching: query.isFetching,
@@ -2257,6 +2272,7 @@ function SingleProfileRateLimitProviderBlock({
         profileId={null}
         openOpenCodeModelProviders={openOpenCodeModelProviders}
         onSignIn={onSignIn}
+        onRetry={fetchEligible ? retryUsage : null}
       />
     </div>
   );
@@ -2475,11 +2491,12 @@ function ProfileRateLimitProviderBlock({
               }
               variant={variant}
               query={queries[index]}
-              foldedLocalUsage={
+              foldedLocalQuery={
                 target === foldedLocalSignIn
-                  ? passiveQueries[passiveTargets.length]?.data
+                  ? passiveQueries[passiveTargets.length]
                   : undefined
               }
+              foldedLocalFetchEligible={fetchEligibility.ambient}
               openOpenCodeModelProviders={openOpenCodeModelProviders}
               profileEnablementAvailable={profileEnablementAvailable}
               profileEnablementPending={profileEnablementPending(
@@ -2590,6 +2607,7 @@ function ProfileInventoryUsage(props: {
   readonly profileId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly onSignIn: () => void;
+  readonly onRetry: (() => void) | null;
 }): ReactNode {
   const { profile } = props;
   const notice = profileInventoryNotice(profile);
@@ -2640,6 +2658,7 @@ function RateLimitProviderProfileUsageMessage({
   profileId,
   openOpenCodeModelProviders,
   onSignIn,
+  onRetry,
 }: {
   readonly profile: ProviderProfile | null;
   readonly isFetching: boolean;
@@ -2650,6 +2669,7 @@ function RateLimitProviderProfileUsageMessage({
   readonly profileId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly onSignIn: () => void;
+  readonly onRetry: (() => void) | null;
 }): ReactNode {
   const canSignIn = useProfileUsageSignInAvailability(profile, state);
   if (
@@ -2684,6 +2704,8 @@ function RateLimitProviderProfileUsageMessage({
       variant={variant}
       profileId={profileId}
       openModelProvidersAction={openOpenCodeModelProviders}
+      onRetry={onRetry}
+      retrying={isFetching}
     />
   );
 }
@@ -2868,7 +2890,8 @@ function RateLimitProviderProfileRow({
   onSetShownOnStrip,
   variant,
   query,
-  foldedLocalUsage,
+  foldedLocalQuery,
+  foldedLocalFetchEligible,
   openOpenCodeModelProviders,
   profileEnablementAvailable,
   profileEnablementPending,
@@ -2895,15 +2918,12 @@ function RateLimitProviderProfileRow({
   readonly profileEnablementPending: boolean;
   readonly profileEnablementDisabledReason: string | null;
   readonly onSetProfileEnabled: (enabled: boolean) => void;
-  readonly foldedLocalUsage: ProviderRateLimitEnvelope | undefined;
-  readonly query: {
-    readonly isPending: boolean;
-    readonly isFetching: boolean;
-    readonly isError: boolean;
-    readonly data: ProviderRateLimitEnvelope | undefined;
-  };
+  readonly foldedLocalQuery: RateLimitProfileQuery | undefined;
+  readonly foldedLocalFetchEligible: boolean;
+  readonly query: RateLimitProfileQuery;
 }): ReactNode {
   const client = useHostClient();
+  const fetchScope = useProviderRateLimitFetchScope();
   const refreshProfileStatus =
     useProvidersRefreshProfileStatusForClient(client);
   const cardRef = useRevealedProfileCard(
@@ -2919,11 +2939,43 @@ function RateLimitProviderProfileRow({
     fetchEligible,
     refetch: null,
   });
-  const displayedUsage = newestFoldedAccountUsage(query.data, foldedLocalUsage);
+  const retryPending = useRef(false);
+  const { displayedUsage, localDisplayed, displayedQuery, displayedEligible } =
+    chooseDisplayedProfileUsage(
+      query,
+      foldedLocalQuery,
+      fetchEligible,
+      foldedLocalFetchEligible,
+    );
+  const retryUsage = (): void => {
+    if (!displayedEligible || displayedQuery.isFetching || retryPending.current)
+      return;
+    retryPending.current = true;
+    const read =
+      rateLimitFetchLane(providerId) === "ephemeralProcess"
+        ? fetchProviderRateLimits(
+            fetchScope,
+            {
+              providerId,
+              accountContext: DEFAULT_ACCOUNT_CONTEXT,
+              profileId: localDisplayed ? null : profileId,
+            },
+            { force: true },
+          )
+        : displayedQuery.refetch();
+    void refetchProvidersListAfterRefresh(fetchScope, [read]).then(
+      () => {
+        retryPending.current = false;
+      },
+      () => {
+        retryPending.current = false;
+      },
+    );
+  };
   const queryState: ProviderRateLimitQueryState = {
-    isPending: query.isPending,
-    isFetching: query.isFetching,
-    isError: query.isError,
+    isPending: displayedQuery.isPending,
+    isFetching: displayedQuery.isFetching,
+    isError: displayedQuery.isError,
     envelope: displayedUsage,
   };
   const state = resolvePopoverProviderRateLimitState(queryState);
@@ -2966,7 +3018,9 @@ function RateLimitProviderProfileRow({
                 ? profile.usageUpdatedAt
                 : (displayedUsage?.lastGoodAt ?? null)
             }
-            refreshing={query.isFetching || refreshProfileStatus.isPending}
+            refreshing={
+              displayedQuery.isFetching || refreshProfileStatus.isPending
+            }
             signedOut={signedOutWithoutUsage}
             notChecked={disabledWithoutUsage}
           />
@@ -2988,7 +3042,7 @@ function RateLimitProviderProfileRow({
       </div>
       <ProfileInventoryUsage
         profile={profile}
-        isFetching={query.isFetching}
+        isFetching={displayedQuery.isFetching}
         disabledWithoutUsage={disabledWithoutUsage}
         signedOutWithoutUsage={signedOutWithoutUsage}
         state={state}
@@ -2996,9 +3050,42 @@ function RateLimitProviderProfileRow({
         profileId={profileId}
         openOpenCodeModelProviders={openOpenCodeModelProviders}
         onSignIn={onSignIn}
+        onRetry={displayedEligible ? retryUsage : null}
       />
     </div>
   );
+}
+
+interface RateLimitProfileQuery {
+  readonly isPending: boolean;
+  readonly isFetching: boolean;
+  readonly isError: boolean;
+  readonly data: ProviderRateLimitEnvelope | undefined;
+  readonly refetch: () => Promise<unknown>;
+}
+
+function chooseDisplayedProfileUsage(
+  query: RateLimitProfileQuery,
+  local: RateLimitProfileQuery | undefined,
+  fetchEligible: boolean,
+  localFetchEligible: boolean,
+): {
+  readonly displayedUsage: ProviderRateLimitEnvelope | undefined;
+  readonly localDisplayed: boolean;
+  readonly displayedQuery: RateLimitProfileQuery;
+  readonly displayedEligible: boolean;
+} {
+  const displayedUsage = newestFoldedAccountUsage(query.data, local?.data);
+  const localDisplayed =
+    local !== undefined &&
+    displayedUsage === local.data &&
+    displayedUsage !== undefined;
+  return {
+    displayedUsage,
+    localDisplayed,
+    displayedQuery: localDisplayed ? local : query,
+    displayedEligible: localDisplayed ? localFetchEligible : fetchEligible,
+  };
 }
 
 /**
@@ -3253,11 +3340,15 @@ function RateLimitProviderBody({
   variant,
   profileId,
   openModelProvidersAction,
+  onRetry,
+  retrying,
 }: {
   readonly state: PopoverProviderRateLimitState;
   readonly variant: PopoverBlockVariant;
   readonly profileId: string | null;
   readonly openModelProvidersAction: () => void;
+  readonly onRetry: (() => void) | null;
+  readonly retrying: boolean;
 }): ReactNode {
   switch (state.kind) {
     case "cold":
@@ -3266,6 +3357,8 @@ function RateLimitProviderBody({
       return (
         <RateLimitErrorMessage
           message="Couldn't load usage limits right now."
+          onRetry={onRetry}
+          retrying={retrying}
           reportContext={createReportIssueContext({
             title: "Couldn't load usage limits",
             message: null,
@@ -3287,6 +3380,10 @@ function RateLimitProviderBody({
         <div className="flex flex-col items-start gap-1.5">
           <RateLimitErrorMessage
             message={`Usage limits unavailable - ${formatUnavailableReason(state.reason)}`}
+            onRetry={
+              isTransientUnavailableReason(state.reason) ? onRetry : null
+            }
+            retrying={retrying}
             reportContext={createReportIssueContext({
               title: "Usage limits unavailable",
               message: null,
@@ -3304,16 +3401,34 @@ function RateLimitProviderBody({
       // Degraded (stale, latest poll failed): dim the reading in place rather
       // than replacing it with an error.
       return (
-        <div className={cn(state.degraded && "opacity-60")}>
-          <ProviderRateLimitDetail
-            data={state.data}
-            variant={variant}
-            codexResetAction={resolveCodexResetCreditAction(
-              state.data.provider,
-              profileId,
-              variant === "popover-detail",
-            )}
-          />
+        <div className="flex flex-col items-start gap-1.5">
+          <div className={cn(state.degraded && "opacity-60")}>
+            <ProviderRateLimitDetail
+              data={state.data}
+              variant={variant}
+              codexResetAction={resolveCodexResetCreditAction(
+                state.data.provider,
+                profileId,
+                variant === "popover-detail",
+              )}
+            />
+          </div>
+          {state.degraded ? (
+            <div className="flex flex-wrap items-center gap-2 text-ui-xs text-muted-foreground">
+              <span>Couldn’t refresh usage.</span>
+              {onRetry === null ? null : (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={onRetry}
+                  disabled={retrying}
+                >
+                  Retry
+                </Button>
+              )}
+            </div>
+          ) : null}
         </div>
       );
   }
@@ -3606,6 +3721,8 @@ function TraycerRateLimitBody({
       return (
         <RateLimitErrorMessage
           message="Couldn't load your Traycer subscription right now."
+          onRetry={null}
+          retrying={false}
           reportContext={createReportIssueContext({
             title: "Couldn't load your Traycer subscription",
             message: null,
@@ -3632,28 +3749,38 @@ function TraycerRateLimitBody({
   }
 }
 
-// No inline retry action here - the block's own header refresh icon (detail
-// tab) or the rail's "Refresh all" (Overview) already covers it, so a second
-// retry control right below the message would just be a redundant control
-// for the same action.
 function RateLimitErrorMessage({
   message,
   reportContext,
+  onRetry,
+  retrying,
 }: {
   readonly message: string;
   readonly reportContext: ReportIssueContext | null;
+  readonly onRetry: (() => void) | null;
+  readonly retrying: boolean;
 }): ReactNode {
-  if (reportContext === null) {
-    return <p className="text-ui-xs text-muted-foreground">{message}</p>;
-  }
   return (
-    <div className="flex items-center gap-2 text-ui-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-2 text-ui-xs text-muted-foreground">
       <span>{message}</span>
-      <ReportIssueAction
-        context={reportContext}
-        presentation="link"
-        className={undefined}
-      />
+      {onRetry === null ? null : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={onRetry}
+          disabled={retrying}
+        >
+          Retry
+        </Button>
+      )}
+      {reportContext === null ? null : (
+        <ReportIssueAction
+          context={reportContext}
+          presentation="link"
+          className={undefined}
+        />
+      )}
     </div>
   );
 }

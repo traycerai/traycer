@@ -53,10 +53,10 @@ export function GitChangedFileStats(props: RowStatsProps): ReactNode {
       className={cn("shrink-0 items-center gap-1.5", props.className)}
       data-testid="git-changed-file-stats"
     >
-      <span className="shrink-0 text-ui-xs font-medium tabular-nums text-success">
+      <span className="shrink-0 text-ui-xs font-medium tabular-nums text-success git-ink-success">
         +{props.file.insertions}
       </span>
-      <span className="shrink-0 text-ui-xs font-medium tabular-nums text-destructive">
+      <span className="shrink-0 text-ui-xs font-medium tabular-nums text-destructive git-ink-removed">
         -{props.file.deletions}
       </span>
       {props.file.isBinary ? (
@@ -171,15 +171,11 @@ function PanelRowContent(props: {
       <MiddleTruncatedFileName
         fileName={metadata.fileName}
         ranges={fileNameRanges}
-        className={hasDirectory ? "shrink" : "flex-1"}
+        className="flex-1"
       />
       {hasDirectory ? (
-        // The file name comes first: the folder takes only what is left over,
-        // and wraps out of this one-line box when that is under six
-        // characters.
-        <span className="flex h-lh min-w-0 flex-1 basis-0 flex-wrap overflow-hidden text-ui-xs text-muted-foreground">
-          <span aria-hidden className="h-lh w-0" />
-          <StartTruncatedText className="block w-0 min-w-[6ch] flex-1">
+        <span className="min-w-[4ch] max-w-[30%] shrink overflow-hidden text-ui-xs text-muted-foreground">
+          <StartTruncatedText className="block min-w-0">
             <HighlightedText
               text={metadata.directoryName}
               ranges={directoryRanges}
@@ -189,17 +185,7 @@ function PanelRowContent(props: {
       ) : null}
       {props.trailing}
       {props.showStats ? (
-        <GitChangedFileStats
-          file={props.file}
-          className={cn(
-            "pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded bg-background/95 px-1 py-0.5 shadow-sm group-hover:flex group-focus-visible:flex",
-            // A coarse pointer never hovers, so the overlay above would never
-            // appear and the row's +/- counts would be mobile-only invisible.
-            // Render them in flow at the end of the row instead: nothing is
-            // covered, and the directory name simply truncates sooner.
-            "pointer-coarse:static pointer-coarse:flex pointer-coarse:translate-y-0 pointer-coarse:bg-transparent pointer-coarse:px-0 pointer-coarse:shadow-none",
-          )}
-        />
+        <GitChangedFileStats file={props.file} className="flex" />
       ) : null}
     </>
   );

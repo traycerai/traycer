@@ -785,6 +785,22 @@ describe("notification desktop-pass design corrections", () => {
       });
     });
 
+    it("does not claim nothing matches while a filtered approval is visible", async () => {
+      applyHostSnapshot(
+        [
+          hostPrompt("blocking", 200, null),
+          hostDone("done", 90, null, "Done task"),
+        ],
+        { unreadCount: 2, attentionCount: 1 },
+      );
+      useNotificationsPopoverStore.setState({
+        severities: new Set(["needs_action"]),
+      });
+      renderPopoverRouter(noopFilterMenuOpenChange);
+      expect(await screen.findByText("Needs action task")).not.toBeNull();
+      expect(screen.queryByText("No notifications match")).toBeNull();
+    });
+
     it("marks unread prompts read without resolving their workflow", async () => {
       applyHostSnapshot(
         [
