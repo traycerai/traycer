@@ -23,8 +23,8 @@ type ResetListener = (
 /**
  * A WebContents that models Electron's real throttling state: one boolean,
  * `true` by default, that `get` and `set` share. `setCalls` counts every call
- * that reaches Electron, because each one re-shows a hidden widget whatever
- * the value.
+ * that reaches Electron, because one that turns throttling off shows a hidden
+ * page.
  */
 class FakeWebContents implements BackgroundRenderingWindow {
   throttling = true;

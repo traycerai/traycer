@@ -65,7 +65,10 @@ import {
   sandboxSetupProposalStamp,
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import type { SandboxSetupSubscribeServerFrame } from "@traycer/protocol/host/sandbox-setup";
+import type {
+  SandboxSetupSubscribeServerFrame,
+  SandboxSetupSubscribeServerFrameV10,
+} from "@traycer/protocol/host/sandbox-setup";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type {
   SandboxSetupBuild,
@@ -111,7 +114,11 @@ import type {
 } from "../sandbox-setup-account";
 
 type FakeSessionContract = IStreamSession & {
-  emit(frame: SandboxSetupSubscribeServerFrame): void;
+  emit(
+    frame:
+      | SandboxSetupSubscribeServerFrame
+      | SandboxSetupSubscribeServerFrameV10,
+  ): void;
   closed: boolean;
 };
 
@@ -212,7 +219,11 @@ class FakeSetupSession implements FakeSessionContract {
     this.closed = true;
   }
 
-  emit(frame: SandboxSetupSubscribeServerFrame): void {
+  emit(
+    frame:
+      | SandboxSetupSubscribeServerFrame
+      | SandboxSetupSubscribeServerFrameV10,
+  ): void {
     const envelope: StreamFrameEnvelope = { ...frame };
     this.frameHandler(envelope, null);
   }
@@ -625,7 +636,7 @@ function makeQueryClient(): QueryClient {
 
 function TranscriptCards() {
   const transcript = useContext(SandboxSetupTranscriptContext);
-  return transcript?.cards?.(new Set()) ?? null;
+  return transcript?.cards(new Set()) ?? null;
 }
 
 function nextSetupAccountRead(operation: string): Promise<void> {
@@ -1717,6 +1728,62 @@ describe("sandbox setup task transcript projection", () => {
     client.clear();
   });
 
+  it("draws an older host's cards and nothing for the tool switches its frame still carries", async () => {
+    installLegendListViewportMetrics();
+    installLegendListTestClock();
+    onTestFinished(restoreLegendListTestClock);
+    const rows = transcriptListRows({
+      window: null,
+      rendered: [makeMessageAt(1, "user", 10)],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const olderHostFrame: SandboxSetupSubscribeServerFrameV10 = {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: {
+        cards: [sandboxSetupOfferCards.unlinked],
+        toolSwitches: [
+          {
+            switchId: "switch-1",
+            createdAt: 0,
+            changes: [{ tool: "node", previous: "20.0.0", current: "22.0.0" }],
+          },
+        ],
+      },
+    };
+    const sessionReady = nextSession();
+    const client = makeQueryClient();
+    render(
+      transcriptTreeOf(
+        true,
+        "creator-chat",
+        client,
+        <div style={{ height: 700, width: 800 }}>
+          <ChatTimeline
+            oldHistory={null}
+            rows={rows}
+            taskTitle="Test transcript"
+            backgroundToolBlockIds={new Set<string>()}
+            getMessageActions={() => null}
+            nextStepActions={null}
+            listRef={{ current: null }}
+            isTranscriptWindowInvalidated={false}
+            className="h-full"
+          />
+        </div>,
+      ),
+    );
+    const session = await sessionReady;
+
+    act(() => session.emit(olderHostFrame));
+
+    expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
+    await settleLegendList();
+    expect(screen.queryByText("Tools updated")).toBeNull();
+    client.clear();
+  });
+
   it("leaves the cards and every unchanged timeline row unrendered when the tile re-renders for a streamed delta", async () => {
     // The list's fake clock would hold the query observers' timer-scheduled
     // notifications back; run them inline.
@@ -1849,9 +1916,9 @@ describe("a saved setup's line in the chat", () => {
     state.builds = builds;
   }
 
-  function running(versionId: string): SandboxSetupSettings["running"] {
+  function running(): SandboxSetupSettings["running"] {
     return {
-      versionId,
+      versionId: sandboxSetupProposalStamp.versionId,
       approvalNumber: 3,
       buildNumber: 1,
       heldLock: null,
@@ -1977,79 +2044,115 @@ describe("a saved setup's line in the chat", () => {
   });
 
   const HAS_TOOLS = "Image ready · this sandbox now has the tools";
+  const SAVED = "New sandboxes start with this setup.";
+  const CHANGES = [
+    { tool: "node", previous: "26.14.0", current: "24.20.0" },
+    ...["bun", "gh", "go", "jq", "rg", "uv"].map((tool) => ({
+      tool,
+      previous: null,
+      current: "1",
+    })),
+  ];
 
-  it.each([
+  /** A host's report that it has `versionId` selected, five minutes ago. */
+  function reports(
+    versionId: string,
+    changes: typeof CHANGES,
+  ): SandboxSetupSubscribeServerFrame {
+    return {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: {
+        cards: [],
+        selected: { versionId, switchedAt: NOW - 5 * MINUTE, changes },
+      },
+    };
+  }
+
+  it.each<{
+    when: string;
+    frame:
+      | SandboxSetupSubscribeServerFrame
+      | SandboxSetupSubscribeServerFrameV10;
+    saved: string | null;
+    status: string;
+    says: string | null;
+  }>([
     {
-      when: "a switch after the image",
-      switched: 5,
-      inUse: null,
+      when: "this version is selected",
+      frame: reports(sandboxSetupProposalStamp.versionId, CHANGES),
       saved: null,
       status: HAS_TOOLS,
+      says: `${SAVED} This sandbox switched 5m ago: node 26.14.0 → 24.20.0, 6 tools added.`,
     },
     {
-      when: "a switch from before the image was ready",
-      switched: 20,
-      inUse: null,
+      when: "this version is selected and changed no tool",
+      frame: reports(sandboxSetupProposalStamp.versionId, []),
+      saved: null,
+      status: HAS_TOOLS,
+      says: `${SAVED} This sandbox now has its tools.`,
+    },
+    {
+      when: "nothing is selected",
+      frame: {
+        kind: "task",
+        hasBinaryPayload: false,
+        state: { cards: [], selected: null },
+      },
       saved: null,
       status: "Image ready",
+      says: null,
     },
     {
-      when: "another version in use",
-      switched: 5,
-      inUse: otherVersionId,
+      when: "another version is selected",
+      frame: reports(otherVersionId, CHANGES),
       saved: null,
       status: "Image ready",
+      says: null,
     },
     {
-      when: "another version saved",
-      switched: 5,
-      inUse: null,
+      when: "an older host reports a switch",
+      frame: {
+        kind: "task",
+        hasBinaryPayload: false,
+        state: {
+          cards: [],
+          toolSwitches: [
+            {
+              switchId: "switch",
+              createdAt: NOW - 5 * MINUTE,
+              changes: CHANGES,
+            },
+          ],
+        },
+      },
+      saved: null,
+      status: "Image ready",
+      says: null,
+    },
+    {
+      when: "a newer setup is saved",
+      frame: reports(sandboxSetupProposalStamp.versionId, CHANGES),
       saved: otherVersionId,
       status: "traycer and traycer-website",
+      says: null,
     },
   ])(
     "claims the tools only when it can: $when",
-    async ({ switched, inUse, saved, status }) => {
-      const { versionId } = sandboxSetupProposalStamp;
+    async ({ frame, saved, status, says }) => {
       save(editor, [ready]);
-      state.running = running(inUse ?? versionId);
+      state.running = running();
       if (saved !== null && state.approved !== null)
         state.approved = { ...state.approved, versionId: saved };
       const line = await renderSaved();
       const session = state.sessions[0];
-      act(() =>
-        session.emit({
-          kind: "task",
-          hasBinaryPayload: false,
-          state: {
-            cards: [],
-            toolSwitches: [
-              {
-                switchId: "switch",
-                createdAt: NOW - switched * MINUTE,
-                changes: [
-                  { tool: "node", previous: "26.14.0", current: "24.20.0" },
-                  ...["bun", "gh", "go", "jq", "rg", "uv"].map((tool) => ({
-                    tool,
-                    previous: null,
-                    current: "1",
-                  })),
-                ],
-              },
-            ],
-          },
-        }),
-      );
+      act(() => session.emit(frame));
       await advance(10);
 
       expect(line.textContent).toBe(`Setup saved by Editor ${status}`);
       fireEvent.click(line);
-      expect(
-        screen.queryByText(/This sandbox switched/)?.textContent ?? null,
-      ).toBe(
-        status === HAS_TOOLS
-          ? "New sandboxes start with this setup. This sandbox switched 5m ago: node 26.14.0 → 24.20.0, 6 tools added."
-          : null,
+      expect(screen.queryByText(/This sandbox/)?.textContent ?? null).toBe(
+        says,
       );
     },
   );
