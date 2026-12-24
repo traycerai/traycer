@@ -186,6 +186,7 @@ const MOCK_HOST_DIRECTORY = {
       ? addressableSource.current
       : null;
   },
+  knownHostIds: () => listedHosts().map((entry) => entry.hostId),
   list: () => Promise.resolve([]),
   refresh: () => Promise.resolve([]),
   refreshForEra: () => Promise.resolve([]),
@@ -336,12 +337,15 @@ const directoryList = vi.hoisted((): { rows: HostDirectoryEntry[] } => ({
   rows: [],
 }));
 
+function listedHosts(): HostDirectoryEntry[] {
+  return sandboxHookSources.hostEntry === null
+    ? directoryList.rows
+    : [sandboxHookSources.hostEntry, ...directoryList.rows];
+}
+
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
   const useHostDirectoryList = () => ({
-    data:
-      sandboxHookSources.hostEntry === null
-        ? directoryList.rows
-        : [sandboxHookSources.hostEntry, ...directoryList.rows],
+    data: listedHosts(),
     fetchStatus: "success",
   });
   return {
@@ -979,6 +983,7 @@ describe("ChatDeadTileBannerContainer - a host that is gone", () => {
   it.each(MOVERS)(
     "offers %s Change host over a computer no longer listed",
     async (_who, owner, noun) => {
+      cloneTargetState.hasBinding = true;
       sandboxHookSources.hostEntry = null;
       const ownerUserId = owner();
       renderContainer({
@@ -1004,6 +1009,7 @@ describe("ChatDeadTileBannerContainer - a host that is gone", () => {
   );
 
   it("keeps a collaborator's sentence and Clone", async () => {
+    cloneTargetState.hasBinding = true;
     sandboxHookSources.hostEntry = null;
     renderContainer({
       ownerUserId: COLLABORATOR_USER_ID,

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
@@ -15,8 +15,10 @@ import {
   readsHostBindingsFromPool,
   useHostEnvironmentBindings,
 } from "@/hooks/environment/use-host-environment-bindings-query";
-import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { useDirectoryFlag } from "@/hooks/host/use-host-discovery-concluded";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
+import { useHostBinding } from "@/lib/host";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
 const CONTINUE_METHOD = "chat.continueHere";
 const GIVE_METHOD = "chat.give";
@@ -49,13 +51,16 @@ export interface ChatMoveDestinations {
 
 /**
  * Whether a host is not in this account's list any more. The list has no age
- * limit, so a computer that is only off stays in it.
+ * limit, so a computer that is only off stays in it. Until the account's list
+ * has been read, no host is gone.
  */
 export function useHostGone(hostId: string): boolean {
-  const listed = useHostDirectoryList().data;
-  return (
-    listed !== undefined && !listed.some((entry) => entry.hostId === hostId)
+  const gone = useCallback(
+    (directory: HostDirectoryService) =>
+      directory.knownHostIds()?.includes(hostId) === false,
+    [hostId],
   );
+  return useDirectoryFlag(useHostBinding()?.directory ?? null, gone);
 }
 
 /** Whether a request can go to `host` now, without waking it first. */

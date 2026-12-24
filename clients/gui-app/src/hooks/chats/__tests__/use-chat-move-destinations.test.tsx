@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   renderHook,
   type RenderHookResult,
@@ -11,7 +12,8 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { RemoteHostFetchOutcome } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   EnvironmentHostBinding,
   EnvironmentListResponse,
@@ -22,6 +24,7 @@ import {
   useHostGone,
   type ChatMoveDestinations,
 } from "@/hooks/chats/use-chat-move-destinations";
+import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import {
   chatMoveRunnerHost,
   computer,
@@ -57,9 +60,14 @@ const harness = vi.hoisted(() => ({
   askedHostIds: new Set<string>(),
   retryFailed: vi.fn(),
   runnerHost: null as MockRunnerHost | null,
+  /** The account's host directory itself, for the cases that read it. */
+  accountHosts: null as HostDirectoryService | null,
 }));
 
-vi.mock("@/lib/host", () => ({ useHostBinding: () => null }));
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () =>
+    harness.accountHosts === null ? null : { directory: harness.accountHosts },
+}));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => harness.runnerHost,
 }));
@@ -311,22 +319,65 @@ describe("a source too old to hand a chat over", () => {
 });
 
 describe("a host that will not come back", () => {
+  /** A phone's or browser's directory, no host of its own, once it started. */
+  async function startDirectory(
+    listings: readonly RemoteHostFetchOutcome[],
+  ): Promise<HostDirectoryService> {
+    const answers = [...listings];
+    const directory = new HostDirectoryService({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+        hostManagement: null,
+      }),
+      localHostIdSeeder: null,
+      remoteFetcher: () =>
+        Promise.resolve(answers.shift() ?? { kind: "failed" }),
+      onRegistryPollTick: null,
+    });
+    harness.accountHosts = directory;
+    await directory.start();
+    return directory;
+  }
+
   function renderGone(): RenderHookResult<boolean, undefined> {
     return renderHook(() => useHostGone(SOURCE_HOST_ID), { wrapper });
   }
 
-  it("is one missing from a loaded list", () => {
-    harness.directory = undefined;
+  afterEach(() => {
+    harness.accountHosts?.dispose();
+    harness.accountHosts = null;
+  });
+
+  it("is one missing once the account's list was read, though it was as empty before", async () => {
+    const directory = await startDirectory([
+      { kind: "failed" },
+      { kind: "hosts", entries: [] },
+    ]);
     const view = renderGone();
+    expect(await directory.list()).toEqual([]);
     expect(view.result.current).toBe(false);
 
-    harness.directory = [];
-    view.rerender();
+    await act(() => directory.refresh());
+
+    expect(await directory.list()).toEqual([]);
     expect(view.result.current).toBe(true);
   });
 
-  it("is not a computer that is only offline", () => {
-    harness.directory = [offline(computer(SOURCE_HOST_ID, "Old Mac"))];
+  it("is not a computer that is only offline", async () => {
+    await startDirectory([
+      {
+        kind: "hosts",
+        entries: [offline(computer(SOURCE_HOST_ID, "Old Mac"))],
+      },
+    ]);
 
     expect(renderGone().result.current).toBe(false);
   });
