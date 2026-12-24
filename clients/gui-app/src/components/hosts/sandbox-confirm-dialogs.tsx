@@ -26,6 +26,7 @@ import {
   useSandboxConfigurations,
   useSandboxWakeString,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { useSandboxBatchConfirmation } from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
 import type { SandboxBatchResult } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
@@ -1031,6 +1032,7 @@ function SandboxRemoveOfflineConfirmation(props: {
       name: sandbox.displayName,
       guard: "offline",
     })),
+    useCanEditConfiguration(),
     props.onOpenChange,
   );
   const onReady = useCallback((id: string, valid: boolean): void => {

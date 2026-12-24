@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
+import { useShallow } from "zustand/react/shallow";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateBelongsTo } from "@/components/hosts/sandbox-create-model";
 import {
@@ -58,17 +59,17 @@ interface SandboxesPageStore {
   /** By configuration, for this session only. */
   readonly views: ReadonlyMap<string, SandboxesPageView>;
   /**
-   * By sandbox, the order of the newest failed action its row has dropped:
-   * neither that failure nor an older one returns to the row.
+   * The refused actions the rows have dropped, by mutation id, so that none
+   * returns to its row while the mutation cache keeps it.
    */
-  readonly droppedFailures: ReadonlyMap<string, number>;
+  readonly droppedActions: ReadonlySet<number>;
 }
 
 const INITIAL: SandboxesPageStore = {
   requestedConfiguration: null,
   requestedAct: 0,
   views: new Map(),
-  droppedFailures: new Map(),
+  droppedActions: new Set(),
 };
 
 export const useSandboxesPageStore = create<SandboxesPageStore>(() => INITIAL);
@@ -95,15 +96,27 @@ export function clearRequestedSandboxesConfiguration(): void {
   useSandboxesPageStore.setState({ requestedConfiguration: null });
 }
 
-export function useDroppedSandboxRowFailure(sandboxId: string): number | null {
+/** Which of `actions` their row has dropped. */
+export function useDroppedSandboxActions(
+  actions: readonly number[],
+): readonly number[] {
   return useSandboxesPageStore(
-    (state) => state.droppedFailures.get(sandboxId) ?? null,
+    useShallow(({ droppedActions }) =>
+      actions.filter((action) => droppedActions.has(action)),
+    ),
   );
 }
 
-export function dropSandboxRowFailure(sandboxId: string, order: number): void {
-  useSandboxesPageStore.setState(({ droppedFailures }) => ({
-    droppedFailures: new Map(droppedFailures).set(sandboxId, order),
+/** `recorded` is every action the cache still keeps: the others are forgotten. */
+export function dropSandboxActions(
+  actions: readonly number[],
+  recorded: ReadonlySet<number>,
+): void {
+  useSandboxesPageStore.setState(({ droppedActions }) => ({
+    droppedActions: new Set([
+      ...[...droppedActions].filter((action) => recorded.has(action)),
+      ...actions,
+    ]),
   }));
 }
 

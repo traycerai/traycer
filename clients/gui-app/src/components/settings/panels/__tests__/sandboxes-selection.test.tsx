@@ -17,13 +17,17 @@ import userEvent from "@testing-library/user-event";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   mountTeamPage,
+  personalPoolSource,
   poolSource,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
@@ -222,12 +226,16 @@ function createWorld(): World {
   return next;
 }
 
-function panel(role: "viewer" | "editor") {
+function panelFor(source: ConfigurationSource) {
   return (
-    <ConfigurationSourceContext.Provider value={poolSource(role)}>
+    <ConfigurationSourceContext.Provider value={source}>
       <SandboxesSettingsPanel />
     </ConfigurationSourceContext.Provider>
   );
+}
+
+function panel(role: "viewer" | "editor") {
+  return panelFor(poolSource(role));
 }
 
 async function mount(rows: readonly SandboxSummary[]) {
@@ -395,6 +403,31 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
     expect(names()).toEqual(["one"]);
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(bar()).toBeNull();
+  });
+
+  it("lets the person tick and destroy their own sandboxes while the window is on a team's computer", async () => {
+    world().rows = [row("one", {}), row("two", {})];
+    const personal = personalPoolSource();
+    if (personal.kind !== "pool") throw new Error("Expected Personal's source");
+    render(panelFor({ ...personal, transportReadOnly: true }), {
+      wrapper: world().harness.Wrapper,
+    });
+    await screen.findAllByTestId("sandboxes-row");
+
+    fireEvent.click(selectAll());
+    expect(tickedNames()).toEqual(["one", "two"]);
+    fireEvent.click(destroySelected(2));
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Destroy 2",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(
+        world().binding.auth.destroySandbox.mock.calls.map(([id]) => id),
+      ).toEqual(["one", "two"]),
+    );
   });
 
   it("ticks and clears the current page alone with Select all, which reads mixed when some are ticked", async () => {
@@ -598,25 +631,112 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
     expect(names()).toEqual(before);
   });
 
-  it("keeps the open confirmation and each target's line when the ticked rows leave the list, though the bar goes", async () => {
-    await mount([row("one", {}), row("two", {}), row("other", {})]);
+  it("keeps both targets in the open confirmation when their ticks drop, though the bar goes", async () => {
+    const rows = [row("one", {}), row("two", {})];
+    await mount(rows);
     tick("one");
     tick("two");
     fireEvent.click(destroySelected(2));
     const dialog = screen.getByRole("dialog", { name: "Destroy 2 sandboxes?" });
 
-    await listNow([row("other", {})]);
+    await listNow([
+      row("one", { state: "resuming" }),
+      row("two", { state: "resuming" }),
+    ]);
+    await waitFor(() => expect(bar()).toBeNull());
 
-    await waitFor(() =>
-      expect(
-        within(dialog)
-          .getAllByTestId("sandbox-destroy-selected-target")
-          .map((target) => target.textContent),
-      ).toEqual(["oneAlready destroyed", "twoAlready destroyed"]),
-    );
-    expect(bar()).toBeNull();
     expect(screen.getByRole("dialog", { name: "Destroy 2 sandboxes?" })).toBe(
       dialog,
     );
+    expect(
+      within(dialog)
+        .getAllByTestId("sandbox-destroy-selected-target")
+        .map((target) => target.textContent),
+    ).toEqual([expect.stringContaining("one"), expect.stringContaining("two")]);
   });
+
+  it("marks a ticked row that has left the list as already destroyed, and sends only the other", async () => {
+    const rows = [row("one", {}), row("two", {})];
+    await mount(rows);
+    tick("one");
+    tick("two");
+    fireEvent.click(destroySelected(2));
+
+    await listNow([rows[1]]);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Destroy 1 sandbox?",
+    });
+    expect(
+      within(dialog)
+        .getAllByTestId("sandbox-destroy-selected-target")
+        .map((target) => target.textContent),
+    ).toEqual(["oneAlready destroyed", "twoSuspended"]);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Destroy 1" }),
+    );
+
+    await waitFor(() =>
+      expect(world().binding.auth.destroySandbox).toHaveBeenCalled(),
+    );
+    expect(
+      world().binding.auth.destroySandbox.mock.calls.map(([id]) => id),
+    ).toEqual(["two"]);
+  });
+
+  it("closes the confirmation once every ticked row has left the list", async () => {
+    await mount([row("one", {}), row("two", {}), row("other", {})]);
+    tick("one");
+    tick("two");
+    fireEvent.click(destroySelected(2));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    await listNow([row("other", {})]);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(world().binding.auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  it("ticks only the rows page 1 shows with Select all, under an Automations row that has not started", async () => {
+    world().unstartedAutomations = true;
+    await mount(boxes(10));
+    await waitFor(() => expect(names()).toContain("Automations"));
+    // The Automations row takes a place, so the tenth sandbox is on page 2.
+    const firstPage = names().slice(1);
+    expect(firstPage).toHaveLength(9);
+
+    fireEvent.click(selectAll());
+
+    expect(tickedNames()).toEqual(firstPage);
+    expect(destroySelected(9)).toBeTruthy();
+    goToPage(2);
+    expect(names()).toHaveLength(1);
+    expect(tickedNames()).toEqual([]);
+  });
+
+  it.each([
+    {
+      press: "a click",
+      clear: (button: HTMLElement) => userEvent.click(button),
+    },
+    {
+      press: "the keyboard",
+      clear: (button: HTMLElement) => {
+        act(() => button.focus());
+        return userEvent.keyboard("{Enter}");
+      },
+    },
+  ])(
+    "moves the focus to Select all without scrolling when Clear is pressed by $press",
+    async ({ clear }) => {
+      await mount([row("one", {})]);
+      tick("one");
+      const focus = vi.spyOn(selectAll(), "focus");
+
+      await clear(screen.getByTestId("sandboxes-clear-selection-inline"));
+
+      expect(bar()).toBeNull();
+      expect(document.activeElement).toBe(selectAll());
+      expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    },
+  );
 });

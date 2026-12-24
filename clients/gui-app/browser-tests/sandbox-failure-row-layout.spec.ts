@@ -85,6 +85,29 @@ test("at 1280px the sandbox rows share their columns and each keeps its actions 
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
+test("at 1280px a cost wider than its share is cut at 24% of the list, and leaves the name and the status their room", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openPanel(page, "?rows=wide-cost");
+  const row = page.getByTestId("sandboxes-row").first();
+  const cost = row.getByTestId("sandboxes-row-cost");
+  const listWidth = (await box(page.getByRole("list").filter({ has: row })))
+    .width;
+  expect((await box(cost)).width).toBeLessThanOrEqual(listWidth * 0.24);
+  expect(
+    await cost.evaluate((element) => ({
+      cut: element.scrollWidth > element.clientWidth,
+      textOverflow: getComputedStyle(element).textOverflow,
+    })),
+  ).toEqual({ cut: true, textOverflow: "ellipsis" });
+  const name = await box(row.getByTestId("sandboxes-row-name"));
+  const state = await box(row.getByTestId("sandboxes-row-state"));
+  expect(name.width).toBeGreaterThan((await box(cost)).width);
+  expect(state.width).toBeGreaterThan(0);
+  expect(state.x + state.width).toBeLessThanOrEqual((await box(cost)).x);
+});
+
 test("at the width the list has in the Settings window of a 1100px app window, a row keeps a 20-character name, its idle rule and its cost whole on two lines", async ({
   page,
 }) => {

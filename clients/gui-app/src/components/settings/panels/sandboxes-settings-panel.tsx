@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "zustand";
@@ -61,6 +62,7 @@ import { Pagination } from "@/components/ui/pagination";
 import { SelectAllToggle } from "@/components/ui/select-all-toggle";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import {
   SettingsSegmentedControl,
   type SettingsSegmentedOption,
@@ -109,7 +111,7 @@ import {
 } from "@/stores/sandboxes/sandbox-row-facts-store";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { scrollPaneUpTo } from "@/components/settings/use-settings-anchor-reveal";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import { useRoleMayDestroySandboxes } from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
 import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
 import { useSandboxRowSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
@@ -673,7 +675,6 @@ function useTeamPodAccess(
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const { configurationKey, configuration, configurations } = props;
   const { list, rows, unstartedAutomations, total } = props.listed;
-  const canEdit = useCanEditConfiguration();
   // One reader of the minute clock for every row: a new reader wakes all.
   const now = useSampledNow();
   const rowFacts = useListRowFacts(configuration, configurations);
@@ -687,6 +688,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   >(null);
   const onOpenTeamUsage = useOpenTeamUsage(configuration);
   const listCard = useRef<HTMLDivElement>(null);
+  const selectAll = useRef<HTMLButtonElement>(null);
   const costBySandboxId = useMemo(
     () =>
       new Map(
@@ -735,7 +737,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   });
   const selection = useSandboxesSelection({
     configurationKey,
-    canEdit,
+    canEdit: useRoleMayDestroySandboxes(),
     rows,
     shownIds,
     onPage: (place) => listPage.onPage(leading + place),
@@ -798,6 +800,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             awake={awake}
             total={total}
             selection={selection}
+            selectAllRef={selectAll}
           />
           <div
             ref={listCard}
@@ -850,6 +853,9 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             <SandboxSelectionBar
               selection={selection}
               onDestroy={setDestroying}
+              onCleared={() =>
+                selectAll.current?.focus({ preventScroll: true })
+              }
             />
           </div>
           <Pagination
@@ -909,8 +915,9 @@ function SandboxListToolbar(props: {
   readonly awake: number;
   readonly total: number;
   readonly selection: SandboxesSelection;
+  readonly selectAllRef: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
-  const { filter, onChange, awake, total, selection } = props;
+  const { filter, onChange, awake, total, selection, selectAllRef } = props;
   const segments: readonly SettingsSegmentedOption<SandboxSegment>[] = [
     { value: "all", label: "All", count: total },
     { value: "awake", label: "Awake", count: awake },
@@ -949,14 +956,18 @@ function SandboxListToolbar(props: {
       ) : null}
       <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
         {selection.offered ? (
-          <SelectAllToggle
-            accessibleLabel="Select all sandboxes on this page"
-            selectableCount={selection.onPage.selectable}
-            selectedCount={selection.onPage.selected}
-            disabled={false}
-            testId="sandboxes-select-all"
-            onToggle={selection.togglePage}
-          />
+          // Clear pressed with a mouse focuses the box, not its label.
+          <TooltipsOnVisibleFocusContext value>
+            <SelectAllToggle
+              buttonRef={selectAllRef}
+              accessibleLabel="Select all sandboxes on this page"
+              selectableCount={selection.onPage.selectable}
+              selectedCount={selection.onPage.selected}
+              disabled={false}
+              testId="sandboxes-select-all"
+              onToggle={selection.togglePage}
+            />
+          </TooltipsOnVisibleFocusContext>
         ) : null}
         <div className="relative min-w-0 flex-1 @min-[40rem]/sandboxes:max-w-56">
           <Search
@@ -984,6 +995,8 @@ function SandboxListToolbar(props: {
 function SandboxSelectionBar(props: {
   readonly selection: SandboxesSelection;
   readonly onDestroy: (targets: readonly SandboxSummary[]) => void;
+  /** The bar goes with the ticks, and the focus with it unless it is moved. */
+  readonly onCleared: () => void;
 }): ReactNode {
   const { selected, clear } = props.selection;
   if (selected.length === 0) return null;
@@ -997,7 +1010,10 @@ function SandboxSelectionBar(props: {
       nouns={{ one: "sandbox", many: "sandboxes" }}
       blockedReason={null}
       onAction={() => props.onDestroy(selected)}
-      onClear={clear}
+      onClear={() => {
+        clear();
+        props.onCleared();
+      }}
     />
   );
 }

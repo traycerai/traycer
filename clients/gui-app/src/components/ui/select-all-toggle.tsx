@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Check, Minus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -19,7 +19,10 @@ export function SelectAllToggle(props: {
   readonly actionLabel?: string;
   /** Optional keyboard hint shown after the label (Sweep: `A`). */
   readonly shortcut?: string;
+  /** For a list whose Clear hands the focus back here. */
+  readonly buttonRef?: Ref<HTMLButtonElement>;
 }): ReactNode {
+  const { buttonRef } = props;
   const allSelected =
     props.selectableCount > 0 && props.selectedCount === props.selectableCount;
   const indeterminate =
@@ -40,6 +43,7 @@ export function SelectAllToggle(props: {
     >
       <span className="inline-flex">
         <Button
+          ref={buttonRef}
           type="button"
           variant="outline"
           size="xs"

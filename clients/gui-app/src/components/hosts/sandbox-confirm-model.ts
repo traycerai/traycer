@@ -11,9 +11,12 @@ import type {
 import type { SandboxDestroyBatchGuard } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
+  SANDBOX_DESTROYING,
+  SANDBOX_FAILED_TO_START,
   formatSandboxDate,
   sandboxLiveSessionsLine,
   sandboxSessionKindNames,
+  sandboxStateAwake,
   type SandboxRowStatus,
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -152,21 +155,26 @@ export function sandboxRestingPreview(
 
 /**
  * How a ticked sandbox is destroyed, by what the dialog showed of it as it
- * opened. One shown at rest goes only if it still rests, so nothing that
- * starts on it meanwhile is lost.
+ * opened and shows of it now. It goes awake only if it is shown awake now, so
+ * nothing that starts on it unseen is lost.
  */
 export function sandboxBatchGuardOf(
-  shown: SandboxSummary,
+  opened: SandboxSummary,
+  now: SandboxSummary,
 ): SandboxDestroyBatchGuard {
-  if (shown.frozen) return "out-of-credits";
-  switch (shown.state) {
-    case "suspended":
-    case "stopped":
-    case "failed":
-      return "idle";
-    default:
-      return "none";
-  }
+  if (shownAtRest(opened)) return "idle";
+  const awake = sandboxStateAwake(now.state);
+  if (opened.frozen || now.frozen)
+    return awake ? "out-of-credits" : "out-of-credits-asleep";
+  if (shownAtRest(now)) return "idle";
+  return awake ? "none" : "not-awake";
+}
+
+function shownAtRest({ frozen, state }: SandboxSummary): boolean {
+  return (
+    !frozen &&
+    (state === "suspended" || state === "stopped" || state === "failed")
+  );
 }
 
 /** One ticked sandbox's line in the confirmation. */
@@ -194,6 +202,12 @@ export function sandboxBatchTargetLine(
   return guard === "idle" ? { ...line, ends: 0 } : line;
 }
 
+export const SANDBOX_BATCH_DESTROYING: SandboxBatchTargetLine = {
+  dot: "moving",
+  text: SANDBOX_DESTROYING,
+  ends: 0,
+};
+
 const CANT_TELL: SandboxBatchTargetLine = {
   dot: "warning",
   text: "Can't tell what is running",
@@ -213,8 +227,8 @@ const LINE_OF_STATE: Record<
   suspended: resting(hostSandboxStateWord("suspended")),
   stopped: resting(hostSandboxStateWord("stopped")),
   released: resting(hostSandboxStateWord("released")),
-  failed: { dot: "failed", text: "Failed to start", ends: 0 },
-  destroying: { dot: "moving", text: "Destroying…", ends: 0 },
+  failed: { dot: "failed", text: SANDBOX_FAILED_TO_START, ends: 0 },
+  destroying: SANDBOX_BATCH_DESTROYING,
   destroyed: resting("Already destroyed"),
 };
 

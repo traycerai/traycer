@@ -1,5 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import {
+  mayChangeConfiguration,
+  useConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import {
   useSandboxDestroyBatch,
   type SandboxBatchResult,
@@ -10,13 +13,24 @@ import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
+ * Whether the person's role lets them destroy the sandboxes of the
+ * configuration on the page. A Destroy goes out on their own sign-in, so the
+ * computer the window is on has no say.
+ */
+export function useRoleMayDestroySandboxes(): boolean {
+  const source = useConfigurationSource();
+  return source.kind === "host" || mayChangeConfiguration(source.effectiveRole);
+}
+
+/**
  * What every batch Destroy confirmation does behind its own words: it sends
  * the batch once a press, keeps each target's outcome, sends only the failed
  * ones again, and answers only to the account and the edit right it opened
- * under. `targets` stay as they were when it opened.
+ * under. A press sends `targets` as they are drawn then.
  */
 export function useSandboxBatchConfirmation(
   targets: readonly SandboxBatchTarget[],
+  canEdit: boolean,
   onOpenChange: (open: boolean) => void,
 ): {
   /** By sandbox id, of the targets that have one. `null` until a batch ends. */
@@ -42,7 +56,6 @@ export function useSandboxBatchConfirmation(
   }, []);
   const [startedBy] = useState(signedInUserId);
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const canEdit = useCanEditConfiguration();
   useLayoutEffect(() => {
     if (!canEdit && write.holder === null && results === null) {
       onOpenChange(false);

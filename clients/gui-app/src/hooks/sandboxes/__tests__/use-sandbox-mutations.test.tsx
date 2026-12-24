@@ -28,6 +28,7 @@ import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   type SandboxAutomationOpenFetchResult,
   type SandboxLifecycleVerbFetchResult,
+  type SandboxListFetchResult,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
@@ -1465,21 +1466,65 @@ function listRows(rows: readonly SandboxSummary[]): void {
   });
 }
 
-/** Runs one batch and gives each target's outcome, in target order. */
-async function runBatch(
+/** Starts one batch; settles with each target's outcome, in target order. */
+function startBatch(
   targets: readonly SandboxBatchTarget[],
 ): Promise<SandboxBatchOutcome[]> {
   const { wrapper } = setup();
   const { result } = renderHook(() => useSandboxDestroyBatch(), { wrapper });
-  const outcomes: SandboxBatchOutcome[] = [];
-  await act(async () => {
-    const results = await result.current.mutateAsync({
-      targets,
-      startedBy: null,
-    });
-    outcomes.push(...results.map((entry) => entry.outcome));
+  let outcomes: Promise<SandboxBatchOutcome[]> = Promise.resolve([]);
+  act(() => {
+    outcomes = result.current
+      .mutateAsync({ targets, startedBy: null })
+      .then((results) => results.map((entry) => entry.outcome));
   });
   return outcomes;
+}
+
+/** Runs one batch to its end. */
+async function runBatch(
+  targets: readonly SandboxBatchTarget[],
+): Promise<SandboxBatchOutcome[]> {
+  const pending = startBatch(targets);
+  let outcomes: SandboxBatchOutcome[] = [];
+  await act(async () => {
+    outcomes = await pending;
+  });
+  return outcomes;
+}
+
+/** Runs `send`, then everything it set going that needs no further answer. */
+async function answered(send: () => void): Promise<void> {
+  await act(() => {
+    send();
+    return Promise.resolve();
+  });
+}
+
+/** Suspended sandboxes `sbx_1` on, and an `idle` target for each. */
+function idleBatch(count: number) {
+  const ids = Array.from({ length: count }, (_, index) => `sbx_${index + 1}`);
+  return {
+    rows: ids.map((id) => sandboxSummaryFixture({ id, state: "suspended" })),
+    targets: ids.map((id) => batchTarget(id, "idle")),
+  };
+}
+
+/**
+ * Leaves the first `count` destroys unanswered, so the targets after them wait;
+ * each entry of the result answers one. Later destroys answer at once.
+ */
+function holdDestroys(count: number): (() => void)[] {
+  const releases: (() => void)[] = [];
+  state.binding?.auth.destroySandbox.mockImplementation(() => {
+    if (releases.length >= count) {
+      return Promise.resolve({ kind: "ok", settled: true });
+    }
+    return new Promise((resolve) => {
+      releases.push(() => resolve({ kind: "ok", settled: true }));
+    });
+  });
+  return releases;
 }
 
 describe("useSandboxDestroyBatch", () => {
@@ -1835,6 +1880,141 @@ describe("useSandboxDestroyBatch", () => {
       "offline",
       true,
     );
+  });
+
+  it("has no more than six destroys in flight at once", async () => {
+    const { rows, targets } = idleBatch(8);
+    listRows(rows);
+    const releases = holdDestroys(8);
+    const pending = startBatch(targets);
+    await waitFor(() => expect(releases).toHaveLength(6));
+
+    await answered(releases[0]);
+    await waitFor(() => expect(releases).toHaveLength(7));
+    await answered(releases[1]);
+    await waitFor(() => expect(releases).toHaveLength(8));
+    await answered(() => releases.slice(2).forEach((release) => release()));
+    expect(await pending).toHaveLength(8);
+  });
+
+  it("leaves a target sent as idle that has run out of credits, sending nothing", async () => {
+    listRows([sandboxSummaryFixture({ state: "suspended", frozen: true })]);
+
+    expect(await runBatch([batchTarget("sbx_1", "idle")])).toEqual([
+      { kind: "skipped", message: "now out of credits, left as it is" },
+    ]);
+    expect(state.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    { guard: "not-awake", frozen: false },
+    { guard: "out-of-credits-asleep", frozen: true },
+  ] as const)("a target guarded $guard", ({ guard, frozen }) => {
+    it.each(["awake", "suspending", "stopping"] as const)(
+      "is left, sending nothing, when the list shows it %s",
+      async (rowState) => {
+        listRows([sandboxSummaryFixture({ state: rowState, frozen })]);
+
+        expect(await runBatch([batchTarget("sbx_1", guard)])).toEqual([
+          { kind: "skipped", message: "now awake, left as it is" },
+        ]);
+        expect(state.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+      },
+    );
+
+    it("is destroyed, with no server condition, when the list shows it at rest", async () => {
+      listRows([sandboxSummaryFixture({ state: "suspended", frozen })]);
+
+      expect(await runBatch([batchTarget("sbx_1", guard)])).toEqual([
+        { kind: "destroyed" },
+      ]);
+      expect(state.binding?.auth.destroySandbox.mock.calls).toEqual([
+        ["sbx_1", false, true],
+      ]);
+    });
+  });
+
+  describe("in a batch that outlasts its first read of the list", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      { age: 5_000, reads: 2, outcome: "skipped" },
+      { age: 4_999, reads: 1, outcome: "destroyed" },
+    ])(
+      "reads the list $reads time(s) when the answer is $age ms old, and a target woken since is $outcome",
+      async ({ age, reads, outcome }) => {
+        const { rows, targets } = idleBatch(7);
+        listRows(rows);
+        const releases = holdDestroys(6);
+        const pending = startBatch(targets);
+        await waitFor(() => expect(releases).toHaveLength(6));
+        listRows([
+          ...rows.slice(0, 6),
+          sandboxSummaryFixture({ id: "sbx_7", state: "awake" }),
+        ]);
+        vi.setSystemTime(Date.now() + age);
+
+        await answered(releases[0]);
+        await answered(() => releases.slice(1).forEach((release) => release()));
+
+        expect((await pending)[6].kind).toBe(outcome);
+        expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(reads);
+      },
+    );
+
+    it("reads the list once for targets sent together", async () => {
+      const { rows, targets } = idleBatch(8);
+      listRows(rows);
+      const releases = holdDestroys(6);
+      const pending = startBatch(targets);
+      await waitFor(() => expect(releases).toHaveLength(6));
+      const again = deferred<SandboxListFetchResult>();
+      state.binding?.auth.listSandboxes.mockReturnValueOnce(again.promise);
+      vi.setSystemTime(Date.now() + 5_000);
+
+      await answered(() => releases.forEach((release) => release()));
+      await answered(() =>
+        again.resolve({ kind: "ok", response: { sandboxes: rows } }),
+      );
+
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(2);
+      expect(await pending).toEqual(
+        Array.from({ length: 8 }, () => ({ kind: "destroyed" })),
+      );
+    });
+
+    it("fails only the targets that shared a failed read, and reads again for the next", async () => {
+      const { rows, targets } = idleBatch(9);
+      listRows(rows);
+      const releases = holdDestroys(6);
+      const pending = startBatch(targets);
+      await waitFor(() => expect(releases).toHaveLength(6));
+      const again = deferred<SandboxListFetchResult>();
+      state.binding?.auth.listSandboxes.mockReturnValueOnce(again.promise);
+      vi.setSystemTime(Date.now() + 5_000);
+
+      await answered(() => {
+        releases[0]();
+        releases[1]();
+      });
+      await answered(() =>
+        again.resolve({ kind: "network-error", detail: "temporary outage" }),
+      );
+      await answered(() => releases.slice(2).forEach((release) => release()));
+
+      expect((await pending).map((outcome) => outcome.kind)).toEqual([
+        ...Array.from({ length: 6 }, () => "destroyed"),
+        "failed",
+        "failed",
+        "destroyed",
+      ]);
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(3);
+    });
   });
 });
 

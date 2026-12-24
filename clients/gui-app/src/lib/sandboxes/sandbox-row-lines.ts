@@ -1013,9 +1013,11 @@ export function sandboxFailedChatLine(summary: SandboxSummary): string {
   );
 }
 
+export const SANDBOX_FAILED_TO_START = "Failed to start";
+
 /** The known create failure category, with its support reference secondary. */
 export function sandboxFailedToStart(failureCode: string | null): string {
-  return failedLine("Failed to start", failureCode);
+  return failedLine(SANDBOX_FAILED_TO_START, failureCode);
 }
 
 /**
@@ -1337,12 +1339,14 @@ export interface SandboxRowStatus {
   readonly role: "status" | "alert" | null;
 }
 
+export const SANDBOX_DESTROYING = "Destroying…";
+
 const PENDING_ACTION = {
   suspend: "Suspending…",
   resume: "Resuming…",
   start: "Starting…",
   stop: "Stopping…",
-  destroy: "Destroying…",
+  destroy: SANDBOX_DESTROYING,
   retry: "Retrying…",
   "retry-applying": "Applying…",
   "repair-setup": "Repairing…",
@@ -1459,7 +1463,7 @@ function rowOwnStatus(input: SandboxRowStatusInput): SandboxRowStatus {
     const reference = sandboxSupportReference(summary.failureCode);
     return {
       dot: "failed",
-      state: destructive("Failed to start"),
+      state: destructive(SANDBOX_FAILED_TO_START),
       next: reference === null ? null : plain(reference),
       role: null,
     };
@@ -1604,6 +1608,11 @@ const MOVING_STATES: ReadonlySet<HostSandboxState> = new Set([
 /** Between two states a sandbox rests in, awake being one. */
 export function sandboxStateMoving(state: HostSandboxState): boolean {
   return MOVING_STATES.has(state);
+}
+
+/** Whether a sandbox is awake, or was a moment ago: sessions can be on it. */
+export function sandboxStateAwake(state: HostSandboxState): boolean {
+  return state === "awake" || state === "suspending" || state === "stopping";
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────

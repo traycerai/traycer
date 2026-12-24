@@ -20,8 +20,8 @@ import {
 import type {
   SandboxControlFailure,
   SandboxDestroyGuard,
+  SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import type { AuthService } from "@/lib/auth/auth-service";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
@@ -41,6 +41,7 @@ import {
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { sandboxStateAwake } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   settledForStartingAccount,
   signedInUserId,
@@ -69,13 +70,16 @@ interface SandboxDestroyOptions {
  * What a batch target must still be to be destroyed, by what the person was
  * shown of it. `"idle"`: `suspended`, `stopped` or `failed`. `"offline"`:
  * `stopped` or `failed`, never `suspended`. `"out-of-credits"`: still out of
- * credits. `"none"`: anything, for a target shown awake or moving.
+ * credits. `"none"`: anything, for a target shown awake. `"not-awake"` and
+ * `"out-of-credits-asleep"`: also not awake, for one that was not shown so.
  */
 export type SandboxDestroyBatchGuard =
   | "idle"
   | "offline"
   | "out-of-credits"
-  | "none";
+  | "out-of-credits-asleep"
+  | "none"
+  | "not-awake";
 
 /**
  * The guard the server checks again. It refuses a sandbox that is out of
@@ -85,7 +89,9 @@ const SERVER_GUARD: Record<SandboxDestroyBatchGuard, SandboxDestroyGuard> = {
   idle: true,
   offline: "offline",
   "out-of-credits": false,
+  "out-of-credits-asleep": false,
   none: false,
+  "not-awake": false,
 };
 
 export function isSandboxDestroyBatchGuard(
@@ -98,12 +104,15 @@ export function isSandboxDestroyBatchGuard(
 export type SandboxDestroyRequest = void | {
   readonly startedBy: string | null;
   readonly guard: SandboxDestroyBatchGuard;
-  readonly snapshot?: ReadonlyMap<string, SandboxSummary> | undefined;
+  /** The list a batch's requests share; without it the request reads its own. */
+  readonly readList?: () => Promise<SandboxListFetchResult>;
 };
 
 const SKIPPED_BECAUSE = {
   idle: "no longer idle",
-  "out-of-credits": "no longer out of credits",
+  awake: "now awake",
+  "out-of-credits": "now out of credits",
+  "credits-back": "no longer out of credits",
   authority: "no longer available to destroy",
 };
 
@@ -221,11 +230,11 @@ export function sandboxDestroyMutationOptions(
             request === undefined
               ? sandbox
               : await readBatchDestroyTarget({
-                  auth: binding.auth,
+                  readList:
+                    request.readList ?? (() => binding.auth.listSandboxes()),
                   sandboxId,
                   startedBy: request.startedBy,
                   guard: request.guard,
-                  snapshot: request.snapshot,
                 });
           const result = await sendOnPress(
             write,
@@ -316,32 +325,26 @@ export function sandboxDestroyMutationOptions(
 
 /** Recheck each batch target through the current account's authorized list. */
 async function readBatchDestroyTarget(input: {
-  readonly auth: Pick<AuthService, "listSandboxes">;
+  readonly readList: () => Promise<SandboxListFetchResult>;
   readonly sandboxId: string;
   readonly startedBy: string | null;
   readonly guard: SandboxDestroyBatchGuard;
-  readonly snapshot: ReadonlyMap<string, SandboxSummary> | undefined;
 }): Promise<SandboxSummary> {
-  const { auth, sandboxId, startedBy, guard, snapshot } = input;
+  const { readList, sandboxId, startedBy, guard } = input;
   if (signedInUserId() !== startedBy)
     throw new SandboxDestroySkippedError("authority");
-  let row: SandboxSummary | undefined;
-  if (snapshot !== undefined) {
-    row = snapshot.get(sandboxId);
-  } else {
-    const listed = await auth.listSandboxes();
-    // A sign-in can change while the authenticated read is in flight.
-    if (signedInUserId() !== startedBy)
+  const listed = await readList();
+  // A sign-in can change while the authenticated read is in flight.
+  if (signedInUserId() !== startedBy)
+    throw new SandboxDestroySkippedError("authority");
+  if (listed.kind !== "ok") {
+    if (isAuthorityFailure(listed))
       throw new SandboxDestroySkippedError("authority");
-    if (listed.kind !== "ok") {
-      if (isAuthorityFailure(listed))
-        throw new SandboxDestroySkippedError("authority");
-      throw new SandboxOperationError(listed);
-    }
-    row = listed.response.sandboxes.find(
-      (candidate) => candidate.id === sandboxId,
-    );
+    throw new SandboxOperationError(listed);
   }
+  const row = listed.response.sandboxes.find(
+    (candidate) => candidate.id === sandboxId,
+  );
   if (row === undefined || row.kind === "automation")
     throw new SandboxDestroySkippedError("authority");
   const movedOn = refusedByGuard(guard, row);
@@ -356,15 +359,21 @@ function refusedByGuard(
   switch (guard) {
     case "none":
       return null;
+    case "not-awake":
+      return sandboxStateAwake(row.state) ? "awake" : null;
     case "out-of-credits":
-      return row.frozen ? null : "out-of-credits";
+      return row.frozen ? null : "credits-back";
+    case "out-of-credits-asleep":
+      if (!row.frozen) return "credits-back";
+      return sandboxStateAwake(row.state) ? "awake" : null;
     case "idle":
     case "offline": {
       const rests =
         row.state === "stopped" ||
         row.state === "failed" ||
         (guard === "idle" && row.state === "suspended");
-      return rests && !row.frozen ? null : "idle";
+      if (!rests) return "idle";
+      return row.frozen ? "out-of-credits" : null;
     }
   }
 }

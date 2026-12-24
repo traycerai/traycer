@@ -89,12 +89,17 @@ function serve(rows: readonly SandboxSummary[]): void {
   });
 }
 
+/** What of a listed row the tests wait to see read. */
+function listedLabel(sandbox: SandboxSummary): string {
+  return `${sandbox.displayName} ${sandbox.state} ${String(sandbox.frozen)}`;
+}
+
 /** The list the page under the dialog reads. */
 function ListRead(): ReactNode {
   const { data } = useSandboxList(true);
   return (
-    <output data-testid="list-states">
-      {data?.sandboxes.map((sandbox) => sandbox.state).join(" ")}
+    <output data-testid="list-read">
+      {data?.sandboxes.map(listedLabel).join(", ")}
     </output>
   );
 }
@@ -118,7 +123,7 @@ async function open(targets: readonly SandboxSummary[]) {
   );
   const view = render(tree("editor"));
   await waitFor(() =>
-    expect(screen.getByTestId("list-states").textContent).not.toBe(""),
+    expect(screen.getByTestId("list-read").textContent).not.toBe(""),
   );
   return {
     onOpenChange,
@@ -127,8 +132,8 @@ async function open(targets: readonly SandboxSummary[]) {
       serve(rows);
       await act(() => client.refetchQueries());
       await waitFor(() =>
-        expect(screen.getByTestId("list-states").textContent).toBe(
-          rows.map((sandbox) => sandbox.state).join(" "),
+        expect(screen.getByTestId("list-read").textContent).toBe(
+          rows.map(listedLabel).join(", "),
         ),
       );
     },
@@ -166,6 +171,22 @@ function targetLines(): string[] {
     .map((line) => line.textContent);
 }
 
+/** Presses the button, typing the word first when it is asked for. */
+function press(): void {
+  if (wordField() !== null) typeWord("destroy");
+  fireEvent.click(confirm());
+}
+
+/** A first press the server refuses, leaving Retry, with nothing counted sent. */
+async function pressAndFail(): Promise<void> {
+  binding().auth.destroySandbox.mockResolvedValueOnce(
+    refusal(503, "provider_unavailable"),
+  );
+  press();
+  await screen.findByRole("button", { name: "Retry" });
+  binding().auth.destroySandbox.mockClear();
+}
+
 /** Each destroy sent, as the sandbox and the guard the server is asked under. */
 function sent(): (readonly [string, unknown])[] {
   return binding()
@@ -174,6 +195,51 @@ function sent(): (readonly [string, unknown])[] {
     )
     .sort(([a], [b]) => a.localeCompare(b));
 }
+
+/** Sandboxes that wake between the press and the list the batch reads. */
+const WOKEN_UNSEEN: readonly {
+  readonly what: string;
+  readonly opened: Partial<SandboxSummary>;
+  readonly shown: Partial<SandboxSummary>;
+  readonly fresh: Partial<SandboxSummary>;
+  readonly reason: string;
+}[] = [
+  {
+    what: "one opened awake and since shown suspended",
+    opened: { state: "awake" },
+    shown: { state: "suspended" },
+    fresh: { state: "awake" },
+    reason: "no longer idle",
+  },
+  {
+    what: "one opened awake and since shown stopped",
+    opened: { state: "awake" },
+    shown: { state: "stopped" },
+    fresh: { state: "awake" },
+    reason: "no longer idle",
+  },
+  {
+    what: "one opened suspending and since shown suspended",
+    opened: { state: "suspending" },
+    shown: { state: "suspended" },
+    fresh: { state: "awake" },
+    reason: "no longer idle",
+  },
+  {
+    what: "one shown still being created",
+    opened: { state: "creating" },
+    shown: { state: "creating" },
+    fresh: { state: "awake" },
+    reason: "now awake",
+  },
+  {
+    what: "one shown asleep and out of credits",
+    opened: { state: "suspended", frozen: true },
+    shown: { state: "suspended", frozen: true },
+    fresh: { state: "awake", frozen: true },
+    reason: "now awake",
+  },
+];
 
 describe("Destroy the ticked sandboxes", () => {
   beforeEach(() => {
@@ -244,7 +310,7 @@ describe("Destroy the ticked sandboxes", () => {
     for (const id of ["slept", "halted", "broken"]) {
       state.reports.set(`host-${id}`, running(2));
     }
-    await open([
+    const dialog = await open([
       row("slept", { state: "suspended" }),
       row("halted", { state: "stopped" }),
       row("broken", { state: "failed" }),
@@ -258,6 +324,16 @@ describe("Destroy the ticked sandboxes", () => {
     expect(wordField()).toBeNull();
     expect(confirm().disabled).toBe(false);
     expect([...state.reading.values()]).toEqual([false, false, false]);
+    press();
+
+    await waitFor(() =>
+      expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(sent()).toEqual([
+      ["broken", true],
+      ["halted", true],
+      ["slept", true],
+    ]);
   });
 
   it("names no number while one host cannot be read", async () => {
@@ -341,13 +417,19 @@ describe("Destroy the ticked sandboxes", () => {
     expect(dialog.onOpenChange).not.toHaveBeenCalled();
   });
 
-  it("reads and counts an out-of-credits target that is still awake", async () => {
+  it("counts an out-of-credits target that is still awake, and destroys it awake", async () => {
     state.reports.set("host-owing", running(1));
-    await open([row("owing", { state: "awake", frozen: true })]);
+    const dialog = await open([row("owing", { state: "awake", frozen: true })]);
 
     expect(state.reading.get("host-owing")).toBe(true);
     expect(dialogText()).toContain("This ends 1 running session.");
     expect(wordField()).not.toBeNull();
+    press();
+
+    await waitFor(() =>
+      expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(sent()).toEqual([["owing", false]]);
   });
 
   it("asks again when a session starts while open", async () => {
@@ -381,7 +463,7 @@ describe("Destroy the ticked sandboxes", () => {
     fireEvent.click(confirm());
 
     const reason =
-      "Couldn't be destroyed: Sandboxes aren't available right now. Try again later.";
+      "Not destroyed · Sandboxes aren't available right now. Try again later.";
     await screen.findByRole("button", { name: "Retry" });
     expect(targetLines()).toEqual([
       `busy1 session running${reason}`,
@@ -420,19 +502,155 @@ describe("Destroy the ticked sandboxes", () => {
     expect(targetLines()).toEqual([
       "wokenSkipped · no longer idle, left as it is",
     ]);
+    expect(dialog.onOpenChange).not.toHaveBeenCalled();
   });
 
-  it("reads a failed target that has since left the list as already destroyed, with no failure", async () => {
-    const dialog = await open([row("rested", { state: "suspended" })]);
-    binding().auth.destroySandbox.mockResolvedValueOnce(
+  it("reads a failed target that has since left the list as already destroyed, and retries only the others", async () => {
+    const gone = row("gone", { state: "suspended" });
+    const kept = row("kept", { state: "stopped" });
+    const dialog = await open([gone, kept]);
+    binding().auth.destroySandbox.mockResolvedValue(
       refusal(503, "provider_unavailable"),
     );
-    fireEvent.click(confirm());
+    press();
     await screen.findByRole("button", { name: "Retry" });
+    binding().auth.destroySandbox.mockClear();
+    binding().auth.destroySandbox.mockResolvedValue({
+      kind: "ok",
+      settled: true,
+    });
+
+    await dialog.listed([kept]);
+
+    expect(targetLines()[0]).toBe("goneAlready destroyed");
+    press();
+    await waitFor(() =>
+      expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(sent()).toEqual([["kept", true]]);
+  });
+
+  it("sends nothing for a target that left the list before the press, and destroys the others", async () => {
+    const gone = row("gone", { state: "suspended" });
+    const kept = row("kept", { state: "stopped" });
+    const dialog = await open([gone, kept]);
+
+    await dialog.listed([kept]);
+
+    expect(targetLines()).toEqual(["goneAlready destroyed", "keptStopped"]);
+    press();
+    await waitFor(() =>
+      expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(sent()).toEqual([["kept", true]]);
+  });
+
+  it("closes once every target has left the list", async () => {
+    const dialog = await open([row("gone", { state: "suspended" })]);
 
     await dialog.listed([]);
 
-    expect(targetLines()).toEqual(["restedAlready destroyed"]);
+    expect(dialog.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("stays open while still sending, though every target has left the list", async () => {
+    const dialog = await open([row("rested", { state: "suspended" })]);
+    let answer: () => void = () => undefined;
+    binding().auth.destroySandbox.mockReturnValue(
+      new Promise((resolve) => {
+        answer = () => resolve({ kind: "ok", settled: true });
+      }),
+    );
+    press();
+    await waitFor(() =>
+      expect(binding().auth.destroySandbox).toHaveBeenCalled(),
+    );
+
+    await dialog.listed([]);
+
+    expect(dialog.onOpenChange).not.toHaveBeenCalled();
+    act(() => answer());
+    await waitFor(() =>
+      expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+    );
+  });
+
+  it("keeps the number it sent in the title as rows leave the list, during the batch and after", async () => {
+    const rested = row("rested", { state: "suspended" });
+    const halted = row("halted", { state: "stopped" });
+    const dialog = await open([rested, halted]);
+    let refuse: () => void = () => undefined;
+    binding().auth.destroySandbox.mockImplementation((sandboxId) =>
+      sandboxId === "rested"
+        ? Promise.resolve({ kind: "ok", settled: true })
+        : new Promise((resolve) => {
+            refuse = () => resolve(refusal(503, "provider_unavailable"));
+          }),
+    );
+    press();
+    await waitFor(() =>
+      expect(binding().auth.destroySandbox).toHaveBeenCalledTimes(2),
+    );
+
+    await dialog.listed([halted]);
+
+    expect(dialogText()).toContain("Destroy 2 sandboxes?");
+    act(() => refuse());
+    await screen.findByRole("button", { name: "Retry" });
+    expect(dialogText()).toContain("Destroy 2 sandboxes?");
+  });
+
+  it("names a target by what it has since been renamed to", async () => {
+    const before = row("before", { state: "suspended" });
+    const dialog = await open([before]);
+
+    await dialog.listed([{ ...before, displayName: "after" }]);
+
+    expect(targetLines()).toEqual(["afterSuspended"]);
+  });
+
+  it("leaves one that is being destroyed out of Retry", async () => {
+    const dialog = await open([
+      row("going", { state: "suspended" }),
+      row("kept", { state: "stopped" }),
+    ]);
+    binding().auth.destroySandbox.mockImplementation((sandboxId) =>
+      Promise.resolve(
+        sandboxId === "going"
+          ? { kind: "ok", settled: false }
+          : refusal(503, "provider_unavailable"),
+      ),
+    );
+    press();
+    await screen.findByRole("button", { name: "Retry" });
+    binding().auth.destroySandbox.mockClear();
+    binding().auth.destroySandbox.mockResolvedValue({
+      kind: "ok",
+      settled: true,
+    });
+
+    press();
+
+    await waitFor(() =>
+      expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(sent()).toEqual([["kept", true]]);
+  });
+
+  it("refuses the button, sending nothing, once another account is signed in", async () => {
+    await open([row("rested", { state: "suspended" })]);
+    expect(confirm().disabled).toBe(false);
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-b", username: "user-b" },
+      });
+    });
+
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
   });
 
   it("keeps a failed batch open on demotion, and lets only an editor retry it", async () => {
@@ -460,6 +678,117 @@ describe("Destroy the ticked sandboxes", () => {
     expect(dialog.onOpenChange).toHaveBeenCalledWith(false);
     expect(confirm().disabled).toBe(true);
     fireEvent.click(confirm());
+    expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  describe.each(["first press", "Retry"] as const)("on the %s", (attempt) => {
+    it.each(WOKEN_UNSEEN)(
+      "leaves $what that has woken by the time the list is read again",
+      async ({ opened, shown, fresh, reason }) => {
+        state.reports.set("host-raced", running(0));
+        const raced = row("raced", opened);
+        const dialog = await open([raced]);
+        if (attempt === "Retry") await pressAndFail();
+        await dialog.listed([{ ...raced, ...shown }]);
+        serve([{ ...raced, ...fresh }]);
+
+        press();
+
+        await screen.findByText(`Skipped · ${reason}, left as it is`);
+        expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it.each(["suspending", "stopping"] as const)(
+    "leaves one shown still being created that is %s when the list is read again",
+    async (now) => {
+      const created = row("new", { state: "creating" });
+      await open([created]);
+      serve([{ ...created, state: now }]);
+
+      press();
+
+      await screen.findByText("Skipped · now awake, left as it is");
+      expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it("destroys one opened awake and since shown suspended only if it is still idle", async () => {
+    const slept = row("slept", { state: "awake" });
+    const dialog = await open([slept]);
+    await dialog.listed([{ ...slept, state: "suspended" }]);
+
+    press();
+
+    await waitFor(() =>
+      expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(sent()).toEqual([["slept", true]]);
+  });
+
+  it.each([
+    { when: "only as the dialog opened", opened: true, shown: false },
+    { when: "only by the press", opened: false, shown: true },
+  ])(
+    "leaves a target out of credits $when that no longer is",
+    async ({ opened, shown }) => {
+      state.reports.set("host-owing", running(0));
+      const owing = row("owing", { state: "awake", frozen: opened });
+      const dialog = await open([owing]);
+      await dialog.listed([{ ...owing, frozen: shown }]);
+      serve([{ ...owing, frozen: false }]);
+
+      press();
+
+      await screen.findByText(
+        "Skipped · no longer out of credits, left as it is",
+      );
+      expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { opened: "suspending", shown: "suspending" },
+    { opened: "stopping", shown: "stopping" },
+    { opened: "awake", shown: "suspending" },
+    { opened: "awake", shown: "stopping" },
+  ] as const)(
+    "asks for the word and destroys awake one opened $opened and $shown at the press",
+    async ({ opened, shown }) => {
+      state.reports.set("host-moving", running(0));
+      const moving = row("moving", { state: opened });
+      const dialog = await open([moving]);
+      await dialog.listed([{ ...moving, state: shown }]);
+
+      expect(targetLines()).toEqual(["movingCan't tell what is running"]);
+      expect(wordField()).not.toBeNull();
+      press();
+
+      await waitFor(() =>
+        expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+      );
+      expect(sent()).toEqual([["moving", false]]);
+    },
+  );
+
+  it("names no number from a report that is out of date", async () => {
+    state.reports.set("host-busy", { kind: "stale", count: 2, at: 0 });
+    await open([row("busy", { state: "awake" })]);
+
+    expect(targetLines()).toEqual(["busyCan't tell what is running"]);
+    expect(wordField()).not.toBeNull();
+    expect(dialogText()).not.toContain("2 ");
+  });
+
+  it("leaves an asleep target that has run out of credits since the press", async () => {
+    const owing = row("owing", { state: "suspended" });
+    await open([owing]);
+    serve([{ ...owing, frozen: true }]);
+
+    press();
+
+    await screen.findByText("Skipped · now out of credits, left as it is");
     expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
   });
 });

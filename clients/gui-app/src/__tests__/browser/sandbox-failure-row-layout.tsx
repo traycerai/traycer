@@ -92,9 +92,28 @@ const idleRows = [
     },
   }),
 );
-const showsIdleRows =
-  new URLSearchParams(window.location.search).get("rows") === "idle";
-const rows = showsIdleRows ? idleRows : failureRows;
+// The failure rows, the first at a price no column has room for.
+const wideCostRows = failureRows.map((row, index) =>
+  index === 0
+    ? {
+        ...row,
+        priceMcPerHour: {
+          awakeMc: 100_000_000_000_000,
+          suspendedMc: 4,
+          stoppedMc: 2,
+          offer: {
+            startAwakeMc: 100_000_000_000_000,
+            ceilingAwakeMc: 900_000_000_000_000,
+          },
+        },
+      }
+    : row,
+);
+const shownRows = new URLSearchParams(window.location.search).get("rows");
+const showsIdleRows = shownRows === "idle";
+let rows = failureRows;
+if (showsIdleRows) rows = idleRows;
+if (shownRows === "wide-cost") rows = wideCostRows;
 let listReads = 0;
 
 useSettingsStore.setState({ uiFontSize: 16 });

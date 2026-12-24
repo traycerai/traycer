@@ -1142,24 +1142,28 @@ move the person on. Changing page with the pager brings the top of the list into
 view. A link to a row clears the segment, the filter and the search, then opens
 the row's page. An Automations row that has not started yet is first on page 1.
 
-Whoever can edit the list has a tick box on every row whose menu offers
-**Destroy**, awake ones included; Automations rows and a row that is resuming,
-starting or waiting for a machine have none
-(`panels/sandboxes-selection.ts`). The box beside the search takes the current
-page only, and ticks on other pages stay. A tick goes once its row is on no page
-or cannot be ticked, so none is ever hidden. While any row is ticked, a bar at
-the foot of the list counts them and holds **Destroy {n}** and **Clear**.
+Whoever's role can edit the configuration, whatever computer the window is on,
+has a tick box on every row whose menu offers **Destroy**, awake ones included;
+Automations rows and a row that is resuming, starting or waiting for a machine
+have none (`panels/sandboxes-selection.ts`). The box beside the search takes the
+current page only, and ticks on other pages stay. A tick goes once its row is on
+no page or cannot be ticked, so none is ever hidden. While any row is ticked, a
+bar at the foot of the list counts them and holds **Destroy {n}** and **Clear**,
+which hands the focus to the box beside the search.
 
 **Destroy {n}** opens one confirmation for all of them
 (`components/hosts/sandbox-destroy-selected-dialog.tsx`), listing each with what
 it is doing now. While sessions run on any of them, it says how many end and
 asks for the word **destroy** once; where it cannot tell, it asks and states no
 number. Sessions kept in a suspended sandbox are not running, so nothing is
-asked for one. A sandbox shown suspended, stopped or failed is destroyed only if
-it still is, and one shown out of credits only if it still is; any other is left
-as it is and listed as skipped. **Retry** sends the failed ones again. The
-confirmation closes once every one is gone, and stays while any was skipped or
-failed.
+asked for one. A sandbox is destroyed awake only if the confirmation showed it
+awake at the press, **Retry** included: one that was suspended, stopped or failed
+when it opened, or is at the press, is destroyed only if it still rests, and one
+shown out of credits only if it still is. Any other is left as it is and listed
+as skipped, with the reason. The list is read again while a long batch runs, so
+no sandbox goes on an old answer. One that has left the list is not sent, and
+counts as gone. **Retry** sends the failed ones again. The confirmation closes
+once every one is gone, and stays while any was skipped or failed.
 
 Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
 its tick box where the list has them, a state dot, the name over what the
@@ -1186,9 +1190,10 @@ it and **⋯** opens nothing. One that failed reads **Couldn't {verb}**, and
 **Retry {verb}** leads the menu, while the sandbox rests in the state it was
 pressed from, or was headed for when it was pressed on the way; while the
 sandbox is moving the row shows the movement instead, and once it comes to rest
-in any other state the row drops the failure for the session. The chat, the
-Hosts card and the composer keep theirs. A dialog opened from a row's menu
-returns focus to that row's **⋯** when it closes without the row leaving.
+in any other state, or a later action goes through, the row drops the failure
+for good. Each failure is judged on its own, so an older one that still holds
+shows again. The chat, the Hosts card and the composer keep theirs. A dialog
+opened from a row's menu returns focus to that row's **⋯** when it closes without the row leaving.
 **Details** opens the sandbox's page, **Hosts › Overview**, for its status,
 settings diagnostics, history and export. Keep states who pays while it is awake
 (you, or the team) once.

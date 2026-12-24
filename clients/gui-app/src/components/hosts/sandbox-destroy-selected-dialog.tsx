@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useId,
   useLayoutEffect,
   useState,
@@ -8,6 +7,7 @@ import {
 } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
+  SANDBOX_BATCH_DESTROYING,
   sandboxBatchEnds,
   sandboxBatchGuardOf,
   sandboxBatchTargetLine,
@@ -18,10 +18,13 @@ import { SandboxRowDot } from "@/components/hosts/sandbox-row-dot";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useSandboxBatchConfirmation } from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
+import {
+  useRoleMayDestroySandboxes,
+  useSandboxBatchConfirmation,
+} from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
 import type {
   SandboxBatchOutcome,
-  SandboxBatchTarget,
+  SandboxBatchResult,
 } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
@@ -29,43 +32,56 @@ import { cn } from "@/lib/utils";
 
 /**
  * Destroys the ticked sandboxes, any state among them, on one confirmation.
- * It owns the targets it opened on, and how each is destroyed; what runs on
- * them is read for as long as it is open. While anything does, or may, it
- * asks for one word, once.
+ * It owns the targets it opened on; how each is destroyed follows what it
+ * shows of them, and it reads what runs on them for as long as it is open.
+ * While anything does, or may, it asks for one word, once.
  */
 export function SandboxDestroySelectedDialog(props: {
   readonly targets: readonly SandboxSummary[];
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
-  const [shown] = useState(props.targets);
-  const [targets] = useState<readonly SandboxBatchTarget[]>(() =>
-    shown.map((sandbox) => ({
-      sandboxId: sandbox.id,
-      hostId: sandbox.hostId,
-      name: sandbox.displayName,
-      guard: sandboxBatchGuardOf(sandbox),
-    })),
-  );
+  const [opened] = useState(props.targets);
   const { onOpenChange } = props;
-  const batch = useSandboxBatchConfirmation(targets, onOpenChange);
-  // With none left to name or to try again, the rows say the rest.
-  const allGone = targets.every((target) => {
-    const kind = batch.results?.get(target.sandboxId)?.outcome.kind;
-    return kind === "destroyed" || kind === "destroying";
-  });
-  useEffect(() => {
-    if (allGone) onOpenChange(false);
-  }, [allGone, onOpenChange]);
-  const listed = useSandboxList(false).data?.sandboxes ?? shown;
+  const listed = useSandboxList(false).data?.sandboxes ?? opened;
   const current = new Map(listed.map((row) => [row.id, row]));
+  // One that has left the list is gone: there is nothing to send.
+  const targets = opened.flatMap((sandbox) => {
+    const now = current.get(sandbox.id);
+    if (now === undefined) return [];
+    return [
+      {
+        sandboxId: now.id,
+        hostId: now.hostId,
+        name: now.displayName,
+        guard: sandboxBatchGuardOf(sandbox, now),
+      },
+    ];
+  });
+  const batch = useSandboxBatchConfirmation(
+    targets,
+    useRoleMayDestroySandboxes(),
+    onOpenChange,
+  );
+  // With none left to name or to try again, the rows say the rest.
+  const allGone = opened.every(({ id }) => {
+    const kind = batch.results?.get(id)?.outcome.kind;
+    if (kind === "destroyed" || kind === "destroying") return true;
+    return kind !== "skipped" && !current.has(id);
+  });
+  const done = allGone && !batch.sending;
+  useLayoutEffect(() => {
+    if (done) onOpenChange(false);
+  }, [done, onOpenChange]);
   const [ends, setEnds] = useState<ReadonlyMap<string, number | null>>(
     () =>
       new Map(
-        shown.map((sandbox) => [
+        opened.map((sandbox) => [
           sandbox.id,
-          sandboxBatchTargetLine(sandbox, sandboxBatchGuardOf(sandbox), {
-            kind: "unknown",
-          }).ends,
+          sandboxBatchTargetLine(
+            sandbox,
+            sandboxBatchGuardOf(sandbox, sandbox),
+            { kind: "unknown" },
+          ).ends,
         ]),
       ),
   );
@@ -74,9 +90,12 @@ export function SandboxDestroySelectedDialog(props: {
   }, []);
   const [typed, setTyped] = useState("");
   const [wordGiven, setWordGiven] = useState(false);
+  // How many the first press sent: they leave the list as they go.
+  const [sent, setSent] = useState(0);
   const inputId = useId();
 
-  const count = targets.length;
+  const count =
+    batch.sending || batch.results !== null ? sent : batch.pending.length;
   const ending = sandboxBatchEnds(
     batch.pending.map((target) => ends.get(target.sandboxId) ?? null),
   );
@@ -91,13 +110,15 @@ export function SandboxDestroySelectedDialog(props: {
       title={`Destroy ${count} ${count === 1 ? "sandbox" : "sandboxes"}?`}
       description={
         <>
-          <span className="mb-3 flex max-h-60 flex-col divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/60">
-            {targets.map((target) => (
+          {/* As tall as leaves a row cut, short names or wrapped ones, where
+              there are more below. */}
+          <span className="mb-3 flex max-h-55 flex-col divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/60">
+            {opened.map((sandbox) => (
               <BatchTarget
-                key={target.sandboxId}
-                target={target}
-                current={current.get(target.sandboxId) ?? null}
-                outcome={batch.results?.get(target.sandboxId)?.outcome ?? null}
+                key={sandbox.id}
+                opened={sandbox}
+                current={current.get(sandbox.id) ?? null}
+                result={batch.results?.get(sandbox.id) ?? null}
                 onEnds={onEnds}
               />
             ))}
@@ -119,6 +140,7 @@ export function SandboxDestroySelectedDialog(props: {
       onConfirm={() => {
         if (blocked) return;
         if (asksWord) setWordGiven(true);
+        if (batch.results === null) setSent(batch.pending.length);
         batch.send();
       }}
     >
@@ -155,7 +177,7 @@ function settledLine(
     case "destroyed":
       return { dot: "resting", text: "Destroyed", ends: 0 };
     case "destroying":
-      return { dot: "moving", text: "Destroying…", ends: 0 };
+      return SANDBOX_BATCH_DESTROYING;
     case "skipped":
       // It moved on after the list was read, so what the list says is not so.
       return { dot: "warning", text: "", ends: 0 };
@@ -174,7 +196,7 @@ function leftReason(
       return `Skipped · ${outcome.message}`;
     case "failed":
       // One that has left the list since is gone all the same.
-      return listed ? `Couldn't be destroyed: ${outcome.message}` : null;
+      return listed ? `Not destroyed · ${outcome.message}` : null;
     default:
       return null;
   }
@@ -182,45 +204,58 @@ function leftReason(
 
 /** One target as it is now, and once the batch ends what became of it. */
 function BatchTarget(props: {
-  readonly target: SandboxBatchTarget;
+  readonly opened: SandboxSummary;
   /** `null` once it has left the list. */
   readonly current: SandboxSummary | null;
-  readonly outcome: SandboxBatchOutcome | null;
+  readonly result: SandboxBatchResult | null;
   readonly onEnds: (id: string, ends: number | null) => void;
 }): ReactNode {
-  const { target, current, outcome, onEnds } = props;
+  const { opened, current, result, onEnds } = props;
+  const outcome = result?.outcome ?? null;
   // Only an awake host is read: a report never wakes one that rests.
   const { report } = useSandboxSessionReport(
-    target.hostId,
+    opened.hostId,
     current?.state === "awake",
   );
   const { dot, text, ends } =
     settledLine(outcome) ??
-    sandboxBatchTargetLine(current, target.guard, report);
+    sandboxBatchTargetLine(
+      current,
+      sandboxBatchGuardOf(opened, current ?? opened),
+      report,
+    );
   // Before paint: a session that starts must not leave the button enabled.
   useLayoutEffect(() => {
-    onEnds(target.sandboxId, ends);
-  }, [onEnds, target.sandboxId, ends]);
+    onEnds(opened.id, ends);
+  }, [onEnds, opened.id, ends]);
   const reason = leftReason(outcome, current !== null);
+  const name = current?.displayName ?? result?.name ?? opened.displayName;
   return (
     <span
       data-testid="sandbox-destroy-selected-target"
-      className="grid grid-cols-[0.5rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2"
+      className="grid grid-cols-[0.5rem_minmax(0,1fr)] gap-x-3 px-3 py-2"
     >
-      <SandboxRowDot dot={dot} />
-      <span className="truncate font-medium text-foreground">
-        {target.name}
+      <span className="flex h-lh items-center">
+        <SandboxRowDot dot={dot} />
       </span>
-      <span
-        className={cn(
-          "whitespace-nowrap",
-          ends !== 0 && "text-warning-foreground",
+      {/* What it is doing goes under a name too long to stand beside it. */}
+      <span className="flex flex-wrap justify-between gap-x-3">
+        <span className="min-w-0 font-medium wrap-anywhere text-foreground">
+          {name}
+        </span>
+        {text === "" ? null : (
+          <span
+            className={cn(
+              "whitespace-nowrap",
+              ends !== 0 && "text-warning-foreground",
+            )}
+          >
+            {text}
+          </span>
         )}
-      >
-        {text}
       </span>
       {reason === null ? null : (
-        <span className="col-span-2 col-start-2 wrap-anywhere">{reason}</span>
+        <span className="col-start-2 wrap-anywhere">{reason}</span>
       )}
     </span>
   );
