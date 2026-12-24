@@ -11,6 +11,8 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -84,6 +86,7 @@ const TRACY = assistantTaskIdFor(USER);
 let queryClient: QueryClient;
 /** Answers the held `epic.openAssistant`. */
 let answer: () => void;
+let spine: HostClient<HostRpcRegistry>;
 
 async function mount(children: ReactNode): Promise<void> {
   render(
@@ -133,14 +136,18 @@ beforeEach(() => {
   const held = new Promise<OpenAssistantResponse>((resolve) => {
     answer = () => resolve({ epicId: TRACY, botChatId: "bot" });
   });
-  const spine = new HostClient<HostRpcRegistry>({
+  spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: () => mockLocalHostEntry,
+    findHostById: (hostId) =>
+      hostId === POOL_HOST_ID ? poolEntry : mockLocalHostEntry,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "tracy-request",
-      handlers: { "epic.openAssistant": () => held },
+      handlers: {
+        "epic.openAssistant": () => held,
+        "epic.getTaskContexts": () => new Promise<never>(() => undefined),
+      },
     }),
   });
   spine.setRequestContext(
@@ -172,16 +179,29 @@ describe("Tracy's rows", () => {
     ).toBeTruthy();
   });
 
-  it("keeps its name and shows it is opening while the host is asked", async () => {
-    await mount(SIDE_ROW);
+  it.each([
+    { asked: "a computer", arrange: () => undefined },
+    {
+      asked: "Traycer cloud",
+      arrange: () => {
+        mountTestSelectionAuthority({ hosts: [] });
+        host.client = spine.createRequesterForHostId(null);
+      },
+    },
+  ])(
+    "keeps its name and shows it is opening while $asked is asked",
+    async ({ arrange }) => {
+      arrange();
+      await mount(SIDE_ROW);
 
-    fireEvent.click(screen.getByRole("tab"));
+      fireEvent.click(screen.getByRole("tab"));
 
-    expect(await screen.findByTestId("tracy-opening")).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /Tracy/ })).toBeTruthy();
-  });
+      expect(await screen.findByTestId("tracy-opening")).toBeTruthy();
+      expect(screen.getByRole("tab", { name: /Tracy/ })).toBeTruthy();
+    },
+  );
 
-  it("closes the phone menu only once the task has opened", async () => {
+  it("closes the phone menu only once the press has its answer", async () => {
     let opened = false;
     let markOpened: () => void = () => undefined;
     const done = new Promise<void>((resolve) => {
@@ -190,7 +210,7 @@ describe("Tracy's rows", () => {
         resolve();
       };
     });
-    await mount(<MobileNavTracyRow className="" onOpened={markOpened} />);
+    await mount(<MobileNavTracyRow className="" onSettled={markOpened} />);
 
     fireEvent.click(screen.getByTestId("mobile-nav-tracy"));
     await screen.findByTestId("tracy-opening");

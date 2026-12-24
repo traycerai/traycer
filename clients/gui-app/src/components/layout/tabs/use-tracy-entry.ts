@@ -1,13 +1,17 @@
 import { useCallback, useMemo } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { toast } from "sonner";
 import { shallow } from "zustand/shallow";
+import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
 import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
+import { useEpicFindTask } from "@/hooks/epic/use-epic-find-task-mutation";
 import { useEpicOpenAssistant } from "@/hooks/epic/use-epic-open-assistant-mutation";
 import {
   readAssistantTaskId,
   useAssistantTaskId,
 } from "@/hooks/epic/use-is-assistant-task";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useHostClient } from "@/lib/host";
@@ -79,42 +83,66 @@ export function useTracyStrip(): {
 
 /**
  * Opens the assistant task: its open tab at once, else the task the computer
- * serving the app answers with. With no computer serving there is none to ask,
- * so the derived id opens.
+ * serving the app answers with. With none serving, its tab opens only when
+ * Traycer cloud finds the task, and connecting a computer is offered otherwise.
+ * `onSettled` runs once the press has its answer, a failure included.
  */
 export function useOpenTracy(): {
-  readonly open: (onOpened: () => void) => void;
+  readonly open: (onSettled: () => void) => void;
   readonly isPending: boolean;
 } {
   const navigate = useNavigate();
-  const { mutateAsync, isPending } = useEpicOpenAssistant(useHostClient());
+  const client = useHostClient();
+  const { mutateAsync: openAssistant, isPending: isOpening } =
+    useEpicOpenAssistant(client);
+  const { mutateAsync: findTask, isPending: isFinding } =
+    useEpicFindTask(client);
+  const openConnectComputer = useOpenConnectComputer();
   const servingHostId = useEffectiveHostId();
+  const isPending = isOpening || isFinding;
   const open = useCallback(
-    (onOpened: () => void): void => {
+    (onSettled: () => void): void => {
       const show = (epicId: string): void => {
         activateTabIntent(
           navigate,
           openEpicTabIntent({ epicId, focus: undefined }),
           undefined,
         );
-        onOpened();
+        onSettled();
+      };
+      const offerComputer = (): void => {
+        toast.error("Connect a computer to open Tracy.", {
+          action: { label: "Connect a computer", onClick: openConnectComputer },
+        });
+        onSettled();
       };
       const assistantTaskId = readAssistantTaskId();
       if (assistantTaskId === null || isPending) return;
       const isOpen = getHeaderTabs().some(
         (tab) => tab.kind === "epic" && tab.epicId === assistantTaskId,
       );
-      if (isOpen || servingHostId === null) {
+      if (isOpen) {
         show(assistantTaskId);
         return;
       }
-      mutateAsync({}).then(
-        ({ epicId }) => show(epicId),
-        // The mutation's own toast says it.
-        () => undefined,
-      );
+      if (servingHostId === null) {
+        findTask({ taskIds: [assistantTaskId] }).then(({ tasks }) => {
+          if (isFoundTaskContext(tasks[assistantTaskId])) show(assistantTaskId);
+          else offerComputer();
+        }, offerComputer);
+        return;
+      }
+      // The mutation's own toast says a refusal.
+      openAssistant({}).then(({ epicId }) => show(epicId), onSettled);
     },
-    [isPending, mutateAsync, navigate, servingHostId],
+    [
+      findTask,
+      isPending,
+      navigate,
+      openAssistant,
+      openConnectComputer,
+      servingHostId,
+    ],
   );
   return { open, isPending };
 }

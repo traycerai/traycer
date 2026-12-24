@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 /** The phone menu's fixed Tracy row, under Home, as the strips draw it. */
 export function MobileNavTracyRow(props: {
   readonly className: string;
-  readonly onOpened: () => void;
+  readonly onSettled: () => void;
 }): ReactNode {
   const { entry } = useTracyStrip();
   return entry === null ? null : <TracyRow {...props} entry={entry} />;
@@ -26,7 +26,7 @@ export function MobileNavTracyRow(props: {
 
 function TracyRow(props: {
   readonly className: string;
-  readonly onOpened: () => void;
+  readonly onSettled: () => void;
   readonly entry: TracyEntry;
 }): ReactNode {
   const { epicId, isActive } = props.entry;
@@ -41,7 +41,8 @@ function TracyRow(props: {
       aria-current={isActive ? "page" : undefined}
       data-testid="mobile-nav-tracy"
       // The menu stays while the task is asked for, so the row shows it is.
-      onClick={() => open(props.onOpened)}
+      // It closes on any answer, since a notice does not show over it.
+      onClick={() => open(props.onSettled)}
     >
       <TracyGlyph size="xs" className={undefined} />
       <span

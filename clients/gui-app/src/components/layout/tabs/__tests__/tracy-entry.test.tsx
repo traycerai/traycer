@@ -11,6 +11,8 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
@@ -23,8 +25,10 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { OpenAssistantResponse } from "@traycer/protocol/host/epic/open-assistant";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { lookupAnswer } from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
   useTabStripController,
   type TabStripController,
@@ -55,6 +59,18 @@ const host = vi.hoisted((): { client: HostClient<HostRpcRegistry> | null } => ({
   client: null,
 }));
 
+const connectComputer = vi.hoisted(() => vi.fn<() => void>());
+const toastError = vi.hoisted(() =>
+  vi.fn<(message: string, options: object) => void>(),
+);
+
+vi.mock("sonner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("sonner")>();
+  return { ...actual, toast: { ...actual.toast, error: toastError } };
+});
+vi.mock("@/hooks/host/use-open-connect-computer", () => ({
+  useOpenConnectComputer: () => connectComputer,
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => () => Promise.resolve(),
@@ -77,6 +93,8 @@ const TRACY = assistantTaskIdFor(USER);
 
 let queryClient: QueryClient;
 const openAssistant = vi.fn<() => OpenAssistantResponse>();
+const getTaskContexts = vi.fn<(params: unknown) => GetTaskContextsResponse>();
+let spine: HostClient<HostRpcRegistry>;
 
 function Wrapper(props: { readonly children: ReactNode }): ReactNode {
   return (
@@ -136,6 +154,17 @@ function serve(teamOwned: boolean): void {
   });
 }
 
+/** No computer serves, so the app's client names no host. */
+function serveFromCloud(): void {
+  mountTestSelectionAuthority({ hosts: [] });
+  host.client = spine.createRequesterForHostId(null);
+}
+
+/** Presses the entry and resolves once the press says it has its answer. */
+function press(open: (onSettled: () => void) => void): Promise<void> {
+  return act(() => new Promise<void>((resolve) => open(resolve)));
+}
+
 function setTracyShown(shown: "shown" | "hidden"): void {
   useLayoutStore.getState().setRegionValues("tracyTab", { shown });
 }
@@ -155,14 +184,23 @@ beforeEach(() => {
     );
   openAssistant.mockReset();
   openAssistant.mockReturnValue({ epicId: TRACY, botChatId: "bot" });
-  const spine = new HostClient<HostRpcRegistry>({
+  getTaskContexts.mockReset();
+  getTaskContexts.mockImplementation((params) =>
+    lookupAnswer({ [TRACY]: "Tracy" }, params),
+  );
+  toastError.mockReset();
+  spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: () => mockLocalHostEntry,
+    findHostById: (hostId) =>
+      hostId === POOL_HOST_ID ? poolEntry : mockLocalHostEntry,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "tracy-request",
-      handlers: { "epic.openAssistant": openAssistant },
+      handlers: {
+        "epic.openAssistant": openAssistant,
+        "epic.getTaskContexts": getTaskContexts,
+      },
     }),
   });
   spine.setRequestContext(
@@ -284,15 +322,51 @@ describe("Tracy's fixed entry", () => {
     expect(openAssistant).toHaveBeenCalledTimes(1);
   });
 
-  it("opens the derived task without asking while no computer serves", () => {
+  it("opens the task Traycer cloud finds while no computer serves", async () => {
+    serveFromCloud();
     const { result } = renderHook(() => useOpenTracy(), { wrapper: Wrapper });
-    const onOpened = vi.fn();
 
-    act(() => result.current.open(onOpened));
+    await press(result.current.open);
 
+    expect(getTaskContexts.mock.calls.map(([params]) => params)).toEqual([
+      { taskIds: [TRACY] },
+    ]);
     expect(openAssistant).not.toHaveBeenCalled();
     expect(openEpicIds()).toEqual([TRACY]);
-    expect(onOpened).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      when: "does not have the task",
+      answer: (): GetTaskContextsResponse => ({
+        tasks: {
+          [TRACY]: {
+            status: "unknown",
+            reason: "not-found-or-not-permitted",
+          },
+        },
+      }),
+    },
+    {
+      when: "cannot be asked",
+      answer: (): GetTaskContextsResponse => {
+        throw new Error("unreachable");
+      },
+    },
+  ])("offers a computer when Traycer cloud $when", async ({ answer }) => {
+    serveFromCloud();
+    getTaskContexts.mockImplementation(answer);
+    const { result } = renderHook(() => useOpenTracy(), { wrapper: Wrapper });
+
+    await press(result.current.open);
+
+    expect(openEpicIds()).toEqual([]);
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      "Connect a computer to open Tracy.",
+      {
+        action: { label: "Connect a computer", onClick: connectComputer },
+      },
+    );
   });
 
   it("opens nothing when the host refuses", async () => {
@@ -301,16 +375,10 @@ describe("Tracy's fixed entry", () => {
       throw new Error("refused");
     });
     const { result } = renderHook(() => useOpenTracy(), { wrapper: Wrapper });
-    const onOpened = vi.fn();
-    const failed = mutationFailure();
 
-    await act(async () => {
-      result.current.open(onOpened);
-      await expect(failed).rejects.toThrow("refused");
-    });
+    await press(result.current.open);
 
     expect(openAssistant).toHaveBeenCalledTimes(1);
     expect(openEpicIds()).toEqual([]);
-    expect(onOpened).not.toHaveBeenCalled();
   });
 });

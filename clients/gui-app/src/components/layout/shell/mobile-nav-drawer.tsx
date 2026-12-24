@@ -213,7 +213,7 @@ export function MobileNavDrawer(): ReactNode {
         ) : null}
         <MobileNavTracyRow
           className={cn(ROW_CLASS, "mb-1 shrink-0")}
-          onOpened={close}
+          onSettled={close}
         />
         <Button
           type="button"
