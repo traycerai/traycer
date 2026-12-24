@@ -2900,6 +2900,19 @@ export const HOST_METHOD_POLL_TABLE = {
   // session; no GUI reads them yet.
   "environment.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
+  "environment.configuration.spriteSheets.list": {
+    ...LATEST_SCHEDULING,
+    poll: null,
+  },
+  "environment.configuration.spriteSheets.read": {
+    ...LATEST_SCHEDULING,
+    poll: null,
+  },
+  "environment.configuration.spriteSheets.setDefault": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.binding.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.list": {
     ...LATEST_SCHEDULING,

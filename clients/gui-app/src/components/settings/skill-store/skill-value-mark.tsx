@@ -47,6 +47,7 @@ function Drawn({ mark }: { readonly mark: ValueMark }): ReactNode {
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
+          taskId={null}
           size="xs"
         />
       );

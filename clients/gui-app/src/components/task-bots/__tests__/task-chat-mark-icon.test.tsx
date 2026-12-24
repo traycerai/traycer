@@ -752,7 +752,9 @@ describe("Shared open-task store observation", () => {
       .getByTestId("bot-mascot-bot-0")
       .querySelector('svg[data-slot="bot-mascot"]');
     expect(bot0Svg).not.toBeNull();
-    const ref = render(<BotMascot chatId="bot-0" appearance={NEW_LOOK} />);
+    const ref = render(
+      <BotMascot chatId="bot-0" appearance={NEW_LOOK} taskId={null} />,
+    );
     const expectedSvg = ref.container.querySelector(
       'svg[data-slot="bot-mascot"]',
     );

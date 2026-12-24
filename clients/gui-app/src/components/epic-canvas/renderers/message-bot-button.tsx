@@ -156,6 +156,7 @@ export function MessageBotButton(props: {
           <BotMascot
             chatId={targets.primary.id}
             appearance={targets.primary.appearance ?? null}
+            taskId={null}
             size="xs"
           />
           <span className="max-w-48 truncate">
@@ -208,6 +209,7 @@ export function MessageBotButton(props: {
                   <BotMascot
                     chatId={bot.id}
                     appearance={bot.appearance ?? null}
+                    taskId={null}
                     size="xs"
                   />
                   <span className="min-w-0 truncate">

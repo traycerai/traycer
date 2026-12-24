@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { TaskAvatarSheetMenu } from "@/components/task-bots/task-avatar-sheet-menu";
 import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskLabelsSubmenu } from "./task-labels-submenu";
@@ -65,11 +66,18 @@ export function TaskOrganizationMenu(props: {
   return (
     <>
       {showType ? (
-        <TaskTypeMenu
-          taskId={props.taskId}
-          canEdit={props.canEdit}
-          dropdown={isDropdown}
-        />
+        <>
+          <TaskTypeMenu
+            taskId={props.taskId}
+            canEdit={props.canEdit}
+            dropdown={isDropdown}
+          />
+          <TaskAvatarSheetMenu
+            taskId={props.taskId}
+            canEdit={props.canEdit}
+            dropdown={isDropdown}
+          />
+        </>
       ) : null}
       {showType && hasOrganizationEntry && isMobile ? <MenuSeparator /> : null}
       {labelsEntry}

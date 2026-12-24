@@ -748,6 +748,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.a2aScreeningPolicy.get": "account-wide",
   "environment.configuration.a2aScreeningPolicy.put": "account-wide",
   "environment.configuration.skills.upload": "account-wide",
+  // A sheet is read from the folder of the computer that is asked.
+  "environment.configuration.spriteSheets.list": "target-host",
+  "environment.configuration.spriteSheets.read": "target-host",
+  "environment.configuration.spriteSheets.setDefault": "target-host",
   "environment.history": "account-wide",
   "environment.host.list": "account-wide",
   // Host-local for good: its request names no host, and it answers "the

@@ -31,6 +31,7 @@ function Picture(props: { readonly author: Author }): ReactNode {
     return (
       <ResolvedTaskChatMarkIcon
         mark={authorChatMark(author)}
+        taskId={null}
         className="size-3.5"
         fallback={<Bot className="size-3.5" />}
         mascotSize="xs"

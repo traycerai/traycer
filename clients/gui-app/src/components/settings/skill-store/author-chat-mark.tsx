@@ -17,6 +17,7 @@ export function AuthorChatMark(props: { readonly author: Author }): ReactNode {
   return (
     <ResolvedTaskChatMarkIcon
       mark={authorChatMark(props.author)}
+      taskId={null}
       className="size-3"
       fallback={agentMark}
       mascotSize={12}

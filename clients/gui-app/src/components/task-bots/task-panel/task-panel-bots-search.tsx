@@ -676,6 +676,7 @@ function ownLead(
       <BotMascot
         chatId={subject.chat.id}
         appearance={subject.chat.appearance ?? null}
+        taskId={null}
         size="sm"
       />
     );
@@ -764,6 +765,7 @@ function TeammateResultRow(
           <BotMascot
             chatId={subject.chat.identity.chatId}
             appearance={null}
+            taskId={null}
             size="sm"
           />
         ) : (

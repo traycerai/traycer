@@ -77,6 +77,7 @@ function LineageBot(props: {
     <BotMascot
       chatId={props.bot.chatId}
       appearance={props.bot.appearance}
+      taskId={null}
       size={14}
     />
   );

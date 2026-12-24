@@ -91,6 +91,8 @@ export interface OpenerChatRowMeta {
   readonly kind: "bot" | "thread" | "worker" | "legacy-chat";
   /** Chat id used for mascot derivation (local id or cloud chatId). */
   readonly chatId: string;
+  /** The chat's task, or `null` where the row names none. */
+  readonly taskId: string | null;
   /** Saved mascot appearance for a local bot, or `null` for cloud / non-bots. */
   readonly appearance: ChatAppearance | null;
   /** Non-viewer owner label (collaborator name, `"Teammate"`, or `"Team computer"`), or `null`. */
@@ -152,6 +154,7 @@ export interface CommandItem {
   readonly keepOpen?: boolean;
   /** Resolved bot mascot for root "Bots" rows, read from the source's live projection. */
   readonly botMark?: {
+    readonly taskId: string;
     readonly chatId: string;
     readonly appearance: ChatAppearance | null;
   };

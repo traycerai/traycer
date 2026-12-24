@@ -77,6 +77,11 @@ import {
   environmentMoveStopV13,
 } from "@traycer/protocol/host/environment/move-contracts";
 import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  environmentConfigurationSpriteSheetsListV10,
+  environmentConfigurationSpriteSheetsReadV10,
+  environmentConfigurationSpriteSheetsSetDefaultV10,
+} from "@traycer/protocol/host/environment/sprite-sheets";
 
 /**
  * `environment.review.record@1.0`: the retrospective sheet shown, or
@@ -629,6 +634,48 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
         1: {
           contract: environmentPlansUnlinkV11,
           upgradeFromPreviousVersion: environmentPlansUnlinkUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // The environment's sprite sheets, from the folder of the computer that
+  // answers. Optional (non-floor): a bot whose sheet cannot be read wears its
+  // mascot.
+  "environment.configuration.spriteSheets.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.spriteSheets.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.spriteSheets.setDefault": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsSetDefaultV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

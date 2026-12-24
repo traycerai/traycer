@@ -25,6 +25,7 @@ import {
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { spritesEqual } from "@/lib/task-bots/sprite-sheet";
 import {
   getChatLiveMove,
   subscribeChatLiveMoves,
@@ -130,7 +131,8 @@ function chatAppearancesEqual(
     a.color === b.color &&
     (a.eyewear ?? null) === (b.eyewear ?? null) &&
     (a.accessory ?? null) === (b.accessory ?? null) &&
-    (a.createdColor ?? null) === (b.createdColor ?? null)
+    (a.createdColor ?? null) === (b.createdColor ?? null) &&
+    spritesEqual(a.sprite, b.sprite)
   );
 }
 

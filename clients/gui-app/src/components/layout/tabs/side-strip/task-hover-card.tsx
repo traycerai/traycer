@@ -478,6 +478,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         return (
           <CardBotRow
             key={bot.chat.id}
+            taskId={props.task.id}
             bot={bot}
             startsThreads={
               botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
@@ -622,6 +623,7 @@ function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
 }
 
 function CardBotRow(props: {
+  readonly taskId: string;
   readonly bot: TaskBotSummary;
   readonly startsThreads: boolean;
   /** Why the bot is read-only or set aside, shown in place of `word`. */
@@ -651,6 +653,7 @@ function CardBotRow(props: {
         <BotMascot
           chatId={bot.chat.id}
           appearance={bot.chat.appearance ?? null}
+          taskId={props.taskId}
           size="xs"
         />
         {props.reason === null ? (
