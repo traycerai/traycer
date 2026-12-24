@@ -158,7 +158,9 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
         written = { over: own, settings };
         const { currentComposerSettings: current, setCurrentComposerSettings } =
           session.getState();
+        // Full access picked in the live box meanwhile is the newer pick.
         if (
+          readKeptPicks(chat)?.permissionMode === "auto" &&
           current !== null &&
           sameAgent(current, own) &&
           current.permissionMode === own.permissionMode
@@ -247,7 +249,11 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
       useKeptPicksStore.getState().drop(chat);
       return true;
     }
-    if (state.connectionStatus !== "open" || !hasOwnSnapshot(state))
+    if (
+      state.connectionStatus !== "open" ||
+      !hasOwnSnapshot(state) ||
+      state.chat === found.writtenOver
+    )
       return false;
     const kept = noteShownMessage(state, found);
     const messageWaits = messageOnItsWay(
