@@ -21,10 +21,8 @@ import {
   useSandboxCreate,
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
-import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
-  sandboxRetryConfirmation,
   useSandboxOperation,
   useSandboxOperationInFlight,
   type SandboxRowOperation,
@@ -261,7 +259,7 @@ export interface SandboxFailedRowState {
   readonly retry: () => void;
   /** Asks first. */
   readonly destroy: () => void;
-  /** `null` unless what failed was a Destroy. */
+  /** Asks first, as `destroy` does; `null` unless what failed was a Destroy. */
   readonly retryDestroy: (() => void) | null;
   readonly dialogOpen: boolean;
   readonly inFlight: boolean;
@@ -282,7 +280,6 @@ export function SandboxFailedRow(
   // Not known whose sandbox it is: worded as for someone who cannot buy.
   const buysTeamCredits = useOffersAddCredits(credits);
   const create = useSandboxCreate("toast", buysTeamCredits);
-  const destroy = useSandboxDestroy(summary);
   const operation = useSandboxOperation(summary.id);
   const operationInFlight = useSandboxOperationInFlight(summary.id);
   const [destroyOpen, setDestroyOpen] = useState(false);
@@ -347,16 +344,7 @@ export function SandboxFailedRow(
     );
   };
 
-  // A pod's failure is hidden above, so this cannot run for one today; it
-  // stays so a pod's Destroy would ask again if this row ever offered it.
-  const retryDestroy =
-    shown?.kind === "failed" && shown.verb === "destroy"
-      ? () => {
-          if (sandboxRetryConfirmation(summary.kind, shown.verb) !== null)
-            setDestroyOpen(true);
-          else destroy.mutate(shown.destroyRequest);
-        }
-      : null;
+  const askDestroy = (): void => setDestroyOpen(true);
 
   return (
     <>
@@ -366,8 +354,11 @@ export function SandboxFailedRow(
         busy,
         operation: shown,
         retry: () => void retry(),
-        destroy: () => setDestroyOpen(true),
-        retryDestroy,
+        destroy: askDestroy,
+        retryDestroy:
+          shown?.kind === "failed" && shown.verb === "destroy"
+            ? askDestroy
+            : null,
         dialogOpen: destroyOpen,
         inFlight: busy || operationInFlight,
       })}

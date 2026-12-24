@@ -193,8 +193,6 @@ export interface PerWindowSnapshot {
   readonly landingDraftLineageOnly?: boolean;
   readonly landingAccountChanged?: boolean;
   readonly landingAdmissionId?: number;
-  /** The account's saved tabs are left out while main cannot read its index. */
-  readonly landingTabsHeld?: boolean;
   readonly landingRoutePending?: boolean;
   readonly landingDraftOwnershipChange?: string;
   readonly landingDraftMove?: MarkedDraftMove;
