@@ -62,7 +62,7 @@
 import type {
   EpicArtifactRecord,
   EpicCommentThreadRecord,
-  EpicDeletedArtifactRecord,
+  EpicDeletedArtifactRecordV18,
   EpicMeta,
 } from "@traycer/protocol/host/epic/state-subscribe";
 
@@ -76,7 +76,7 @@ export type EpicStateRow =
    */
   | {
       readonly kind: "artifact-tombstone";
-      readonly record: EpicDeletedArtifactRecord;
+      readonly record: EpicDeletedArtifactRecordV18;
     }
   | {
       readonly kind: "comment-thread";

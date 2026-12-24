@@ -12,7 +12,10 @@
 import { describe, expect, it } from "vitest";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { EpicStateSubscribeServerFrameV11 } from "@traycer/protocol/host/epic/state-subscribe";
-import { epicStateSubscribeServerFrameSchemaV13 } from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  epicStateSubscribeServerFrameSchemaV13,
+  epicStateSubscribeServerFrameSchemaV18,
+} from "@traycer/protocol/host/epic/state-subscribe";
 import type {
   EpicArtifactRecord,
   EpicDeletedArtifactRecord,
@@ -1370,5 +1373,71 @@ describe("epic.state.subscribe read model - html, canvas and file artifacts", ()
     ]);
     expect(replica.slices()).not.toBe(slicesBefore);
     expect(changes()).toBe(changesBefore + 1);
+  });
+
+  it("projects @1.8 removedBy and takenOverByArtifactId on tombstones", () => {
+    const { replica } = newReplica();
+    const frame = epicStateSubscribeServerFrameSchemaV18.parse({
+      kind: "snapshot",
+      authorityEpoch: EPOCH,
+      position: 1,
+      basis: "cold",
+      reconciledWithCloud: true,
+      artifactRecords: [],
+      deletedArtifacts: [
+        {
+          id: "spec-gone",
+          kind: "spec",
+          title: "Removed Spec",
+          deletedAt: "2026-12-24T12:00:00.000Z",
+          revision: 2,
+          removedBy: { kind: "person", userId: "user-alice" },
+        },
+        {
+          id: "file-taken",
+          kind: "file",
+          title: "look.css",
+          deletedAt: "2026-12-24T12:00:00.000Z",
+          revision: 3,
+          takenOverByArtifactId: "page-1",
+        },
+      ],
+      commentThreads: [],
+      epicMeta: {
+        revision: 1,
+        meta: { title: "Epic", updatedAt: 1 },
+      },
+      hasBinaryPayload: false,
+    });
+    expect(frame.kind).toBe("snapshot");
+    if (frame.kind !== "snapshot") return;
+    replica.apply({
+      kind: "record-snapshot",
+      cause: "initial",
+      watermark: cursorAt(1, EPOCH),
+      trust: "reconciled-with-cloud",
+      rows: [
+        ...frame.deletedArtifacts.map((record) => ({
+          rowId: artifactTombstoneRowId(record.id),
+          revision: record.revision,
+          row: { kind: "artifact-tombstone" as const, record },
+        })),
+        {
+          rowId: EPIC_META_ROW_ID,
+          revision: frame.epicMeta.revision,
+          row: { kind: "epic-meta" as const, meta: frame.epicMeta.meta },
+        },
+      ],
+    });
+    expect(
+      replica.slices().deletedArtifacts.byId["spec-gone"]?.removedBy,
+    ).toEqual({
+      kind: "person",
+      userId: "user-alice",
+    });
+    expect(
+      replica.slices().deletedArtifacts.byId["file-taken"]
+        ?.takenOverByArtifactId,
+    ).toBe("page-1");
   });
 });

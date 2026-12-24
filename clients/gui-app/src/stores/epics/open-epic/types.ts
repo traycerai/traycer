@@ -17,6 +17,7 @@
  * `OpenEpicState.getArtifactFragment(id)` - the editor escape hatch.
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { EpicArtifactRemover } from "@traycer/protocol/host/epic/state-subscribe";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type {
   ChatRunSettings,
@@ -95,6 +96,10 @@ export interface DeletedArtifactProjection {
   readonly parentId?: string | null;
   /** Last known status (0=Todo, 1=InProgress, 2=Done). Null for spec/review. */
   readonly status: number | null;
+  /** Who removed the artifact, when stated on `epic.state.subscribe@1.8`. */
+  readonly removedBy?: EpicArtifactRemover;
+  /** Live page/canvas artifact that took over this file, when stated on `@1.8`. */
+  readonly takenOverByArtifactId?: string;
 }
 
 export interface DeletedArtifactsSlice {

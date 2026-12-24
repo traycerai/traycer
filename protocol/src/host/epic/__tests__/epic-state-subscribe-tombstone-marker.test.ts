@@ -27,12 +27,14 @@ import {
 import {
   epicDeletedArtifactRecordSchema,
   epicDeletedArtifactRecordSchemaPreHtml,
+  epicDeletedArtifactRecordSchemaV18,
   epicStateSubscribeServerFrameSchemaV11,
   epicStateSubscribeServerFrameSchemaV13,
   epicStateSubscribeServerFrameSchemaV14,
   epicStateSubscribeServerFrameSchemaV15,
   epicStateSubscribeServerFrameSchemaV16,
   epicStateSubscribeServerFrameSchemaV17,
+  epicStateSubscribeServerFrameSchemaV18,
 } from "@traycer/protocol/host/epic/state-subscribe";
 
 const DELETED_AT = "2026-10-18T00:00:00.000Z";
@@ -111,11 +113,13 @@ const FRAME_SCHEMAS = [
   { minor: "1.5", schema: epicStateSubscribeServerFrameSchemaV15 },
   { minor: "1.6", schema: epicStateSubscribeServerFrameSchemaV16 },
   { minor: "1.7", schema: epicStateSubscribeServerFrameSchemaV17 },
+  { minor: "1.8", schema: epicStateSubscribeServerFrameSchemaV18 },
 ];
 
 describe("epic.state.subscribe drops the born-object marker from a tombstone", () => {
   it.each([
     { name: "live", schema: epicDeletedArtifactRecordSchema },
+    { name: "v1.8", schema: epicDeletedArtifactRecordSchemaV18 },
     { name: "pre-html", schema: epicDeletedArtifactRecordSchemaPreHtml },
   ])("the $name deleted record schema", ({ schema }) => {
     for (const tombstone of objectTombstones()) {
@@ -338,6 +342,7 @@ const PRE_MARKDOWN_OBJECT_FRAME_SCHEMAS = [
 const MARKDOWN_OBJECT_FRAME_SCHEMAS = [
   { minor: "1.6", schema: epicStateSubscribeServerFrameSchemaV16 },
   { minor: "1.7", schema: epicStateSubscribeServerFrameSchemaV17 },
+  { minor: "1.8", schema: epicStateSubscribeServerFrameSchemaV18 },
 ];
 
 // html and canvas kinds did not exist on the wire before 1.3

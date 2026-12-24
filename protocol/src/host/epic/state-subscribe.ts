@@ -390,6 +390,88 @@ export type EpicDeletedArtifactRecord = z.infer<
   typeof epicDeletedArtifactRecordSchema
 >;
 
+/**
+ * Who removed an artifact on `epic.state.subscribe@1.8` and later.
+ *
+ * Omitted when no remover was proven (for example an external disk removal).
+ * A `"person"` carries the authenticated user id; an `"agent"` carries an
+ * optional display label.
+ */
+export const epicArtifactRemoverSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("person"), userId: z.string().min(1) }),
+    z.object({
+      kind: z.literal("agent"),
+      label: z.string().min(1).optional(),
+    }),
+  ]),
+);
+export type EpicArtifactRemover = z.infer<typeof epicArtifactRemoverSchema>;
+
+/**
+ * `epic.state.subscribe@1.8` tombstones: extends {@link epicDeletedArtifactRecordSchema}
+ * with optional removal attribution (`removedBy`) and folder-takeover pointer
+ * (`takenOverByArtifactId`). Pre-1.8 frames stay frozen on
+ * {@link epicDeletedArtifactRecordSchema}.
+ */
+export const epicDeletedArtifactRecordSchemaV18 = lazySchema(() => {
+  const attribution = {
+    removedBy: epicArtifactRemoverSchema.optional(),
+    takenOverByArtifactId: z.string().min(1).optional(),
+  };
+  return z.discriminatedUnion("kind", [
+    deletedSpecArtifactSchema
+      .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
+      .extend(epicLaneRowRevisionFields)
+      .extend(attribution),
+    deletedTicketArtifactSchema
+      .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
+      .extend(epicLaneRowRevisionFields)
+      .extend(attribution),
+    deletedStoryArtifactSchema
+      .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
+      .extend(epicLaneRowRevisionFields)
+      .extend(attribution),
+    deletedReviewArtifactSchema
+      .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
+      .extend(epicLaneRowRevisionFields)
+      .extend(attribution),
+    deletedHtmlArtifactSchema
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        head: true,
+      })
+      .extend(epicLaneRowRevisionFields)
+      .extend(attribution),
+    deletedCanvasArtifactSchema
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        head: true,
+      })
+      .extend(epicLaneRowRevisionFields)
+      .extend(attribution),
+    deletedFileArtifactSchema
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        object: true,
+      })
+      .extend(epicLaneRowRevisionFields)
+      .extend(attribution),
+  ]);
+});
+export type EpicDeletedArtifactRecordV18 = z.infer<
+  typeof epicDeletedArtifactRecordSchemaV18
+>;
+
 /** The 1.3-1.6 tombstones: {@link epicDeletedArtifactRecordSchema} before Cancelled. */
 export const epicDeletedArtifactRecordSchemaPreCancelled = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -1228,6 +1310,39 @@ export const epicStateSubscribeV17 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 7 } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV17,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** 1.8 tombstones carry optional removal attribution and takeover pointers. */
+const epicStateSubscribeSnapshotFrameSchemaV18 = lazySchema(() =>
+  epicStateSubscribeSnapshotFrameSchemaV17.extend({
+    deletedArtifacts: z.array(epicDeletedArtifactRecordSchemaV18),
+  }),
+);
+const epicStateSubscribeDeltaFrameSchemaV18 = lazySchema(() =>
+  epicStateSubscribeDeltaFrameSchemaV17.extend({
+    artifactTombstones: z.array(epicDeletedArtifactRecordSchemaV18),
+  }),
+);
+export const epicStateSubscribeServerFrameSchemaV18 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV18,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV18,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+    ])
+    .superRefine(refineDeltaCarriesChange),
+);
+export type EpicStateSubscribeServerFrameV18 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV18
+>;
+export const epicStateSubscribeV18 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV18,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });
 
