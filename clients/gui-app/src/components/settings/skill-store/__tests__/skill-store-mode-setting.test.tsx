@@ -15,6 +15,7 @@ import {
   listedSkill,
   minutesAgo,
   modeLabelOf,
+  modeSelectOf,
   mountSkillsPage,
   openModeSelect,
   SkillStoreShell,
@@ -546,6 +547,7 @@ describe("sourced repository skills", () => {
       },
     ]);
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Auto-update"));
+    expect(document.activeElement).toBe(modeSelectOf(dialog));
     expect(within(dialog).queryByText("Customized")).toBeNull();
     const rowAfter = await findListRow("repo-deploy");
     expect(within(rowAfter).queryByText("Customized")).toBeNull();

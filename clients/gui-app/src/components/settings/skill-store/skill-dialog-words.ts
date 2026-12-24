@@ -78,6 +78,8 @@ function option<Setting extends SkillSetting>(
   return { setting, description, off: false };
 }
 
+const AGENTS_AT_ONCE = "Agents change it at once.";
+
 /**
  * What a skill made here or imported can be set to: Auto-update only when it
  * was imported from a branch, whose updates it can take.
@@ -89,7 +91,7 @@ export function skillModeOptions(
   const acceptor = personal ? "you accept" : "an admin accepts";
   if (source === null)
     return [
-      option("self_evolving", "Agents change it at once."),
+      option("self_evolving", AGENTS_AT_ONCE),
       option("supervised", `Nothing changes until ${acceptor} it.`),
       option("frozen", frozenDescription(source)),
     ];
@@ -105,7 +107,7 @@ export function skillModeOptions(
     ),
     option(
       "self_evolving",
-      `Agents change it at once. An update from ${source.label} waits for ${waiter}.`,
+      `${AGENTS_AT_ONCE} An update from ${source.label} waits for ${waiter}.`,
     ),
     option("frozen", frozenDescription(source)),
   ];
@@ -115,6 +117,7 @@ export function skillModeOptions(
  * The same with what waits on the skill. Self-evolving puts a change that
  * waits alone in use, and leaves a repository's update waiting. It is off
  * while there is something to decide first: a removal, or several at once.
+ * The change is named before the repository's update, or it would read as it.
  */
 export function whileWaiting(
   options: readonly SkillSettingOption<SkillMode>[],
@@ -131,9 +134,33 @@ export function whileWaiting(
           off,
           description: off
             ? DECIDE_FIRST
-            : `${each.description} The change that waits is then in use.`,
+            : each.description.replace(
+                AGENTS_AT_ONCE,
+                `${AGENTS_AT_ONCE} The change that waits is then in use.`,
+              ),
         }
       : each,
+  );
+}
+
+/**
+ * The same for a skill on Self-evolving, where a change is in use while it
+ * waits: every other setting takes it out of use until it is accepted.
+ */
+export function whileInUse(
+  options: readonly SkillSettingOption<SkillMode>[],
+  waiting: readonly WaitingChange[],
+): readonly SkillSettingOption<SkillMode>[] {
+  const inUse = waiting.filter((change) => sourceUpdateName(change) === null);
+  if (inUse.length === 0) return options;
+  const then =
+    inUse.length === 1
+      ? "The change in use then waits."
+      : "The changes in use then wait.";
+  return options.map((each) =>
+    each.setting === "self_evolving"
+      ? each
+      : { ...each, description: `${each.description} ${then}` },
   );
 }
 
