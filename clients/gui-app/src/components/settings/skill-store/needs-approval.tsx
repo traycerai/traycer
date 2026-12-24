@@ -508,6 +508,9 @@ function AdminNeedsApprovalHeader(props: {
     props.selectableCount,
     props.selectedCount,
   );
+  const boxWords = hasSelection
+    ? "Clear selection"
+    : "Select all waiting changes";
   const noComputerReason =
     !props.bulkBusy && !props.agentAvailable
       ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
@@ -534,7 +537,9 @@ function AdminNeedsApprovalHeader(props: {
     >
       <div className="flex items-center gap-2">
         <TooltipWrapper
-          label={hasSelection ? "Clear selection" : null}
+          // Never null: a label that comes and goes makes the box anew, and the
+          // keyboard loses its place on it.
+          label={boxWords}
           side="top"
           sideOffset={undefined}
           align="start"
@@ -545,9 +550,7 @@ function AdminNeedsApprovalHeader(props: {
             <Checkbox
               checked={headerChecked}
               disabled={props.bulkBusy}
-              aria-label={
-                hasSelection ? "Clear selection" : "Select all waiting changes"
-              }
+              aria-label={boxWords}
               onCheckedChange={props.onHeaderCheckbox}
             />
           </span>
