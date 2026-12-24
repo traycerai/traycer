@@ -1,15 +1,22 @@
 import {
+  LIST_KEY,
+  SECRET_REMOVED_ID,
   VERSION_2_ID,
+  asksForAccess,
   createRoleStore,
   drawn,
   environmentRow,
   holdLists,
   liveNames,
+  makeSecret,
+  openGate,
   pollList,
   rowOf,
   secretRequests,
   setRoleUnknown,
+  setSource,
   settled,
+  toListRow,
   type MountedPage,
 } from "./secrets-page-environment-test-support";
 import {
@@ -44,12 +51,15 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import {
+  authnAnswer,
   controlTeamSignIn,
+  poolSource,
   requireTeamHostClient,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { PERSONAL_SECRETS_READ_FAILED } from "@/lib/sandboxes/secrets-page-copy";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const removes = (harness: TeamPageHarness): string[] =>
   secretRequests(harness).filter((request) => request === "POST /remove");
@@ -85,6 +95,19 @@ async function reportNewRevision(harness: TeamPageHarness): Promise<void> {
   });
   // The cancelled reads settle, and the page draws what they left.
   for (let turn = 0; turn < 4; turn += 1) await drawn();
+}
+
+/** Puts the window on its `count`th sign-in, and tells every reader of it. */
+function signedIn(harness: TeamPageHarness, count: number): void {
+  vi.spyOn(harness.auth, "chosenSignIn").mockReturnValue({
+    identityGeneration: 1,
+    accountGeneration: count,
+    sessionFamily: "family",
+    userId: "user-me",
+  });
+  act(() => {
+    useAuthStore.setState((prior) => ({ ...prior }));
+  });
 }
 
 /** Confirms the ticked keys and returns with the first request held. */
@@ -177,6 +200,55 @@ describe("the list read after each request", () => {
       expect(lists.length).toBeGreaterThan(2);
     });
     for (const release of lists) release();
+    await waitFor(() => {
+      expect(liveNames()).toEqual(["THIRD_KEY"]);
+    });
+    await settled(harness);
+  });
+});
+
+describe("when that list read fails", () => {
+  it("waits for the page's own read before the next request and the run's end", async () => {
+    const user = userEvent.setup();
+    const { harness, held } = await removeHeld(user, {
+      max: 1,
+      names: ["STRIPE_KEY", "OTHER_KEY"],
+      roleStore: undefined,
+    });
+    const answer = harness.cloudResponses.get(LIST_KEY);
+    if (answer === undefined) throw new Error("No list handler");
+    // Each read after a request fails, and the page's own read of it is held.
+    const own: Array<() => void> = [];
+    let reads = 0;
+    harness.cloudResponses.set(LIST_KEY, async (request) => {
+      if (asksForAccess(request)) return answer(request);
+      reads += 1;
+      if (reads % 2 === 1) {
+        return authnAnswer(500, { code: "unavailable", error: "Unavailable" });
+      }
+      const gate = openGate();
+      own.push(gate.resolve);
+      await gate.promise;
+      return answer(request);
+    });
+
+    held[0]();
+    await waitFor(() => {
+      expect(own).toHaveLength(1);
+    });
+    await drawn();
+    expect(held).toHaveLength(1);
+    own[0]();
+    await waitFor(() => {
+      expect(held).toHaveLength(2);
+    });
+    held[1]();
+    await waitFor(() => {
+      expect(own).toHaveLength(2);
+    });
+    await drawn();
+    expect(rowOf("OTHER_KEY").textContent).toContain("Removing");
+    own[1]();
     await waitFor(() => {
       expect(liveNames()).toEqual(["THIRD_KEY"]);
     });
@@ -300,12 +372,7 @@ describe("a confirmed run whose page goes away", () => {
       roleStore: undefined,
     });
     state.secrets = [{ ...STRIPE, versionId: VERSION_2_ID }, OTHER, THIRD];
-    const chosen = harness.auth.chosenSignIn();
-    vi.spyOn(harness.auth, "chosenSignIn").mockReturnValue({
-      ...chosen,
-      userId: "user-next",
-      accountGeneration: chosen.accountGeneration + 1,
-    });
+    signedIn(harness, 2);
 
     remount();
     await environmentRow("STRIPE_KEY");
@@ -369,68 +436,105 @@ describe("a confirmed run whose page goes away", () => {
   });
 });
 
-describe("a key the last run left", () => {
-  /** STRIPE_KEY selected with why, as a run the server refused leaves it. */
-  async function leaveStripe(user: UserEvent): Promise<MountedPage> {
-    const mounted = await mountBulk({
-      secrets: [STRIPE, OTHER],
+describe("runs of one sign-in and of the next", () => {
+  it("end only with an answer to their own sign-in's run", async () => {
+    const user = userEvent.setup();
+    const { harness, state, remount } = await mountBulk({
+      secrets: [STRIPE, OTHER, THIRD],
       max: 100,
       roleStore: undefined,
     });
-    mounted.state.removeOutcomes.set(STRIPE.secretId, { outcome: "not_found" });
+    const signIn = controlTeamSignIn(harness);
+    signedIn(harness, 1);
+    remount();
+    await environmentRow("STRIPE_KEY");
+    await settled(harness);
     await tick(user, "STRIPE_KEY");
-    await removeSelected(user);
-    await waitFor(() => {
-      expect(rowAlert("STRIPE_KEY")).toBe("That didn't go through.");
-    });
-    await settled(mounted.harness);
-    return mounted;
-  }
-
-  it("drops the line while it is sent again", async () => {
-    const user = userEvent.setup();
-    const { harness } = await leaveStripe(user);
     const held = holdRemoves(harness);
-
     await removeSelected(user);
     await waitFor(() => {
       expect(held).toHaveLength(1);
     });
 
-    expect(rowOf("STRIPE_KEY").textContent).toContain("Removing");
-    expect(rowAlert("STRIPE_KEY")).toBeNull();
+    signIn.reenter();
+    signedIn(harness, 2);
+    await drawn();
+    await tick(user, "OTHER_KEY");
+    await removeSelected(user);
+    await waitFor(() => {
+      expect(held).toHaveLength(2);
+    });
     held[0]();
+    await waitFor(() => {
+      expect(state.removeBodies).toHaveLength(1);
+      expect(harness.queryClient.isMutating()).toBe(1);
+    });
+    await drawn();
+
+    expect(rowOf("OTHER_KEY").textContent).toContain("Removing");
+    held[1]();
+    await waitFor(() => {
+      expect(liveNames()).toEqual(["THIRD_KEY"]);
+    });
     await settled(harness);
   });
 
-  it("is cleared with the rest of the selection", async () => {
-    const user = userEvent.setup();
-    await leaveStripe(user);
-    await tick(user, "OTHER_KEY");
-    expect(selectedLine()).toBe("2 selected");
+  it.each([
+    { signIn: 1, sees: "still says why", line: "That didn't go through." },
+    { signIn: 2, sees: "says nothing", line: null },
+  ])(
+    "leave a page that $sees of a key left on another configuration, after one on sign-in $signIn",
+    async (next) => {
+      const user = userEvent.setup();
+      const roleStore = createRoleStore();
+      const { harness, state, remount } = await mountBulk({
+        secrets: [STRIPE, OTHER],
+        max: 100,
+        roleStore,
+      });
+      const teamKey = makeSecret({
+        secretId: SECRET_REMOVED_ID,
+        name: "TEAM_KEY",
+      });
+      const teamPath = "/api/v3/environments/env-a/secrets";
+      harness.cloudResponses.set(`GET ${teamPath}/capabilities`, () =>
+        authnAnswer(200, state.capabilities),
+      );
+      harness.cloudResponses.set(`GET ${teamPath}`, (request) =>
+        authnAnswer(200, {
+          secrets: [toListRow(teamKey, asksForAccess(request))],
+          removed: [],
+        }),
+      );
+      harness.cloudResponses.set(`POST ${teamPath}/remove`, () =>
+        authnAnswer(200, {
+          results: [{ secretId: teamKey.secretId, outcome: "not_found" }],
+        }),
+      );
+      signedIn(harness, 1);
+      remount();
+      setSource(roleStore, poolSource("editor"));
+      await environmentRow("TEAM_KEY");
+      await tick(user, "TEAM_KEY");
+      await removeSelected(user);
+      await waitFor(() => {
+        expect(rowAlert("TEAM_KEY")).toBe("That didn't go through.");
+      });
+      await settled(harness);
 
-    await user.click(screen.getByRole("button", { name: "Clear" }));
+      signedIn(harness, next.signIn);
+      setSource(roleStore, null);
+      await environmentRow("STRIPE_KEY");
+      await tick(user, "STRIPE_KEY");
+      await removeSelected(user);
+      await settled(harness);
+      setSource(roleStore, poolSource("editor"));
+      await environmentRow("TEAM_KEY");
 
-    expect(selectedLine()).toBeNull();
-    expect(rowAlert("STRIPE_KEY")).toBeNull();
-  });
-
-  it("is an ordinary row when it comes back after a list without it", async () => {
-    const user = userEvent.setup();
-    const { harness, state } = await leaveStripe(user);
-
-    state.secrets = [OTHER];
-    await act(() => pollList(harness));
-    await waitFor(() => {
-      expect(liveNames()).toEqual(["OTHER_KEY"]);
-    });
-    state.secrets = [STRIPE, OTHER];
-    await act(() => pollList(harness));
-    await environmentRow("STRIPE_KEY");
-
-    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(false);
-    expect(rowAlert("STRIPE_KEY")).toBeNull();
-  });
+      expect(rowAlert("TEAM_KEY")).toBe(next.line);
+      expect(isChecked(boxOf("TEAM_KEY"))).toBe(next.line !== null);
+    },
+  );
 });
 
 describe("the sent keys", () => {

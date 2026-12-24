@@ -18,10 +18,7 @@ import {
   useEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
-import {
-  useSecretsRefusedNow,
-  type SecretAccessFields,
-} from "@/hooks/environment/team/use-environment-secret-access";
+import type { SecretAccessFields } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -82,26 +79,26 @@ function failureLine(error: unknown, name: string): string {
 }
 
 /**
- * Starts removing the confirmed secrets; false, sending nothing, while the
- * environment has a run in flight. A confirmed run finishes: `max` secrets to a
- * request, one request after another until all are sent, whether or not the
- * page is still open. The run and what it left are kept by environment
+ * Starts removing the confirmed secrets; nothing while the environment has a
+ * run in flight. A confirmed run finishes: `max` secrets to a request, one
+ * request after another until all are sent, whether or not the page is still
+ * open. The run and what it left are kept by environment
  * (`secrets-remove-runs-store.ts`), so a page opened during or after it shows
  * what the first one would have.
  *
  * After each request that landed, or may have, the list is read again by a read
- * no other read of the page can end early, and the next request waits for it.
- * Just before each is sent, the right to change keys is asked again: as the
- * open page has it, else as the last one had it, and by the server's last word.
- * Each stands on its own: one that fails leaves its own secrets with why, and
- * the next is still sent. A lost answer calls nothing removed: its secrets are
- * left with why, and the page draws only those the list still names.
+ * no other read of the page can end early, else by the page's own once that one
+ * failed, and the next request waits for it. Just before each is sent, the
+ * right to change keys is asked again: as the open page has it, else as the
+ * last one had it. Each stands on its own: one that fails leaves its own
+ * secrets with why, and the next is still sent. A lost answer calls nothing
+ * removed: its secrets are left with why, and the page draws only those the
+ * list still names.
  */
-export function useSecretsRemove(): (removal: SecretsRemoval) => boolean {
+export function useSecretsRemove(): (removal: SecretsRemoval) => void {
   const press = useCloudSavePress();
   const queryClient = useQueryClient();
   const signIn = useSignInLifetime();
-  const refusedNow = useSecretsRefusedNow();
   const listNow = useSecretsListNow();
   const handOver = useEnvironmentHandOver();
 
@@ -110,23 +107,19 @@ export function useSecretsRemove(): (removal: SecretsRemoval) => boolean {
       useSecretsRemoveRunsStore.getState(),
       signIn,
       environmentId,
-    ).mayEdit && !refusedNow(environmentId);
+    ).mayEdit;
 
   const readAgain = async (
     cloud: EnvironmentCloud,
     environmentId: string,
   ): Promise<void> => {
-    void invalidateEnvironmentReads(queryClient, [
-      "environment.secrets.versions",
-      "environment.secrets.rotation",
-    ]);
     void handOver(environmentId).catch(ignoreError);
     const list = await listNow.readNow(environmentId, () =>
       askSecretsList(cloud, environmentId),
     );
-    // The page's own read then says that the list can't be read, or reads it.
+    // The page's own read then reads it, or says that it can't be read.
     if (list === null) {
-      void invalidateEnvironmentReads(queryClient, [
+      await invalidateEnvironmentReads(queryClient, [
         "environment.secrets.list",
       ]);
     }
@@ -153,12 +146,8 @@ export function useSecretsRemove(): (removal: SecretsRemoval) => boolean {
           const removeBatch = async (
             batch: readonly SecretToRemove[],
           ): Promise<void> => {
-            if (!mayRemoveNow(environmentId)) {
-              for (const { secretId } of batch) {
-                lines.set(secretId, REMOVE_FAILED);
-              }
-              return;
-            }
+            // The selection ended with the right: nothing says why.
+            if (!mayRemoveNow(environmentId)) return;
             try {
               const results = await removeSecrets(cloud, environmentId, batch);
               for (const result of results) {
@@ -190,7 +179,7 @@ export function useSecretsRemove(): (removal: SecretsRemoval) => boolean {
     const { environmentId, secrets } = removal;
     const runs = useSecretsRemoveRunsStore.getState();
     const ids = secrets.map(({ secretId }) => secretId);
-    if (!runs.begin(signIn, environmentId, ids)) return false;
+    if (!runs.begin(signIn, environmentId, ids)) return;
     void mutateAsync(removal)
       .catch(
         (error: Error): SecretsRemoveLines =>
@@ -202,6 +191,5 @@ export function useSecretsRemove(): (removal: SecretsRemoval) => boolean {
           ),
       )
       .then((lines) => runs.settle(signIn, environmentId, lines));
-    return true;
   };
 }

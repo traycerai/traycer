@@ -53,6 +53,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
   authnAnswer,
+  controlTeamSignIn,
   personalPoolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
@@ -60,6 +61,7 @@ import {
   openLimitsEditor,
   openRowMenuAction,
 } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const noDialog = (): void => {
   expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
@@ -242,6 +244,55 @@ describe("the confirmation over the selected secrets", () => {
     expect(removeRequests(secretRequests(harness))).toEqual([]);
   });
 
+  it("sends nothing when the cloud verdict is lost between the press and the send", async () => {
+    const user = userEvent.setup();
+    const { harness } = await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 100,
+      roleStore: undefined,
+    });
+    await tick(user, "STRIPE_KEY");
+    await openConfirmation(user);
+
+    act(() => {
+      confirmButton().click();
+      useAuthStore.setState({ status: "unverified" });
+    });
+    await settled(harness);
+    await drawn();
+
+    expect(removeRequests(secretRequests(harness))).toEqual([]);
+    expect(rowOf("STRIPE_KEY").textContent).not.toContain("Removing");
+  });
+
+  it("leaves every key with why when it could not start", async () => {
+    const user = userEvent.setup();
+    const { harness, remount } = await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 1,
+      roleStore: undefined,
+    });
+    const signIn = controlTeamSignIn(harness);
+    remount();
+    await environmentRow("STRIPE_KEY");
+    await settled(harness);
+    await tick(user, "STRIPE_KEY", "OTHER_KEY");
+    await openConfirmation(user);
+
+    act(() => {
+      confirmButton().click();
+      signIn.reenter();
+    });
+    await settled(harness);
+    await drawn();
+
+    expect(removeRequests(secretRequests(harness))).toEqual([]);
+    expect(selectedLine()).toBe("2 selected");
+    for (const name of ["STRIPE_KEY", "OTHER_KEY"]) {
+      expect(rowAlert(name)).toBe("That didn't go through.");
+    }
+  });
+
   it("sends once for two presses made before anything is drawn", async () => {
     const user = userEvent.setup();
     const { harness } = await mountBulk({
@@ -402,6 +453,7 @@ describe("removing more keys than one request takes", () => {
         : answer(request);
     });
     await tick(user, "STRIPE_KEY", "OTHER_KEY", "THIRD_KEY");
+    const before = secretRequests(harness).length;
 
     await removeSelected(user);
     await waitFor(() => {
@@ -410,6 +462,11 @@ describe("removing more keys than one request takes", () => {
     await settled(harness);
     await drawn();
 
+    // A refusal changed nothing, so the next one waits for no list.
+    expect(secretRequests(harness).slice(before, before + 2)).toEqual([
+      "POST /remove",
+      "POST /remove",
+    ]);
     expect(requests).toBe(2);
     expect(state.removeBodies).toHaveLength(1);
     expect(selectedLine()).toBe("2 selected");
@@ -491,7 +548,9 @@ describe("while the selected secrets are being removed", () => {
 
     await tick(user, "THIRD_KEY");
     expect(selectedLine()).toBe("1 selected");
-    await user.click(screen.getByTestId("secrets-selection-remove"));
+    const next = screen.getByTestId("secrets-selection-remove");
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    await user.click(next);
     noDialog();
 
     held[0]();

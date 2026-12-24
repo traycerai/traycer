@@ -232,6 +232,7 @@ function rowSelection(
     replacing:
       replacing?.kind === "replace" && replacing.entry.secretId === secretId,
     onToggle: selection.toggle,
+    onDismissLine: selection.dismissLine,
     onRemovableChange: selection.onRemovableChange,
   };
 }
@@ -541,6 +542,7 @@ export function EnvironmentSecretsPage(props: {
                           (prior.get(input.secretId) ?? 0) + 1,
                         ),
                       );
+                      dismissLine(input.secretId);
                     }
                     if (addLife.current !== life) return;
                     if (answer.kind === "accepted") closeInlineAdd();

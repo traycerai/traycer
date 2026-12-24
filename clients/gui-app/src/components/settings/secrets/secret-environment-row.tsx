@@ -86,6 +86,8 @@ export interface SecretRowSelection {
   /** Add is replacing this key's value. */
   readonly replacing: boolean;
   readonly onToggle: (secretId: string) => void;
+  /** Drops `line`: a later write of this key was accepted. */
+  readonly onDismissLine: (secretId: string) => void;
   /** What a Remove takes from this row now; null while it can take nothing. */
   readonly onRemovableChange: (
     secretId: string,
@@ -223,11 +225,7 @@ function useRemovable(
 ): boolean {
   const report = selection?.onRemovableChange ?? null;
   const { secretId, name, currentVersionId: versionId } = secret;
-  const removable = [
-    free,
-    versionId !== null,
-    selection?.replacing === false,
-  ].every(Boolean);
+  const removable = free && selection?.replacing === false;
   useLayoutEffect(() => {
     if (report === null || versionId === null || !removable) return;
     report(secretId, { secretId, versionId, name, mode });
@@ -677,7 +675,7 @@ function KeyRow(props: {
   });
   usePanelReport(row.onRowPanelOpenChange, secret.secretId, panel !== null);
   const writable = !row.readOnly && model.actions.length > 0;
-  const writableNow = useLiveFlag(writable && !row.removing);
+  const writableNow = useLiveFlag(writable);
   const busy = write.holder !== null || row.removing;
   const removable = useRemovable(
     row.selection,
@@ -685,6 +683,8 @@ function KeyRow(props: {
     access.accessMode,
     writable && !busy,
   );
+
+  const dismissLine = (): void => row.selection?.onDismissLine(secret.secretId);
 
   // A Retry's refusal stays with Replace or Remove open. The limits editor
   // shows the same field as its own error, so it opens clean and its error
@@ -758,6 +758,7 @@ function KeyRow(props: {
             return;
           }
           row.onDelivery(secret.secretId, outcome.delivery);
+          dismissLine();
           if (fromEditor) closePanel();
         },
         () => setAccessError("Couldn't save domain limits."),
@@ -783,6 +784,7 @@ function KeyRow(props: {
         environmentId: actions.environmentId,
       })
       .then((answer) => {
+        if (answer.outcome !== "refused") dismissLine();
         if (answer.outcome === "revoked") closePanel();
       })
       .catch(() => undefined)
@@ -912,6 +914,7 @@ function KeyRow(props: {
                 .then((answer) => {
                   if (answer.kind === "accepted") {
                     setReplacements((count) => count + 1);
+                    dismissLine();
                     closePanel();
                     return;
                   }

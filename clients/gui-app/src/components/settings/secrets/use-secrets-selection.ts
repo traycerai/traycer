@@ -1,7 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   useSecretsRemove,
   type SecretToRemove,
@@ -123,18 +122,12 @@ export function useSecretsSelection(props: {
   useLayoutEffect(() => {
     if (listed !== null) keepLeft((secretId) => listed.has(secretId));
   }, [keepLeft, listed, left]);
-  const offeredNow = useLiveFlag(offered);
   const remove = useSecretsRemove();
 
-  const selected = useMemo<SelectedSecrets>(() => {
-    const leftHere = offered
-      ? [...left].filter(([secretId]) => listed?.has(secretId) === true)
-      : [];
-    return new Map([
-      ...[...ticked].map((secretId) => [secretId, null] as const),
-      ...leftHere,
-    ]);
-  }, [offered, listed, ticked, left]);
+  const selected: SelectedSecrets = new Map([
+    ...[...ticked].map((secretId) => [secretId, null] as const),
+    ...left,
+  ]);
   const chosen = (secrets ?? []).flatMap(({ secretId }) => {
     const target = removable.get(secretId);
     return target !== undefined && selected.has(secretId) ? [target] : [];
@@ -182,7 +175,8 @@ export function useSecretsSelection(props: {
   );
 
   const confirm = (): void => {
-    if (confirming === null || !offeredNow() || !remove(confirming)) return;
+    if (confirming === null) return;
+    remove(confirming);
     const ids = new Set(confirming.secrets.map(({ secretId }) => secretId));
     setConfirming(null);
     setTicked((prior) => keepTicked(prior, (id) => !ids.has(id)));
@@ -201,8 +195,7 @@ export function useSecretsSelection(props: {
     dismissLine,
     onRemovableChange,
     ask: () => {
-      if (max === null || environmentId === null) return;
-      if (chosen.length === 0 || removing.size > 0) return;
+      if (max === null || environmentId === null || removing.size > 0) return;
       setConfirming({ environmentId, max, secrets: chosen });
     },
     cancel: () => setConfirming(null),

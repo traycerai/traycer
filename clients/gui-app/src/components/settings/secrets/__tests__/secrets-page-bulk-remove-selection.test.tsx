@@ -109,6 +109,25 @@ describe("where the page offers no selection", () => {
     expect(screen.queryByTestId("secrets-selection-bar")).toBeNull();
   });
 
+  it("draws no Select all while no key is listed", async () => {
+    const { harness } = mountSecretsPage({
+      source: personalPoolSource(),
+      secrets: [],
+      // A key still being cleaned up keeps the empty list from opening Add.
+      removed: [
+        removedKey(SECRET_REMOVED_ID, "OLD_KEY", [
+          host("dev-box", "requested", false),
+        ]),
+      ],
+      capabilities: { bulkRemove: { max: 100 } },
+    });
+
+    expect(await screen.findByTestId("secrets-add")).toBeTruthy();
+    await settled(harness);
+
+    expect(screen.queryByTestId("secrets-select-all")).toBeNull();
+  });
+
   it("keeps the boxes and the selection when a later capabilities read fails", async () => {
     const user = userEvent.setup();
     const { harness, state } = await mountBulk({
@@ -518,6 +537,33 @@ describe("the selection from the keyboard", () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(options.focused());
     });
+  });
+
+  it("passes a row being removed over when it moves focus off the bar", async () => {
+    const user = userEvent.setup();
+    const { harness } = await mountBulk({
+      secrets: [
+        STRIPE,
+        makeSecret({ secretId: SECRET_NEW_ID, name: "GH", kind: "github" }),
+      ],
+      max: 100,
+      roleStore: undefined,
+    });
+    await tick(user, "STRIPE_KEY");
+    const held = holdRemoves(harness);
+
+    await removeSelected(user);
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        within(rowOf("GH")).getByTestId("secret-row-name"),
+      );
+    });
+    held[0]();
+    await settled(harness);
   });
 
   it("moves focus to Select all after Clear, where Enter still held selects nothing", async () => {

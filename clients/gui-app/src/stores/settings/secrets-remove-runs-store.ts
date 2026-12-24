@@ -89,11 +89,7 @@ export const useSecretsRemoveRunsStore = create<SecretsRemoveRunsState>()((
     if (run === undefined) return;
     const changed = next(run);
     if (changed === run) return;
-    const runs = new Map(get().runs);
-    if (changed.removing.size + changed.left.size === 0) {
-      runs.delete(environmentId);
-    } else runs.set(environmentId, changed);
-    set({ runs });
+    set({ runs: new Map(get().runs).set(environmentId, changed) });
   };
   return {
     signIn: null,
@@ -124,16 +120,14 @@ export const useSecretsRemoveRunsStore = create<SecretsRemoveRunsState>()((
       }));
     },
     setMayEdit: (signIn, environmentId, mayEdit) => {
-      change(signIn, environmentId, (run) =>
-        run.mayEdit === mayEdit ? run : { ...run, mayEdit },
-      );
+      change(signIn, environmentId, (run) => ({ ...run, mayEdit }));
     },
     endSelection: (signIn, environmentId) => {
-      change(signIn, environmentId, (run) =>
-        run.selectionEnded
-          ? run
-          : { ...run, left: NONE_LEFT, selectionEnded: true },
-      );
+      change(signIn, environmentId, (run) => ({
+        ...run,
+        left: NONE_LEFT,
+        selectionEnded: true,
+      }));
     },
     keepLeft: (signIn, environmentId, keep) => {
       change(signIn, environmentId, (run) => {

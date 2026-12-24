@@ -1381,18 +1381,18 @@ with the page or with the right to change keys. One confirmation names the keys
 under the cost of each type, and the connectors that use any; what it names and
 the versions it sends are fixed as it opens. It sends `POST …/secrets/remove`,
 at most `bulkRemove.max` keys to a request, the next only once the list has been
-read after the one before. A confirmed run finishes: leaving the page neither
-stops it nor drops a request not sent yet, and the environment takes no second
-run meanwhile. The run and what it left are the window's, by environment and for
-one sign-in (`secrets-remove-runs-store.ts`), so the page opened again shows
-what staying would have, with no toast. A removed key leaves with the read after
-its request. One that stays is selected again with why under its row, or over
-its open panel: "Not removed: its value changed.", or what its own Remove would
-say. A lost answer reads the list too: a key it still names reads "Couldn't
-confirm STRIPE_KEY was removed. Try again.", and one gone from it leaves the
-selection. Only a row the list drew can be selected, so a key is never taken for
-removed by a list that never named it. Focus goes from the bar to Select all,
-else to the first row left.
+read after one that may have landed. A confirmed run finishes: leaving the page
+neither stops it nor drops a request not sent yet, and the environment takes no
+second run meanwhile. The run and what it left are the window's, by environment
+and for one sign-in (`secrets-remove-runs-store.ts`), so the page opened again
+shows what staying would have, with no toast. A removed key leaves with the read
+after its request. One that stays is selected again with why under its row, or
+over its open panel: "Not removed: its value changed.", or what its own Remove
+would say. An accepted write of that key drops the line. A lost answer reads the
+list too: a key it still names reads "Couldn't confirm STRIPE_KEY was removed.
+Try again.", and one gone from it leaves the selection. Only a row the list drew
+can be selected, so a key is never taken for removed by a list that never named
+it. Focus goes from the bar to Select all, else to the first row left.
 
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
