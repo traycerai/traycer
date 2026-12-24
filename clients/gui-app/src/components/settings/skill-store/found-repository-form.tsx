@@ -24,7 +24,11 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AddSkillFooter, GivenLine } from "./add-skill-parts";
 import { NewSkillAppliesTo } from "./applies-to-panel";
-import { followedSkillOptions, skillModeOptions } from "./skill-dialog-words";
+import {
+  followedSkillOptions,
+  skillModeOptions,
+  type SkillSettingOption,
+} from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 
 /** The most skills one import takes. */
@@ -112,21 +116,10 @@ export function FoundRepositoryForm(props: {
     <>
       <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
         <div className="flex min-w-0 flex-col gap-1.5">
-          <GivenLine
-            icon={GitBranch}
-            label={
-              source.subpath === ""
-                ? source.label
-                : `${source.label}/${source.subpath}`
-            }
-            detail={
-              <span className="min-w-0 truncate font-mono text-ui-xs text-muted-foreground">
-                · {source.refKind === "pinned" ? shortSha(source) : source.ref}
-              </span>
-            }
-            action="Change"
+          <FoundLine
+            source={source}
             disabled={pending}
-            onAction={props.onChangeSource}
+            onChange={props.onChangeSource}
           />
           <RepositoryNotes
             found={found}
@@ -166,14 +159,7 @@ export function FoundRepositoryForm(props: {
             />
             <SkillModeSelect<SkillSetting>
               value={setting}
-              options={
-                follows
-                  ? followedSkillOptions(updatesFrom(source), mayPropose)
-                  : skillModeOptions(
-                      source.refKind === "pinned" ? null : updatesFrom(source),
-                      environment.personal,
-                    )
-              }
+              options={settingOptions(found, follows, environment.personal)}
               disabled={pending}
               memberReadOnly={!reviewer}
               pending={false}
@@ -184,6 +170,7 @@ export function FoundRepositoryForm(props: {
         </dl>
         {follows && mayPropose ? (
           <NewSkillsHereTick
+            isPublic={found.isPublic === true}
             checked={newSkillsHere}
             disabled={pending}
             onChange={setNewSkillsHere}
@@ -256,12 +243,48 @@ function startsOn(
     : "auto_update";
 }
 
-function updatesFrom(source: SkillRepositorySource): SkillSource {
-  return { kind: "repo", label: source.label };
+/** One taken at a commit or tag has no repository to update from. */
+function settingOptions(
+  { source, mayPropose }: SkillRepositoryFound,
+  follows: boolean,
+  personal: boolean,
+): readonly SkillSettingOption<SkillSetting>[] {
+  const updatesFrom: SkillSource = { kind: "repo", label: source.label };
+  if (follows) return followedSkillOptions(updatesFrom, mayPropose);
+  return skillModeOptions(
+    source.refKind === "pinned" ? null : updatesFrom,
+    personal,
+  );
 }
 
 function shortSha(source: SkillRepositorySource): string {
   return source.commitSha.slice(0, 7);
+}
+
+function FoundLine(props: {
+  readonly source: SkillRepositorySource;
+  readonly disabled: boolean;
+  readonly onChange: () => void;
+}): ReactNode {
+  const { source } = props;
+  return (
+    <GivenLine
+      icon={GitBranch}
+      label={
+        source.subpath === ""
+          ? source.label
+          : `${source.label}/${source.subpath}`
+      }
+      detail={
+        <span className="min-w-0 truncate font-mono text-ui-xs text-muted-foreground">
+          · {source.refKind === "pinned" ? shortSha(source) : source.ref}
+        </span>
+      }
+      action="Change"
+      disabled={props.disabled}
+      onAction={props.onChange}
+    />
+  );
 }
 
 function RepositoryNotes(props: {
@@ -379,15 +402,18 @@ function FollowOrImport(props: {
 }
 
 function NewSkillsHereTick(props: {
+  readonly isPublic: boolean;
   readonly checked: boolean;
   readonly disabled: boolean;
   readonly onChange: (checked: boolean) => void;
 }): ReactNode {
   const id = useId();
+  const publicId = `${id}-public`;
   return (
-    <div className="flex items-center gap-2">
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-0.5">
       <Checkbox
         id={id}
+        aria-describedby={props.isPublic ? publicId : undefined}
         checked={props.checked}
         disabled={props.disabled}
         onCheckedChange={(value) => props.onChange(value === true)}
@@ -395,6 +421,14 @@ function NewSkillsHereTick(props: {
       <label htmlFor={id} className="cursor-pointer">
         New skills become pull requests here
       </label>
+      {props.isPublic ? (
+        <p
+          id={publicId}
+          className="col-start-2 text-ui-xs text-muted-foreground"
+        >
+          This repository is public.
+        </p>
+      ) : null}
     </div>
   );
 }
