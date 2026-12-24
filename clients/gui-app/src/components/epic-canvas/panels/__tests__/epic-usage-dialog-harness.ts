@@ -418,6 +418,9 @@ function renderSurface(
           client,
           open: true,
           onOpenChange,
+          initialTabId: null,
+          sandboxId: null,
+          onSandboxBack: () => undefined,
         })
       : createElement(EpicUsageDialog, {
           epicId: "epic-1",

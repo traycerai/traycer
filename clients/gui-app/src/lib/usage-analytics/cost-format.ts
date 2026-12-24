@@ -60,14 +60,20 @@ export function describeCostHeadline(
     return { amount: "No usage in this window", footnote: null };
   }
   const amount = `${formatUsd(totals.knownCostUsd)}*`;
-  if (coverage.unpricedFactCount === 0) {
-    return { amount, footnote: FOOTNOTE_BASE };
-  }
-  const turnWord = coverage.unpricedFactCount === 1 ? "turn" : "turns";
+  const uncounted = uncountedTurnsNote(coverage);
   return {
     amount,
-    footnote: `${FOOTNOTE_BASE} · ${coverage.unpricedFactCount} ${turnWord} not counted`,
+    footnote:
+      uncounted === null ? FOOTNOTE_BASE : `${FOOTNOTE_BASE} · ${uncounted}`,
   };
+}
+
+/** Turns no price was found for; `null` when every turn is in the figure. */
+export function uncountedTurnsNote(coverage: UsageCostCoverage): string | null {
+  const { unpricedFactCount } = coverage;
+  if (unpricedFactCount === 0) return null;
+  const turnWord = unpricedFactCount === 1 ? "turn" : "turns";
+  return `${unpricedFactCount} ${turnWord} not counted`;
 }
 
 /**

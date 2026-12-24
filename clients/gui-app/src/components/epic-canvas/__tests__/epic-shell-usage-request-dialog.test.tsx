@@ -549,6 +549,7 @@ function MenuDialogHarness(): ReactNode {
       </button>
       <span data-testid="menu-dialog-open" data-open={String(open)} />
       <EpicUsageMenuDialog
+        viewTabId="view-tab"
         epicId={EPIC_ID}
         open={open}
         onOpenChange={setOpen}

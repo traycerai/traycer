@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostWorkItemsReadResponse,
@@ -18,7 +17,6 @@ import {
   historyShownNote,
   historyTransitionLabel,
 } from "@/lib/factory-dashboard/factory-work-history";
-import { cn } from "@/lib/utils";
 
 /**
  * A work item's title. Where the host can read item history it is the
@@ -37,7 +35,7 @@ export function WorkItemTitle(props: {
   return (
     <Button
       type="button"
-      variant="plain-link"
+      variant="underlined"
       size="inline"
       className="max-w-full justify-start text-left whitespace-normal"
       aria-expanded={props.expanded}
@@ -45,11 +43,6 @@ export function WorkItemTitle(props: {
       data-testid="factory-work-item-toggle"
       onClick={() => props.onExpandedChange(!props.expanded)}
     >
-      <ChevronRight
-        data-icon="inline-start"
-        aria-hidden
-        className={cn("transition-transform", props.expanded && "rotate-90")}
-      />
       {props.item.title}
     </Button>
   );

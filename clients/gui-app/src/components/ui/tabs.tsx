@@ -40,6 +40,9 @@ const tabsListVariants = cva(
         // implies. A `line` list is a strip above a rule; a `default` one is a
         // filled track.
         line: "gap-1 rounded-none border-b border-border/60 bg-transparent px-0 pb-1.5",
+        // Tabs in one row with other controls, on a rule the whole row draws.
+        // Its triggers take the `row` variant.
+        row: "items-stretch justify-start gap-5 rounded-none bg-transparent p-0",
       },
       size: {
         scope: "h-8",
@@ -55,6 +58,7 @@ const tabsListVariants = cva(
         // fit one line wrap, and the strip grows with those rows so a count is
         // not clipped under the rule.
         wrap: "h-auto max-w-full min-w-0 flex-wrap justify-start",
+        row: "h-10 min-w-0",
       },
     },
     defaultVariants: {
@@ -109,18 +113,26 @@ function TabsList({
  */
 const ICON_TRIGGER_CLASS = `relative inline-flex h-9 min-w-6 flex-[0_1_2.25rem] items-center justify-center rounded-md border border-transparent p-0 text-muted-foreground ${CONTROL_TRANSITION} hover:bg-foreground/5 hover:text-foreground active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:text-foreground data-[state=active]:hover:bg-transparent [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`;
 
+/**
+ * A tab in a `row` list: its underline lies on the rule of the row around it.
+ * Chosen is read off `aria-selected`, not `data-state`, which a tooltip around
+ * the trigger overwrites with its own.
+ */
+const ROW_TRIGGER_CLASS = `relative inline-flex h-full max-w-48 min-w-0 shrink-0 items-center rounded-sm text-ui-sm font-medium whitespace-nowrap text-muted-foreground ${CONTROL_TRANSITION} after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-foreground after:opacity-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-selected:font-semibold aria-selected:text-foreground aria-selected:after:opacity-100`;
+
 function TabsTrigger({
   className,
   variant,
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.Trigger> & {
-  readonly variant?: "scope" | "icon";
+  readonly variant?: "scope" | "icon" | "row";
 }) {
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
       className={cn(
         variant === "icon" ? ICON_TRIGGER_CLASS : null,
+        variant === "row" ? ROW_TRIGGER_CLASS : null,
         variant === "scope"
           ? "relative z-1 inline-flex min-h-7 min-w-0 items-center justify-center gap-1 rounded-md px-2 py-1 text-ui-xs whitespace-nowrap text-muted-foreground transition-colors duration-120 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ring data-[state=active]:font-semibold data-[state=active]:text-foreground"
           : null,

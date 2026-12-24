@@ -239,6 +239,7 @@ describe("buildCustomChart", () => {
   it("anchors its days on the response's own window", () => {
     const chart = buildCustomChart({
       widget: timeseries,
+      weekly: false,
       response: customResponse({ points: [] }),
     });
     expect(chart.columns.map((column) => column.day)).toEqual([
@@ -253,6 +254,7 @@ describe("buildCustomChart", () => {
     (kind) => {
       const chart = buildCustomChart({
         widget: timeseries,
+        weekly: false,
         response: customResponse({
           definition: customDefinition({ kind, unit: "tickets", target: null }),
           points: [
@@ -273,6 +275,7 @@ describe("buildCustomChart", () => {
   it("keeps a negative gauge below zero and words it with its unit", () => {
     const chart = buildCustomChart({
       widget: timeseries,
+      weekly: false,
       response: customResponse({
         definition: customDefinition({
           kind: "gauge",

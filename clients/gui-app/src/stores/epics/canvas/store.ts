@@ -136,6 +136,7 @@ import {
   toggleGitDiffBundleFileCollapsed,
   toggleSnapshotDiffBundleFileCollapsed,
   rebindPendingBrowserTile,
+  showDashboardTileTab,
   updateBrowserTileViewportPreset,
   updateHtmlArtifactVersion,
   updateFileArtifactVersion,
@@ -781,6 +782,12 @@ export interface EpicCanvasStore {
     tabId: string,
     tileInstanceId: string,
     viewportPreset: BrowserViewViewportPresetId,
+  ) => void;
+  /** Turns the open dashboard tile, if there is one, to a dashboard tab. */
+  showDashboardTileTabInTab: (
+    tabId: string,
+    tileId: string,
+    dashboardTabId: string,
   ) => void;
   updateCommGraphTileViewInTab: (
     tabId: string,
@@ -3156,6 +3163,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 tileInstanceId,
                 viewportPreset,
               ),
+            ),
+          );
+        },
+
+        showDashboardTileTabInTab: (tabId, tileId, dashboardTabId) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              showDashboardTileTab(canvas, tileId, dashboardTabId),
             ),
           );
         },

@@ -161,8 +161,8 @@ const TILE_RENDERERS: TileRendererRegistry = {
   "comm-graph": ({ node, viewTabId }) => (
     <CommGraphTile node={node} viewTabId={viewTabId} />
   ),
-  dashboard: ({ epicId, viewTabId }) => (
-    <TaskDashboardTile epicId={epicId} viewTabId={viewTabId} />
+  dashboard: ({ node, epicId, viewTabId }) => (
+    <TaskDashboardTile node={node} epicId={epicId} viewTabId={viewTabId} />
   ),
   "deleted-artifacts": ({ node }) => <DeletedArtifactsTile node={node} />,
   // Epic-scoped like the communication graph, whose log it reads: the

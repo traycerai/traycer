@@ -77,7 +77,7 @@ export function useSandboxUsageSummary(input: {
 }
 
 /**
- * The sandboxes a task was charged for in the period, largest charge first,
+ * The sandboxes a task was charged for in the period, in the order asked for,
  * one page at a time. `data` is one report over the pages read so far. A
  * reload reads them again from the first, so no sandbox falls between two
  * pages read at different times.
@@ -86,10 +86,11 @@ export function useTaskSandboxUsage(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly epicId: string;
   readonly windowDays: number;
+  readonly sortBy: "charge" | "awake";
   readonly enabled: boolean;
   readonly membershipKey: string | null;
 }): UseInfiniteQueryResult<HostSandboxUsageSummaryResponse, HostRpcError> {
-  const { epicId, windowDays, membershipKey } = input;
+  const { epicId, windowDays, sortBy, membershipKey } = input;
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
   const params = useMemo(
@@ -98,10 +99,10 @@ export function useTaskSandboxUsage(input: {
       owner: null,
       timezone: getViewerTimeZone(),
       windowDays,
-      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor: null, sortBy: "charge" },
+      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor: null, sortBy },
       sandboxId: null,
     }),
-    [epicId, windowDays],
+    [epicId, windowDays, sortBy],
   );
   return useHostInfiniteQuery<
     HostRpcRegistry,
@@ -114,7 +115,7 @@ export function useTaskSandboxUsage(input: {
     params,
     pageRequest: (cursor) => ({
       ...params,
-      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor, sortBy: "charge" },
+      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor, sortBy },
     }),
     nextCursor: (page) => page.nextCursor,
     checkPage: refuseUnavailableLaterPage,

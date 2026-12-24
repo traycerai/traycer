@@ -1,6 +1,7 @@
 import { DashboardRequest } from "./dashboard-request";
 import { DashboardRequestContext } from "./dashboard-request-context";
-import { use, type CSSProperties, type ReactNode } from "react";
+import { use, useId, type CSSProperties, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { factoryWidgetSpanClass } from "@/lib/factory-dashboard/factory-dashboard-layout";
 import type {
@@ -9,43 +10,77 @@ import type {
 } from "@/lib/factory-dashboard/factory-work-figures";
 import { cn } from "@/lib/utils";
 
+/**
+ * A widget's place in its tab: its title, what it draws, and the notes its
+ * figures carry. `card` frames a figure or a chart; `list` leaves a table
+ * unframed, as wide as the tab.
+ */
 export function FactoryWidgetCard(props: {
   readonly widgetId: string;
   readonly title: string;
   readonly span: 1 | 2 | 4;
+  readonly frame: "card" | "list";
   readonly controls: ReactNode;
   /** Scope or coverage the figures carry, shown under them. */
   readonly notes: readonly string[];
   readonly children: ReactNode;
 }): ReactNode {
   const selecting = use(DashboardRequestContext)?.selecting;
+  const titleId = useId();
   return (
     <section
       className={cn(
-        "relative isolate flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/40 p-3",
+        "relative isolate flex min-w-0 grow flex-col gap-1.5",
+        props.frame === "card"
+          ? "rounded-lg border border-border p-3"
+          : "mt-2 rounded-lg",
         factoryWidgetSpanClass(props.span),
       )}
-      aria-label={props.title}
+      aria-labelledby={titleId}
       data-testid={`factory-widget-${props.widgetId}`}
     >
       <DashboardRequest
         widget={{ widgetId: props.widgetId, title: props.title }}
       />
       <div inert={selecting} className="contents">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+        <div className="flex min-h-6 min-w-0 items-start justify-between gap-2">
+          <h3
+            id={titleId}
+            className="min-w-0 truncate pt-0.5 text-ui-sm font-medium text-foreground"
+          >
             {props.title}
           </h3>
           {props.controls}
         </div>
         {props.children}
         {props.notes.map((note) => (
-          <p key={note} className="text-ui-xs text-muted-foreground/80">
+          <p key={note} className="text-ui-xs text-muted-foreground">
             {note}
           </p>
         ))}
       </div>
     </section>
+  );
+}
+
+/**
+ * One widget whose figures did not arrive, at the height it would have had,
+ * while the rest of its tab stays.
+ */
+export function FactoryWidgetFailed(props: {
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <div
+      role="alert"
+      className="flex min-h-24 flex-1 flex-col items-start justify-center gap-1.5"
+      data-testid="factory-widget-failed"
+    >
+      <p className="text-ui-sm font-medium">This chart did not load</p>
+      <Button type="button" variant="outline" size="sm" onClick={props.onRetry}>
+        Try again
+      </Button>
+    </div>
   );
 }
 
@@ -86,24 +121,26 @@ export function FactoryChoiceToggle<Value extends string>(props: {
 
 export function FactoryStatBody(props: {
   readonly value: string;
-  readonly detail: string | null;
+  /** What the figure covers, a line each. */
+  readonly details: readonly string[];
 }): ReactNode {
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <span
-        className="truncate text-title-lg font-semibold text-foreground"
+        className="truncate text-title-lg font-semibold text-foreground tabular-nums"
         data-testid="factory-stat-value"
       >
         {props.value}
       </span>
-      {props.detail === null ? null : (
+      {props.details.map((detail) => (
         <span
+          key={detail}
           className="text-pretty text-ui-xs text-muted-foreground"
           data-testid="factory-stat-detail"
         >
-          {props.detail}
+          {detail}
         </span>
-      )}
+      ))}
     </div>
   );
 }

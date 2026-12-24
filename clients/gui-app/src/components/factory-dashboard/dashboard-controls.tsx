@@ -1,0 +1,163 @@
+import { useRef, useState, type ReactNode, type RefObject } from "react";
+import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
+import { DashboardMenu } from "@/components/factory-dashboard/dashboard-menu";
+import { DashboardPeriodMenu } from "@/components/factory-dashboard/dashboard-period-menu";
+import { DashboardResetDialog } from "@/components/factory-dashboard/dashboard-reset-dialog";
+import { Button } from "@/components/ui/button";
+import type { DashboardEdits } from "@/hooks/factory-dashboard/use-dashboard-edits";
+import {
+  useUsageImageExport,
+  type UseUsageImageExportResult,
+} from "@/hooks/usage-analytics/use-usage-image-export";
+import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
+import type {
+  DashboardPeriod,
+  DashboardPeriodRange,
+} from "@/lib/factory-dashboard/dashboard-period";
+import { dashboardTabTakesLabels } from "@/lib/factory-dashboard/dashboard-tabs";
+import { formatDateRangeLabel } from "@/lib/usage-analytics/format-metric-value";
+import { USAGE_EXPORT_REGION_SELECTOR } from "@/lib/usage-analytics/usage-export-image";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+
+interface DashboardControlsProps {
+  readonly epicId: string;
+  readonly dashboard: { readonly tabs: readonly FactoryDashboardTab[] };
+  readonly tab: FactoryDashboardTab;
+  readonly edits: DashboardEdits | null;
+  readonly sandboxId: string | null;
+  readonly selecting: boolean;
+  readonly onCancelSelecting: () => void;
+  /** The control that begins picking a chart, which gets the focus back. */
+  readonly tool: RefObject<HTMLButtonElement | null>;
+  /** The dashboard, which holds the picture and the fields a choice opens. */
+  readonly root: RefObject<HTMLDivElement | null>;
+  readonly compact: boolean;
+  readonly range: DashboardPeriodRange;
+  readonly onPeriodChange: (period: DashboardPeriod) => void;
+  /** `null` for a viewer, who asks no agent. */
+  readonly onChange: (() => void) | null;
+  readonly onNewTab: (() => void) | null;
+  readonly onRename: () => void;
+  readonly onFilter: () => void;
+  readonly onOpenAsTile: ((tabId: string) => void) | null;
+  readonly onLeave: (() => void) | null;
+}
+
+/** The end of the tab row, which keeps its place while the tabs give way. */
+export function DashboardControls(props: DashboardControlsProps): ReactNode {
+  const { compact, edits, onChange, onOpenAsTile, root, selecting, tab, tool } =
+    props;
+  const { tabs } = props.dashboard;
+  const { openSettings } = useSystemTabModalActions();
+  const wideTrigger = useRef<HTMLButtonElement>(null);
+  // Where the row has no "Change dashboard", the menu began the selection.
+  const trigger = compact ? tool : wideTrigger;
+  const [resetFrom, setResetFrom] = useState<HTMLElement | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const image = useDashboardImage(props);
+  const at = tabs.findIndex((entry) => entry.tabId === tab.tabId);
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <DashboardPeriodMenu
+        period={props.range.period}
+        compact={compact}
+        comparable={tabs.some((entry) => entry.tabId === "overview")}
+        onChange={props.onPeriodChange}
+      />
+      {compact || onChange === null ? null : (
+        <Button
+          ref={tool}
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-pressed={selecting}
+          data-testid="factory-dashboard-ask-bot"
+          onClick={selecting ? props.onCancelSelecting : onChange}
+        >
+          Change dashboard
+        </Button>
+      )}
+      <DashboardMenu
+        trigger={trigger}
+        onChange={compact ? onChange : null}
+        onNewTab={compact ? props.onNewTab : null}
+        onFilter={dashboardTabTakesLabels(tab) ? props.onFilter : null}
+        tab={
+          edits === null
+            ? null
+            : {
+                onRename: props.onRename,
+                onMoveLeft: at === 0 ? null : () => edits.move(tab, at - 1),
+                onMoveRight:
+                  at === tabs.length - 1 ? null : () => edits.move(tab, at + 1),
+                onRemove: tabs.length === 1 ? null : () => edits.remove(tab),
+                onReset: tab.builtIn ? () => edits.resetTab(tab) : null,
+                onResetAll: () => {
+                  setResetFrom(trigger.current);
+                  setResetting(true);
+                },
+              }
+        }
+        onCopyImage={image.copyImage}
+        onShareImage={image.shareImage}
+        onDownloadImage={image.downloadImage}
+        onOpenAsTile={
+          onOpenAsTile === null ? null : () => onOpenAsTile(tab.tabId)
+        }
+        onAccountUsage={() => {
+          props.onLeave?.();
+          openSettings({
+            section: "usage",
+            resetToGeneral: false,
+            tab: null,
+            draft: null,
+            hostId: null,
+          });
+        }}
+        fieldFor={() =>
+          root.current?.querySelector<HTMLElement>(
+            "[data-dashboard-menu-focus]",
+          ) ?? null
+        }
+      />
+      {edits === null ? null : (
+        <DashboardResetDialog
+          open={resetting}
+          tabs={tabs}
+          pending={edits.pending}
+          returnFocusTo={resetFrom}
+          onOpenChange={setResetting}
+          onConfirm={() => edits.resetAll(() => setResetting(false))}
+        />
+      )}
+    </div>
+  );
+}
+
+const NO_IMAGE = { copyImage: null, shareImage: null, downloadImage: null };
+
+/** The open tab as a picture; none while a sandbox's charge covers it. */
+function useDashboardImage(
+  props: Pick<
+    DashboardControlsProps,
+    "epicId" | "range" | "root" | "sandboxId" | "tab"
+  >,
+): Pick<
+  UseUsageImageExportResult,
+  "copyImage" | "shareImage" | "downloadImage"
+> {
+  const { range, root, tab } = props;
+  const taskTitle = useRegisteredEpicTitle(props.epicId);
+  const image = useUsageImageExport({
+    getExportNode: () =>
+      root.current?.querySelector<HTMLElement>(USAGE_EXPORT_REGION_SELECTOR) ??
+      null,
+    fileName: `traycer-dashboard-${tab.tabId}.png`,
+    subject: "dashboard",
+    heading: taskTitle ?? "Dashboard",
+    subheading: `${tab.title}, ${formatDateRangeLabel([range.fromDay, range.toDay])}`,
+    errorSource: "Task dashboard",
+    analyticsSource: "task_dashboard",
+  });
+  return props.sandboxId === null ? image : NO_IMAGE;
+}
