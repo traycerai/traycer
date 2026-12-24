@@ -132,7 +132,11 @@ describe("what the Secrets page asks authn", () => {
     await settled(harness);
 
     expect(secretRequests(harness).sort()).toEqual(
-      [ACCESS_READ, LIST_READ, "GET /capabilities?include=enabled"].sort(),
+      [
+        ACCESS_READ,
+        LIST_READ,
+        "GET /capabilities?include=enabled,bulk_remove",
+      ].sort(),
     );
     // A fixed key names the servers using it: one read for the whole page.
     expect(

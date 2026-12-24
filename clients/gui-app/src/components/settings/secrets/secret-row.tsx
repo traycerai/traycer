@@ -323,7 +323,7 @@ export function SecretRow(props: {
   const usedBy = secretUsedByLine(
     useSecretMcpServerNames(
       addressed,
-      secret.secretId,
+      [secret.secretId],
       openDialog === "remove",
     ),
   );

@@ -68,7 +68,7 @@ export function useSecretVersions(props: SecretRowTarget) {
   };
 }
 
-const REMOVE_FAILED = "That didn't go through.";
+export const REMOVE_FAILED = "That didn't go through.";
 
 function removedIn(list: SecretsList, secretId: string): boolean {
   return (
