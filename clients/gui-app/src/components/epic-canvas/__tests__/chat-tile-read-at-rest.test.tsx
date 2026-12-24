@@ -1441,32 +1441,56 @@ describe("the folders row over the cloud's copy of a chat", () => {
     ).toBeNull();
   });
 
-  it("drops what it had when the chat is no longer visible to this person", async () => {
-    await openLiveThenFromCloud();
-    await screen.findByTestId("last-known-workspace");
-    expect(
-      readLastLiveChat(SAVED_CREATOR_USER_ID, LAST_KNOWN_CHAT),
-    ).not.toBeNull();
-
-    act(() => {
-      streams[streams.length - 1].callbacks.onConnectionStatus(
-        "closed",
-        {
-          kind: "fatalError",
-          signInVerdict: null,
-          details: {
-            code: "CHAT_NOT_VISIBLE",
-            reason: "CHAT_NOT_VISIBLE",
-            incompatibleMethods: [],
-            upgradeGuidance: null,
-          },
-        },
-        null,
-        null,
-      );
+  /** A way the chat's host or the cloud says this person has no such chat. */
+  function refuseRead(code: "task-denied" | "not-live-owner"): void {
+    streams[streams.length - 1].callbacks.onAccessPublicationChanged({
+      kind: "accessPublicationChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "refused", code },
+      publication: { kind: "published" },
     });
+  }
 
-    expect(screen.queryByTestId("last-known-workspace")).toBeNull();
-    expect(readLastLiveChat(SAVED_CREATOR_USER_ID, LAST_KNOWN_CHAT)).toBeNull();
-  });
+  function closeAsNotVisible(): void {
+    streams[streams.length - 1].callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_NOT_VISIBLE",
+          reason: "CHAT_NOT_VISIBLE",
+          incompatibleMethods: [],
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+  }
+
+  it.each([
+    { answer: "CHAT_NOT_VISIBLE", say: closeAsNotVisible },
+    { answer: "task-denied", say: () => refuseRead("task-denied") },
+    { answer: "not-live-owner", say: () => refuseRead("not-live-owner") },
+  ])(
+    "drops what it had when the reader is refused with $answer",
+    async ({ say }) => {
+      await openLiveThenFromCloud();
+      await screen.findByTestId("last-known-workspace");
+      expect(
+        readLastLiveChat(SAVED_CREATOR_USER_ID, LAST_KNOWN_CHAT),
+      ).not.toBeNull();
+
+      act(say);
+
+      expect(screen.queryByTestId("last-known-workspace")).toBeNull();
+      expect(
+        readLastLiveChat(SAVED_CREATOR_USER_ID, LAST_KNOWN_CHAT),
+      ).toBeNull();
+    },
+  );
 });

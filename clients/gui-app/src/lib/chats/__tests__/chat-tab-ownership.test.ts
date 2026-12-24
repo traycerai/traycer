@@ -2,7 +2,8 @@
  * Which computer a moved bot's open tabs follow it to, and what the swap does
  * to the tabs already there.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { act, renderHook } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ListCloudChatsResponseV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -25,6 +26,13 @@ import {
   holdsCachedChatSession,
 } from "@/lib/registries/__tests__/cached-chat-session-fixture";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { liveChatFolder } from "@/stores/chats/__tests__/live-chat-folder-fixtures";
+import {
+  readLastLiveChat,
+  useRememberLiveFolders,
+  type LiveChatKey,
+} from "@/stores/chats/last-live-chat";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -564,6 +572,52 @@ describe("replaceMovedChatTabsInEpic", () => {
         (failure) => failure.originHostId,
       ),
     ).toEqual([NEW_HOST]);
+  });
+
+  /** Keeps a live row for `chat`, as its tile does, for a signed-in viewer. */
+  function rememberLiveRow(chat: LiveChatKey): void {
+    const folders = [liveChatFolder("/repo/app")];
+    renderHook(() => useRememberLiveFolders(chat, folders));
+  }
+
+  it("drops the moved bot's remembered row, and no other bot's, only when it changes computer", () => {
+    const previous = useAuthStore.getState();
+    onTestFinished(() => {
+      useAuthStore.setState(previous, true);
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: VIEWER_ID,
+          userName: "Viewer",
+          email: "viewer@example.com",
+        },
+        contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+      });
+    });
+    const moved = { epicId: EPIC_ID, chatId: CHAT_ID, hostId: OLD_HOST };
+    const other = { ...moved, chatId: "chat-other" };
+    rememberLiveRow(moved);
+    rememberLiveRow(other);
+    const move = (ownerHostId: string): void => {
+      replaceMovedChatTabsInEpic({
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        ownerHostId,
+        sourceHostId: OLD_HOST,
+        ownerUserId: undefined,
+        name: undefined,
+      });
+    };
+
+    move(OLD_HOST);
+    expect(readLastLiveChat(VIEWER_ID, moved)).not.toBeNull();
+
+    move(NEW_HOST);
+
+    expect(readLastLiveChat(VIEWER_ID, moved)).toBeNull();
+    expect(readLastLiveChat(VIEWER_ID, other)).not.toBeNull();
   });
 
   it("swaps only the tabs bound to the source host when one is named", () => {

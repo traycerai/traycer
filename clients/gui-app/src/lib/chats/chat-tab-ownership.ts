@@ -24,6 +24,7 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { evictLastLiveChat } from "@/stores/chats/last-live-chat";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -645,6 +646,8 @@ export function replaceMovedChatTabsInEpic(args: {
   const { epicId, chatId, ownerHostId, sourceHostId, name } = args;
   if (!isConcreteChatHostId(ownerHostId)) return false;
   if (sourceHostId !== null && sourceHostId === ownerHostId) return false;
+  // A move back would find the row from before this one.
+  evictLastLiveChat({ epicId, chatId });
   recordChatMovedOwner(epicId, chatId, ownerHostId);
   movedChatSessionHooks.evictStaleNotVisible(epicId, chatId, ownerHostId);
   clearMovedChatStreamFailures({
