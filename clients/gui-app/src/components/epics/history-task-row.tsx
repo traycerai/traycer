@@ -2,15 +2,7 @@ import {
   OrganizationMetadata,
   HistoryImportedStatus,
 } from "@/components/organization/organization-metadata";
-import {
-  type FocusEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useId } from "react";
 import { Pin } from "lucide-react";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
@@ -21,11 +13,6 @@ import {
   DELETE_IN_FLIGHT_TOOLTIP,
   HistoryRowDeletingIndicator,
 } from "@/components/epics/history-row-deleting-indicator";
-import {
-  historyPinControlLabel,
-  historyPinUnavailableReason,
-  historyPinUnavailableTooltip,
-} from "@/components/epics/history-pin-availability";
 import {
   historyRowProvenance,
   historyRowProvenanceLabel,
@@ -44,22 +31,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useHistoryRowLocalHomePinSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
-import {
-  closeOpenTooltips,
-  StatusGlyphFocusContext,
-  useStatusGlyphFocusHold,
-} from "@/components/notifications/status-glyph-focus";
-import { ROW_TARGET_SELECTOR } from "@/components/epics/use-history-list-keyboard-nav";
+import { HistoryRowStatusSlot } from "@/components/epics/history-row-status-slot";
+import { useHistoryRowPin } from "@/components/epics/use-history-row";
+import { useHistoryRowFocusSession } from "@/components/epics/use-history-row-focus-session";
 import { cn } from "@/lib/utils";
 import { WorktreePrPills } from "@/components/worktree/worktree-pr-metadata";
 import { worktreePrReferences } from "@/components/worktree/worktree-pr-metadata-model";
-import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
 
-const ROW_TARGET_OWN_TOOLTIP_ATTRIBUTE = "data-history-row-target-own-tooltip";
 // The activity prefix plus the widest `formatUpdatedLabel` result for any
 // task younger than two years, measured in the UI font.
 const WIDEST_ACTIVITY_LABEL = "activity about 23 hours ago";
@@ -68,15 +46,11 @@ export interface HistoryTaskRowProps {
   readonly item: HistoryItem;
   readonly timeLabel: string;
   readonly organization: { readonly canEdit: boolean } | null;
-  readonly selectionMode: boolean;
-  readonly selectionDisabled: boolean;
-  readonly selectedForDelete: boolean;
   readonly selectionControl: ReactNode;
   readonly renderInteractionTarget: (describedBy: string) => ReactNode;
   readonly renameEditor: ReactNode;
   readonly deleteControl: ReactNode;
   readonly sweepControl: ReactNode;
-  readonly sweepMenuItem: ReactNode;
   readonly hasSweepControl: boolean;
   readonly contextMenuItems: ReactNode;
   readonly openInNewWindowControl: ReactNode;
@@ -99,69 +73,25 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
   const statusDescriptionId = useId();
   const importedDescriptionId = useId();
   const rowDescribedBy = `${statusDescriptionId} ${importedDescriptionId}`;
-  const pointerPressRef = useRef(false);
-  const focusSessionRef = useRef(0);
-  const [rowFocusSession, setRowFocusSession] = useState<number | null>(null);
-  const forgetPointerPressRef = useRef<(() => void) | null>(null);
-  const rememberPointerPress = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      forgetPointerPressRef.current?.();
-      pointerPressRef.current = true;
-      const ownerDocument = event.currentTarget.ownerDocument;
-      const forgetPointerPress = () => {
-        pointerPressRef.current = false;
-        forgetPointerPressRef.current = null;
-        ownerDocument.removeEventListener("pointerup", forgetPointerPress);
-        ownerDocument.removeEventListener("pointercancel", forgetPointerPress);
-      };
-      forgetPointerPressRef.current = forgetPointerPress;
-      ownerDocument.addEventListener("pointerup", forgetPointerPress);
-      ownerDocument.addEventListener("pointercancel", forgetPointerPress);
-    },
-    [],
-  );
-  useEffect(
-    () => () => {
-      forgetPointerPressRef.current?.();
-    },
-    [],
-  );
-  const onRowFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
-    const byPointer = pointerPressRef.current;
-    pointerPressRef.current = false;
-    const keyboardFocused =
-      !byPointer &&
-      event.target.matches(ROW_TARGET_SELECTOR) &&
-      !event.target.hasAttribute(ROW_TARGET_OWN_TOOLTIP_ATTRIBUTE);
-    focusSessionRef.current += 1;
-    if (keyboardFocused) closeOpenTooltips(event.currentTarget.ownerDocument);
-    setRowFocusSession(keyboardFocused ? focusSessionRef.current : null);
-  }, []);
-  const onRowBlur = useCallback(() => {
-    setRowFocusSession(null);
-  }, []);
+  const rowFocus = useHistoryRowFocusSession();
   const isDeleting = props.isDeleting;
   const displayTitle = historyItemDisplayTitle(props.item);
   const rowCard = (
     <div
       data-testid="epics-list-row-card"
-      data-selection-disabled={props.selectionDisabled ? "true" : undefined}
       {...historyRowDeletingAttributes(isDeleting)}
-      onPointerDown={rememberPointerPress}
-      onFocus={onRowFocus}
-      onBlur={onRowBlur}
-      className={historyRowCardClassName({
-        selectionDisabled: props.selectionDisabled,
-        selectedForDelete: props.selectedForDelete,
-        isDeleting,
-      })}
+      {...rowFocus.handlers}
+      className={cn(
+        "group relative min-w-0 flex-1 rounded-md transition-colors hover:bg-accent/40 active:press-scrim pointer-coarse:touch-chrome",
+        isDeleting && "opacity-60 hover:bg-transparent",
+      )}
     >
       {props.renderInteractionTarget(rowDescribedBy)}
       <div className={historyRowContentClassName(props.hasSweepControl)}>
         <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden max-md:basis-full">
           <HistoryRowStatusSlot
             id={statusDescriptionId}
-            rowFocusSession={rowFocusSession}
+            rowFocusSession={rowFocus.session}
           >
             <HistoryRowLeadingIcon item={props.item} />
           </HistoryRowStatusSlot>
@@ -191,7 +121,6 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
                 <HistoryPinControl
                   item={props.item}
                   isPending={props.isPinPending}
-                  selectionMode={props.selectionMode}
                   alwaysVisible={props.pinAlwaysVisible}
                   onSetPinned={props.onSetPinned}
                 />
@@ -211,7 +140,6 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
         )}
         <HistoryRowTrailingMetadata
           epicId={props.item.epicId}
-          selectionMode={props.selectionMode}
           updatedLabel={props.timeLabel}
           worktrees={props.worktrees}
           provenance={historyRowProvenance(props.item)}
@@ -238,8 +166,7 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
       )}
       {isDeleting ||
       (props.contextMenuItems === null &&
-        props.openInNewWindowControl === null &&
-        props.sweepMenuItem === null) ? (
+        props.openInNewWindowControl === null) ? (
         rowCard
       ) : (
         <ContextMenu>
@@ -249,7 +176,6 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
           >
             {props.contextMenuItems}
             {props.openInNewWindowControl}
-            {props.sweepMenuItem}
           </ContextMenuContent>
         </ContextMenu>
       )}
@@ -259,13 +185,11 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
 
 function HistoryRowTrailingMetadata(props: {
   readonly epicId: string;
-  readonly selectionMode: boolean;
   readonly updatedLabel: string;
   readonly worktrees: readonly WorktreeHostEntryV12[];
   readonly provenance: HistoryRowProvenance | null;
 }): ReactNode {
-  const hasPrPills =
-    !props.selectionMode && worktreePrReferences(props.worktrees).length > 0;
+  const hasPrPills = worktreePrReferences(props.worktrees).length > 0;
   return (
     <span className="grid shrink-0 items-center justify-items-end text-ui-xs max-md:flex max-md:min-w-0 max-md:gap-2 max-md:pl-6">
       {/* Holds the cell at the widest updated label, so every row's trailing
@@ -336,37 +260,18 @@ function HistoryOpenBadge(props: {
 function HistoryPinControl(props: {
   readonly item: HistoryItem;
   readonly isPending: boolean;
-  readonly selectionMode: boolean;
   readonly alwaysVisible: boolean;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
 }): ReactNode {
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const localHomePinSupported = useHistoryRowLocalHomePinSupported(props.item);
-  if (props.selectionMode || props.item.taskType === "phase") return null;
-  const displayTitle = historyItemDisplayTitle(props.item);
-  const unavailableReason = historyPinUnavailableReason(
-    props.item,
-    cloudAuthorized,
-    localHomePinSupported,
-  );
-  const pinUnavailable = unavailableReason !== null;
-  const label = historyPinControlLabel({
-    displayTitle,
-    unavailableReason,
-    isPinned: props.item.isPinned,
-  });
-  const unavailableTooltip =
-    unavailableReason === null
-      ? null
-      : historyPinUnavailableTooltip(unavailableReason);
+  const pin = useHistoryRowPin(props.item);
+  if (props.item.taskType === "phase") return null;
+  const pinUnavailable = pin.unavailable !== null;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <button
           type="button"
-          aria-label={label}
+          aria-label={pin.label}
           aria-pressed={props.item.isPinned}
           data-testid="epics-list-row-pin"
           data-local-home-pin-unavailable={pinUnavailable || undefined}
@@ -390,7 +295,7 @@ function HistoryPinControl(props: {
           />
         </button>
       </TooltipTrigger>
-      <TooltipContent>{unavailableTooltip ?? label}</TooltipContent>
+      <TooltipContent>{pin.unavailable ?? pin.label}</TooltipContent>
     </Tooltip>
   );
 }
@@ -408,51 +313,6 @@ function historyPinClassName(args: {
     return "text-muted-foreground opacity-100 active:press-scrim";
   }
   return "text-muted-foreground opacity-0 group-hover/list-row:opacity-100 group-focus-within/list-row:opacity-100 pointer-coarse:opacity-100 active:press-scrim";
-}
-
-function HistoryRowStatusSlot(props: {
-  readonly id: string;
-  readonly rowFocusSession: number | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  const focusHold = useStatusGlyphFocusHold(props.rowFocusSession);
-  const forwardClickToRow = useCallback(
-    (event: React.MouseEvent<HTMLSpanElement>) => {
-      if (event.type === "auxclick" && event.button !== 1) return;
-      const target = event.currentTarget
-        .closest("li")
-        ?.querySelector<HTMLElement>(ROW_TARGET_SELECTOR);
-      if (target === null || target === undefined) return;
-      event.preventDefault();
-      event.stopPropagation();
-      target.dispatchEvent(
-        new MouseEvent(event.type, {
-          bubbles: true,
-          cancelable: true,
-          button: event.button,
-          ctrlKey: event.ctrlKey,
-          metaKey: event.metaKey,
-          shiftKey: event.shiftKey,
-          altKey: event.altKey,
-        }),
-      );
-    },
-    [],
-  );
-  return (
-    <StatusGlyphFocusContext.Provider value={focusHold}>
-      <span
-        id={props.id}
-        role="presentation"
-        className="pointer-events-auto inline-flex shrink-0 items-center empty:hidden"
-        data-testid="epics-list-row-status-slot"
-        onClick={forwardClickToRow}
-        onAuxClick={forwardClickToRow}
-      >
-        {props.children}
-      </span>
-    </StatusGlyphFocusContext.Provider>
-  );
 }
 
 function historyRowContentClassName(hasSweepControl: boolean): string {
@@ -498,19 +358,6 @@ function HistoryRowTrailingControls(props: {
       </TooltipTrigger>
       <TooltipContent>{DELETE_IN_FLIGHT_TOOLTIP}</TooltipContent>
     </Tooltip>
-  );
-}
-
-function historyRowCardClassName(args: {
-  readonly selectionDisabled: boolean;
-  readonly selectedForDelete: boolean;
-  readonly isDeleting: boolean;
-}): string {
-  return cn(
-    "group relative min-w-0 flex-1 rounded-md transition-colors hover:bg-accent/40 active:press-scrim pointer-coarse:touch-chrome",
-    args.selectionDisabled && "opacity-50",
-    args.selectedForDelete && "bg-accent/40 ring-1 ring-inset ring-primary/40",
-    args.isDeleting && "opacity-60 hover:bg-transparent",
   );
 }
 

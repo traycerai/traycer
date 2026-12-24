@@ -1289,6 +1289,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
               }
               controls={controls}
               variant={variant}
+              search={search}
               error={error}
               isPending={isPending}
               isFetching={isFetching}
@@ -1299,7 +1300,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
               items={items}
               onRetry={handleRetry}
               selectionMode={selectionMode}
-              selectionEnabled={selectionEnabled}
               selectedIds={selectedIds}
               onToggleSelection={toggleSelection}
               onRequestDelete={requestDelete}
@@ -1638,7 +1638,6 @@ interface HistoryListBodyProps extends EpicsListBodyProps {
   readonly pageSearch: ReactNode;
   readonly chrome: ReactNode;
   readonly controls: HistoryTaskControlsProps;
-  readonly variant: EpicsListPanelVariant;
   /**
    * The DESKTOP scroll container's ref, and only it. Arrow traversal reads
    * every `[data-history-row-target]` under this node, so it has to be the
@@ -1720,6 +1719,8 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
   const { messageHits, rowsScopeRef } = props;
   const taskList = (
     <EpicsListBody
+      variant={props.variant}
+      search={props.search}
       sort={props.sort}
       error={props.error}
       isPending={props.isPending}
@@ -1731,7 +1732,6 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
       items={props.items}
       onRetry={props.onRetry}
       selectionMode={props.selectionMode}
-      selectionEnabled={props.selectionEnabled}
       selectedIds={props.selectedIds}
       onToggleSelection={props.onToggleSelection}
       onRequestDelete={props.onRequestDelete}

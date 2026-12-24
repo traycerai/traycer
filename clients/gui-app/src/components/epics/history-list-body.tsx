@@ -19,10 +19,15 @@ import {
 import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import { EpicsListRow } from "@/components/epics/history-list-row";
+import { HistoryPageList } from "@/components/epics/history-page-list";
+import type { HistorySearchState } from "@/lib/history-search";
 
 const EMPTY_WORKTREES: readonly WorktreeHostEntryV12[] = [];
 
 export interface EpicsListBodyProps {
+  /** `page` is History itself; `picker` a read-only list of the same tasks. */
+  readonly variant: "page" | "picker";
+  readonly search: HistorySearchState;
   readonly sort: HistorySortOption;
   readonly error: Error | null;
   readonly isPending: boolean;
@@ -39,7 +44,6 @@ export interface EpicsListBodyProps {
   readonly items: ReadonlyArray<HistoryItem>;
   readonly onRetry: () => void;
   readonly selectionMode: boolean;
-  readonly selectionEnabled: boolean;
   readonly selectedIds: ReadonlySet<string>;
   readonly onToggleSelection: (id: string) => void;
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
@@ -84,28 +88,12 @@ export function EpicsListBody(props: EpicsListBodyProps): ReactNode {
     hostRequiresCloudToList,
     items,
     onRetry,
-    selectionMode,
-    selectionEnabled,
-    selectedIds,
-    onToggleSelection,
-    onRequestDelete,
-    onRequestSweep,
-    onSetPinned,
-    pendingSetPinnedEpicIds,
     hasNextPage,
     isFetchingNextPage,
     isBulkSelectionPending,
     onLoadMore,
-    onSelectEpic,
-    onOpenItem,
-    onOpenInNewWindow,
-    openInNewWindowAvailable,
-    worktreesByEpicId,
-    surfaceHostId,
-    openEpicIds,
     completeness,
     cloudPagePending,
-    onRowKeyDown,
   } = props;
 
   // Partitioned, not sorted into place. A preserved orphan is not a task with
@@ -159,29 +147,37 @@ export function EpicsListBody(props: EpicsListBodyProps): ReactNode {
       />
     );
   }
-  const rowProps = {
-    sort,
-    selectionMode,
-    selectionEnabled,
-    selectedIds,
-    onToggleSelection,
-    onRequestDelete,
-    onRequestSweep,
-    onSetPinned,
-    pendingSetPinnedEpicIds,
-    onSelectEpic,
-    onOpenItem,
-    onOpenInNewWindow,
-    openInNewWindowAvailable,
-    worktreesByEpicId,
-    openEpicIds,
-  };
+  const pickerRow = (item: HistoryItem): ReactNode => (
+    <EpicsListRow
+      key={item.id}
+      item={item}
+      sort={sort}
+      onToggleSelection={props.onToggleSelection}
+      onRequestDelete={props.onRequestDelete}
+      onSetPinned={props.onSetPinned}
+      isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
+      onSelectEpic={props.onSelectEpic}
+      onOpenItem={props.onOpenItem}
+      onOpenInNewWindow={props.onOpenInNewWindow}
+      openInNewWindowAvailable={props.openInNewWindowAvailable}
+      worktrees={props.worktreesByEpicId.get(item.epicId) ?? EMPTY_WORKTREES}
+      isOpen={props.openEpicIds.has(item.epicId)}
+      onRowKeyDown={props.onRowKeyDown}
+    />
+  );
   return (
     <>
       {historyCoverageIsReduced(completeness) ? (
         <EpicsListReducedCoverage />
       ) : null}
-      {preservedItems.length > 0 ? (
+      {props.variant === "page" ? (
+        <HistoryPageList
+          list={props}
+          preservedItems={preservedItems}
+          ordinaryItems={ordinaryItems}
+        />
+      ) : null}
+      {props.variant === "picker" && preservedItems.length > 0 ? (
         <section
           className="mb-3 flex flex-col gap-2"
           data-testid="epics-list-preserved-section"
@@ -190,49 +186,13 @@ export function EpicsListBody(props: EpicsListBodyProps): ReactNode {
             Deleted &mdash; unsynced edits kept
           </h2>
           <ul className="flex flex-col gap-2">
-            {preservedItems.map((item) => (
-              <EpicsListRow
-                key={item.id}
-                item={item}
-                {...rowProps}
-                surfaceHostId={surfaceHostId}
-                onRowKeyDown={onRowKeyDown}
-                isSelected={selectedIds.has(item.epicId)}
-                isPinPending={pendingSetPinnedEpicIds.has(item.epicId)}
-                worktrees={
-                  worktreesByEpicId.get(item.epicId) ?? EMPTY_WORKTREES
-                }
-                isOpen={openEpicIds.has(item.epicId)}
-              />
-            ))}
+            {preservedItems.map(pickerRow)}
           </ul>
         </section>
       ) : null}
-      {ordinaryItems.length > 0 ? (
+      {props.variant === "picker" && ordinaryItems.length > 0 ? (
         <ul className="flex flex-col gap-2" data-testid="epics-list-rows">
-          {ordinaryItems.map((item) => (
-            <EpicsListRow
-              key={item.id}
-              item={item}
-              sort={sort}
-              selectionMode={selectionMode}
-              selectionEnabled={selectionEnabled}
-              isSelected={selectedIds.has(item.epicId)}
-              onToggleSelection={onToggleSelection}
-              onRequestDelete={onRequestDelete}
-              onRequestSweep={onRequestSweep}
-              onSetPinned={onSetPinned}
-              isPinPending={pendingSetPinnedEpicIds.has(item.epicId)}
-              onSelectEpic={onSelectEpic}
-              onOpenItem={onOpenItem}
-              onOpenInNewWindow={onOpenInNewWindow}
-              openInNewWindowAvailable={openInNewWindowAvailable}
-              worktrees={worktreesByEpicId.get(item.epicId) ?? EMPTY_WORKTREES}
-              surfaceHostId={surfaceHostId}
-              isOpen={openEpicIds.has(item.epicId)}
-              onRowKeyDown={onRowKeyDown}
-            />
-          ))}
+          {ordinaryItems.map(pickerRow)}
         </ul>
       ) : null}
       {/*

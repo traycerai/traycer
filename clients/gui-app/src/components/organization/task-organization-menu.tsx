@@ -8,6 +8,7 @@ import {
   TaskMoveSubmenu,
   type TaskMoveSource,
 } from "@/components/task-move/task-move-submenu";
+import { historyItemIsOrganizable } from "@/components/epics/history-row-facts";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
   DropdownMenu,
@@ -164,8 +165,7 @@ export function HistoryTaskOrganizationMenu({
   readonly item: HistoryItem;
   readonly canEdit: boolean;
 }) {
-  if (item.taskType === "phase" || item.isLocalHome || item.isPreservedOrphan)
-    return null;
+  if (!historyItemIsOrganizable(item)) return null;
   return (
     <>
       <TaskMoveSubmenu
@@ -192,8 +192,7 @@ export function HistoryOrganizationDropdown({
   readonly item: HistoryItem;
   readonly canEdit: boolean;
 }) {
-  if (item.taskType === "phase" || item.isLocalHome || item.isPreservedOrphan)
-    return null;
+  if (!historyItemIsOrganizable(item)) return null;
   return (
     <TaskOrganizationDropdown
       taskId={item.epicId}

@@ -1,6 +1,8 @@
 import { ImportedUnseenDot } from "@/components/session-import/imported-unseen-dot";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { historyRowLabel } from "@/components/epics/history-row-facts";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
 import { compareLabels } from "./label-order";
 import {
   hasSharedLabelOwner,
@@ -148,6 +150,70 @@ export function OrganizationMetadata(props: {
             +{overflow}
           </span>
         ) : null}
+      </button>
+    </TooltipWrapper>
+  );
+}
+/**
+ * A History row's one label and how many more the task has: a label being
+ * filtered on when it has one. The tooltip lists them all, and a press opens
+ * the task's labels; `inert` leaves the press to the row.
+ */
+export function HistoryRowLabel(props: {
+  readonly taskId: string;
+  readonly canEdit: boolean;
+  readonly fallback: DrawnTaskOrganization | undefined;
+  readonly filteredNames: readonly string[];
+  readonly inert: boolean;
+}) {
+  const organization = useOrganization();
+  const userId = organization?.userId ?? null;
+  const data = useTaskOrganization(props.taskId, props.fallback);
+  const shown = historyRowLabel(
+    data?.labels ?? [],
+    props.filteredNames,
+    userId,
+  );
+  if (shown === null) return null;
+  const content = (
+    <>
+      <OrganizationDot color={shown.label.color} />
+      <span className="truncate">{shown.label.name}</span>
+      {shown.others > 0 ? (
+        <span className="shrink-0">+{shown.others}</span>
+      ) : null}
+    </>
+  );
+  const className =
+    "flex max-w-full min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground";
+  if (props.inert) return <span className={className}>{content}</span>;
+  return (
+    <TooltipWrapper
+      label={
+        <OrganizationDetails taskId={props.taskId} fallback={props.fallback} />
+      }
+      side="top"
+      sideOffset={6}
+      align="end"
+    >
+      <button
+        type="button"
+        // The row's Labels action is the same press for the keyboard.
+        tabIndex={-1}
+        className={cn(
+          className,
+          "pointer-events-auto min-h-6 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+        )}
+        aria-label={`Labels: ${(data?.labels ?? []).map((label) => label.name).join(", ")}`}
+        onClick={() => {
+          organization?.openDialog({
+            kind: "labels",
+            taskId: props.taskId,
+            canEdit: props.canEdit,
+          });
+        }}
+      >
+        {content}
       </button>
     </TooltipWrapper>
   );
