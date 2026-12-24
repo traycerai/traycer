@@ -1540,9 +1540,12 @@ function CanvasEditorSurface({
         if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
       },
       updateNote: (id, patch) => {
-        if (!Object.hasOwn(snapshot.notes, id)) return;
+        // The item as the store has it now: the bar pressed may be of a
+        // render that is behind it.
+        const { notes } = store.getLatestLayout();
+        if (!Object.hasOwn(notes, id)) return;
         store.updateNote(id, patch, false);
-        if (patch.color !== undefined && isInkNote(snapshot.notes[id]))
+        if (patch.color !== undefined && isInkNote(notes[id]))
           setInkColor(patch.color);
       },
       growNoteHeight: (id, height) => {

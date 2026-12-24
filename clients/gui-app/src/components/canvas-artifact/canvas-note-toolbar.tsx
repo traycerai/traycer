@@ -111,7 +111,12 @@ function CanvasNoteColors({
             aria-label={`${label}: ${swatch.name}`}
             aria-pressed={color === swatch.value}
             disabled={actions.viewOnly}
-            onClick={() => actions.updateNote(id, { color: swatch.value })}
+            onClick={() => {
+              // The pressed swatch changes nothing to see, so it must not
+              // leave a step for Undo either.
+              if (color !== swatch.value)
+                actions.updateNote(id, { color: swatch.value });
+            }}
           >
             <span
               aria-hidden="true"
