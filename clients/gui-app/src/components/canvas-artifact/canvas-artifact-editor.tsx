@@ -19,7 +19,9 @@ import {
   getViewportForBounds,
   ReactFlow,
   useStore,
+  type Edge,
   type NodeChange,
+  type NodeMouseHandler,
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
@@ -142,6 +144,7 @@ const SELECT_AFTER_CREATE: ReadonlySet<string> = new Set([
 ]);
 const TYPE_AFTER_CREATE: ReadonlySet<string> = new Set(["sticky", "title"]);
 const PRO_OPTIONS = { hideAttribution: true };
+const NO_EDGES: Edge[] = [];
 interface NodeInteraction {
   readonly position?: CanvasPoint;
   readonly dimensions?: { width: number; height: number };
@@ -1080,6 +1083,14 @@ function CanvasEditorSurface({
     },
     [playingBoard],
   );
+  // The one handler React Flow gives every node: a new one draws them all.
+  const clickNode = useCallback<NodeMouseHandler<CanvasFlowNode>>(
+    (_event, node) => {
+      if (!readOnly && node.data.board !== null)
+        frameEvents?.onBoardSelect?.(node.data.path);
+    },
+    [readOnly, frameEvents],
+  );
   const toCanvas = useCallback(
     (point: CanvasPoint): CanvasPoint =>
       flow?.screenToFlowPosition(point) ?? point,
@@ -1856,13 +1867,10 @@ function CanvasEditorSurface({
                     // on: the pin asks an open draft's question itself.
                     {...(commentMode ? COMMENT_OPENER : {})}
                     nodes={nodes}
-                    edges={[]}
+                    edges={NO_EDGES}
                     nodeTypes={NODE_TYPES}
                     onNodesChange={changeNodes}
-                    onNodeClick={(_event, node) => {
-                      if (!readOnly && node.data.board !== null)
-                        frameEvents?.onBoardSelect?.(node.data.path);
-                    }}
+                    onNodeClick={clickNode}
                     onPaneClick={(event) => {
                       if (readOnly) return;
                       if (

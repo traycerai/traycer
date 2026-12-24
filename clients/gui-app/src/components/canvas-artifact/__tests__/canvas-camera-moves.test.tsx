@@ -42,22 +42,22 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
   },
 }));
 // Counted inside the components: a Profiler does not report a draw that only a
-// context caused, and a changed context is what draws every node at once.
+// context caused, and a changed context draws every node at once. Not memo
+// components, so a draw of React Flow's own wrapper around a node counts too.
 vi.mock("../canvas-nodes", async (importOriginal) => {
-  const { memo } = await import("react");
   const actual = await importOriginal<typeof import("../canvas-nodes")>();
   const drawBoard = actual.CanvasBoardNode.type;
   const drawNote = actual.CanvasNoteNode.type;
   return {
     ...actual,
-    CanvasBoardNode: memo((props: NodeProps<CanvasFlowNode>) => {
+    CanvasBoardNode: (props: NodeProps<CanvasFlowNode>) => {
       drawn.push(props.id);
       return drawBoard(props);
-    }),
-    CanvasNoteNode: memo((props: NodeProps<CanvasFlowNode>) => {
+    },
+    CanvasNoteNode: (props: NodeProps<CanvasFlowNode>) => {
       drawn.push(props.id);
       return drawNote(props);
-    }),
+    },
   };
 });
 vi.mock("../canvas-frame", async (importOriginal) => {
