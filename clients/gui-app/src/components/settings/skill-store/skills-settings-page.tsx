@@ -124,7 +124,7 @@ function EnvironmentSkillsPage(props: {
         environment={environment}
         canAdd={descriptor?.environmentId === environmentId}
         // Not `useCanEditConfiguration`, which is also false in a person's own
-        // Personal while no computer connects it.
+        // Personal while the app's window runs on a team's computer.
         viewsOnly={
           descriptor !== undefined &&
           !environments.isError &&
