@@ -231,8 +231,8 @@ export class DraftImageStore {
   private readonly rootSources: PersistedImageRootSource[] = [];
   private loaded = false;
   /**
-   * The cutoff `cleared.json` holds; `null` without the file, which only a
-   * build from before it leaves, and until the folder is read.
+   * The cutoff `cleared.json` holds; `null` without a usable file and until
+   * the folder is read.
    */
   private savedCutoff: number | null = null;
   /**
@@ -248,6 +248,7 @@ export class DraftImageStore {
   private readonly pendingImages = new Map<string, PendingImage>();
   private savedIndexWriteId = false;
   private readonly stopClearNames: (() => void) | undefined;
+  private readonly stopClearNumbers: (() => void) | undefined;
   private reconciling = false;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
@@ -265,6 +266,9 @@ export class DraftImageStore {
     this.stopClearNames = options.ledger.removeOnClear?.(() => [
       this.indexWriteId,
     ]);
+    this.stopClearNumbers = options.ledger.countClearNumbers?.(
+      async () => (await this.readSavedCutoff()) ?? 0,
+    );
     // In the accepting turn, before any later call can queue ahead of it.
     this.stopLedger = options.ledger.onChange((change) => {
       if (change.kind === "cleared" || change.kind === "ledger-ready") {
@@ -286,6 +290,7 @@ export class DraftImageStore {
   dispose(): void {
     this.stopLedger();
     this.stopClearNames?.();
+    this.stopClearNumbers?.();
     this.retry?.cancel();
     this.retry = null;
   }
@@ -786,11 +791,14 @@ export class DraftImageStore {
     if (!this.loaded) await this.loadFolder();
     const fence = this.ledger.clearFence();
     if (fence === null || this.savedCutoff === fence.cutoff) return;
-    if (this.savedCutoff === null && fence.cutoff === fence.imagesFrom) {
-      // An earlier build's folder, and no clear since a build that follows
-      // the ledger first read it: whatever is here outlived every clear that
-      // build saw, a post-Clear paste included. Collection takes what no
-      // draft names.
+    if (
+      fence.cutoff === fence.imagesFrom &&
+      (this.savedCutoff === null || this.savedCutoff > fence.cutoff)
+    ) {
+      // An earlier build's folder, or a ledger built again from the saved
+      // files, which knows no clear; and none since. Whatever is here
+      // outlived every clear made until then, a post-Clear paste included.
+      // Collection takes what no draft names.
       await this.saveCutoff(fence.cutoff);
       return;
     }
@@ -887,7 +895,7 @@ export class DraftImageStore {
     this.loaded = true;
   }
 
-  /** `null` without a file; `-1`, owing a deletion, when it cannot be parsed. */
+  /** `null` without a file, and with one that cannot be parsed. */
   private async readSavedCutoff(): Promise<number | null> {
     let raw: string;
     try {
@@ -907,9 +915,9 @@ export class DraftImageStore {
         return parsed.cutoff;
       }
     } catch {
-      // Unparseable: whether its clear was deleted is unknown.
+      // Unparseable: the ledger alone says whether a clear is owed.
     }
-    return -1;
+    return null;
   }
 
   /** Writes `contents` to a temporary file, syncs it, renames it to `path`, syncs the folder. */

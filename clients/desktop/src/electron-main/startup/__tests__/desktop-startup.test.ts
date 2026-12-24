@@ -1088,27 +1088,28 @@ describe("the sign-in main's host token source mints with", () => {
   const ask = { signal: null, owner: null } as const;
 
   it.each([
-    { reason: "unreadable", says: "can't read your saved drafts and settings" },
-    { reason: "newer", says: "A newer version of Traycer saved your drafts" },
+    { notice: "rebuilt", says: "repaired its list of saved drafts" },
+    { notice: "unreadable", says: "can't read your saved drafts and settings" },
+    { notice: "newer", says: "A newer version of Traycer saved your drafts" },
   ] as const)(
-    "tells the person that saved drafts stay hidden when the index is $reason",
-    async ({ reason, says }) => {
-      const onIndexFault = vi.spyOn(
+    "tells the person that the index is $notice",
+    async ({ notice, says }) => {
+      const onIndexNotice = vi.spyOn(
         DesktopStateService.prototype,
-        "onIndexFault",
+        "onIndexNotice",
       );
       const showMessageBox = vi.spyOn(dialog, "showMessageBox");
       try {
         await startMain();
-        const listener = onIndexFault.mock.calls[0]?.[0];
+        const listener = onIndexNotice.mock.calls[0]?.[0];
         if (listener === undefined)
           throw new Error("startup does not hear of an unusable index");
-        listener(reason);
+        listener(notice);
         expect(showMessageBox).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ message: expect.stringContaining(says) }),
         );
       } finally {
-        onIndexFault.mockRestore();
+        onIndexNotice.mockRestore();
         showMessageBox.mockRestore();
       }
     },

@@ -113,9 +113,11 @@ const ACCOUNT_RETIREMENT_CUTOFF_PREFIX = "staging-account.";
 const IMPORT_STEM = "import";
 const IMPORT_COPY_FILE_NAME = "import-copy.json";
 const IMPORT_COPY_STEM = "import-copy";
-/** How long neither index file may help, unchanged, before the person is told. */
-const INDEX_FAULT_NOTICE_MS = 30_000;
+/** How long neither index file may help, unchanged, before one is built again. */
+const INDEX_FAULT_LASTS_MS = 30_000;
 const FORMAT_VERSION = 1;
+/** Still there when the rest of a file is not. */
+const FORMAT_VERSION_AT_START = /^\s*\{\s*"formatVersion":\s*(\d+)/;
 const BATCH_MS = 100;
 /** The last delay repeats. */
 const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
@@ -481,6 +483,8 @@ interface LedgerRead {
   readonly keys: readonly string[];
   readonly cutoffs: Cutoffs;
   readonly fileOwed: LedgerFileOwed | null;
+  /** Neither file told it: it comes from the saved files. */
+  readonly built: boolean;
 }
 
 /** `import.json` or its copy, as read. */
@@ -497,15 +501,22 @@ type LedgerFile =
   | { readonly kind: "error"; readonly error: unknown };
 
 /**
- * Why the saved drafts and settings stay unread until someone acts:
- * `unreadable`, or `newer` when a later version of the app wrote the index.
+ * Why neither index file can be used: `unreadable`, or `newer` when a later
+ * version of the app wrote one.
  */
-export type DesktopStateIndexFault = "unreadable" | "newer";
+type LedgerUnusable = "unreadable" | "newer";
+
+/**
+ * What a person must hear about the index: it was built again from the saved
+ * files, or the saved drafts and settings stay unread until someone acts.
+ */
+export type DesktopStateIndexNotice = "rebuilt" | LedgerUnusable;
 
 interface LedgerFault {
-  readonly reason: DesktopStateIndexFault;
   /** What the files held, to tell whether they changed since. */
   readonly content: string;
+  /** Waiting cannot help. Not said of a read that may still succeed. */
+  readonly certain: boolean;
 }
 
 interface ImportLedger extends WriteStreak {
@@ -616,7 +627,8 @@ type ReadResult =
  * be used. The file is written first: a copy ahead of it could hold a Clear
  * nobody was told of, and used later would delete what was typed since.
  * Nothing is deleted and no Clear answers before both hold it, so the copy
- * lacks at most what nothing has acted on.
+ * lacks at most what nothing has acted on. Without either, it is built from
+ * the saved files, and everything they hold is kept.
  *
  * Every operation that changes state runs whole, file work included, as one
  * turn of a single lane, in arrival order; timers and retries take turns of
@@ -690,9 +702,9 @@ export class DesktopStateService {
   private revisionCounter = 0;
   private clearRevision = 0;
   private ledgerFault: (LedgerFault & { readonly since: number }) | null = null;
-  private ledgerFaultTold = false;
-  private readonly ledgerFaultListeners = new Set<
-    (reason: DesktopStateIndexFault) => void
+  private readonly indexNoticesTold = new Set<DesktopStateIndexNotice>();
+  private readonly indexNoticeListeners = new Set<
+    (notice: DesktopStateIndexNotice) => void
   >();
   /**
    * A Clear whose ledger rename landed and whose sync is not yet proven.
@@ -727,6 +739,7 @@ export class DesktopStateService {
   >();
   private readonly retirementLifetimeListeners = new Set<() => void>();
   private readonly clearNameSources = new Set<() => readonly string[]>();
+  private readonly clearNumberSources = new Set<() => Promise<number>>();
   private readonly accountFenceListeners = new Set<() => void>();
   private heldDeviceScan: {
     readonly values: Readonly<Record<string, string>>;
@@ -1922,13 +1935,20 @@ export class DesktopStateService {
   ): Promise<{ readonly revision: Promise<number> }> {
     this.requireLoaded();
     const files = await this.listClearedFiles();
-    const recovered = this.ledger.blocked ? await this.readLedger() : null;
-    if (this.ledger.blocked && recovered === null) {
+    let recovered = this.ledger.blocked ? await this.readLedger() : null;
+    // This Clear replaces all the index said, so one from the files will do.
+    if (
+      recovered === "unreadable" &&
+      (this.ledgerFault?.certain === true || this.ledgerFaultLasted())
+    )
+      recovered = await this.ledgerOfFiles(await this.listDirectory());
+    if (typeof recovered === "string") {
       throw new Error("desktop state cannot save retired keys; not cleared");
     }
     if (recovered !== null) {
       this.rememberLedgerRead(recovered);
-      await this.readLegacyStages();
+      // Without its mark a stage is a file like any other here, listed above.
+      if (!recovered.built) await this.readLegacyStages(false);
       // No record has been read yet, and the Clear's number must pass theirs.
       for (const name of files)
         await this.readEnvelope(join(this.options.directory, name));
@@ -2014,6 +2034,7 @@ export class DesktopStateService {
     this.takenDraftAddresses.clear();
     this.releasedDraftIds.clear();
     this.admittedDraftEdits.clear();
+    const wasBlocked = this.ledger.blocked;
     this.ledger.blocked = false;
     this.startupNames = [];
     this.heldAccountScans.length = 0;
@@ -2033,6 +2054,7 @@ export class DesktopStateService {
       if (queued !== -1) this.scopedDeletes.splice(queued, 1);
       this.releaseAccountFence(deletion);
     }
+    if (wasBlocked) this.announceLedgerReadable();
     for (const resolve of this.clearProofWaiters.splice(0)) resolve(revision);
   }
 
@@ -2344,15 +2366,20 @@ export class DesktopStateService {
     return !this.ledger.blocked && this.ledger.syncOwed === null;
   }
 
-  /**
-   * Hears, once in a launch, that neither index file can be used and that
-   * waiting will not help: the saved drafts and settings stay unread.
-   */
-  onIndexFault(listener: (reason: DesktopStateIndexFault) => void): () => void {
-    this.ledgerFaultListeners.add(listener);
+  /** Hears each notice about the index once in a launch. */
+  onIndexNotice(
+    listener: (notice: DesktopStateIndexNotice) => void,
+  ): () => void {
+    this.indexNoticeListeners.add(listener);
     return () => {
-      this.ledgerFaultListeners.delete(listener);
+      this.indexNoticeListeners.delete(listener);
     };
+  }
+
+  private tellIndex(notice: DesktopStateIndexNotice): void {
+    if (this.indexNoticesTold.has(notice)) return;
+    this.indexNoticesTold.add(notice);
+    for (const listener of this.indexNoticeListeners) listener(notice);
   }
 
   /** A Clear's rename landed and is not yet proven on disk: nothing may act. */
@@ -2434,6 +2461,18 @@ export class DesktopStateService {
     this.clearNameSources.add(names);
     return () => {
       this.clearNameSources.delete(names);
+    };
+  }
+
+  /**
+   * The highest number a Clear or a write left in a file kept elsewhere: an
+   * index built from the saved files goes on above it. Rejects while it is
+   * unknown, and no index is built.
+   */
+  countClearNumbers(highest: () => Promise<number>): () => void {
+    this.clearNumberSources.add(highest);
+    return () => {
+      this.clearNumberSources.delete(highest);
     };
   }
 
@@ -2848,9 +2887,11 @@ export class DesktopStateService {
 
   /**
    * A stage left by an earlier launch: finished when its family is marked
-   * at its generation and no clear came after; deleted unread otherwise.
+   * at its generation and no clear came after; deleted unread otherwise. An
+   * index built from the saved files has lost the marks, so the stage is kept
+   * under another name; its source is still there and is taken in again.
    */
-  private async readLegacyStages(): Promise<void> {
+  private async readLegacyStages(built: boolean): Promise<void> {
     for (const family of LEGACY_FAMILIES) {
       const stem = legacyStem(family);
       const read = await this.readEnvelope(this.pathOf(stem));
@@ -2862,7 +2903,8 @@ export class DesktopStateService {
         mark.generation < this.ledger.cutoffs.clearCutoff
       ) {
         // Left for the next start until both index files say so.
-        if (this.ledger.syncOwed === null)
+        if (built) await this.setFileAside(stem).catch(() => undefined);
+        else if (this.ledger.syncOwed === null)
           await this.unlinkQuietly(this.pathOf(stem));
         continue;
       }
@@ -2938,8 +2980,18 @@ export class DesktopStateService {
   private async recoverLedger(phase: "startup" | "retry"): Promise<boolean> {
     // An unproven Clear's rename is what the ledger holds; its proof unblocks.
     if (!this.ledger.blocked || this.unprovenClear !== null) return true;
-    const read = await this.readLedger();
-    if (read === null) {
+    let read = await this.readLedger();
+    let rebuilt = false;
+    if (typeof read === "string" && this.ledgerFaultLasted()) {
+      const built = read === "unreadable" ? await this.rebuildLedger() : null;
+      if (built !== null) {
+        read = built;
+        rebuilt = true;
+      } else if (this.ledgerFault?.certain === true) {
+        this.tellIndex(read);
+      }
+    }
+    if (typeof read === "string") {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
       return false;
     }
@@ -2967,7 +3019,7 @@ export class DesktopStateService {
         this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
       }
     }
-    await this.readLegacyStages();
+    await this.readLegacyStages(read.built);
     if (phase === "retry") await this.commitScopedDeletes();
     this.ledger.blocked = false;
     if (phase === "retry") {
@@ -2977,6 +3029,7 @@ export class DesktopStateService {
         if (unit.unlinkOwed) await this.writeRecord(unit);
       }
     }
+    if (rebuilt) this.tellIndex("rebuilt");
     return true;
   }
 
@@ -3020,7 +3073,11 @@ export class DesktopStateService {
     await this.finishClear();
     await this.finishPendingLegacy();
     this.emit({ kind: "ledger-ready" });
-    // Windows admitted while the ledger was blocked hear its cutoffs.
+    this.announceLedgerReadable();
+  }
+
+  /** Windows admitted while the ledger was blocked hear its cutoffs. */
+  private announceLedgerReadable(): void {
     this.announceRetirementLifetime();
     for (const listener of this.accountFenceListeners) listener();
   }
@@ -3033,11 +3090,11 @@ export class DesktopStateService {
   }
 
   /**
-   * The index, from its copy when the file gives no answer. A file a newer
-   * version wrote is left alone, and its copy with it. `null` while neither
-   * can be used: a guess could bring back what a Clear deleted.
+   * The index, from its copy when the file gives no answer, and from the saved
+   * files when there is neither. A file a newer version wrote is left alone,
+   * and its copy with it. Answers why while neither can be used.
    */
-  private async readLedger(): Promise<LedgerRead | null> {
+  private async readLedger(): Promise<LedgerRead | LedgerUnusable> {
     const file = await this.readLedgerFile(IMPORT_STEM);
     if (file.kind === "newer") return this.noLedger([file]);
     const copy = await this.readLedgerFile(IMPORT_COPY_STEM);
@@ -3048,6 +3105,7 @@ export class DesktopStateService {
         keys,
         cutoffs,
         fileOwed: copied ? null : { stem: IMPORT_COPY_STEM, text },
+        built: false,
       };
     }
     if (copy.kind === "ok") {
@@ -3057,11 +3115,62 @@ export class DesktopStateService {
       );
       if (file.kind === "damaged") await this.keepDamagedLedger();
       const { keys, cutoffs, text } = copy;
-      return { keys, cutoffs, fileOwed: { stem: IMPORT_STEM, text } };
+      const fileOwed = { stem: IMPORT_STEM, text };
+      return { keys, cutoffs, fileOwed, built: false };
     }
-    if (file.kind === "missing" && copy.kind === "missing")
-      return { keys: [], cutoffs: EMPTY_CUTOFFS, fileOwed: null };
+    if (file.kind === "missing" && copy.kind === "missing") {
+      try {
+        return await this.ledgerOfFiles(this.startupNames);
+      } catch (error) {
+        return this.noLedger([{ kind: "error", error }]);
+      }
+    }
     return this.noLedger([file, copy]);
+  }
+
+  /**
+   * The index as far as the saved files tell it. It knows no Clear and no
+   * sign-out, so every file counts as kept and none is deleted: what a
+   * deletion had not finished with can come back. Its number is the highest
+   * one found.
+   */
+  private async ledgerOfFiles(names: readonly string[]): Promise<LedgerRead> {
+    for (const name of names) {
+      if (name.endsWith(".json"))
+        await this.readEnvelope(join(this.options.directory, name));
+    }
+    const elsewhere = await Promise.all(
+      [...this.clearNumberSources].map((highest) => highest()),
+    );
+    const clearGeneration = Math.max(this.highestGeneration, ...elsewhere);
+    const cutoffs = { ...EMPTY_CUTOFFS, clearGeneration };
+    return { keys: [], cutoffs, fileOwed: null, built: true };
+  }
+
+  /**
+   * Build the index from the saved files, then keep both of its own under
+   * other names. Stopped in between, the next start finds one file that
+   * cannot be used and does this again, or none and builds the same index.
+   * `null` when that fails.
+   */
+  private async rebuildLedger(): Promise<LedgerRead | null> {
+    try {
+      const built = await this.ledgerOfFiles(await this.listDirectory());
+      await this.setFileAside(IMPORT_STEM);
+      await this.setFileAside(IMPORT_COPY_STEM);
+      this.options.logger.warn(
+        "[desktop-state] neither import ledger could be used; built one from the saved files",
+        { generation: built.cutoffs.clearGeneration },
+      );
+      const text = ledgerText(built.keys, built.cutoffs);
+      return { ...built, fileOwed: { stem: IMPORT_STEM, text } };
+    } catch (error) {
+      this.options.logger.warn(
+        "[desktop-state] could not build the import ledger from the saved files",
+        { error: loggableError(error) },
+      );
+      return null;
+    }
   }
 
   /** Reads older ledgers without cutoffs as generation zero. */
@@ -3074,7 +3183,12 @@ export class DesktopStateService {
       return { kind: "error", error };
     }
     const result = parseEnvelope(text);
-    if (result.kind === "newer") return { kind: "newer", text };
+    // A newer version's file is its own to repair, damaged or not.
+    if (
+      result.kind === "newer" ||
+      Number(FORMAT_VERSION_AT_START.exec(text)?.[1]) > FORMAT_VERSION
+    )
+      return { kind: "newer", text };
     if (result.kind === "ok") {
       const keys = parseRetiredList(result.body);
       const cutoffs = parseCutoffs(result.fields);
@@ -3087,10 +3201,7 @@ export class DesktopStateService {
   /** Rename the damaged ledger aside. One that cannot be moved is replaced. */
   private async keepDamagedLedger(): Promise<void> {
     try {
-      await this.options.fs.rename(
-        this.pathOf(IMPORT_STEM),
-        this.unreadablePathOf(IMPORT_STEM),
-      );
+      await this.setFileAside(IMPORT_STEM);
     } catch (error) {
       this.options.logger.warn(
         "[desktop-state] could not set the damaged import ledger aside",
@@ -3099,7 +3210,18 @@ export class DesktopStateService {
     }
   }
 
-  private noLedger(files: readonly LedgerFile[]): null {
+  private async setFileAside(stem: string): Promise<void> {
+    try {
+      await this.options.fs.rename(
+        this.pathOf(stem),
+        this.unreadablePathOf(stem),
+      );
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+  }
+
+  private noLedger(files: readonly LedgerFile[]): LedgerUnusable {
     const failed = files.find((file) => file.kind === "error");
     this.noteRetryFault(
       this.ledger,
@@ -3107,22 +3229,19 @@ export class DesktopStateService {
       "[desktop-state] could not read the import ledger; using defaults",
       failed === undefined ? {} : { error: loggableError(failed.error) },
     );
-    this.noteLedgerFault(ledgerFault(files));
-    return null;
+    const fault = ledgerFault(files);
+    if (fault.content !== this.ledgerFault?.content)
+      this.ledgerFault = { ...fault, since: this.options.clock.now() };
+    return files.some((file) => file.kind === "newer") ? "newer" : "unreadable";
   }
 
-  /** Tell the listeners once the same fault has lasted. A changed file may still be on its way back. */
-  private noteLedgerFault(fault: LedgerFault | null): void {
-    const now = this.options.clock.now();
-    const known = this.ledgerFault;
-    if (fault === null || known === null || fault.content !== known.content) {
-      this.ledgerFault = fault === null ? null : { ...fault, since: now };
-      return;
-    }
-    if (this.ledgerFaultTold || now - known.since < INDEX_FAULT_NOTICE_MS)
-      return;
-    this.ledgerFaultTold = true;
-    for (const listener of this.ledgerFaultListeners) listener(fault.reason);
+  /** The files have been the same for a while. Changed ones may still be on their way back. */
+  private ledgerFaultLasted(): boolean {
+    const fault = this.ledgerFault;
+    return (
+      fault !== null &&
+      this.options.clock.now() - fault.since >= INDEX_FAULT_LASTS_MS
+    );
   }
 
   private rememberLedgerRead(read: LedgerRead): void {
@@ -3974,22 +4093,7 @@ export class DesktopStateService {
     keys: readonly string[],
     cutoffs: Cutoffs,
   ): Promise<WriteOutcome> {
-    const text = `${JSON.stringify(
-      {
-        formatVersion: FORMAT_VERSION,
-        body: keys,
-        clearGeneration: cutoffs.clearGeneration,
-        clearCutoff: cutoffs.clearCutoff,
-        recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
-        accountChoiceCutoffs: Object.fromEntries(cutoffs.accountChoiceCutoffs),
-        clearFiles: cutoffs.clearFiles,
-        draftImagesFrom: cutoffs.draftImagesFrom,
-        legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
-      },
-      null,
-      2,
-    )}
-`;
+    const text = ledgerText(keys, cutoffs);
     const outcome = await this.writeStemFile(IMPORT_STEM, text);
     if (outcome.kind === "failed") return outcome;
     this.ledger.fileOwed = { stem: IMPORT_COPY_STEM, text };
@@ -5455,24 +5559,34 @@ export class DesktopStateService {
   }
 }
 
-/** Why `files` stay unusable until someone acts, or `null` when waiting may help. */
-function ledgerFault(files: readonly LedgerFile[]): LedgerFault | null {
-  const held: string[] = [];
-  for (const file of files) {
-    if (file.kind === "error") {
-      const code = errorCode(file.error);
-      if (!refusedForGood(code)) return null;
-      held.push(`${code}`);
-    } else {
-      held.push("text" in file ? file.text : "");
-    }
-  }
-  return {
-    reason: files.some((file) => file.kind === "newer")
-      ? "newer"
-      : "unreadable",
-    content: JSON.stringify(held),
-  };
+/** `import.json` and its copy as written. */
+function ledgerText(keys: readonly string[], cutoffs: Cutoffs): string {
+  return `${JSON.stringify(
+    {
+      formatVersion: FORMAT_VERSION,
+      body: keys,
+      clearGeneration: cutoffs.clearGeneration,
+      clearCutoff: cutoffs.clearCutoff,
+      recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
+      accountChoiceCutoffs: Object.fromEntries(cutoffs.accountChoiceCutoffs),
+      clearFiles: cutoffs.clearFiles,
+      draftImagesFrom: cutoffs.draftImagesFrom,
+      legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+function ledgerFault(files: readonly LedgerFile[]): LedgerFault {
+  let certain = true;
+  const held = files.map((file) => {
+    if (file.kind !== "error") return "text" in file ? file.text : "";
+    const code = errorCode(file.error);
+    certain &&= refusedForGood(code);
+    return `${code}`;
+  });
+  return { content: JSON.stringify(held), certain };
 }
 
 /** Windows also refuses a file for the moment another program holds it. */

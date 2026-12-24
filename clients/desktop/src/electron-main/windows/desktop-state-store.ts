@@ -409,6 +409,9 @@ export class DesktopStateStore {
   bindClearFence(fence: LandingClearFence): () => void {
     this.clearFence = fence;
     const stopClearNames = fence.removeOnClear?.(() => [this.indexWriteId]);
+    const stopClearNumbers = fence.countClearNumbers?.(() =>
+      Promise.resolve(this.durableLandingGeneration),
+    );
     const stop = fence.onChange((change) => {
       const hadHeldRows = this.heldLanding !== null;
       if (change.kind === "cleared") this.dropLandingRows();
@@ -449,6 +452,7 @@ export class DesktopStateStore {
     return () => {
       stop();
       stopClearNames?.();
+      stopClearNumbers?.();
     };
   }
 

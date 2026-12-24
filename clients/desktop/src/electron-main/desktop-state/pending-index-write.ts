@@ -13,4 +13,5 @@ export interface PendingIndexWriteLedger {
   savePendingIndexWrite?(id: string): Promise<void>;
   removePendingIndexWrite?(id: string): Promise<void>;
   removeOnClear?(names: () => readonly string[]): () => void;
+  countClearNumbers?(highest: () => Promise<number>): () => void;
 }

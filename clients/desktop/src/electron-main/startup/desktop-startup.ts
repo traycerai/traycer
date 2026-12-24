@@ -14,7 +14,7 @@ import { app, dialog, safeStorage } from "electron";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { DesktopConnectorAttemptStore } from "../auth/connector-attempt-store";
 import { registerConnectorAttemptIpc } from "../ipc/connector-attempt-ipc";
-import type { Event as ElectronEvent } from "electron";
+import type { Event as ElectronEvent, MessageBoxOptions } from "electron";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -168,7 +168,7 @@ import {
 import {
   DESKTOP_STATE_DIRECTORY_NAME,
   DesktopStateService,
-  type DesktopStateIndexFault,
+  type DesktopStateIndexNotice,
   nodeDesktopStateFs,
   systemDesktopStateClock,
 } from "../desktop-state/desktop-state-service";
@@ -625,19 +625,37 @@ function noticeDefaultDataRoot(): void {
   });
 }
 
-/** The saved drafts and settings stay hidden this launch, and new ones end with it. */
-function noticeIndexFault(reason: DesktopStateIndexFault): void {
-  const newer = reason === "newer";
-  void dialog.showMessageBox({
+const INDEX_NOTICES: Readonly<
+  Record<
+    DesktopStateIndexNotice,
+    Pick<MessageBoxOptions, "type" | "message" | "detail">
+  >
+> = {
+  rebuilt: {
+    type: "info",
+    message: "Traycer repaired its list of saved drafts and settings.",
+    detail: "If something you just deleted is back, delete it again.",
+  },
+  unreadable: {
     type: "warning",
+    message: "Traycer can't read your saved drafts and settings.",
+    detail:
+      "They are still on this computer, but new settings and unsent messages won't be kept after you quit.",
+  },
+  newer: {
+    type: "warning",
+    message:
+      "A newer version of Traycer saved your drafts and settings, and this one can't read them.",
+    detail:
+      "Update Traycer to get them back. Until then, new settings and unsent messages won't be kept after you quit.",
+  },
+};
+
+function showIndexNotice(notice: DesktopStateIndexNotice): void {
+  void dialog.showMessageBox({
     title: "Traycer",
-    message: newer
-      ? "A newer version of Traycer saved your drafts and settings, and this one can't read them."
-      : "Traycer can't read your saved drafts and settings.",
-    detail: newer
-      ? "Update Traycer to get them back. Until then, new settings and unsent messages won't be kept after you quit."
-      : "They are still on this computer, but new settings and unsent messages won't be kept after you quit.",
     buttons: ["OK"],
+    ...INDEX_NOTICES[notice],
   });
 }
 
@@ -820,7 +838,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     clock: systemDesktopStateClock,
     logger: log,
   });
-  desktopStateService.onIndexFault(noticeIndexFault);
+  desktopStateService.onIndexNotice(showIndexNotice);
   const draftImageStore = new DraftImageStore({
     directory: join(
       app.getPath("userData"),

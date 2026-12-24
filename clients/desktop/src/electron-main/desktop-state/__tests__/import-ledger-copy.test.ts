@@ -3,12 +3,18 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { DesktopStateRecordValue } from "../../../ipc-contracts/desktop-state-types";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import type {
+  DesktopStateChange,
+  DesktopStateRecordValue,
+} from "../../../ipc-contracts/desktop-state-types";
+import type { PerWindowSnapshot } from "../../../ipc-contracts/window-types";
 import { DraftImageStore } from "../../draft-images/draft-image-store";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
-  type DesktopStateIndexFault,
+  type DesktopStateIndexNotice,
 } from "../desktop-state-service";
 import {
   createTrackedFs,
@@ -22,6 +28,7 @@ import {
 const START_MS = 1_735_689_600_000;
 const DRAFTS_KEY = "traycer-gui-app:composer-drafts-by-task";
 const DRAFTS_FILE = "composer-drafts-by-task.json";
+const OLDER_KEY = "traycer-gui-app:new-conversation-drafts";
 const INDEX = "import.json";
 const COPY = "import-copy.json";
 const STAGE = "legacy-drafts.staged.json";
@@ -39,8 +46,28 @@ interface Launch {
   readonly control: FsControl;
   /** Files whose replacement fails while they are listed here. */
   readonly full: Set<string>;
-  readonly faults: DesktopStateIndexFault[];
+  /** Runs before each change of a file; a rejection refuses it. */
+  before: (name: string) => Promise<void>;
+  readonly notices: DesktopStateIndexNotice[];
 }
+
+const startPage: PerWindowSnapshot = {
+  epicTabs: [],
+  activeTabId: null,
+  canvasByTabId: {},
+  landingDrafts: [
+    {
+      id: "start-page-draft",
+      content: { type: "doc" },
+      selection: null,
+      lastTouchedAt: 0,
+      settings: null,
+      workspace: null,
+      closed: null,
+    },
+  ],
+  activeLandingDraftId: "start-page-draft",
+};
 
 function errno(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(code), { code });
@@ -67,9 +94,18 @@ async function launch(
   const failing = new Set(full);
   const fs: TrackedFs = {
     ...tracked,
+    writeFile: async (path, data) => {
+      await launched.before(basename(path));
+      await tracked.writeFile(path, data);
+    },
     rename: async (from, to) => {
       if (failing.has(basename(to))) throw errno("ENOSPC");
+      await launched.before(basename(from));
       await tracked.rename(from, to);
+    },
+    unlink: async (path) => {
+      await launched.before(basename(path));
+      await tracked.unlink(path);
     },
   };
   const service = new DesktopStateService({
@@ -79,26 +115,27 @@ async function launch(
     clock,
     logger: new RecordingLogger(),
   });
-  const faults: DesktopStateIndexFault[] = [];
-  service.onIndexFault((reason) => faults.push(reason));
+  const notices: DesktopStateIndexNotice[] = [];
+  service.onIndexNotice((notice) => notices.push(notice));
   const images = new DraftImageStore({
     directory: join(folder, "draft-images"),
     logger: new RecordingLogger(),
     ledger: service,
     clock,
   });
-  await service.load();
-  await images.load();
-  const launched = {
+  const launched: Launch = {
     service,
     images,
     clock,
     fs,
     control,
     full: failing,
-    faults,
+    before: () => Promise.resolve(),
+    notices,
   };
   launches.push(launched);
+  await service.load();
+  await images.load();
   return launched;
 }
 
@@ -364,39 +401,227 @@ describe("while neither index file can be used", () => {
     await wait(app, 1);
     await wait(app, 5);
     await wait(app, 29);
-    expect(app.faults).toEqual([]);
+    expect(app.notices).toEqual([]);
     await wait(app, 1);
   }
 
-  it("tells once that a damaged index hides the drafts, and leaves it", async () => {
-    await leaveDraft();
-    await rm(join(folder, COPY));
+  async function damageBoth(): Promise<void> {
     await writeFile(join(folder, INDEX), DAMAGED);
+    await writeFile(join(folder, COPY), DAMAGED);
+  }
 
+  /** One Clear, and since then a picture that no file with a number names. */
+  async function leavePictureAfterClear(): Promise<void> {
     const app = await launch(readable, []);
-    expect(await shownDraft(app)).toBeNull();
-    await untilThirdRetry(app);
-    expect(app.faults).toEqual(["unreadable"]);
-    await wait(app, 30);
-    await wait(app, 30);
-    expect(app.faults).toEqual(["unreadable"]);
-    expect(await textOf(INDEX)).toBe(DAMAGED);
-    expect(await readdir(folder)).toContain(DRAFTS_FILE);
-  });
+    await shownDraft(app);
+    await clear(app);
+    await addPicture(app);
+    await quit(app);
+  }
 
-  it("leaves a newer version's index alone and does not use the copy", async () => {
+  const setAside = async (): Promise<readonly string[]> => {
+    const names = (await readdir(folder))
+      .filter((name) => name.includes(".unreadable-"))
+      .toSorted();
+    return Promise.all(names.map(textOf));
+  };
+
+  it.each(["both damaged", "one damaged, no copy", "both refused"] as const)(
+    "shows the draft and its picture again and says so once: %s",
+    async (state) => {
+      await leaveDraft();
+      if (state !== "both refused") await damageBoth();
+      if (state === "one damaged, no copy") await rm(join(folder, COPY));
+      const held = [await textOf(INDEX)];
+      if (state !== "one damaged, no copy") held.push(await textOf(COPY));
+      let refused = state === "both refused";
+      const app = await launch(
+        (name) =>
+          refused && [INDEX, COPY].includes(name) ? errno("EACCES") : null,
+        [],
+      );
+      expect(await shownDraft(app)).toBeNull();
+      await untilThirdRetry(app);
+      expect(app.notices).toEqual(["rebuilt"]);
+      expect(await shownDraft(app)).toEqual(draft("words"));
+      await app.images.clearCompleted();
+      expect(await pictures()).toHaveLength(1);
+      expect(await setAside()).toEqual(held);
+      await wait(app, 30);
+      expect(app.notices).toEqual(["rebuilt"]);
+      await quit(app);
+      refused = false;
+
+      const next = await launch(readable, []);
+      expect(await shownDraft(next)).toEqual(draft("words"));
+      expect(await pictures()).toHaveLength(1);
+      await clear(next);
+      await quit(next);
+      const last = await launch(readable, []);
+      expect(await shownDraft(last)).toBeNull();
+      expect(await pictures()).toEqual([]);
+      expect([...next.notices, ...last.notices]).toEqual([]);
+    },
+  );
+
+  it("deletes no file, however old its number, and can take in the older storage again", async () => {
     await leaveDraft();
-    const saved = await textOf(INDEX);
-    const newer = saved.replace('"formatVersion": 1', '"formatVersion": 2');
-    await writeFile(join(folder, INDEX), newer);
-
+    const leftover = `composer-run-settings.${credentialAccountHash("alice")}.json`;
+    await writeFile(
+      join(folder, leftover),
+      JSON.stringify({ formatVersion: 1, body: draft("before the Clears") }),
+    );
+    await writeLegacyStage(folder, "drafts", 1, { records: [] });
+    const stage = await textOf(STAGE);
+    await writeFile(join(folder, "draft-images", "cleared.json"), DAMAGED);
+    await damageBoth();
     const app = await launch(readable, []);
-    expect(await shownDraft(app)).toBeNull();
+    await shownDraft(app);
     await untilThirdRetry(app);
-    expect(app.faults).toEqual(["newer"]);
-    expect(await textOf(INDEX)).toBe(newer);
-    expect(await textOf(COPY)).toBe(saved);
+
+    expect(await textOf(leftover)).toContain("before the Clears");
+    expect(await setAside()).toEqual([DAMAGED, DAMAGED, stage]);
+    await app.images.clearCompleted();
+    expect(await pictures()).toHaveLength(1);
+    const record = draft("in the older storage");
+    const imported = await app.service.importLegacy({
+      family: "drafts",
+      scan: {
+        kind: "complete",
+        batch: {
+          records: [
+            { key: OLDER_KEY, record, entries: [{ path: ["a"], value: "b" }] },
+          ],
+        },
+      },
+    });
+    expect(imported).toEqual({ kind: "done" });
+    const { records } = await app.service.open({
+      requestId: requestId(),
+      importReport: { kind: "complete", values: {} },
+    });
+    expect(records[OLDER_KEY].value).toEqual(record);
+    expect(records[DRAFTS_KEY].value).toEqual(draft("words"));
   });
+
+  it.each([0, 1, 2, 3, 4, 5, 6])(
+    "loses nothing when the app stops after %i changes of the folder",
+    async (changes) => {
+      await leaveDraft();
+      await damageBoth();
+      const stopped = await launch(readable, []);
+      let left = changes;
+      stopped.before = () => {
+        left -= 1;
+        return left < 0 ? Promise.reject(errno("EIO")) : Promise.resolve();
+      };
+      await untilThirdRetry(stopped);
+      expect(left).toBeLessThan(0);
+      stopped.images.dispose();
+
+      const app = await launch(readable, []);
+      if ((await shownDraft(app)) === null) await untilThirdRetry(app);
+      expect(await shownDraft(app)).toEqual(draft("words"));
+      await app.images.clearCompleted();
+      expect(await pictures()).toHaveLength(1);
+      expect(await setAside()).toEqual([DAMAGED, DAMAGED]);
+      await clear(app);
+      await quit(app);
+      expect(await shownDraft(await launch(readable, []))).toBeNull();
+      expect(await pictures()).toEqual([]);
+    },
+  );
+
+  it("gives a window that opens in its middle the draft once it is done", async () => {
+    await leaveDraft();
+    await damageBoth();
+    const app = await launch(readable, []);
+    const finish = Promise.withResolvers<void>();
+    app.before = (name) => (name === COPY ? finish.promise : Promise.resolve());
+    const heard: DesktopStateChange[] = [];
+    app.service.onChange((change) => heard.push(change));
+    await untilThirdRetry(app);
+    const opening = app.service.open({
+      requestId: requestId(),
+      importReport: { kind: "complete", values: {} },
+    });
+    await app.fs.settled();
+    app.clock.advance(2_000);
+    const window = await opening;
+    expect(window.ledgerHeld).toBe(true);
+    expect(window.records[DRAFTS_KEY].value).toBeNull();
+    expect(heard).toEqual([]);
+
+    finish.resolve();
+    await app.fs.settled();
+    expect(heard).toContainEqual({ kind: "ledger-ready" });
+    expect(heard).toContainEqual(
+      expect.objectContaining({
+        kind: "record",
+        id: { key: DRAFTS_KEY, accountId: null },
+        record: expect.objectContaining({ value: draft("words") }),
+      }),
+    );
+  });
+
+  it("does not bring back an account that signs out meanwhile", async () => {
+    const fileOf = (account: string): string =>
+      `composer-run-settings.${credentialAccountHash(account)}.json`;
+    for (const account of ["alice", "bob"])
+      await writeFile(
+        join(folder, fileOf(account)),
+        JSON.stringify({ formatVersion: 1, generation: 3, body: draft("x") }),
+      );
+    await damageBoth();
+    const app = await launch(readable, []);
+    await app.service.retireAccount({
+      requestId: requestId(),
+      accountId: "alice",
+      accepted: () => undefined,
+    });
+    expect(await readdir(folder)).toContain(fileOf("alice"));
+    await untilThirdRetry(app);
+    expect(app.notices).toEqual(["rebuilt"]);
+    await quit(app);
+    const names = await readdir(folder);
+    expect(names).not.toContain(fileOf("alice"));
+    expect(names).toContain(fileOf("bob"));
+  });
+
+  it("starts at once from the saved files when both are gone", async () => {
+    await leaveDraft();
+    await rm(join(folder, INDEX));
+    await rm(join(folder, COPY));
+    const app = await launch(readable, []);
+    expect(await shownDraft(app)).toEqual(draft("words"));
+    await app.images.clearCompleted();
+    expect(await pictures()).toHaveLength(1);
+    expect(app.notices).toEqual([]);
+    await clear(app);
+    await quit(app);
+    expect(await shownDraft(await launch(readable, []))).toBeNull();
+    expect(await pictures()).toEqual([]);
+  });
+
+  it.each(["whole", "cut off"] as const)(
+    "leaves a newer version's index alone, %s, and does not use the copy",
+    async (state) => {
+      await leaveDraft();
+      const saved = await textOf(INDEX);
+      const whole = saved.replace('"formatVersion": 1', '"formatVersion": 2');
+      const newer = state === "whole" ? whole : whole.slice(0, 40);
+      await writeFile(join(folder, INDEX), newer);
+
+      const app = await launch(readable, []);
+      expect(await shownDraft(app)).toBeNull();
+      await untilThirdRetry(app);
+      expect(app.notices).toEqual(["newer"]);
+      await expect(clear(app)).rejects.toThrow("not cleared");
+      expect(await textOf(INDEX)).toBe(newer);
+      expect(await textOf(COPY)).toBe(saved);
+      expect(await setAside()).toEqual([]);
+    },
+  );
 
   it("says nothing while the file is still being put back", async () => {
     await leaveDraft();
@@ -411,7 +636,8 @@ describe("while neither index file can be used", () => {
     await wait(app, 30);
     await writeFile(join(folder, INDEX), saved);
     await wait(app, 30);
-    expect(app.faults).toEqual([]);
+    expect(app.notices).toEqual([]);
+    expect(await setAside()).toEqual([]);
     expect(await shownDraft(app)).toEqual(draft("words"));
   });
 
@@ -419,15 +645,135 @@ describe("while neither index file can be used", () => {
     { code: "EBUSY", on: "linux", told: [] },
     { code: "EACCES", on: "win32", told: [] },
     { code: "EACCES", on: "linux", told: ["unreadable"] },
-  ])("tells $told for $code on $on", async ({ code, on, told }) => {
+  ])(
+    "tells $told for $code on $on while the file can't be moved, and rebuilds once it can",
+    async ({ code, on, told }) => {
+      await leaveDraft();
+      await rm(join(folder, COPY));
+      Object.defineProperty(process, "platform", { ...platform, value: on });
+      const app = await launch(
+        (name) => (name === INDEX ? errno(code) : null),
+        [],
+      );
+      app.before = () => Promise.reject(errno(code));
+      await untilThirdRetry(app);
+      await wait(app, 30);
+      expect(app.notices).toEqual(told);
+      expect(await shownDraft(app)).toBeNull();
+
+      app.before = () => Promise.resolve();
+      await wait(app, 30);
+      expect(app.notices).toEqual([...told, "rebuilt"]);
+      expect(await shownDraft(app)).toEqual(draft("words"));
+    },
+  );
+
+  it("clears everything at once, for good and without a notice", async () => {
     await leaveDraft();
-    await rm(join(folder, COPY));
-    Object.defineProperty(process, "platform", { ...platform, value: on });
+    await writeLegacyStage(folder, "drafts", 1, { records: [] });
+    await damageBoth();
+    const app = await launch(readable, []);
+    const ready: boolean[] = [];
+    app.service.onRetirementLifetimeChanged(() =>
+      ready.push(app.service.sharedAccountRecordsReady()),
+    );
+    expect(await shownDraft(app)).toBeNull();
+    await clear(app);
+    expect(ready).toEqual([true]);
+    expect((await readdir(folder)).toSorted()).toEqual([
+      "draft-images",
+      COPY,
+      INDEX,
+    ]);
+    expect(await pictures()).toEqual([]);
+    await type(app, "typed after it");
+    await quit(app);
+
+    const next = await launch(readable, []);
+    expect(await shownDraft(next)).toEqual(draft("typed after it"));
+    expect([...app.notices, ...next.notices]).toEqual([]);
+  });
+
+  it("clears once the folder can be written again", async () => {
+    await leaveDraft();
+    await damageBoth();
+    const app = await launch(readable, []);
+    app.before = () => Promise.reject(errno("EACCES"));
+    await expect(clear(app)).rejects.toThrow("not cleared");
+    await untilThirdRetry(app);
+    expect(app.notices).toEqual(["unreadable"]);
+    await expect(clear(app)).rejects.toThrow("not cleared");
+    expect(await readdir(folder)).toContain(DRAFTS_FILE);
+    expect(await pictures()).toHaveLength(1);
+
+    app.before = () => Promise.resolve();
+    await clear(app);
+    await quit(app);
+    expect(await shownDraft(await launch(readable, []))).toBeNull();
+    expect(await pictures()).toEqual([]);
+  });
+
+  it("clears over a read that keeps failing, once it has lasted", async () => {
+    await leaveDraft();
     const app = await launch(
-      (name) => (name === INDEX ? errno(code) : null),
+      (name) => ([INDEX, COPY].includes(name) ? errno("EIO") : null),
       [],
     );
+    app.before = () => Promise.reject(errno("EIO"));
+    await expect(clear(app)).rejects.toThrow("not cleared");
     await untilThirdRetry(app);
-    expect(app.faults).toEqual(told);
+    app.before = () => Promise.resolve();
+    await clear(app);
+    await quit(app);
+    expect(await shownDraft(await launch(readable, []))).toBeNull();
+    expect(await pictures()).toEqual([]);
+  });
+
+  it("deletes a picture whose folder alone knows the last Clear's number", async () => {
+    await leavePictureAfterClear();
+    await damageBoth();
+    const app = await launch(readable, []);
+    await shownDraft(app);
+    await clear(app);
+    expect(await pictures()).toEqual([]);
+  });
+
+  it("keeps a start-page draft away whose file alone knows the last Clear's number", async () => {
+    const filePath = join(folder, "..", `${basename(folder)}-windows.json`);
+    const openWindows = async ({
+      service,
+    }: Launch): Promise<DesktopStateStore> => {
+      const windows = new DesktopStateStore({
+        filePath,
+        logger: new RecordingLogger(),
+      });
+      await windows.load();
+      windows.bindClearFence(service);
+      return windows;
+    };
+    try {
+      const before = await launch(readable, []);
+      await clear(before);
+      await clear(before);
+      const saved = await openWindows(before);
+      await saved.setWindowSnapshots({ "window-1": startPage }, [], null);
+      await saved.flush();
+      await quit(before);
+      const text = await readFile(filePath, "utf8");
+      await rm(join(folder, "draft-images", "cleared.json"));
+      await damageBoth();
+
+      const app = await launch(readable, []);
+      const windows = await openWindows(app);
+      await clear(app);
+      await windows.flush();
+      await quit(app);
+      // The app stopped before the window file was written.
+      await writeFile(filePath, text);
+      const next = await openWindows(await launch(readable, []));
+      expect(next.getWindowSnapshots()["window-1"]?.landingDrafts).toEqual([]);
+    } finally {
+      await rm(filePath, { force: true });
+    }
   });
 });
