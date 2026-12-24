@@ -252,7 +252,18 @@ export function useHostScope(): SettingsHostScope {
     () => settingsRowHosts(fromRow, members, mainOptions.hosts),
     [fromRow, members, mainOptions.hosts],
   );
-  const liveHost = offeredHostReader(options, hosts, viewerGeneration);
+  // Personal's list names this computer and its own status read failed:
+  // choosing it shows it from its account row, as its saved choice does. A
+  // pending entry's request is never displaced by such a choice.
+  const unreadListed =
+    pendingHostId === null && pick.kind === "personal"
+      ? findHostOption(options.hosts, membership.unreadListedHostId)
+      : null;
+  const liveHost = offeredHostReader(
+    options,
+    unreadListed === null ? hosts : [...hosts, unreadListed],
+    viewerGeneration,
+  );
   const renderedConfiguration = formatSettingsPickerConfiguration(
     explicitPick,
     defaultPick,
@@ -269,8 +280,12 @@ export function useHostScope(): SettingsHostScope {
         selection?.hostId
     )
       return null;
+    const unreachableListed =
+      hostId === unreadListed?.hostId &&
+      membership.isUnreachableListedAtDispatch(hostId);
     if (
       hostId !== fromRow?.hostId &&
+      !unreachableListed &&
       configuration !== null &&
       !membership.isMemberAtDispatch(hostId)
     )

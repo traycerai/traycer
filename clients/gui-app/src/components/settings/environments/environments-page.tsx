@@ -16,12 +16,15 @@ import {
   Server,
   Users,
 } from "lucide-react";
-import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import {
   useEnvironmentPickerModel,
   type EnvironmentPickerStatusModel,
 } from "@/components/settings/environment/use-environment-picker-model";
-import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  useHostsRunningPersonal,
+  type LiveConfigurationMembership,
+} from "@/components/settings/environment/use-hosts-running-configuration";
+import { useListedHosts } from "@/components/settings/environment/use-listed-hosts";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import {
   formatPlatform,
@@ -228,13 +231,13 @@ interface EnvironmentsFleetData {
 function useEnvironmentsFleetData(input: {
   readonly globalScope: HostScope;
   readonly status: EnvironmentPickerStatusModel;
-  readonly personal: HostsRunningConfiguration;
+  readonly personal: LiveConfigurationMembership;
   readonly rawEnvironments: readonly SettingsEnvironment[] | undefined;
   readonly preview: EnvironmentPick;
   readonly searching: boolean;
 }): EnvironmentsFleetData {
   const { globalScope, status, personal, rawEnvironments } = input;
-  const personalRunningHosts = personal.hosts;
+  const personalRunningHosts = useListedHosts(personal);
 
   const scopeByHostId = useMemo(() => {
     const map = new Map<string, HostScopeOption>();

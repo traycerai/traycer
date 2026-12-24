@@ -31,10 +31,15 @@ import {
 
 const PERSONAL_TARGET = { kind: "personal" } as const;
 
-interface LiveConfigurationMembership extends HostsRunningConfiguration {
+export interface LiveConfigurationMembership extends HostsRunningConfiguration {
   /** Personal lists this computer, but its first status still gates membership. */
   readonly unreadListedHostId: string | null;
   readonly isMemberAtDispatch: (hostId: string) => boolean;
+  /**
+   * `hostId` is `unreadListedHostId`, the list still names it, and its status
+   * read stands failed: nothing has answered since this render.
+   */
+  readonly isUnreachableListedAtDispatch: (hostId: string) => boolean;
 }
 
 function firsthandHost(host: HostScopeOption): FirsthandHost {
@@ -210,10 +215,29 @@ export function useHostsRunningConfigurationRead(
       return false;
     return personalComputerStillIncluded(computers, hostId, queryClient);
   };
+  const isUnreachableListedAtDispatch = (hostId: string): boolean => {
+    if (hostId !== unreadListedHostId || listEntryHash === null) return false;
+    const latest = queryClient
+      .getQueryCache()
+      .get<EnvironmentHostSummaries, HostRpcError>(listEntryHash)?.state;
+    const listed = unreadPersonalListedHostId({
+      personal: personalTarget,
+      data: latest === undefined ? undefined : environmentReadData(latest),
+      unreadHostIds,
+      localHostIds,
+    });
+    return (
+      listed === hostId &&
+      queryClient.getQueryState(
+        environmentStatusQueryOptions(null, hostId, false).queryKey,
+      )?.status === "error"
+    );
+  };
   return {
     membership: {
       hosts: model.hosts,
       isMemberAtDispatch,
+      isUnreachableListedAtDispatch,
       unreadListedHostId,
       thisComputerUnread: unreadHostIds.size > 0,
       state,
@@ -308,6 +332,6 @@ function listRefusals(
  */
 export function useHostsRunningPersonal(
   enabled: boolean,
-): HostsRunningConfiguration {
+): LiveConfigurationMembership {
   return useHostsRunningConfiguration(PERSONAL_TARGET, enabled);
 }
