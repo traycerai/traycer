@@ -476,7 +476,6 @@ describe("<GitDiffTile /> editing", () => {
   it("finishes Open in editor before an inactive pane remounts", () => {
     renderTileInRemountingPane(NODE);
 
-    fireEvent.click(screen.getByRole("button", { name: "Diff settings" }));
     fireEvent.click(screen.getByRole("button", { name: "Deactivate pane" }));
     const openInEditor = screen.getByRole("button", {
       name: "Open in editor",

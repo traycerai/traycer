@@ -384,7 +384,11 @@ export function resetWorld(): void {
     [HOST_A, computerEntry({ kind: "user", id: VIEWER })],
   ]);
   world.ownership = new Map();
-  useSideTabStripStore.setState({ groupBy: "kind", foldedSectionKeys: [] });
+  useSideTabStripStore.setState({
+    groupBy: "kind",
+    sortBy: "tabs",
+    foldedSectionKeys: [],
+  });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });

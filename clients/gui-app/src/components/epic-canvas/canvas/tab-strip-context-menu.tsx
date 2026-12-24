@@ -107,13 +107,10 @@ function RevealInSidebarItem(props: {
   readonly onSelect: () => void;
 }): ReactNode {
   return (
-    <>
-      <ContextMenuSeparator />
-      <ContextMenuItem onSelect={props.onSelect}>
-        <Eye className="size-4" />
-        Reveal in task panel
-      </ContextMenuItem>
-    </>
+    <ContextMenuItem onSelect={props.onSelect}>
+      <Eye className="size-4" />
+      Reveal in task panel
+    </ContextMenuItem>
   );
 }
 
@@ -134,20 +131,25 @@ function PrimaryTabMenuItems(props: TabStripContextMenuProps): ReactNode {
     renameOffReason,
     onOpenUsage,
     onCopyFilePath,
-    chatRouting,
+    revealRow,
   } = props;
+  const reveal = () => props.onRevealInSidebar(props.tab);
   return (
     <>
       {canRename ? (
         <RenameItem onEditTitle={onEditTitle} offReason={renameOffReason} />
       ) : null}
+      {revealRow === null ? (
+        <RevealInSidebarItem onSelect={reveal} />
+      ) : (
+        <RevealRowInSidebarItem row={revealRow} onSelect={reveal} />
+      )}
       {onOpenUsage === null ? null : (
         <ContextMenuItem onSelect={onOpenUsage}>
           <LineChart className="size-4" />
           Usage
         </ContextMenuItem>
       )}
-      {chatRouting === null ? null : <ChatRoutingTabMenu {...chatRouting} />}
       {onCopyFilePath === null ? null : (
         <ContextMenuItem onSelect={onCopyFilePath}>
           <Copy className="size-4" />
@@ -159,7 +161,8 @@ function PrimaryTabMenuItems(props: TabStripContextMenuProps): ReactNode {
 }
 
 /**
- * Right-click menu rendered inside a `<ContextMenu>` parent. The
+ * Right-click menu rendered inside a `<ContextMenu>` parent. Moving a row
+ * keeps as many above Close: a habitual click must not land on it. The
  * close-family items map to the canvas store's `closeTab*` actions; the
  * split-family items move this tab into a new group on the chosen
  * edge. `Reveal in task panel` activates the panel that owns the tab's
@@ -179,8 +182,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     onCloseRight,
     onCloseAll,
     onSplit,
-    onRevealInSidebar,
-    revealRow,
+    chatRouting,
   } = props;
   const tabId = tab.instanceId;
   const closeChord = useShownChord("tab.close");
@@ -195,6 +197,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
       <PrimaryTabMenuItems {...props} />
+      <ContextMenuSeparator />
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
       >
@@ -219,14 +222,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         <PanelTop className="size-4" />
         Split up
       </ContextMenuItem>
-      {revealRow === null ? (
-        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tab)} />
-      ) : (
-        <RevealRowInSidebarItem
-          row={revealRow}
-          onSelect={() => onRevealInSidebar(tab)}
-        />
-      )}
+      {chatRouting === null ? null : <ChatRoutingTabMenu {...chatRouting} />}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={() => onClose(groupId, tabId)}>
         <X className="size-4" />

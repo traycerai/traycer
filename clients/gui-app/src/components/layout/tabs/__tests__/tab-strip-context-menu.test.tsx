@@ -38,6 +38,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import * as appServingDecision from "@/lib/host/app-serving-decision";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { executeTabSplitCommand } from "@/stores/tabs/tab-split-commands";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 
 /**
@@ -445,6 +446,60 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
  * commit; it is pinned here so a future edit that drops the conjunct is
  * caught rather than silently offering "Pin" for an unresolved reading.
  */
+describe("Split with… on the active task", () => {
+  afterEach(() => {
+    cleanup();
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("keeps the task on the left and hands the focus to the task chooser on the right", () => {
+    const ref = { kind: "epic", id: EPIC_TAB.id } as const;
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(ref.id, EPIC_TAB.epicId, EPIC_TAB.name);
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: "tab:epic:active", ref }],
+      activeItemId: "tab:epic:active",
+      stripOrder: [ref],
+    });
+    renderWithQueryClient(
+      <ContextMenu>
+        <ContextMenuTrigger>Active task</ContextMenuTrigger>
+        <TabContextMenuContent
+          tab={EPIC_TAB}
+          canClose
+          canCloseOtherTabs={false}
+          canOpenInNewWindow={false}
+          canEditTitle={false}
+          taskPinnedState={null}
+          isTaskPinPending={false}
+          onClose={() => undefined}
+          onCloseOtherTabs={() => undefined}
+          onDuplicateTab={() => undefined}
+          onOpenInNewWindow={() => undefined}
+          onSplitCommand={(id) => {
+            if (id === "add") executeTabSplitCommand(id, ref);
+          }}
+          onEditTitle={null}
+          onSetTaskPinned={() => undefined}
+        />
+      </ContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByText("Active task"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Split with…/ }));
+
+    expect(useTabsStore.getState().items).toMatchObject([
+      {
+        kind: "split",
+        left: { kind: "tab", ref },
+        right: { kind: "empty" },
+        focusedSide: "right",
+      },
+    ]);
+  });
+});
+
 describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
   afterEach(() => {
     cleanup();

@@ -158,11 +158,20 @@ export const TASK_LIST_GROUPINGS = [
   "kind",
   "ownership",
   "environment",
+  // Not "none", which an older build saved for its default (see the store).
+  "ungrouped",
 ] as const;
 
 export type TaskListGroupBy = (typeof TASK_LIST_GROUPINGS)[number];
 
 export const DEFAULT_TASK_LIST_GROUP_BY: TaskListGroupBy = "kind";
+
+/** The order of each section's unpinned rows, "tabs" (the strip's own) being the default. */
+export const TASK_LIST_SORTS = ["tabs", "recent", "title"] as const;
+
+export type TaskListSortBy = (typeof TASK_LIST_SORTS)[number];
+
+export const DEFAULT_TASK_LIST_SORT_BY: TaskListSortBy = "tabs";
 
 /** What a heading names, which picks its icon. */
 export type TaskListHeadingKind =
@@ -201,7 +210,7 @@ export interface TaskListSection<
   readonly heading: TaskListHeading | null;
   /** Pinned items belonging to this section, always rendered above `rows`. */
   readonly pinnedEntries: readonly Pinned[];
-  /** Unpinned open rows belonging to this section, in strip order. */
+  /** Unpinned open rows belonging to this section, in the order asked for. */
   readonly rows: readonly Row[];
 }
 
@@ -222,6 +231,8 @@ export interface TaskListModel<
 
 /** The key of the draft's run below the environments' headings. */
 const DRAFT_KEY = "draft";
+/** The key of the one unheaded run of an ungrouped list. */
+const UNGROUPED_KEY = "ungrouped";
 const MINE_KEY = "mine";
 const OTHERS_KEY = "others";
 
@@ -457,10 +468,11 @@ export function reorderGlobalCloudPinsForSection(
  * - "environment": a heading for each environment that holds a sent row, then
  *   "Shared" ({@link sectionsByEnvironment}); unsent drafts sit below under no
  *   heading.
+ * - "ungrouped": every row under no heading.
  *
  * Pinning is a property of each task, never a separate section: every section
  * carries its own open `pinnedEntries` in global pin order above its unpinned
- * open `rows` in strip order. Split pairs and duplicate open tabs of a pinned
+ * open `rows` in `sortBy` order. Split pairs and duplicate open tabs of a pinned
  * task remain in `rows`.
  */
 export function groupTaskList<
@@ -473,6 +485,8 @@ export function groupTaskList<
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly viewerId: string | null;
   readonly groupBy: TaskListGroupBy;
+  /** Strip order when not given. */
+  readonly sortBy?: TaskListSortBy;
   readonly directoryLoaded?: boolean;
   readonly sectionOrder?: readonly string[];
   readonly pinnedOpenItemIds?: ReadonlySet<string>;
@@ -503,7 +517,7 @@ export function groupTaskList<
         );
   const sections = orderSections(
     drawnSectionsFor(groupBy, {
-      rows: unpinnedRows,
+      rows: sortedRows(unpinnedRows, input.sortBy ?? DEFAULT_TASK_LIST_SORT_BY),
       pinnedEntries,
       environments,
       viewerId,
@@ -515,6 +529,32 @@ export function groupTaskList<
     sections,
     environmentSections,
   };
+}
+
+/**
+ * A row with no known activity (a draft, a task no read has answered for)
+ * leads the recent ones: it is one the person has just started.
+ */
+function sortedRows<Row extends TaskListGroupInput>(
+  rows: readonly Row[],
+  sortBy: TaskListSortBy,
+): readonly Row[] {
+  switch (sortBy) {
+    case "tabs":
+      return rows;
+    case "recent":
+      return rows.toSorted(
+        (left, right) => activityRank(right) - activityRank(left),
+      );
+    case "title":
+      return rows.toSorted((left, right) =>
+        left.title.localeCompare(right.title, undefined, { numeric: true }),
+      );
+  }
+}
+
+function activityRank(row: TaskListGroupInput): number {
+  return row.recentAt === 0 ? Number.MAX_SAFE_INTEGER : row.recentAt;
 }
 
 function drawnSectionsFor<
@@ -556,6 +596,10 @@ function drawnSectionsFor<
         grouped.pinnedEntries,
         grouped.viewerId,
       );
+    case "ungrouped":
+      return grouped.rows.length === 0 && grouped.pinnedEntries.length === 0
+        ? []
+        : [sectionOf(UNGROUPED_KEY, null, grouped.pinnedEntries, grouped.rows)];
   }
 }
 

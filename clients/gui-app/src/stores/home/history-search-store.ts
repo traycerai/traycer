@@ -27,10 +27,9 @@ import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
  */
 interface HistorySearchStoreState {
   readonly search: HistorySearchState;
-  /** An edit (including Clear) or a saved search, even when it matches the defaults. */
+  /** An edit or a saved search, even when it matches the defaults. */
   readonly hasMemory: boolean;
   readonly update: (patch: HistorySearchPatch) => void;
-  readonly clear: () => void;
 }
 
 export const useHistorySearchStore = create<HistorySearchStoreState>()(
@@ -43,10 +42,6 @@ export const useHistorySearchStore = create<HistorySearchStoreState>()(
           search: patchHistorySearch(get().search, patch),
           hasMemory: true,
         });
-      },
-      clear: () => {
-        if (get().hasMemory && get().search === DEFAULT_HISTORY_SEARCH) return;
-        set({ search: DEFAULT_HISTORY_SEARCH, hasMemory: true });
       },
     }),
     {

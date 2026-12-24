@@ -175,7 +175,13 @@ describe("RequestPermissionCard open", () => {
       within(shell)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Allow once", "Allow in this chat", "Always allow", "Deny…"]);
+    ).toEqual([
+      "Allow once",
+      "Allow in this chat",
+      "Always allow",
+      "Deny",
+      "Deny with a reason…",
+    ]);
     fireEvent.click(press("Allow once"));
 
     expect(decisions()).toEqual([
@@ -272,13 +278,13 @@ describe("RequestPermissionCard open", () => {
     fireEvent.click(press("Back"));
     expect(document.activeElement).toBe(press("Allow in this chat"));
 
-    fireEvent.click(press("Deny…"));
+    fireEvent.click(press("Deny with a reason…"));
     const note = screen.getByLabelText("Tell the agent why (optional)");
     expect(document.activeElement).toBe(note);
     fireEvent.click(press("Cancel"));
-    expect(document.activeElement).toBe(press("Deny…"));
+    expect(document.activeElement).toBe(press("Deny with a reason…"));
 
-    fireEvent.click(press("Deny…"));
+    fireEvent.click(press("Deny with a reason…"));
     const reachedDocument = vi.fn();
     document.addEventListener("keydown", reachedDocument);
     fireEvent.keyDown(screen.getByLabelText("Tell the agent why (optional)"), {
@@ -286,13 +292,30 @@ describe("RequestPermissionCard open", () => {
     });
     document.removeEventListener("keydown", reachedDocument);
 
-    expect(document.activeElement).toBe(press("Deny…"));
+    expect(document.activeElement).toBe(press("Deny with a reason…"));
     expect(reachedDocument).not.toHaveBeenCalled();
+  });
+
+  it("denies in one click, with no reason asked, and focuses none of its answers on its own", () => {
+    const request = open("deny-at-once", OWNER_ACCESS, {});
+    expect(document.activeElement).toBe(document.body);
+
+    fireEvent.click(press("Deny"));
+
+    expect(decisions()).toEqual([
+      expect.objectContaining({
+        requestId: request.id,
+        decision: "deny",
+        note: null,
+      }),
+    ]);
+    expect(screen.queryByLabelText("Tell the agent why (optional)")).toBeNull();
+    expect(press("Deny").hasAttribute("disabled")).toBe(true);
   });
 
   it("sends a trimmed denial note, and null when the note is empty", () => {
     open("deny-note", OWNER_ACCESS, {});
-    fireEvent.click(press("Deny…"));
+    fireEvent.click(press("Deny with a reason…"));
     fireEvent.change(screen.getByLabelText("Tell the agent why (optional)"), {
       target: { value: "  not on prod \n" },
     });
@@ -304,7 +327,7 @@ describe("RequestPermissionCard open", () => {
 
     session.sent.length = 0;
     open("deny-empty", OWNER_ACCESS, {});
-    fireEvent.click(press("Deny…"));
+    fireEvent.click(press("Deny with a reason…"));
     fireEvent.click(press("Deny"));
     expect(decisions()).toEqual([
       expect.objectContaining({ decision: "deny", note: null }),
@@ -423,7 +446,7 @@ describe("RequestPermissionCard open", () => {
         .getAllByRole("button")
         .map((button) => button.textContent)
         .sort(),
-    ).toEqual(["Allow once", "Deny…"]);
+    ).toEqual(["Allow once", "Deny", "Deny with a reason…"]);
   });
 
   it("tells a viewer who may answer and offers them nothing", () => {
@@ -496,7 +519,7 @@ describe("RequestPermissionCard settled", () => {
         "Allow once",
         ...(outcome === "allowedInChat" ? ["Allow in this chat"] : []),
         ...(outcome === "allowedAlways" ? ["Always allow"] : []),
-        outcome === "denied" ? "Denied" : "Deny…",
+        outcome === "denied" ? "Denied" : "Deny",
       ]);
       for (const button of footer) {
         expect(button.hasAttribute("disabled")).toBe(true);

@@ -260,6 +260,20 @@ describe("<BrowserTileToolbar /> capability gating", () => {
     expect(screen.queryByRole("menuitem", item)).toBeNull();
   });
 
+  it("lists Open in default browser first in the More menu, with its button in view", () => {
+    renderToolbar(PRIMARY_TILE_CHROME_CAPABILITIES, ANNOTATION);
+    openMoreMenu();
+
+    const first = screen.getAllByRole("menuitem")[0];
+    expect(first.textContent).toBe("Open in default browser");
+    fireEvent.click(first);
+    expect(openLink).toHaveBeenCalledExactlyOnceWith(
+      "https://example.com",
+      "app",
+      null,
+    );
+  });
+
   it("opens the current page in the default browser", () => {
     renderToolbar(PRIMARY_TILE_CHROME_CAPABILITIES, ANNOTATION);
 

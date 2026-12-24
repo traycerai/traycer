@@ -306,8 +306,8 @@ export function useTabStripCommands(closeTabFlow: CloseTabFlow): void {
   }, [closeActiveStripTab, closeModal, modalActive]);
 }
 
-/** The one pin dispatch site for the whole tab tree, Undo included. */
-function useTaskPinDispatch(
+/** The one pin dispatch site for a task's menus, Undo included. */
+export function useTaskPinDispatch(
   taskPinnedStates: ReadonlyMap<string, TaskPinnedState>,
 ): TaskPinDispatch {
   const { mutate: setEpicPinned } = useEpicSetPinned();

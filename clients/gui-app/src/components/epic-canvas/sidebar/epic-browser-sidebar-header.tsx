@@ -1,6 +1,12 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
-import { Check, ListFilter, RotateCcw, Search } from "lucide-react";
+import {
+  Check,
+  ListFilter,
+  MoreHorizontal,
+  RotateCcw,
+  Search,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -73,13 +79,13 @@ export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
   );
 }
 
-/** The Browsers header's other controls: search, and the filter. */
+/** The Browsers header's other controls: search, the "…" menu and the filter. */
 export function BrowsersPanelActions(props: LeftPanelSlotProps) {
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const searchOpen = usePanelHeaderSearchOpen(props.tabId, BROWSERS_PANEL_ID);
   const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
-  // Search waits for something to search. The filter stays: it also holds
-  // where links from this task open, which matters before the first browser.
+  // Search waits for something to search. The "…" menu stays: it holds where
+  // links from this task open, which matters before the first browser.
   const hasBrowsers =
     useBrowserListModel(props.epicId, "", null).rows.length > 0;
   return (
@@ -98,6 +104,7 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
           <Search className="size-4" aria-hidden />
         </Button>
       )}
+      <BrowserMoreMenu epicId={props.epicId} tabId={props.tabId} />
       <BrowserOfflineFilter
         epicId={props.epicId}
         tabId={props.tabId}
@@ -114,17 +121,6 @@ export function BrowserOfflineFilter(props: {
   readonly mobile: boolean;
 }) {
   const opening = useTaskAwaitingFirstSession(props.epicId);
-  const [hostMenuOpen, setHostMenuOpen] = useState(false);
-  const hostMenuTrigger = useRef<HTMLDivElement>(null);
-  const hostMenuContent = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!hostMenuOpen || isCoarsePointer()) return;
-    // A pointer-opened Radix submenu focuses its trigger during the opening press.
-    const frame = requestAnimationFrame(() =>
-      focusHostSearch(hostMenuContent.current),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, [hostMenuOpen]);
   const preferences = useBrowserPanelPreferences(props.epicId);
   const filterOpen = usePanelHeaderMenuOpen(
     props.tabId,
@@ -136,7 +132,6 @@ export function BrowserOfflineFilter(props: {
   const label = preferences.showOffline
     ? "Filter browsers, 1 filter active"
     : "Filter browsers";
-  const surfaceKey = useTabSurfaceKey("browsers", props.tabId);
   return (
     <DropdownMenu
       modal={false}
@@ -182,47 +177,124 @@ export function BrowserOfflineFilter(props: {
         >
           Show offline hosts
         </DropdownMenuCheckboxItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuSub open={hostMenuOpen} onOpenChange={setHostMenuOpen}>
-          <DropdownMenuSubTrigger
-            ref={hostMenuTrigger}
-            onClick={(event) => {
-              if (!hostMenuOpen || isCoarsePointer()) return;
-              event.preventDefault();
-              focusHostSearch(hostMenuContent.current);
-            }}
-            onPointerLeave={(event) => {
-              if (hostMenuOpen) event.preventDefault();
-            }}
-          >
-            Open links on{" "}
-            {props.mobile ? null : (
-              <BrowserHostFilterValue surfaceKey={surfaceKey} />
-            )}
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent
-            ref={hostMenuContent}
-            onFocus={(event) => {
-              if (event.target === event.currentTarget)
-                focusHostSearch(event.currentTarget);
-            }}
-            className="flex w-[min(90vw,28rem)] flex-col overflow-hidden"
-          >
-            <BrowserHostFilterChoices
-              surfaceKey={surfaceKey}
+        {props.mobile ? (
+          <>
+            <DropdownMenuSeparator />
+            <BrowserLinkHostSub
               epicId={props.epicId}
-              onDismiss={() => {
-                setHostMenuOpen(false);
-                hostMenuTrigger.current?.focus();
-              }}
-              onAccepted={() =>
-                setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", false)
-              }
+              tabId={props.tabId}
+              menuId="filter"
+              showValue={false}
             />
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** The header's "…" menu: where links from this task open. */
+function BrowserMoreMenu(props: LeftPanelSlotProps) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
+  const open = usePanelHeaderMenuOpen(props.tabId, BROWSERS_PANEL_ID, "more");
+  const shown = open && !opening;
+  const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
+  return (
+    <DropdownMenu
+      modal={false}
+      open={shown}
+      onOpenChange={(next) =>
+        setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "more", next && !opening)
+      }
+    >
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="muted"
+          size="icon-sm"
+          disabled={opening}
+          retainEnabledAppearance={opening}
+          aria-label="More browser actions"
+          data-testid="epic-browsers-panel-more"
+        >
+          <MoreHorizontal className="size-4" aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-max"
+        data-testid="epic-browsers-panel-more-menu"
+      >
+        <BrowserLinkHostSub
+          epicId={props.epicId}
+          tabId={props.tabId}
+          menuId="more"
+          showValue
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** The "Open links on" submenu, inside the header menu `menuId`. */
+function BrowserLinkHostSub(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly menuId: "filter" | "more";
+  readonly showValue: boolean;
+}) {
+  const [hostMenuOpen, setHostMenuOpen] = useState(false);
+  const hostMenuTrigger = useRef<HTMLDivElement>(null);
+  const hostMenuContent = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!hostMenuOpen || isCoarsePointer()) return;
+    // A pointer-opened Radix submenu focuses its trigger during the opening press.
+    const frame = requestAnimationFrame(() =>
+      focusHostSearch(hostMenuContent.current),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [hostMenuOpen]);
+  const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
+  const surfaceKey = useTabSurfaceKey("browsers", props.tabId);
+  return (
+    <DropdownMenuSub open={hostMenuOpen} onOpenChange={setHostMenuOpen}>
+      <DropdownMenuSubTrigger
+        ref={hostMenuTrigger}
+        onClick={(event) => {
+          if (!hostMenuOpen || isCoarsePointer()) return;
+          event.preventDefault();
+          focusHostSearch(hostMenuContent.current);
+        }}
+        onPointerLeave={(event) => {
+          if (hostMenuOpen) event.preventDefault();
+        }}
+      >
+        Open links on{" "}
+        {props.showValue ? (
+          <BrowserHostFilterValue surfaceKey={surfaceKey} />
+        ) : null}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent
+        ref={hostMenuContent}
+        onFocus={(event) => {
+          if (event.target === event.currentTarget)
+            focusHostSearch(event.currentTarget);
+        }}
+        className="flex w-[min(90vw,28rem)] flex-col overflow-hidden"
+      >
+        <BrowserHostFilterChoices
+          surfaceKey={surfaceKey}
+          epicId={props.epicId}
+          onDismiss={() => {
+            setHostMenuOpen(false);
+            hostMenuTrigger.current?.focus();
+          }}
+          onAccepted={() =>
+            setMenuOpen(props.tabId, BROWSERS_PANEL_ID, props.menuId, false)
+          }
+        />
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 

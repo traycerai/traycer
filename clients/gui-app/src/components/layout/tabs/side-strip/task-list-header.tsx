@@ -8,6 +8,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -19,6 +20,7 @@ import { useShownChord } from "@/stores/settings/keybinding-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { DraftsButton } from "./drafts-button";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import {
   SIDE_STRIP_INSET_CLASS,
@@ -26,12 +28,14 @@ import {
 } from "./side-strip-tokens";
 import {
   DEFAULT_TASK_LIST_GROUP_BY,
+  DEFAULT_TASK_LIST_SORT_BY,
   TASK_LIST_GROUPINGS,
+  TASK_LIST_SORTS,
 } from "./task-list-grouping";
 
 /**
  * The line over the task list: "Tasks" and how many rows it lists, then at
- * its end the view options and the plus. The label stays "Tasks" whatever
+ * its end search, drafts, the view options and the plus. The label stays "Tasks" whatever
  * the grouping. The plus starts a new task as every other New Task control
  * does.
  */
@@ -95,6 +99,7 @@ export function TaskListHeader(props: {
                 </Button>
               </TooltipWrapper>
             )}
+            {inDrawer ? null : <DraftsButton size="icon-xs" />}
             <TaskListViewOptions />
             {inDrawer ? (
               <TooltipWrapper
@@ -149,13 +154,18 @@ const NEW_TASK_LABEL = "New task";
 const VIEW_OPTIONS_LABEL = "View options";
 
 /**
- * The view icon and its menu: Group by Task / Factory (default), Ownership or
- * Environment. The icon carries a dot when a non-default grouping is active.
+ * The view icon and its menu: Group by Task / Factory (default), Ownership,
+ * Environment or None, then Sort by. The phone's drawer keeps the first three.
+ * The icon carries a dot when a non-default grouping or sort is active.
  */
 function TaskListViewOptions(): ReactNode {
   const placement = useColumnOverlayPlacement("top");
   const groupBy = useSideTabStripStore((state) => state.groupBy);
-  const nonDefaultGrouping = groupBy !== DEFAULT_TASK_LIST_GROUP_BY;
+  const sortBy = useSideTabStripStore((state) => state.sortBy);
+  const inDrawer = useTaskListInDrawer();
+  const changed =
+    groupBy !== DEFAULT_TASK_LIST_GROUP_BY ||
+    sortBy !== DEFAULT_TASK_LIST_SORT_BY;
   // Whether the menu was last used with the pointer. A pick made that way
   // leaves focus where it falls as the menu goes: handed back to the icon,
   // that focus shows, and opens the icon's label over the list until focus
@@ -177,12 +187,12 @@ function TaskListViewOptions(): ReactNode {
             size="icon-xs"
             aria-label={VIEW_OPTIONS_LABEL}
             data-testid="task-list-view-options"
-            data-grouped={nonDefaultGrouping ? true : undefined}
+            data-grouped={changed ? true : undefined}
             data-layout-passive
           >
             <span className="relative flex">
               <ListFilter aria-hidden className="size-4" />
-              {nonDefaultGrouping ? (
+              {changed ? (
                 <span
                   aria-hidden
                   className="absolute -top-px -right-px size-1.5 rounded-full bg-info"
@@ -227,7 +237,35 @@ function TaskListViewOptions(): ReactNode {
           <DropdownMenuRadioItem value="environment">
             Environment
           </DropdownMenuRadioItem>
+          {inDrawer ? null : (
+            <DropdownMenuRadioItem value="ungrouped">
+              None
+            </DropdownMenuRadioItem>
+          )}
         </DropdownMenuRadioGroup>
+        {inDrawer ? null : (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={sortBy}
+              onValueChange={(value) => {
+                const chosen = TASK_LIST_SORTS.find((sort) => sort === value);
+                if (chosen !== undefined) {
+                  useSideTabStripStore.getState().setSortBy(chosen);
+                }
+              }}
+            >
+              <DropdownMenuRadioItem value="tabs">
+                Tab order
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="recent">
+                Last activity
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="title">Name</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

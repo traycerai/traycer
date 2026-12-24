@@ -190,6 +190,26 @@ describe("BrowserViewportToolbar", () => {
     expect(resize).not.toHaveBeenCalledWith(700, 844, null);
   });
 
+  it("lists its actions in the size menu only while their buttons are folded away", () => {
+    render(<BrowserViewportToolbar controller={makeController({})} />);
+    const trigger = screen.getByRole("button", { name: "Viewport dimensions" });
+    const actions = () =>
+      screen.getAllByRole("menuitem").map((item) => item.textContent.trim());
+
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(
+      screen.getByRole("menuitemradio", { name: "Fit to pane" }),
+    ).toBeTruthy();
+    expect(screen.queryAllByRole("menuitem")).toEqual([]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    const beside = screen.getByRole("button", { name: "Rotate" }).parentElement;
+    if (beside === null) throw new Error("the buttons have no group");
+    beside.style.display = "none";
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(actions()).toEqual(["Preview scale", "Lock aspect ratio", "Rotate"]);
+  });
+
   it("latches ratio edits and rotates from the current host size", async () => {
     const resize = vi.fn<BrowserViewportController["resize"]>(() =>
       Promise.resolve(),

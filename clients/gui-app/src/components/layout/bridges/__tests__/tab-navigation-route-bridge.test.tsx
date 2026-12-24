@@ -1640,7 +1640,7 @@ async function verifyHistoryReturn(
     if (clear !== "none") return;
 
     activate(draft, undefined);
-    useHistorySearchStore.getState().clear();
+    useHistorySearchStore.getState().update({ query: "" });
     expect(activate(history, undefined)).toBe("");
 
     activate(history, { search: { historyQuery: committedQuery } });

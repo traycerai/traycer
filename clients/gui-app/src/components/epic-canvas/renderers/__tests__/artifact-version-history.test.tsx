@@ -820,6 +820,125 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     },
   );
 
+  describe("runs of autosaves", () => {
+    const NOON = new Date(2026, 5, 10, 12, 0).getTime();
+    const MINUTE = 60_000;
+
+    function autosave(
+      observationId: string,
+      capturedAt: number,
+    ): ArtifactVersionObservationEntry {
+      return {
+        ...observation(observationId, null),
+        capturedAt,
+        provenance: {
+          kind: "system",
+          trigger: null,
+          originalActorHint: null,
+        },
+      };
+    }
+
+    function shownVersionIds(): readonly string[] {
+      const prefix = "artifact-version-observation-";
+      return [
+        ...screen
+          .getByTestId("artifact-version-history-list")
+          .querySelectorAll<HTMLElement>(`[data-testid^="${prefix}"]`),
+      ].map((row) => (row.dataset.testid ?? "").slice(prefix.length));
+    }
+
+    it("shows a run as one row that opens to its versions, each restorable", () => {
+      state.historyEntries = [
+        autosave("newest", NOON),
+        autosave("run-3", NOON - MINUTE),
+        autosave("run-2", NOON - 2 * MINUTE),
+        autosave("run-1", NOON - 3 * MINUTE),
+        {
+          ...userSessionObservation("yours", undefined),
+          capturedAt: NOON - 4 * MINUTE,
+        },
+        autosave("alone", NOON - 5 * MINUTE),
+      ];
+
+      openHistory();
+
+      // The newest version and a lone autosave keep their own rows.
+      expect(shownVersionIds()).toEqual(["newest", "yours", "alone"]);
+      const run = screen.getByRole("button", { name: /^3 autosaves/ });
+      expect(run.getAttribute("aria-expanded")).toBe("false");
+
+      fireEvent.click(run);
+      expect(shownVersionIds()).toEqual([
+        "newest",
+        "run-3",
+        "run-2",
+        "run-1",
+        "yours",
+        "alone",
+      ]);
+
+      fireEvent.click(screen.getByTestId("artifact-version-observation-run-2"));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Restore this version" }),
+      );
+      expect(state.mutationCalls.at(-1)?.variables).toMatchObject({
+        targetObservationId: "run-2",
+        mode: "preflight",
+      });
+    });
+
+    it("keeps an open run open when an older page makes it longer", () => {
+      state.historyEntries = [
+        autosave("newest", NOON),
+        autosave("run-3", NOON - MINUTE),
+        autosave("run-2", NOON - 2 * MINUTE),
+      ];
+      state.olderEntries = [autosave("run-1", NOON - 3 * MINUTE)];
+      state.historyNextCursor = "older";
+
+      openHistory();
+      fireEvent.click(screen.getByRole("button", { name: /^2 autosaves/ }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Load older versions" }),
+      );
+
+      expect(shownVersionIds()).toEqual(["newest", "run-3", "run-2", "run-1"]);
+      fireEvent.click(screen.getByRole("button", { name: /^3 autosaves/ }));
+      expect(shownVersionIds()).toEqual(["newest"]);
+    });
+
+    it("starts a new run on each day", () => {
+      const midnight = new Date(2026, 5, 10, 0, 0).getTime();
+      state.historyEntries = [
+        autosave("newest", NOON),
+        autosave("today-2", midnight + 2 * MINUTE),
+        autosave("today-1", midnight + MINUTE),
+        autosave("before-2", midnight - MINUTE),
+        autosave("before-1", midnight - 2 * MINUTE),
+      ];
+
+      openHistory();
+
+      expect(
+        screen.getAllByRole("button", { name: /^2 autosaves/ }),
+      ).toHaveLength(2);
+    });
+
+    it("lists every version on a phone", () => {
+      viewportMock.phone = true;
+      state.historyEntries = [
+        autosave("newest", NOON),
+        autosave("run-2", NOON - MINUTE),
+        autosave("run-1", NOON - 2 * MINUTE),
+      ];
+
+      openHistory();
+
+      expect(shownVersionIds()).toEqual(["newest", "run-2", "run-1"]);
+    });
+  });
+
   it("does not render system actor hints or triggers as detail text", () => {
     state.historyEntries = [
       {

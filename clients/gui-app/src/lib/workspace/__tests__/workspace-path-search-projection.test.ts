@@ -54,6 +54,17 @@ describe("projectWorkspaceSearchPaths", () => {
     ]);
   });
 
+  it("leaves out matches inside .git", () => {
+    const projection = projectWorkspaceSearchPaths([
+      file(".git/refs/heads/main"),
+      folder(".git"),
+      file(".github/main.yml"),
+    ]);
+
+    expect(projection.paths).toEqual([".github/main.yml"]);
+    expect(projection.expandedDirectoryPaths).toEqual([".github/"]);
+  });
+
   it("marks only file rows openable", () => {
     const projection = projectWorkspaceSearchPaths([
       file("src/lib/main.ts"),

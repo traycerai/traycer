@@ -192,8 +192,8 @@ describe("<UserMenu />", () => {
     result.cleanupClient();
   });
 
-  // H10: the item is always there (no gate on showAppSettings or anything
-  // else) and opens the avatar Drafts dialog through the real store.
+  // Outside the sidebar, which has its own Drafts button, the item is always
+  // there and opens the avatar Drafts dialog through the real store.
   it("opens the Drafts dialog and closes the menu", async () => {
     const host = buildHost();
     const result = mountMenu(

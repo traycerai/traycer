@@ -20,7 +20,7 @@ export interface WorkspaceFileListDirectoryListing {
 }
 
 export interface WorkspaceFileListProjection {
-  /** Flat path list for the tree adapter: every entry of every covered listing. */
+  /** Flat path list for the tree adapter: the covered listings, less `.git`. */
   readonly paths: ReadonlyArray<string>;
   /** Non-directory entries only - a path absent here is not openable. */
   readonly fileNameByPath: ReadonlyMap<string, string>;
@@ -54,6 +54,14 @@ export function parentDirectoryPathOf(directoryPath: string): string | null {
   return lastSlash === -1
     ? WORKSPACE_FILE_LIST_ROOT_PATH
     : withoutTrailingSlash.slice(0, lastSlash + 1);
+}
+
+/**
+ * Git's own `.git` (a folder in a repository, a file in a worktree) and
+ * everything in it. The host lists it; the tree never shows it.
+ */
+export function isGitInternalPath(path: string): boolean {
+  return path.split("/").includes(".git");
 }
 
 function directoryDepthOf(directoryPath: string): number {
@@ -95,6 +103,7 @@ export function selectWatchableDirectoryPaths(
   return sortDirectoryPathsAncestorsFirst(
     expandedPaths.filter((directoryPath) => {
       if (directoryPath === WORKSPACE_FILE_LIST_ROOT_PATH) return false;
+      if (isGitInternalPath(directoryPath)) return false;
       let parent = parentDirectoryPathOf(directoryPath);
       if (parent === null) return false;
       while (parent !== WORKSPACE_FILE_LIST_ROOT_PATH) {
@@ -189,6 +198,7 @@ export function projectWorkspaceFileList(
     if (listing.truncated) truncated = true;
     const insideIgnoredDirectory = ignoredDirectoryPaths.has(directoryPath);
     for (const entry of listing.entries) {
+      if (isGitInternalPath(entry.path)) continue;
       paths.push(entry.path);
       if (entry.kind !== "directory")
         fileNameByPath.set(entry.path, entry.name);

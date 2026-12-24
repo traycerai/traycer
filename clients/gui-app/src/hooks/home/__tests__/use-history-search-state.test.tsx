@@ -21,6 +21,7 @@ import {
 import {
   DEFAULT_HISTORY_SEARCH,
   HISTORY_SEARCH_DEBOUNCE_MS,
+  NO_HISTORY_FILTERS,
   isHistoryPath,
   parseHistorySearch,
   type HistorySearchPatch,
@@ -211,21 +212,6 @@ describe("history search state hooks", () => {
         ownershipScopes: ["shared"],
       });
     });
-
-    it("clear resets the store", () => {
-      useHistorySearchStore.setState({
-        search: { ...DEFAULT_HISTORY_SEARCH, query: "stale" },
-      });
-      const { result } = renderHook(() => useAmbientHistorySearchState());
-
-      act(() => {
-        result.current.clear();
-      });
-
-      expect(useHistorySearchStore.getState().search).toEqual(
-        DEFAULT_HISTORY_SEARCH,
-      );
-    });
   });
 
   describe("route surfaces over persistent history", () => {
@@ -394,14 +380,14 @@ describe("history search state hooks", () => {
         expect(latest().search.query).toBe("");
       });
 
-      it("clear() replaces a pending draft and committed search in place", async () => {
+      it("Clear's patch replaces a pending draft and committed search in place", async () => {
         const { router, persistent, latest, type, commit, settle, advance } =
           await mountRouteSearch();
         await commit({ query: "old", ownershipScopes: ["shared"] });
         type("old2");
 
         act(() => {
-          latest().clear();
+          latest().update({ ...NO_HISTORY_FILTERS, query: "" });
         });
         expect(latest().search.query).toBe("");
         await settle();
@@ -616,7 +602,7 @@ describe("history search state hooks", () => {
       });
 
       act(() => {
-        latest().clear();
+        latest().update({ ...NO_HISTORY_FILTERS, query: "" });
       });
       await settle();
       expect(useHistorySearchStore.getState().search).toEqual(

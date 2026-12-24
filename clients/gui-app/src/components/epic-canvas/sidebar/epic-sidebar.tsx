@@ -218,6 +218,7 @@ import {
 } from "@/stores/epics/panel-header-menu-store";
 import { cn } from "@/lib/utils";
 import {
+  CheckCheck,
   CopyMinus,
   Download,
   FolderOpen,
@@ -2431,6 +2432,8 @@ function ArtifactHeaderMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly onCollapseAll: () => void;
+  /** `null` while nothing is unread. */
+  readonly onMarkAllRead: (() => void) | null;
 }) {
   const selection = useSidebarBulkSelection();
   const placement = useColumnOverlayPlacement("top");
@@ -2476,6 +2479,13 @@ function ArtifactHeaderMoreMenu(props: {
           Collapse all
         </DropdownMenuItem>
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
+        {/* Last, since it cannot be undone and comes and goes. */}
+        {props.onMarkAllRead === null ? null : (
+          <DropdownMenuItem onSelect={props.onMarkAllRead}>
+            <CheckCheck className="size-4" />
+            Mark all as read
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -2500,17 +2510,10 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
           testId="epic-sidebar-more-artifacts"
         />
       </DropdownMenu>
-      <ArtifactFilterMenu
-        epicId={props.epicId}
-        tabId={props.tabId}
-        onMarkAllRead={noopMarkRead}
-        markAllReadDisabled
-      />
+      <ArtifactFilterMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );
 }
-
-function noopMarkRead(): void {}
 
 function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
@@ -2562,13 +2565,9 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
         epicId={props.epicId}
         tabId={props.tabId}
         onCollapseAll={collapseAll}
+        onMarkAllRead={unreadArtifacts.length === 0 ? null : markAllRead}
       />
-      <ArtifactFilterMenu
-        epicId={props.epicId}
-        tabId={props.tabId}
-        onMarkAllRead={markAllRead}
-        markAllReadDisabled={unreadArtifacts.length === 0}
-      />
+      <ArtifactFilterMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );
 }

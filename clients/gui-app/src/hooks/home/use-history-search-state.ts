@@ -35,7 +35,6 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 export interface HistorySearchController {
   readonly search: HistorySearchState;
   readonly update: (patch: HistorySearchPatch) => void;
-  readonly clear: () => void;
 }
 
 interface InFlightSearchWrite {
@@ -475,19 +474,6 @@ export function useRouteHistorySearchState(
     ],
   );
 
-  const clear = useCallback((): void => {
-    cancelPendingTimer();
-    if (
-      !hasHistorySearchParams(router.latestLocation.search) &&
-      inFlightWritesRef.current.length === 0
-    ) {
-      latestDraftQueryRef.current = null;
-      setDraft(null);
-      return;
-    }
-    dispatchRouteSearch("", { kind: "clear" });
-  }, [cancelPendingTimer, dispatchRouteSearch, router]);
-
   const draftValue = activeDraft?.value ?? null;
   const search = useMemo<HistorySearchState>(
     () =>
@@ -497,7 +483,7 @@ export function useRouteHistorySearchState(
     [draftValue, routeSearch],
   );
 
-  return { search, update, clear };
+  return { search, update };
 }
 
 /**
@@ -511,7 +497,6 @@ export function useRouteHistorySearchState(
 export function useAmbientHistorySearchState(): HistorySearchController {
   const search = useHistorySearchStore((state) => state.search);
   const update = useHistorySearchStore((state) => state.update);
-  const clear = useHistorySearchStore((state) => state.clear);
 
-  return { search, update, clear };
+  return { search, update };
 }

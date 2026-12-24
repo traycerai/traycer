@@ -4,7 +4,7 @@ import { Check, ChevronRight } from "lucide-react";
 import {
   AUTO_JUDGE_UNAVAILABLE_DESCRIPTION,
   AUTO_MID_TURN_NOTICE,
-  PERMISSION_PICKER_OPTIONS,
+  PHONE_PERMISSION_OPTIONS,
   composerOffersPermissionMode,
   normalizePermissionMode,
   unsupportedPermissionModeCopy,
@@ -89,7 +89,7 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 pb-safe-bottom-gutter">
           <div role="radiogroup" aria-label="Permissions">
             <OptionsSectionLabel>Permissions</OptionsSectionLabel>
-            {PERMISSION_PICKER_OPTIONS.map((option) => {
+            {PHONE_PERMISSION_OPTIONS.map((option) => {
               const Icon = option.icon;
               // Through the shared predicate, which is where the "empty means
               // unconstrained" rule AND the host's own line live now - see

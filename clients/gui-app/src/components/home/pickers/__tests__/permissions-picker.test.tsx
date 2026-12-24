@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionsPicker } from "@/components/home/pickers/permissions-picker";
 import type { AutoJudgeBilling } from "@/lib/auto-mode/auto-judge-billing";
@@ -206,14 +206,14 @@ describe("<PermissionsPicker /> - empty supportedPermissionModes means unconstra
 });
 
 describe("<PermissionsPicker /> - the two modes a person can pick", () => {
-  it("offers Full access and Auto only, in the picker's presentation order (Experimental Auto last)", () => {
+  it("offers Auto and Full access only, the safer one first", () => {
     renderPicker({});
     openMenu();
 
     const items = screen.getAllByRole("menuitemradio");
     expect(
       items.map((item) => item.querySelector(".font-medium")?.textContent),
-    ).toEqual(["Full access", "Auto"]);
+    ).toEqual(["Auto", "Full access"]);
     expect(
       screen.getByText("Runs routine commands. Asks you about risky ones."),
     ).toBeTruthy();
@@ -510,6 +510,82 @@ describe("<PermissionsPicker /> - Max Mode judge suffix", () => {
   });
 });
 
+describe("<PermissionsPicker /> - opened by keyboard", () => {
+  const BEFORE_AUTO = {
+    supportedPermissionModes: [
+      "supervised",
+      "auto_accept_edits",
+      "full_access",
+    ],
+    hostKnowsAutoMode: false,
+  } as const;
+
+  afterEach(() => {
+    useFeatureAnnouncementsStore.setState({ consumed: {} });
+  });
+
+  async function openByKeyboard(
+    overrides: Partial<RenderPickerOptions>,
+  ): Promise<UserEvent> {
+    renderPicker(overrides);
+    const user = userEvent.setup();
+    screen.getByRole("button").focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    return user;
+  }
+
+  it.each([
+    { state: "Full access", value: "full_access", focused: "Full access" },
+    { state: "Auto", value: "auto", focused: "Auto" },
+    {
+      state: "a removed mode that runs as Auto",
+      value: "supervised",
+      focused: "Auto",
+    },
+  ] as const)(
+    "opens on the mode in force and Enter keeps it, with $state saved",
+    async ({ value, focused }) => {
+      useFeatureAnnouncementsStore
+        .getState()
+        .consume("permission-modes-removed");
+      const onChange = vi.fn();
+      const user = await openByKeyboard({ value, onChange });
+      await waitFor(() => {
+        expect(
+          document.activeElement?.querySelector(".font-medium")?.textContent,
+        ).toBe(focused);
+      });
+
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      expect(onChange).not.toHaveBeenCalled();
+    },
+  );
+
+  it("opens on no mode where the host runs a removed one, and the arrows still reach the rest", async () => {
+    const onChange = vi.fn();
+    const user = await openByKeyboard({
+      ...BEFORE_AUTO,
+      value: "supervised",
+      onChange,
+    });
+    const menu = screen.getByRole("menu");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(menu);
+    });
+
+    await user.keyboard("{Enter}");
+    expect(onChange).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("full_access");
+  });
+});
+
 describe("<PermissionsPicker /> - removed modes notice", () => {
   afterEach(() => {
     useSettingsStore.setState({ defaultPermissionWasRemoved: false });
@@ -546,24 +622,27 @@ describe("<PermissionsPicker /> - removed modes notice", () => {
     expect(screen.queryByTestId("removed-permission-modes-notice")).toBeNull();
   });
 
-  it("opens by keyboard on Got it, so Enter without moving changes no mode", async () => {
-    useSettingsStore.setState({ defaultPermissionWasRemoved: true });
-    const onChange = vi.fn();
-    renderPicker({ value: "auto", onChange });
-    const user = userEvent.setup();
+  it.each(["auto", "full_access"] as const)(
+    "opens by keyboard on Got it over %s, so Enter without moving changes no mode",
+    async (value) => {
+      useSettingsStore.setState({ defaultPermissionWasRemoved: true });
+      const onChange = vi.fn();
+      renderPicker({ value, onChange });
+      const user = userEvent.setup();
 
-    screen.getByRole("button").focus();
-    await user.keyboard("{Enter}");
-    const gotIt = await screen.findByRole("menuitem", { name: "Got it" });
-    await waitFor(() => {
-      expect(document.activeElement).toBe(gotIt);
-    });
-    await user.keyboard("{Enter}");
-    await waitFor(() => {
-      expect(screen.queryByRole("menu")).toBeNull();
-    });
-    expect(onChange).not.toHaveBeenCalled();
-  });
+      screen.getByRole("button").focus();
+      await user.keyboard("{Enter}");
+      const gotIt = await screen.findByRole("menuitem", { name: "Got it" });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(gotIt);
+      });
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      expect(onChange).not.toHaveBeenCalled();
+    },
+  );
 
   it("says nothing to a person who never used a removed mode", () => {
     renderPicker({ value: "full_access" });

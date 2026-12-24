@@ -216,8 +216,6 @@ function DrillInHeader(props: {
 export function ArtifactFilterMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly onMarkAllRead: () => void;
-  readonly markAllReadDisabled: boolean;
 }) {
   const { epicId } = props;
   const filter = useArtifactFilter(epicId);
@@ -359,25 +357,19 @@ export function ArtifactFilterMenu(props: {
             >
               <ArtifactDetailContent detail="read" {...detailProps} />
             </ViewDetailEntry>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              disabledReason={
-                props.markAllReadDisabled ? "Nothing unread" : null
-              }
-              onSelect={props.onMarkAllRead}
-            >
-              Mark all as read
-            </DropdownMenuItem>
             {active ? (
-              <DropdownMenuItem
-                onSelect={(event) => {
-                  event.preventDefault();
-                  resetArtifactView(epicId);
-                }}
-              >
-                <RotateCcw className="size-4" />
-                Reset view
-              </DropdownMenuItem>
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    resetArtifactView(epicId);
+                  }}
+                >
+                  <RotateCcw className="size-4" />
+                  Reset view
+                </DropdownMenuItem>
+              </>
             ) : null}
           </>
         )}
