@@ -59,13 +59,14 @@ export function useSetMobileSidebarDocked(): (docked: boolean) => void {
 /**
  * Whether the strip's collapse can do anything in this window. In the phone
  * shell it does only where the sidebar starts open, since no other screen
- * reads the stored choice. Everything that offers the collapse
- * asks this: the toggle, the chord, the palette row, the Settings row.
+ * reads the stored choice, and fits beside the tiles on screen, since it draws
+ * nowhere else. Everything that offers the collapse asks this: the toggle, the chord, the palette row, the Settings row.
  */
 export function useSideStripCollapseOffered(): boolean {
   const mobileForm = useMobileStripForm();
   const startsOpen = useContext(MobileSidebarStartsOpenContext);
-  return mobileForm === null || startsOpen;
+  const docks = useMobileSidebarButton() === "dock";
+  return mobileForm === null || (startsOpen && docks);
 }
 
 /**
