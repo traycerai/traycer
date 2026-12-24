@@ -174,6 +174,7 @@ function ReadProposalCard(
   ) : null;
   if (!settings.setup.enabled) return failure;
   const { version, setup } = read;
+  const decidable = setup.turnOnCount === settings.setup.turnOnCount;
   const evidence = "content" in version ? version : null;
   const repositories =
     source.kind === "review" &&
@@ -191,6 +192,7 @@ function ReadProposalCard(
           evidence={evidence}
           repositories={repositories}
           turnOnCount={setup.turnOnCount}
+          decidable={decidable}
           undoable={source.kind === "transcript"}
         />
         {failure}
@@ -217,6 +219,7 @@ function ReadProposalCard(
         view={version}
         evidence={evidence}
         expectedState={version.state}
+        decidable={decidable}
       />
       {failure}
     </>
@@ -231,11 +234,11 @@ function OpenProposal(
     readonly view: SandboxSetupVersionStatus;
     readonly evidence: SandboxSetupVersion | null;
     readonly expectedState: "ready" | "sent";
+    readonly decidable: boolean;
   },
 ) {
   const { settings, source, view, evidence } = props;
   const { turnOnCount } = props.read.setup;
-  const decidable = turnOnCount === settings.setup.turnOnCount;
   const part = sendingPart(settings, view);
   // Once the setup has changed nobody can save it, so it waits for no one.
   if (part === "waits" && source.kind === "transcript" && view.current)
@@ -246,7 +249,7 @@ function OpenProposal(
         evidence={evidence}
         repositories={props.repositories}
         turnOnCount={turnOnCount}
-        decidable={decidable}
+        decidable={props.decidable}
         savers={settings.savers}
       />
     );
@@ -259,7 +262,6 @@ function OpenProposal(
       sourceChat={sourceChat}
       approved={settings.approved}
       turnOnCount={turnOnCount}
-      decidable={decidable}
       inUseId={settings.running?.versionId ?? null}
     />
   );
