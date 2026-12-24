@@ -32,6 +32,16 @@ export function writableRepository(): RepositoryRow {
   };
 }
 
+/** `acme/playbooks`: only its folder `playbooks` is followed, and Traycer may raise pull requests there. */
+export function folderRepository(): RepositoryRow {
+  return {
+    ...writableRepository(),
+    repo: "playbooks",
+    subpath: "playbooks",
+    follow: {},
+  };
+}
+
 /** `acme/handbook`: followed, and Traycer may only read it. */
 export function readOnlyRepository(): RepositoryRow {
   return {
