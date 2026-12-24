@@ -542,6 +542,26 @@ describe("a relative chat link resolved by a workspace probe, on a task read thr
     expect(spies.legacyResolve).not.toHaveBeenCalled();
   });
 
+  it("places a plain offline relative workspace link under the chat's first root", async () => {
+    scope.current = { ...CHAT_SCOPE, computerOutOfReach: true };
+    await mountChat(chatProps([PROJECT_ROOT, EPIC_HOME_ROOT]));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open unprobed plain" }),
+    );
+
+    expect(spies.openTile).toHaveBeenCalledTimes(1);
+    expect(openedNode()).toMatchObject({
+      hostId: CHAT_HOST_ID,
+      workspacePath: PROJECT_ROOT,
+      filePath: "notes/readme.md",
+    });
+    expect(spies.probes.calls).toEqual([]);
+    expect(rig.questions.allRequests()).toEqual([]);
+    expect(spies.legacyResolve).not.toHaveBeenCalled();
+    expect(spies.toast).not.toHaveBeenCalled();
+  });
+
   it("refuses an artifact-shaped relative link on an offline computer, probing and asking nothing, while a plain relative file under the same root still opens on the chat's host", async () => {
     answerWith(artifactAt("known-spec"));
     scope.current = { ...CHAT_SCOPE, computerOutOfReach: true };

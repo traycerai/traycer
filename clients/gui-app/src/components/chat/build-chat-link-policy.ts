@@ -631,7 +631,7 @@ function openWorkspaceFileUnprobed(
       deps.workspaceRoots,
       link.path,
     )?.[0] ?? null;
-  if (ref === null) return false;
+  if (ref === null || isIndexedWorkspaceArtifact(deps, ref)) return false;
   openResolvedWorkspaceTarget(deps, lifecycle, link, {
     ref,
     clickToken,
@@ -645,15 +645,20 @@ function openUnprobedWorkspaceRef(
   link: MarkdownFileLink,
   ref: WorkspaceFileRef,
 ): boolean {
-  if (
+  if (isIndexedWorkspaceArtifact(deps, ref)) return false;
+  openWorkspaceFileRef(deps, link, ref);
+  return true;
+}
+
+function isIndexedWorkspaceArtifact(
+  deps: ChatLinkPolicyDeps,
+  ref: WorkspaceFileRef,
+): boolean {
+  return (
     (deps.indexPathSource ?? null) !== null &&
     artifactEpicIdFromLinkPath(joinPath(ref.workspacePath, ref.filePath)) ===
       deps.openEpicId
-  ) {
-    return false;
-  }
-  openWorkspaceFileRef(deps, link, ref);
-  return true;
+  );
 }
 
 /**
