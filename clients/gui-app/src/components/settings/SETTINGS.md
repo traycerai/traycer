@@ -1165,10 +1165,11 @@ frozen row for whoever can add them, **Resume** for everyone else. A row waiting
 for a machine offers only **Cancel**. While an action is in flight the row names
 it and **⋯** opens nothing. One that failed reads **Couldn't {verb}**, and
 **Retry {verb}** leads the menu, while the sandbox rests in the state it was
-pressed from; while the sandbox is moving the row shows the movement instead,
-and once it comes to rest in any other state the failure is dropped. A dialog
-opened from a row's menu returns focus to that row's **⋯** when it closes
-without the row leaving.
+pressed from, or was headed for when it was pressed on the way; while the
+sandbox is moving the row shows the movement instead, and once it comes to rest
+in any other state the row drops the failure for the session. The chat, the
+Hosts card and the composer keep theirs. A dialog opened from a row's menu
+returns focus to that row's **⋯** when it closes without the row leaving.
 **Details** opens the sandbox's page, **Hosts › Overview**, for its status,
 settings diagnostics, history and export. Keep states who pays while it is awake
 (you, or the team) once.

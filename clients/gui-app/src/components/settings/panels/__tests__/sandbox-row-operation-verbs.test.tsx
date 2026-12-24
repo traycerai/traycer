@@ -9,6 +9,7 @@ import {
   mocks,
   openMenuIn,
   press,
+  pressIn,
   renderWithRunnerHost,
   setup,
   statusLines,
@@ -33,6 +34,8 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
+import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import {
   refusal,
@@ -138,6 +141,59 @@ function ListedPodRow(props: { readonly sandboxId: string }): ReactNode {
       />
     </section>
   );
+}
+
+/**
+ * The other readers of build-box's last action: the line under its chat and
+ * the Hosts card, each drawn from what the list reads now.
+ */
+function ChatLineAndHostsCard(props: {
+  readonly sandboxId: string;
+}): ReactNode {
+  const list = useSandboxList();
+  const summary = list.data?.sandboxes.find(
+    (row) => row.id === props.sandboxId,
+  );
+  if (summary === undefined) return null;
+  const sandbox: HostScopeSandbox = {
+    state: summary.state,
+    registryState: summary.state,
+    frozen: summary.frozen,
+    summary,
+    ownerKind: "unknown",
+    teamOwned: false,
+  };
+  return (
+    <>
+      <section aria-label="Chat line">
+        <LiveSandboxStatusRow
+          summary={summary}
+          readOnly={false}
+          className={undefined}
+          testId={undefined}
+        />
+      </section>
+      <section aria-label="Hosts card">
+        <SandboxHeaderActions
+          hostName={summary.displayName}
+          sandbox={sandbox}
+          onDestroyed={null}
+          renderActions={null}
+        />
+      </section>
+    </>
+  );
+}
+
+/** What the chat's line and the Hosts card each say failed. */
+async function failuresElsewhere(): Promise<readonly string[]> {
+  const surfaces = ["Chat line", "Hosts card"].map((name) =>
+    screen.getByRole("region", { name }),
+  );
+  const alerts = await Promise.all(
+    surfaces.map((surface) => within(surface).findByRole("alert")),
+  );
+  return alerts.map((alert) => alert.textContent);
 }
 
 describe("sandbox row operations", () => {
@@ -690,7 +746,7 @@ describe("sandbox row operations", () => {
       menu: ["Suspend", ...AWAKE_AFTER_SUSPEND],
     },
   ] as const)(
-    "forgets a failed $testCase.label once the sandbox rests in another state",
+    "drops a failed $testCase.label from the row once the sandbox rests in another state",
     async ({ testCase, from, moves, menu }) => {
       const sandboxes = setup(testCase, { state: from });
       const row = await press(testCase);
@@ -785,32 +841,217 @@ describe("sandbox row operations", () => {
     },
   );
 
-  it("shows a Destroy pressed while suspending once the sandbox rests, and brings no older one back after that", async () => {
-    const sandboxes = setup(FROZEN_DESTROY_CASE, { state: "suspending" });
-    const { answer, client } = sandboxes;
-    const failures = () =>
-      client.getMutationCache().findAll({ status: "error" });
-    const row = await press(FROZEN_DESTROY_CASE);
+  it.each([
+    {
+      testCase: SUSPEND_CASE,
+      from: "awake",
+      rest: "suspended",
+      restLine: "Suspended",
+    },
+    {
+      testCase: STOP_CASE,
+      from: "awake",
+      rest: "stopped",
+      restLine: "Stopped",
+    },
+    {
+      testCase: FROZEN_DESTROY_CASE,
+      from: "suspended",
+      rest: "awake",
+      restLine: "Awake",
+    },
+  ] as const)(
+    "keeps a failed $testCase.label on the chat line and the Hosts card after the row drops it",
+    async ({ testCase, from, rest, restLine }) => {
+      const sandboxes = setup(testCase, { state: from });
+      await renderWithRunnerHost(
+        <ChatLineAndHostsCard sandboxId={sandboxes.main.id} />,
+        sandboxes.client,
+      );
+      const row = await press(testCase);
+      await act(async () => {
+        sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+        await sandboxes.answer.promise;
+      });
+      await within(row).findByRole("alert");
+
+      await listingFor(sandboxes)(rest);
+      await waitForState(row, restLine);
+      expect(within(row).queryByRole("alert")).toBeNull();
+      const failure: unknown = expect.stringContaining(
+        `Couldn't ${testCase.verb} build-box`,
+      );
+      expect(await failuresElsewhere()).toEqual([failure, failure]);
+    },
+  );
+
+  it("shows nothing on a row opened after the sandbox moved on, while the chat line and the Hosts card still show the failure", async () => {
+    useRowDrawingStore.setState({ mounted: false });
+    const sandboxes = setup(SUSPEND_CASE, null);
+    await renderWithRunnerHost(
+      <ChatLineAndHostsCard sandboxId={sandboxes.main.id} />,
+      sandboxes.client,
+    );
+    const chat = await screen.findByRole("region", { name: "Chat line" });
+    await pressIn(chat, SUSPEND_CASE);
     await act(async () => {
-      answer.resolve(refusal(409, "sandbox_busy"));
-      await answer.promise;
+      sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+      await sandboxes.answer.promise;
     });
-    await waitFor(() => expect(failures()).toHaveLength(1));
-    await waitForBusy(row, false);
-    await press(FROZEN_DESTROY_CASE);
-    await waitFor(() => expect(failures()).toHaveLength(2));
-    await waitForBusy(row, false);
+    await within(chat).findByRole("alert");
+    await listingFor(sandboxes)("suspended");
+
+    act(() => useRowDrawingStore.setState({ mounted: true }));
+    const row = await screen.findByRole("region", { name: "build-box" });
+    await waitForState(row, "Suspended");
+    expect(within(row).queryByRole("alert")).toBeNull();
+    expect(await rowMenu(row)).toEqual(SUSPENDED_MENU);
+    const failure: unknown = expect.stringContaining(
+      "Couldn't suspend build-box",
+    );
+    expect(await failuresElsewhere()).toEqual([failure, failure]);
+  });
+
+  it("does not bring a dropped failure back to a reopened row until the page is reset", async () => {
+    const sandboxes = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+      await sandboxes.answer.promise;
+    });
+    await within(row).findByRole("alert");
+    const listing = listingFor(sandboxes);
+    await listing("suspended");
+    await waitForState(row, "Suspended");
+
+    act(() => useRowDrawingStore.setState({ mounted: false }));
+    await listing("awake");
+    act(() => useRowDrawingStore.setState({ mounted: true }));
+    const reopened = await screen.findByRole("region", { name: "build-box" });
+    await waitForState(reopened, "Awake");
+    expect(within(reopened).queryByRole("alert")).toBeNull();
+
+    act(() => resetSandboxesPage());
+    await waitForState(reopened, "Couldn't suspend");
+  });
+
+  it("shows no older failure in a dropped one's place, and does show a newer one", async () => {
+    const sandboxes = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+      await sandboxes.answer.promise;
+    });
+    await waitForState(row, "Couldn't suspend");
+    await press(STOP_CASE);
+    await waitForState(row, "Couldn't stop");
 
     const listing = listingFor(sandboxes);
     await listing("suspended");
-    await waitForState(row, "Couldn't destroy");
+    await waitForState(row, "Suspended");
+    expect(within(row).queryByRole("alert")).toBeNull();
     await listing("awake");
-    // Both records go, so neither is left to show over a later state.
-    await waitFor(() => expect(failures()).toHaveLength(0));
     await waitForState(row, "Awake");
     expect(within(row).queryByRole("alert")).toBeNull();
-    expect(await rowMenu(row)).toEqual(["Suspend", ...AWAKE_AFTER_SUSPEND]);
+
+    await press(SUSPEND_CASE);
+    await waitForState(row, "Couldn't suspend");
   });
+
+  it("leaves another sandbox's earlier failure on its own row when this row drops one", async () => {
+    const sandboxes = setup(SUSPEND_CASE, null);
+    const otherRow = await screen.findByRole("region", { name: "other-box" });
+    await pressIn(otherRow, SUSPEND_CASE);
+    await act(async () => {
+      sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+      await sandboxes.answer.promise;
+    });
+    await waitForState(otherRow, "Couldn't suspend");
+    const row = await press(SUSPEND_CASE);
+    await waitForState(row, "Couldn't suspend");
+
+    await listingFor(sandboxes)("suspended");
+    await waitForState(row, "Suspended");
+    expect(statusLines(otherRow)[0]).toBe("Couldn't suspend");
+  });
+
+  it("shows an older action still pending once the row drops a newer failure", async () => {
+    const sandboxes = setup(SUSPEND_CASE, null);
+    sandboxes.binding.auth.destroySandbox.mockResolvedValue(
+      refusal(409, "sandbox_busy"),
+    );
+    await renderWithRunnerHost(
+      <ChatLineAndHostsCard sandboxId={sandboxes.main.id} />,
+      sandboxes.client,
+    );
+    const row = await press(SUSPEND_CASE);
+    await waitForState(row, SUSPEND_CASE.pending);
+    const card = screen.getByRole("region", { name: "Hosts card" });
+    await userEvent.click(
+      within(card).getByRole("button", { name: "More actions for build-box" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Destroy" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Type the name to confirm" }),
+      "build-box",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Destroy" }),
+    );
+    await waitForState(row, "Couldn't destroy");
+
+    await listingFor(sandboxes)("suspended");
+    await waitForState(row, SUSPEND_CASE.pending);
+  });
+
+  it.each([
+    { moving: "suspending", rest: "suspended", line: "Couldn't destroy" },
+    { moving: "suspending", rest: "awake", line: "Awake" },
+    { moving: "stopping", rest: "stopped", line: "Couldn't destroy" },
+    { moving: "stopping", rest: "awake", line: "Awake" },
+    { moving: "creating", rest: "awake", line: "Couldn't destroy" },
+  ] as const)(
+    "reads $line for a Destroy refused while $moving once the sandbox rests $rest",
+    async ({ moving, rest, line }) => {
+      const sandboxes = setup(FROZEN_DESTROY_CASE, { state: moving });
+      const row = await press(FROZEN_DESTROY_CASE);
+      await act(async () => {
+        sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+        await sandboxes.answer.promise;
+      });
+      await waitFor(() =>
+        expect(
+          sandboxes.client.getMutationCache().findAll({ status: "error" }),
+        ).toHaveLength(1),
+      );
+      await waitForBusy(row, false);
+
+      await listingFor(sandboxes)(rest);
+      await waitForState(row, line);
+    },
+  );
+
+  it.each([
+    { from: "failed", line: "Couldn't destroy" },
+    { from: "awake", line: "Failed to start" },
+  ] as const)(
+    "reads $line on a failed sandbox's row after a Destroy refused while $from",
+    async ({ from, line }) => {
+      const sandboxes = setup(FROZEN_DESTROY_CASE, { state: from });
+      const row = await press(FROZEN_DESTROY_CASE);
+      await act(async () => {
+        sandboxes.answer.resolve(refusal(409, "sandbox_busy"));
+        await sandboxes.answer.promise;
+      });
+      await waitForState(row, "Couldn't destroy");
+
+      await listingFor(sandboxes)("failed");
+      await waitForState(row, line);
+    },
+  );
 
   it("reads a pod's update over its failed Stop, and the failure again once the update ends", async () => {
     mocks.configuration = {
