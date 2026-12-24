@@ -569,6 +569,32 @@ describe("noteUnfilteredHistoryContribution read ordering", () => {
       expect(here.shown()).toBe(newer);
     });
 
+    it("keeps a newer answer over one from a window that began several reads at once", async () => {
+      const here = await openWindow();
+      const there = await openWindow();
+      for (let read = 0; read < 4; read += 1) there.read(older);
+      vi.setSystemTime(1_001);
+      there.read(older);
+      vi.setSystemTime(1_002);
+      here.read(newer);
+
+      here.take(there.handOn());
+
+      expect(here.shown()).toBe(newer);
+    });
+
+    it("does not take an answer begun in the same millisecond, whichever read of it", async () => {
+      const here = await openWindow();
+      const there = await openWindow();
+      here.read(newer);
+      there.read(older);
+      there.read(older);
+
+      here.take(there.handOn());
+
+      expect(here.shown()).toBe(newer);
+    });
+
     it("hands nothing on while a read is under way", async () => {
       const here = await openWindow();
       here.read(older);

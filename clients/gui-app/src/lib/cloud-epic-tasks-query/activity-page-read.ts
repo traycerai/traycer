@@ -123,7 +123,7 @@ export function readPageForActivity(
       if (recent === null) return readAndShare(input);
       const local = recent.localContribution;
       // Also with the clock set back while the app runs: this window's own
-      // answer then looks newer until it reads again.
+      // answer then looks newer until the clock has caught up.
       if (
         local !== undefined &&
         input.applyLocalContribution?.(local) === false

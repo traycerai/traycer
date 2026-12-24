@@ -70,7 +70,10 @@ const ABSENT: HistoryHostContribution = { kind: "absent" };
 /** A computer's answer, with the start of the read it came from. */
 export interface SettledHistoryContribution {
   readonly contribution: HistoryHostContribution;
-  /** From {@link startUnfilteredHistoryContributionRead}, in any window. */
+  /**
+   * From {@link startUnfilteredHistoryContributionRead}, in any window; a
+   * whole millisecond once handed to another.
+   */
   readonly readStartedAt: number;
 }
 
@@ -78,6 +81,11 @@ export interface SettledHistoryContribution {
 const settled = new Map<string, SettledHistoryContribution>();
 /** The newest read start this window has seen, its own or another window's. */
 let latestReadStart = 0;
+/**
+ * Orders this window's reads within a millisecond without reaching the next.
+ * A power of two, so adding it to a clock time is exact.
+ */
+const READ_START_STEP = 1 / 1024;
 /**
  * The reads of each scope still in flight. A scope is `pending` while any is,
  * so one reader giving up never releases the paint another still holds, in
@@ -106,7 +114,7 @@ function notify(): void {
  * clock they share, and always after every start this window has seen.
  */
 export function startUnfilteredHistoryContributionRead(): number {
-  latestReadStart = Math.max(latestReadStart + 1, Date.now());
+  latestReadStart = Math.max(latestReadStart + READ_START_STEP, Date.now());
   return latestReadStart;
 }
 
@@ -200,7 +208,10 @@ export function settledHistoryContribution(
   filters: TaskFilters | null,
 ): SettledHistoryContribution | null {
   const key = scopeKey(accountId, hostId, filters);
-  return holds.has(key) ? null : (settled.get(key) ?? null);
+  const held = settled.get(key);
+  if (held === undefined || holds.has(key)) return null;
+  // The fraction orders this window's reads only; it says nothing in another.
+  return { ...held, readStartedAt: Math.floor(held.readStartedAt) };
 }
 
 const PENDING: HistoryHostContributionState = { kind: "pending" };
