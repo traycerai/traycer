@@ -1,47 +1,67 @@
 import { useMemo, useState } from "react";
 import { markdown } from "@codemirror/lang-markdown";
-import CodeMirror, { EditorView } from "@uiw/react-codemirror";
+import { StreamLanguage } from "@codemirror/language";
+import { powerShell } from "@codemirror/legacy-modes/mode/powershell";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
+import CodeMirror, { EditorView, type Extension } from "@uiw/react-codemirror";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCodeMirrorTheme } from "@/editor-core/use-code-mirror-theme";
 import { TraycerMarkdown } from "@/markdown";
 
-const MARKDOWN_EDITOR_EXTENSIONS = [
-  markdown(),
-  EditorView.lineWrapping,
-  EditorView.theme({
-    "&": {
-      height: "100%",
-      backgroundColor: "transparent",
-      color: "var(--foreground)",
-    },
-    ".cm-scroller": {
-      height: "100%",
-      backgroundColor: "transparent",
-      fontFamily: "var(--font-mono)",
-      fontSize: "var(--code-font-size, 0.8rem)",
-    },
-    ".cm-content": {
-      minHeight: "100%",
-      caretColor: "var(--foreground)",
-    },
-    ".cm-gutters": {
-      backgroundColor: "color-mix(in oklab, var(--foreground) 5%, transparent)",
-      border: "none",
-      color: "var(--muted-foreground)",
-    },
-    ".cm-activeLine, .cm-activeLineGutter": {
-      backgroundColor: "color-mix(in oklab, var(--accent) 55%, transparent)",
-    },
-    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-      backgroundColor: "color-mix(in oklab, var(--primary) 25%, transparent)",
-    },
-    ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "var(--foreground)",
-    },
-  }),
-];
+type EditorLanguage = "markdown" | "shell" | "powershell";
 
-const MARKDOWN_EDITOR_BASIC_SETUP = {
+/**
+ * A script's lines are never wrapped: they scroll sideways, under a gutter
+ * that takes the editor's own background to hide them. Its editor is as tall
+ * as the script, up to this cap, and scrolls inside itself past it.
+ */
+const SCRIPT_LAYOUT = EditorView.theme({
+  "&": { maxHeight: "60dvh" },
+  ".cm-scroller, .cm-gutters": { backgroundColor: "inherit" },
+  ".cm-content": { minHeight: "10em" },
+});
+
+const LANGUAGE_EXTENSIONS: Readonly<
+  Record<EditorLanguage, readonly Extension[]>
+> = {
+  markdown: [markdown(), EditorView.lineWrapping],
+  shell: [StreamLanguage.define(shell), SCRIPT_LAYOUT],
+  powershell: [StreamLanguage.define(powerShell), SCRIPT_LAYOUT],
+};
+
+const EDITOR_THEME = EditorView.theme({
+  "&": {
+    height: "100%",
+    backgroundColor: "transparent",
+    color: "var(--foreground)",
+  },
+  ".cm-scroller": {
+    height: "100%",
+    backgroundColor: "transparent",
+    fontFamily: "var(--font-mono)",
+    fontSize: "var(--code-font-size, 0.8rem)",
+  },
+  ".cm-content": {
+    minHeight: "100%",
+    caretColor: "var(--foreground)",
+  },
+  ".cm-gutters": {
+    backgroundColor: "color-mix(in oklab, var(--foreground) 5%, transparent)",
+    border: "none",
+    color: "var(--muted-foreground)",
+  },
+  ".cm-activeLine, .cm-activeLineGutter": {
+    backgroundColor: "color-mix(in oklab, var(--accent) 55%, transparent)",
+  },
+  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+    backgroundColor: "color-mix(in oklab, var(--primary) 25%, transparent)",
+  },
+  ".cm-cursor, .cm-dropCursor": {
+    borderLeftColor: "var(--foreground)",
+  },
+});
+
+const EDITOR_BASIC_SETUP = {
   lineNumbers: true,
   foldGutter: false,
   highlightActiveLine: true,
@@ -49,11 +69,18 @@ const MARKDOWN_EDITOR_BASIC_SETUP = {
   autocompletion: false,
 };
 
+const READ_ONLY_SCRIPT_BASIC_SETUP = {
+  ...EDITOR_BASIC_SETUP,
+  highlightActiveLine: false,
+  highlightActiveLineGutter: false,
+};
+
 type MarkdownEditPreviewView = "edit" | "preview";
 
 export type MarkdownEditPreviewProps = {
   readonly value: string;
   readonly onChange: (value: string) => void;
+  readonly language: EditorLanguage;
   readonly readOnly: boolean;
   readonly placeholder: string | undefined;
   readonly ariaLabel: string;
@@ -80,6 +107,7 @@ export function MarkdownPreview({ value }: { readonly value: string }) {
 export function MarkdownEditPreview({
   value,
   onChange,
+  language,
   readOnly,
   placeholder,
   ariaLabel,
@@ -90,7 +118,8 @@ export function MarkdownEditPreview({
   const [view, setView] = useState<MarkdownEditPreviewView>("edit");
   const extensions = useMemo(
     () => [
-      ...MARKDOWN_EDITOR_EXTENSIONS,
+      ...LANGUAGE_EXTENSIONS[language],
+      EDITOR_THEME,
       EditorView.contentAttributes.of({
         "aria-label": ariaLabel,
         "aria-multiline": "true",
@@ -98,7 +127,7 @@ export function MarkdownEditPreview({
         spellcheck: "false",
       }),
     ],
-    [ariaLabel],
+    [ariaLabel, language],
   );
 
   const editor = (
@@ -110,7 +139,11 @@ export function MarkdownEditPreview({
       height="100%"
       theme={theme}
       placeholder={placeholder}
-      basicSetup={MARKDOWN_EDITOR_BASIC_SETUP}
+      basicSetup={
+        readOnly && language !== "markdown"
+          ? READ_ONLY_SCRIPT_BASIC_SETUP
+          : EDITOR_BASIC_SETUP
+      }
       extensions={extensions}
       data-testid={testId}
       className="h-full"
