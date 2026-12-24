@@ -1,9 +1,26 @@
 import { create } from "zustand";
+import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-grammar";
+import type { RegionId } from "@/lib/layout/region-id";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
 /**
+ * A place inside the Layout page that no search anchor names: a region's row,
+ * a list row inside a region's own section by its `data-sortable-id` (a
+ * provider in Usage limits' Profiles list), or an area, where `null` is the
+ * Presets area.
+ */
+export type LayoutLandingTarget =
+  | { readonly kind: "region"; readonly regionId: RegionId }
+  | {
+      readonly kind: "region-row";
+      readonly regionId: RegionId;
+      readonly row: string;
+    }
+  | { readonly kind: "area"; readonly area: SurfaceGroupId | null };
+
+/**
  * One pending "scroll here and say so" request, handed from the search result
- * that was clicked to the panel that has not mounted yet.
+ * or link that was clicked to the panel that has not mounted yet.
  *
  * A result click does two things that cannot happen in the same frame: it
  * navigates to a section, and it asks for an element INSIDE that section's
@@ -14,9 +31,9 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
  * outlet holds) that passing it down as a prop would thread it through every
  * panel. A store is the seam.
  *
- * It holds ONE request. A second click before the first resolves means the
- * user changed their mind, and the newer request is the one they are waiting
- * on.
+ * It holds ONE request, whatever kind it is. A second click before the first
+ * resolves means the user changed their mind, and the newer request is the one
+ * they are waiting on.
  */
 export interface SettingsRevealRequest {
   readonly section: SettingsSectionId;
@@ -24,18 +41,23 @@ export interface SettingsRevealRequest {
    * The `data-settings-anchor` token to scroll to and flash, or `null` for a
    * page result: scroll that section's pane back to its top and mark nothing.
    * A page result still needs a request — when the section is already on
-   * screen, navigating to it moves nothing.
+   * screen, navigating to it moves nothing. Always `null` beside a `place`.
    */
   readonly anchor: string | null;
+  /**
+   * A target no anchor names, which the page itself lands on
+   * (`useLayoutRegionLanding`), or `null` for an anchor or a page result.
+   */
+  readonly place: LayoutLandingTarget | null;
   /**
    * Distinguishes two consecutive requests for the SAME anchor, which is what
    * clicking one result twice produces. Without it the second click is a no-op
    * — the store's value is unchanged, so nothing re-runs and the user, who
    * clicked precisely because they wanted to be shown again, sees nothing.
    *
-   * It is also the request's age: the revealer gives up a fixed time after
-   * THIS, not after whenever it happened to start looking, so a request that
-   * outlives its panel cannot fire when a panel mounts again later.
+   * It is also an anchor request's age: the revealer gives up a fixed time
+   * after THIS, not after whenever it happened to start looking, so a request
+   * that outlives its panel cannot fire when a panel mounts again later.
    */
   readonly requestedAt: number;
 }
@@ -50,16 +72,26 @@ interface SettingsSearchState {
   readonly query: string;
   readonly setQuery: (query: string) => void;
   readonly pendingReveal: SettingsRevealRequest | null;
+  /** Both answer the request they made, for `clearReveal`. */
   readonly requestReveal: (
     section: SettingsSectionId,
     anchor: string | null,
-  ) => void;
+  ) => SettingsRevealRequest;
+  readonly requestPlace: (
+    section: SettingsSectionId,
+    place: LayoutLandingTarget,
+  ) => SettingsRevealRequest;
   /**
-   * Called by the revealer once it has scrolled — or once it has given up.
-   * Both are the same outcome for this store: the request is spent, and it
-   * must not fire again on the next unrelated re-render of the panel.
+   * Called once a landing has scrolled, has given up, or was refused or
+   * replaced by a pick. All are the same outcome for this store: the request
+   * is spent, and it must not fire again on the next unrelated re-render of
+   * the panel.
+   *
+   * It names the request it ends, and leaves any other in place: a surface
+   * that closes, or a navigation that falls through, learns of it late, when
+   * the slot can already hold what the person asked for next.
    */
-  readonly clearReveal: () => void;
+  readonly clearReveal: (request: SettingsRevealRequest) => void;
   /**
    * The request is changing surfaces: the phone's Settings page is becoming
    * the modal on a widened window. That unmounts the page's watcher and the
@@ -72,14 +104,27 @@ interface SettingsSearchState {
   readonly endRevealHandoff: () => void;
 }
 
-export const useSettingsSearchStore = create<SettingsSearchState>((set) => ({
-  query: "",
-  setQuery: (query) => set({ query }),
-  pendingReveal: null,
-  requestReveal: (section, anchor) =>
-    set({ pendingReveal: { section, anchor, requestedAt: Date.now() } }),
-  clearReveal: () => set({ pendingReveal: null }),
-  handoffPending: false,
-  beginRevealHandoff: () => set({ handoffPending: true }),
-  endRevealHandoff: () => set({ handoffPending: false }),
-}));
+export const useSettingsSearchStore = create<SettingsSearchState>((set) => {
+  const request = (
+    pendingReveal: SettingsRevealRequest,
+  ): SettingsRevealRequest => {
+    set({ pendingReveal });
+    return pendingReveal;
+  };
+  return {
+    query: "",
+    setQuery: (query) => set({ query }),
+    pendingReveal: null,
+    requestReveal: (section, anchor) =>
+      request({ section, anchor, place: null, requestedAt: Date.now() }),
+    requestPlace: (section, place) =>
+      request({ section, anchor: null, place, requestedAt: Date.now() }),
+    clearReveal: (spent) =>
+      set((state) =>
+        state.pendingReveal === spent ? { pendingReveal: null } : state,
+      ),
+    handoffPending: false,
+    beginRevealHandoff: () => set({ handoffPending: true }),
+    endRevealHandoff: () => set({ handoffPending: false }),
+  };
+});

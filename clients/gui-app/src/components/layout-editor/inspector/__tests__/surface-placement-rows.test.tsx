@@ -24,9 +24,10 @@ import {
   LIVE,
   type ShownRowAvailability,
 } from "@/components/layout-editor/regions/row-availability";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
 import { setMobileApp } from "@/lib/mobile-app";
-import { readPendingLayoutLanding } from "@/lib/settings-navigation";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -120,6 +121,10 @@ afterEach(() => {
   cleanup();
   setMobileApp(false);
   setSystemTabModalApi(null);
+  useSettingsSearchStore.setState({
+    pendingReveal: null,
+    handoffPending: false,
+  });
   useLayoutEditorStore.getState().setFilter("");
   useLayoutEditorStore.getState().endSession();
 });
@@ -706,14 +711,8 @@ describe("<ResourceReadingsRow /> Choose metrics link (L-174)", () => {
   });
 
   it("in the page host, navigates Settings to the Resource monitor's row instead", () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     render(
       <LayoutFormHostContext value="page">
         <ResourceReadings />
@@ -722,7 +721,8 @@ describe("<ResourceReadingsRow /> Choose metrics link (L-174)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Choose metrics" }));
 
-    expect(readPendingLayoutLanding()?.target).toEqual({
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("layout");
+    expect(useSettingsSearchStore.getState().pendingReveal?.place).toEqual({
       kind: "region",
       regionId: "resourceMonitor",
     });

@@ -48,6 +48,12 @@ export interface OpenSettingsModalOpts {
    * conversation runs on. `null` keeps Settings on whatever machine it shows.
    */
   readonly hostId: string | null;
+  /**
+   * Settings did not open after all: the tab controller refused its tab or gave
+   * its turn to a newer one, or the person went elsewhere first. For a caller
+   * that left something behind for the page to pick up.
+   */
+  readonly onRejected?: () => void;
 }
 
 /**

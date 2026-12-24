@@ -30,6 +30,7 @@ import {
   publishModalApi,
 } from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { epicPathname } from "@/lib/routes";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 import {
   createPersistentMemoryHistory,
   getHistoryController,
@@ -50,6 +51,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
   readRulesEditForTests,
   resetRulesEditForTests,
@@ -582,6 +584,26 @@ describe("useSystemPageBecomesModal", () => {
         expectHandOverEnded();
       },
     );
+
+    it("keeps a landing the person asked for before the step lands", async () => {
+      const { router, epicPath } = await widenFromPhoneDetail("");
+
+      act(() => {
+        setSystemTabModalApi(hostControl.modal);
+        navigateToSettingsAnchor("appearance", "newer-row");
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(epicPath);
+      });
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+
+      expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+        section: "appearance",
+        anchor: "newer-row",
+      });
+    });
 
     it("opens Settings over an older History flag the step lands on, and keeps the Rules edit", async () => {
       const { router, epicPath } = await widenFromPhoneDetail(

@@ -478,7 +478,7 @@ async function readAreaGeometry(page: Page): Promise<AreaGeometry> {
   return page.evaluate(() => {
     const pane = document.querySelector("[data-fixture-settings-pane]");
     const panel = pane?.querySelector('[role="tabpanel"]:not([hidden])');
-    const body = panel?.querySelector("[data-layout-area-body]");
+    const body = panel?.querySelector("[data-settings-area-body]");
     const rail = pane?.querySelector('[aria-label="Layout areas"]');
     if (!pane || !panel || !body || !rail) {
       throw new Error("the settings pane, its area or its rail is missing");
@@ -506,7 +506,7 @@ test("the longest area scrolled to its end moves its body and nothing else", asy
   ).toBe(true);
 
   await activePanel(page)
-    .locator("[data-layout-area-body]")
+    .locator("[data-settings-area-body]")
     .evaluate((body) => {
       body.scrollTop = body.scrollHeight;
     });
@@ -523,6 +523,37 @@ test("the longest area scrolled to its end moves its body and nothing else", asy
     Math.abs(scrolled.headerTop - rest.headerTop),
     "the area's header moved with the body",
   ).toBeLessThanOrEqual(1);
+});
+
+test("below md, an area picked from the select starts at its top though the pane was scrolled down", async ({
+  settingsPage,
+}) => {
+  const { page, setWindow } = settingsPage;
+  await prepareSettings(settingsPage, "Usage and resources");
+  await openAllDisclosures(page);
+  await setWindow(PHONE.width, PHONE.height, 1);
+  const paneTop = (): Promise<number> =>
+    page.locator(PANE).evaluate((pane) => pane.scrollTop);
+  await page.locator(PANE).evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight;
+  });
+  // The select has to be on screen to be pressed, and focus would scroll it
+  // there, so it is opened from the keyboard without scrolling the pane.
+  await areaSelect(page).evaluate((select) => {
+    select.focus({ preventScroll: true });
+  });
+  expect(
+    await paneTop(),
+    "the pane does not scroll, so this proves nothing",
+  ).toBeGreaterThan(0);
+
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+
+  await expect(activePanel(page)).toHaveAttribute("aria-label", "Composer");
+  await expect.poll(paneTop).toBe(0);
 });
 
 // ── Landing ─────────────────────────────────────────────────────────────────
@@ -580,7 +611,7 @@ async function readLanding(page: Page, rowSelector: string): Promise<Landing> {
       '[data-fixture-settings-pane] [role="tabpanel"]:not([hidden])',
     );
     const row = panel?.querySelector(selector);
-    const body = panel?.querySelector("[data-layout-area-body]");
+    const body = panel?.querySelector("[data-settings-area-body]");
     const area = panel?.getAttribute("aria-label") ?? null;
     if (!row || !body) {
       return { area, found: false, inView: false, scrollTop: 0 };
@@ -604,7 +635,7 @@ test.describe("a landing puts its row in view in the area it picked", () => {
       await setWindow(LANDING_WINDOW.width, LANDING_WINDOW.height, 1);
       await openAllDisclosures(page);
       await activePanel(page)
-        .locator("[data-layout-area-body]")
+        .locator("[data-settings-area-body]")
         .evaluate((body) => {
           body.scrollTop = 0;
         });

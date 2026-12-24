@@ -4,11 +4,17 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
+import { SettingsSearch } from "@/components/settings/settings-search-box";
+import { Toaster } from "@/components/ui/sonner";
 import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
@@ -41,7 +47,6 @@ import {
 import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { searchSettings } from "@/lib/settings-search/settings-search";
-import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 
 // The provider list is read through the watched host's scope; this page needs
 // it mounted, never connected.
@@ -119,6 +124,14 @@ function resetLayout(): void {
 beforeEach(() => {
   setMobileApp(false);
   resetLayout();
+  // jsdom has no layout, so it has no checkVisibility and every offsetParent
+  // is null. A landing only spends its request on a row this says is visible.
+  Object.defineProperty(Element.prototype, "checkVisibility", {
+    configurable: true,
+    value: function checkVisibility(this: Element): boolean {
+      return this.closest("[hidden]") === null;
+    },
+  });
 });
 afterEach(() => {
   cleanup();
@@ -126,6 +139,7 @@ afterEach(() => {
   setPhoneLayoutOnly(false);
   resetLayout();
   setSystemTabModalApi(null);
+  Reflect.deleteProperty(Element.prototype, "checkVisibility");
   useSettingsSearchStore.setState({
     query: "",
     pendingReveal: null,
@@ -826,14 +840,7 @@ describe("Settings - Layout", () => {
   it("lands a deep link on its region's row, switching to its tab and opening the disclosure", async () => {
     // The door's width-gate redirect goes through the modal bridge, so a
     // landing needs a published Settings surface to be redirected to.
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+    publishSettingsSurface(() => undefined);
     renderPanel();
     // The page opens on Presets, and `contextUsage` lives on Chat - the
     // landing has to switch tabs itself, not just open a disclosure.
@@ -863,14 +870,7 @@ describe("Settings - Layout", () => {
   });
 
   it("lands a provider-row link on that provider's own row inside Usage limits, not on the region's row (U5)", async () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+    publishSettingsSurface(() => undefined);
     renderPanel();
     const provider = USAGE_PROVIDER_IDS[0];
 
@@ -896,14 +896,7 @@ describe("Settings - Layout", () => {
   });
 
   it("falls back to the region's own row when the provider row is not drawn, rather than consuming the landing with nothing shown", async () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+    publishSettingsSurface(() => undefined);
     renderPanel();
 
     await act(async () => {
@@ -956,14 +949,7 @@ describe("Settings - Layout", () => {
   });
 
   it("picks the area an editor exit lands on, with no row touched (5.3)", async () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+    publishSettingsSurface(() => undefined);
     renderPanel();
     expect(
       screen
@@ -1372,22 +1358,38 @@ describe("Settings - Layout", () => {
       ).toBeNull();
     });
 
-    it("scrolls a newly picked area back to its top", async () => {
-      const user = userEvent.setup();
-      renderPanel();
-      await goToSurfaceTab(user, "chat");
+    it.each([
+      { where: "a wide window", phone: false },
+      { where: "the phone layout", phone: true },
+    ])(
+      "scrolls a newly picked area and the settings pane back to the top on $where",
+      async ({ phone }) => {
+        setPhoneLayoutOnly(phone);
+        const user = userEvent.setup();
+        const { container } = render(
+          <div data-settings-panel-pane="">
+            <LayoutSettingsPanel />
+          </div>,
+        );
+        const pane = container.querySelector("[data-settings-panel-pane]");
+        if (!(pane instanceof HTMLElement)) throw new Error("no settings pane");
+        await goToSurfaceTab(user, "chat");
 
-      const chatBody = surface("chat").closest("[data-layout-area-body]");
-      if (!(chatBody instanceof HTMLElement)) {
-        throw new Error("no scroll body for chat");
-      }
-      chatBody.scrollTop = 100;
+        const chatBody = surface("chat").closest("[data-settings-area-body]");
+        if (!(chatBody instanceof HTMLElement)) {
+          throw new Error("no scroll body for chat");
+        }
+        chatBody.scrollTop = 100;
+        pane.scrollTop = 80;
 
-      await goToSurfaceTab(user, "composer");
-      await goToSurfaceTab(user, "chat");
+        await goToSurfaceTab(user, "composer");
+        pane.scrollTop = 80;
+        await goToSurfaceTab(user, "chat");
 
-      expect(chatBody.scrollTop).toBe(0);
-    });
+        expect(chatBody.scrollTop).toBe(0);
+        expect(pane.scrollTop).toBe(0);
+      },
+    );
   });
 
   describe("the header's door into the editor", () => {
@@ -1410,10 +1412,13 @@ describe("Settings - Layout", () => {
       });
     });
 
-    it("opens with origin settings/presets (area null) at rest", () => {
+    it("opens with origin settings/presets (area null) at rest", async () => {
+      const user = userEvent.setup();
       renderPanel();
 
-      fireEvent.click(screen.getByRole("button", { name: "Customize layout" }));
+      await user.click(
+        screen.getByRole("button", { name: "Customize layout" }),
+      );
 
       expect(openLayoutEditorMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -1422,6 +1427,19 @@ describe("Settings - Layout", () => {
           target: null,
           origin: { kind: "settings", area: null },
         }),
+      );
+    });
+
+    it("opens from the keyboard as a keyboard entry", async () => {
+      const user = userEvent.setup();
+      renderPanel();
+      const button = screen.getByRole("button", { name: "Customize layout" });
+      button.focus();
+
+      await user.keyboard("{Enter}");
+
+      expect(openLayoutEditorMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ entry: "keyboard" }),
       );
     });
 
@@ -1585,8 +1603,11 @@ describe("Settings - Layout", () => {
     });
 
     function Page(): ReactNode {
-      useSettingsAnchorReveal("layout");
-      return <LayoutSettingsPanel />;
+      return (
+        <SettingsPane section="layout">
+          <LayoutSettingsPanel />
+        </SettingsPane>
+      );
     }
 
     function flashed(): ReadonlyArray<Element> {
@@ -1594,14 +1615,7 @@ describe("Settings - Layout", () => {
     }
 
     it("a deep link to a region marks its row, keeps the mark while it reads, then retires it", async () => {
-      setSystemTabModalApi({
-        active: null,
-        openSettings: vi.fn(),
-        openHistory: vi.fn(),
-        close: vi.fn(),
-        setSection: vi.fn(),
-        isOverlayActive: () => true,
-      });
+      publishSettingsSurface(() => undefined);
       renderPanel();
 
       await act(async () => {
@@ -1618,6 +1632,93 @@ describe("Settings - Layout", () => {
         vi.advanceTimersByTime(1000);
       });
       expect(flashed()).toEqual([]);
+    });
+
+    describe("two landings asked before either has landed", () => {
+      /** Searches for Tab overflow, and leaves its result to be pressed. */
+      function searchResult(): HTMLElement {
+        return screen.getByRole("option", { name: /^Tab overflow/ });
+      }
+
+      /** Sidebar's link to the Resource monitor's row. */
+      function jumpLink(): HTMLElement {
+        return screen.getByRole("button", {
+          name: "Choose metrics",
+          hidden: true,
+        });
+      }
+
+      function renderWithSearch(): void {
+        publishSettingsSurface(() => undefined);
+        render(
+          <>
+            <SettingsSearch query="tab overflow" onQueryChange={vi.fn()} />
+            <Page />
+          </>,
+        );
+      }
+
+      it("lands only the search result pressed after the jump", () => {
+        renderWithSearch();
+
+        act(() => {
+          jumpLink().click();
+          searchResult().click();
+        });
+        act(() => {
+          vi.advanceTimersByTime(16);
+        });
+
+        expect(
+          flashed().map((node) => node.getAttribute("data-settings-anchor")),
+        ).toEqual([LAYOUT.definitions.taskTabLayout.anchor]);
+        expect(activeTabPanel().contains(flashed()[0])).toBe(true);
+        expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+      });
+
+      it("lands only the jump pressed after the search result", () => {
+        renderWithSearch();
+
+        act(() => {
+          searchResult().click();
+        });
+        expect(flashed()).toEqual([]);
+        act(() => {
+          jumpLink().click();
+        });
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+
+        expect(flashed()).toEqual([row("resourceMonitor")]);
+        expect(activeTabPanel().contains(row("resourceMonitor"))).toBe(true);
+        expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+      });
+    });
+
+    it("lands only the region when a region jump replaces a row that is still lit", async () => {
+      publishSettingsSurface(() => undefined);
+      render(<Page />);
+      act(() => {
+        useSettingsSearchStore.getState().requestReveal("layout", ANCHOR);
+      });
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      expect(flashed()[0]?.getAttribute("data-settings-anchor")).toBe(ANCHOR);
+
+      await act(async () => {
+        navigateToLayoutRegion("contextUsage");
+        await Promise.resolve();
+      });
+
+      expect(flashed()).toEqual([row("contextUsage")]);
+      expect(
+        screen
+          .getByRole("tab", { name: /^Agent/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
     });
 
     it("a search result marks its row in the area it switched to, never the hidden one it started from", () => {
@@ -1641,6 +1742,85 @@ describe("Settings - Layout", () => {
         vi.advanceTimersByTime(2000);
       });
       expect(flashed()).toEqual([]);
+    });
+  });
+
+  describe("a landing asked while Settings is hidden behind another tab", () => {
+    function HiddenSettings(props: { readonly visible: boolean }): ReactNode {
+      return (
+        <div hidden={!props.visible}>
+          <TabSurfaceActivityProvider
+            activity={{ visible: props.visible, focused: props.visible }}
+          >
+            <SettingsPane section="layout">
+              <LayoutSettingsPanel />
+            </SettingsPane>
+          </TabSurfaceActivityProvider>
+        </div>
+      );
+    }
+
+    it("stays pending until the surface is shown, then lands on the row", async () => {
+      publishSettingsSurface(() => undefined);
+      const view = render(<HiddenSettings visible={false} />);
+
+      await act(async () => {
+        navigateToLayoutRegion("contextUsage");
+        await Promise.resolve();
+      });
+
+      expect(
+        screen
+          .getByRole("tab", { name: /^Agent/, hidden: true })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(document.querySelector("[data-settings-anchor-flash]")).toBeNull();
+      expect(useSettingsSearchStore.getState().pendingReveal?.place).toEqual({
+        kind: "region",
+        regionId: "contextUsage",
+      });
+
+      view.rerender(<HiddenSettings visible />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(
+        row("contextUsage").getAttribute("data-settings-anchor-flash"),
+      ).toBe("true");
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+    });
+
+    it("is not cancelled by View changes on a preset toast the hidden page raised", async () => {
+      publishSettingsSurface(() => undefined);
+      const settings = (visible: boolean): ReactNode => (
+        <>
+          <Toaster />
+          <HiddenSettings visible={visible} />
+        </>
+      );
+      const view = render(settings(true));
+      fireEvent.click(screen.getByRole("button", { name: "Apply Compact" }));
+      const toast = await waitFor(() => {
+        const node = document.querySelector("[data-sonner-toast]");
+        if (!(node instanceof HTMLElement)) throw new Error("no toast");
+        return node;
+      });
+      view.rerender(settings(false));
+      act(() => {
+        navigateToLayoutRegion("contextUsage");
+      });
+
+      fireEvent.click(
+        within(toast).getByRole("button", { name: "View changes" }),
+      );
+      view.rerender(settings(true));
+
+      await waitFor(() => {
+        expect(
+          row("contextUsage").getAttribute("data-settings-anchor-flash"),
+        ).toBe("true");
+      });
     });
   });
 });

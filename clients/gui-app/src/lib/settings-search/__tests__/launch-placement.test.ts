@@ -20,9 +20,9 @@ const CONTEXT: SettingsAvailabilityContext = {
 };
 
 /**
- * The Customize switch and its ON/OFF launch gating are gone: a launch entry
- * now exists for every region, generated straight off the registry, and is
- * always available - the Layout page renders every region in every shell.
+ * A launch entry exists for every region, generated off the registry.
+ * Search offers it only where that region's shell gate draws the row:
+ * Access is a desktop-layout row, so a phone layout does not offer it.
  */
 describe("Layout launch entries", () => {
   it("has one entry per region, each naming an existing region id and its name", () => {
@@ -47,10 +47,18 @@ describe("Layout launch entries", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it("is always available, with no switch left to gate it", () => {
-    for (const entry of LAYOUT_LAUNCH_ENTRIES) {
-      expect(entry.availableWhen(CONTEXT)).toBe(true);
-    }
+  it("offers Access on the desktop layout and withholds it on the phone layout", () => {
+    const phone: SettingsAvailabilityContext = {
+      ...CONTEXT,
+      phoneLayout: true,
+    };
+    const launch = (context: SettingsAvailabilityContext): boolean =>
+      searchSettings("access", context).some(
+        (result) => result.entry.launch === "access",
+      );
+
+    expect(launch(CONTEXT)).toBe(true);
+    expect(launch(phone)).toBe(false);
   });
 });
 

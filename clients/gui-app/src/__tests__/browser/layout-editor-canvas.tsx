@@ -2,6 +2,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -1669,10 +1670,12 @@ const SETTINGS_FIXTURE_PANELS: Readonly<
  * the modal's pane, a SIMULATED surface, as the preset miniature is.
  */
 function SettingsFixturePane(): ReactNode {
-  useSettingsAnchorReveal(VARIANT.panel);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal(VARIANT.panel, paneRef);
   return (
     <SettingsDensityContext.Provider value="compact">
       <div
+        ref={paneRef}
         data-settings-panel-pane
         data-fixture-settings-pane
         className={cn(

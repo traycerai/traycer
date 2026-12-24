@@ -16,8 +16,7 @@ import {
   settingsSearchResultKey,
   type SettingsSearchResult,
 } from "@/lib/settings-search/settings-search";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { openLayoutEditor } from "@/lib/layout/editor-session";
 import { activateTabIntent } from "@/lib/tab-navigation";
@@ -49,7 +48,6 @@ export interface SettingsSearchProps {
  */
 export function SettingsSearch(props: SettingsSearchProps): ReactNode {
   const { query, onQueryChange } = props;
-  const requestReveal = useSettingsSearchStore((state) => state.requestReveal);
   // The highlight, not a selection: nothing is chosen until Enter or a click.
   // Reset to the top on every query change, because result 3 of the previous
   // query has nothing to do with result 3 of this one.
@@ -64,7 +62,7 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
   const availability = useSettingsAvailabilityContext();
   // Only the layout launch branch needs it, and only so the door can open the
   // sample workspace as a real tab; every other result still goes through
-  // `navigateToSettingsSection`, which is surface-agnostic because this box
+  // `navigateToSettingsAnchor`, which is surface-agnostic because this box
   // renders inside the settings modal as well as in the tab.
   const navigate = useNavigate();
 
@@ -114,18 +112,15 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
       source: "direct_ui",
       section: entry.section,
     });
-    // The reveal is armed BEFORE navigating. The watcher polls for its element
-    // until a deadline, so arming first costs nothing and removes any question
-    // of which of the two lands in which frame. Armed for page results too
-    // (`anchor: null` scrolls the pane to its top): when the section is
-    // already on screen, the navigation below moves nothing.
-    requestReveal(entry.section, entry.anchor);
+    // Asked for page results too (`anchor: null` scrolls the pane to its top):
+    // when the section is already on screen, the navigation moves nothing.
+    //
     // The surface-agnostic navigator, not the router: this component is
     // rendered by the sidebar in BOTH surfaces, and the modal one has no route
-    // of its own to move. `navigateToSettingsSection` swaps the
-    // section in place under the overlay and focuses the settings tab at that
-    // section otherwise — the same path the leader-digit shortcuts take.
-    navigateToSettingsSection(entry.section);
+    // of its own to move. It swaps the section in place under the overlay and
+    // focuses the settings tab at that section otherwise — the same path the
+    // leader-digit shortcuts take.
+    navigateToSettingsAnchor(entry.section, entry.anchor);
   };
 
   const moveHighlight = (delta: number): void => {

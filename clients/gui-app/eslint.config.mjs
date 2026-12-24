@@ -3212,7 +3212,7 @@ export default tseslint.config(
       "src/components/notifications/notification-indicator-icon.tsx",
       "src/components/notifications/notifications-popover.tsx",
       "src/components/resources/resource-monitor-popover.tsx",
-      "src/components/settings/panels/appearance-settings-panel.tsx",
+      "src/components/settings/appearance/tools-sections.tsx",
       "src/components/simulator-tile/simulator-surface.tsx",
       "src/components/ui/hover-card.tsx",
       "src/components/ui/shimmer.tsx",

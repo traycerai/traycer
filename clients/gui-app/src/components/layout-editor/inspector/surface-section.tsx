@@ -146,7 +146,7 @@ export function SurfaceSection(props: {
       ...BARE_ROW,
       hint,
       availability: regionFacts(regionId).availability(context),
-      control: regionHasDisplayControl(regionId, narrow) ? (
+      control: regionHasDisplayControl(regionId) ? (
         <RegionDisplayControl regionId={regionId} values={values} />
       ) : null,
       revert: changed ? (

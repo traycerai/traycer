@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect } from "react";
+import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
@@ -45,17 +46,23 @@ export function useSettingsAnchorArea<Area extends string>(
  * A newly picked area starts at its top, as a newly picked provider does.
  *
  * Each area keeps its own scroll box while hidden, so without this one left
- * scrolled far down would come back there. A layout effect, so it runs before
- * a search reveal scrolls the same box to a row.
+ * scrolled far down would come back there. From `md` up that box scrolls;
+ * below `md` the settings pane around the page does, so both are rewound. A
+ * layout effect, so it runs before a landing scrolls either to a row.
  */
 export function useSettingsAreaStartsAtTop(
   root: { current: HTMLDivElement | null },
   area: string,
 ): void {
   useLayoutEffect(() => {
-    const body = root.current?.querySelector(
-      '[role="tabpanel"]:not([hidden]) [data-settings-area-body]',
-    );
-    if (body !== null && body !== undefined) body.scrollTop = 0;
+    if (root.current === null) return;
+    const bodies = root.current.querySelectorAll("[data-settings-area-body]");
+    // An area can sit inside a panel that is itself hidden, so its own panel
+    // being open does not make it the one on screen.
+    const shown = [...bodies].find((body) => body.closest("[hidden]") === null);
+    const pane = root.current.closest(PANEL_PANE_SELECTOR);
+    for (const box of [shown, pane]) {
+      if (box !== undefined && box !== null) box.scrollTop = 0;
+    }
   }, [root, area]);
 }

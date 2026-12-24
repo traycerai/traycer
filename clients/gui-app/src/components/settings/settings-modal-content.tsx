@@ -2,11 +2,12 @@ import {
   SettingsDefaultHost,
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
-import type { ReactNode } from "react";
+import { use, useRef, type ReactNode } from "react";
 import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
 import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
 import { GettingStartedSettingsPanel } from "./panels/getting-started-settings-panel";
 import { SettingsDensityContext } from "@/providers/settings-density-context";
+import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import {
   isSettingsSectionVisible,
@@ -83,6 +84,7 @@ export function SettingsModalContent(
     : "general";
   useSkillReviewEndsWithSkills(section);
   const held = useOpenSettingsHost();
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (
     <SettingsDensityContext.Provider value="compact">
       <div className="flex min-h-0 min-w-0 flex-1">
@@ -98,12 +100,15 @@ export function SettingsModalContent(
               `useSettingsAnchorReveal`. Marked here, by the surface, rather
               than by each panel, so a bespoke panel cannot opt out of it. */}
         <div
+          ref={paneRef}
           data-settings-panel-pane
           className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
-          <SettingsPanelForSection
-            section={section === "host" ? requested : section}
-          />
+          <SettingsPaneContext value={paneRef}>
+            <SettingsPanelForSection
+              section={section === "host" ? requested : section}
+            />
+          </SettingsPaneContext>
         </div>
       </div>
     </SettingsDensityContext.Provider>
@@ -170,7 +175,7 @@ export function SettingsPanelForSection(props: {
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both
   // and there is no arrangement of surfaces that gets two of them.
-  useSettingsAnchorReveal(section);
+  useSettingsAnchorReveal(section, use(SettingsPaneContext));
   const Panel = SETTINGS_PANELS[section];
   const pendingSandboxRequest = useSandboxesPageStore(
     (state) => section === "sandboxes" && state.requestedConfiguration !== null,

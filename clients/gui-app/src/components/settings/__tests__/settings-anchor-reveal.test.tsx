@@ -1,5 +1,5 @@
-import { StrictMode } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { StrictMode, useRef, type ReactNode } from "react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -43,10 +43,11 @@ const ANCHOR = "test-anchor";
  * on the elements by the test, and `scrollTo` — absent in jsdom — is a spy.
  */
 function Harness(props: { readonly section: "general" | "appearance" }) {
-  useSettingsAnchorReveal(props.section);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal(props.section, paneRef);
   return (
     <div data-testid="outer" style={{ overflowY: "auto" }}>
-      <div data-testid="pane" style={{ overflowY: "auto" }}>
+      <div ref={paneRef} data-testid="pane" style={{ overflowY: "auto" }}>
         <div data-settings-anchor={ANCHOR}>row</div>
       </div>
     </div>
@@ -58,10 +59,11 @@ function Harness(props: { readonly section: "general" | "appearance" }) {
  * mounted but hidden while the host connects.
  */
 function ConcealedHarness(props: { readonly concealed: boolean }) {
-  useSettingsAnchorReveal("general");
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal("general", paneRef);
   return (
     <div data-testid="outer" style={{ overflowY: "auto" }}>
-      <div data-testid="pane" style={{ overflowY: "auto" }}>
+      <div ref={paneRef} data-testid="pane" style={{ overflowY: "auto" }}>
         <div hidden={props.concealed}>
           <div data-settings-anchor={ANCHOR}>row</div>
         </div>
@@ -72,10 +74,11 @@ function ConcealedHarness(props: { readonly concealed: boolean }) {
 
 /** A watcher with one named anchor on screen. */
 function AnchorHarness(props: { readonly anchor: string }) {
-  useSettingsAnchorReveal("general");
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal("general", paneRef);
   return (
     <div data-testid="outer" style={{ overflowY: "auto" }}>
-      <div data-testid="pane" style={{ overflowY: "auto" }}>
+      <div ref={paneRef} data-testid="pane" style={{ overflowY: "auto" }}>
         <div data-settings-anchor={props.anchor}>row</div>
       </div>
     </div>
@@ -92,11 +95,13 @@ function PageHarness(props: {
   readonly section: "general" | "appearance";
   readonly panel: "shell" | "bespoke";
 }) {
-  useSettingsAnchorReveal(props.section);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal(props.section, paneRef);
   const row = <div data-settings-anchor={ANCHOR}>row</div>;
   return (
     <div data-testid="outer" style={{ overflowY: "auto" }}>
       <div
+        ref={paneRef}
         data-testid="pane"
         data-settings-panel-pane
         style={{ overflowY: "auto" }}
@@ -109,6 +114,39 @@ function PageHarness(props: {
       </div>
     </div>
   );
+}
+
+/**
+ * One of two Settings surfaces, which another tab can cover whole: the pane
+ * is hidden with the page in it, and both stay mounted.
+ */
+function CoveredSurface(props: {
+  readonly name: string;
+  readonly section: "general" | "appearance";
+  readonly covered: boolean;
+  readonly row: boolean;
+}) {
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal(props.section, paneRef);
+  return (
+    <div hidden={props.covered}>
+      <div ref={paneRef} data-settings-panel-pane data-testid={props.name}>
+        {props.row ? <div data-settings-anchor={ANCHOR}>row</div> : null}
+      </div>
+    </div>
+  );
+}
+
+function spyOnScroll(testId: string): Mock {
+  const pane = document.querySelector(`[data-testid="${testId}"]`);
+  if (pane === null) throw new Error(`no ${testId}`);
+  const spy = vi.fn();
+  Object.defineProperty(pane, "scrollTo", { value: spy, configurable: true });
+  return spy;
+}
+
+function flushFrames(count: number): void {
+  for (let tick = 0; tick < count; tick += 1) flushFrame();
 }
 
 /** Runs the watcher's `requestAnimationFrame` poll forward one tick. */
@@ -315,6 +353,48 @@ describe("useSettingsAnchorReveal", () => {
     expect(pending()).toBeNull();
   });
 
+  describe("a waiting place, when its page is left for another", () => {
+    function Watching(props: {
+      readonly section: "layout" | "general";
+    }): ReactNode {
+      const paneRef = useRef<HTMLDivElement | null>(null);
+      useSettingsAnchorReveal(props.section, paneRef);
+      return <div ref={paneRef}>{props.section}</div>;
+    }
+
+    it("is dropped", () => {
+      const view = render(<Watching section="layout" />);
+      act(() => {
+        useSettingsSearchStore
+          .getState()
+          .requestPlace("layout", { kind: "area", area: "chat" });
+      });
+      expect(pending()).not.toBeNull();
+
+      view.rerender(<Watching section="general" />);
+
+      expect(pending()).toBeNull();
+    });
+
+    it("takes no newer request with it", () => {
+      const view = render(<Watching section="layout" />);
+      act(() => {
+        useSettingsSearchStore
+          .getState()
+          .requestPlace("layout", { kind: "area", area: "chat" });
+      });
+
+      act(() => {
+        view.rerender(<Watching section="general" />);
+        useSettingsSearchStore
+          .getState()
+          .requestPlace("layout", { kind: "area", area: "composer" });
+      });
+
+      expect(pending()).toMatchObject({ place: { area: "composer" } });
+    });
+  });
+
   // Reopened well inside the request's own deadline, so only the close can
   // have retired it.
   it("abandons its request when the surface closes, so a reopen reveals nothing", () => {
@@ -335,6 +415,25 @@ describe("useSettingsAnchorReveal", () => {
 
     expect(flashedElement()).toBeNull();
     expect(pending()).toBeNull();
+  });
+
+  it("leaves a newer request alone when an older surface's close comes due", () => {
+    const view = render(<AnchorHarness anchor="elsewhere" />);
+    armReveal("never-here");
+    act(() => {
+      view.unmount();
+    });
+    // Asked for while the surface that will show it is still on its way.
+    armReveal(ANCHOR);
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+
+    render(<AnchorHarness anchor={ANCHOR} />);
+    scrollSpies();
+    flushFrame();
+
+    expect(flashedElement()).not.toBeNull();
   });
 
   // The page and the modal can both be mounted for a commit when one becomes
@@ -412,6 +511,122 @@ describe("useSettingsAnchorReveal", () => {
     flushFrame();
 
     expect(flashedElement()).not.toBeNull();
+    expect(pending()).toBeNull();
+  });
+
+  describe("a surface covered by another tab", () => {
+    function covered(isCovered: boolean): ReactNode {
+      return (
+        <CoveredSurface name="tab" section="general" covered={isCovered} row />
+      );
+    }
+
+    it("keeps a page result until its pane is on screen", () => {
+      const view = render(covered(true));
+      const scroll = spyOnScroll("tab");
+      act(() => {
+        useSettingsSearchStore.getState().requestReveal("general", null);
+      });
+      flushFrames(3);
+      expect(scroll).not.toHaveBeenCalled();
+      expect(pending()).not.toBeNull();
+
+      view.rerender(covered(false));
+      flushFrame();
+
+      expect(scroll).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ top: 0 }),
+      );
+      expect(pending()).toBeNull();
+    });
+
+    it("keeps a row's request past its deadline, and lands it once shown", () => {
+      const view = render(covered(true));
+      armReveal(ANCHOR);
+      flushFrames(300);
+      expect(flashedElement()).toBeNull();
+
+      view.rerender(covered(false));
+      flushFrame();
+
+      expect(flashedElement()).not.toBeNull();
+      expect(pending()).toBeNull();
+    });
+
+    it("runs the deadline of a missing row only while the pane is on screen", () => {
+      const missing = (isCovered: boolean): ReactNode => (
+        <CoveredSurface
+          name="tab"
+          section="general"
+          covered={isCovered}
+          row={false}
+        />
+      );
+      const view = render(missing(false));
+      armReveal(ANCHOR);
+      flushFrames(125);
+      view.rerender(missing(true));
+      flushFrames(300);
+      view.rerender(missing(false));
+      flushFrames(50);
+      expect(pending()).not.toBeNull();
+
+      flushFrames(20);
+
+      expect(pending()).toBeNull();
+    });
+
+    it("scrolls the pane on screen, not one a covered surface has first in the document", () => {
+      render(
+        <>
+          <CoveredSurface name="tab" section="general" covered row />
+          <CoveredSurface name="modal" section="general" covered={false} row />
+        </>,
+      );
+      const tab = spyOnScroll("tab");
+      const modal = spyOnScroll("modal");
+      act(() => {
+        useSettingsSearchStore.getState().requestReveal("general", null);
+      });
+      flushFrame();
+
+      expect(modal).toHaveBeenCalledTimes(1);
+      expect(tab).not.toHaveBeenCalled();
+    });
+  });
+
+  it("lands on the surface taking over, not on the outgoing one still mounted beside it", () => {
+    const surfaces = (names: ReadonlyArray<string>): ReactNode =>
+      names.map((name) => (
+        <CoveredSurface
+          key={name}
+          name={name}
+          section="general"
+          covered={false}
+          row
+        />
+      ));
+    const view = render(surfaces(["page"]));
+    act(() => {
+      useSettingsSearchStore.getState().requestReveal("general", ANCHOR);
+      useSettingsSearchStore.getState().beginRevealHandoff();
+    });
+    flushFrames(3);
+    expect(flashedElement()).toBeNull();
+
+    view.rerender(surfaces(["page", "modal"]));
+    // The outgoing surface looks first in the frame, having polled for longer.
+    const outgoing = new MutationObserver(() => undefined);
+    outgoing.observe(screen.getByTestId("page"), {
+      attributeFilter: ["data-settings-anchor-flash"],
+      subtree: true,
+    });
+    flushFrame();
+
+    expect(outgoing.takeRecords()).toEqual([]);
+    expect(flashedElement()?.closest("[data-settings-panel-pane]")).toBe(
+      document.querySelector('[data-testid="modal"]'),
+    );
     expect(pending()).toBeNull();
   });
 

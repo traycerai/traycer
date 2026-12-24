@@ -448,7 +448,7 @@ describe("Settings modal promotion", () => {
       expect(readRulesEditForTests().edit.drafts).toEqual([]);
     } finally {
       useSettingsSearchStore.getState().endRevealHandoff();
-      useSettingsSearchStore.getState().clearReveal();
+      useSettingsSearchStore.setState({ pendingReveal: null });
       bindAccountPreferences(null);
     }
   });
@@ -493,7 +493,7 @@ describe("Settings modal promotion", () => {
       expect(readRulesEditForTests().edit.drafts).toEqual([]);
     } finally {
       useSettingsSearchStore.getState().endRevealHandoff();
-      useSettingsSearchStore.getState().clearReveal();
+      useSettingsSearchStore.setState({ pendingReveal: null });
       bindAccountPreferences(null);
     }
   });

@@ -1,6 +1,8 @@
 import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   afterEach,
@@ -1172,7 +1174,7 @@ beforeEach(() => {
   // rail gear arms for Layout's Status bar group, and the viewed host the
   // per-provider links carry across. Neither is reset by the render, so a
   // leftover from the previous case would let an assertion pass on it.
-  useSettingsSearchStore.getState().clearReveal();
+  useSettingsSearchStore.setState({ pendingReveal: null });
   useSettingsHostScopeStore.getState().reset();
   mocks.settingsHost = null;
   mocks.settingsOverlayActive = false;
@@ -4146,24 +4148,41 @@ describe("<RateLimitPopover /> Refresh all", () => {
 });
 
 describe("<RateLimitPopover /> rail settings", () => {
-  it("opens Layout on the status-bar group and closes the popover from the rail gear", () => {
+  function publishOpener(openSettings: (opts: OpenSettingsModalOpts) => void) {
+    setSystemTabModalApi({
+      active: null,
+      openSettings,
+      openHistory: () => undefined,
+      close: () => undefined,
+      setSection: () => undefined,
+      isOverlayActive: () => false,
+    });
+  }
+
+  function pressGear(): void {
     mocks.configured = [
       { providerId: "codex", lane: "ephemeralProcess", profiles: undefined },
     ];
     mocks.results = { codex: readyResult(codexReady()) };
     renderPopover();
-
     fireEvent.click(
       screen.getByRole("button", { name: "Status bar settings" }),
     );
+  }
 
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "layout",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+  afterEach(() => {
+    setSystemTabModalApi(null);
+  });
+
+  it("opens Layout on the status-bar group and closes the popover from the rail gear", () => {
+    const openSettings = vi.fn<(opts: OpenSettingsModalOpts) => void>();
+    publishOpener(openSettings);
+
+    pressGear();
+
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ section: "layout" }),
+    );
     // The anchor cannot ride on `openSettings`, which carries a section and
     // nothing finer - it travels in the reveal store the Layout panel's
     // watcher polls, exactly as a settings search result's does.
@@ -4172,6 +4191,14 @@ describe("<RateLimitPopover /> rail settings", () => {
       anchor: "layout-surface-status-bar",
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for no landing once opening Settings from the rail gear is refused", () => {
+    publishOpener((opts) => opts.onRejected?.());
+
+    pressGear();
+
+    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
   });
 
   it("leaves the Providers deep-link intent untouched from the rail gear", () => {

@@ -4,7 +4,16 @@
  * watcher, and the one the page closes with must leave the request for the
  * one the modal opens with.
  */
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
   RouterProvider,
@@ -13,10 +22,28 @@ import {
   createRoute,
   createRouter,
   useRouterState,
+  type RouterHistory,
 } from "@tanstack/react-router";
+import { create } from "zustand";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
-import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
+import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
+import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import {
+  holdList,
+  listedProvider,
+  PROVIDER,
+  watchedHostClient,
+  watchedScope,
+} from "@/components/settings/panels/__tests__/held-provider-list";
+import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import { createAppQueryClient } from "@/lib/query-client";
+import {
+  navigateToLayoutRegionRow,
+  navigateToSettingsAnchor,
+} from "@/lib/settings-navigation";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   clearModalApi,
@@ -30,7 +57,12 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { useSystemPageBecomesModal } from "@/stores/tabs/use-system-tab-modal";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  useSystemPageBecomesModal,
+  useSystemTabModalController,
+  type SystemTabModalApi,
+} from "@/stores/tabs/use-system-tab-modal";
 import {
   DESKTOP_WIDTH,
   PHONE_WIDTH,
@@ -41,16 +73,52 @@ import {
 const ANCHOR = "rule-anchor";
 
 /** The phone page's own watcher, mounted for as long as the page is. */
-function PageSurface() {
-  useSettingsAnchorReveal("permissions");
-  return <div data-testid="page-surface" />;
+function PermissionsPage() {
+  return (
+    <div data-testid="page">
+      <SettingsPane section="permissions">{null}</SettingsPane>
+    </div>
+  );
 }
 
 /** The modal's own watcher, with the row the request is after. */
-function ModalSurface() {
-  useSettingsAnchorReveal("permissions");
-  return <div data-settings-anchor={ANCHOR}>row</div>;
+function PermissionsModal() {
+  return (
+    <SettingsPane section="permissions">
+      <div data-settings-anchor={ANCHOR}>row</div>
+    </SettingsPane>
+  );
 }
+
+/** The phone page in a tab that stays mounted, hidden, while another shows. */
+function RetainedPermissionsPage(props: { readonly shown: boolean }) {
+  return (
+    <div data-testid="retained" hidden={!props.shown}>
+      <PermissionsModal />
+    </div>
+  );
+}
+
+/** The real Layout page, as either surface draws it. */
+function LayoutSurface(props: { readonly name: "page" | "modal" }) {
+  return (
+    <div data-testid={props.name}>
+      <SettingsPane section="layout">
+        <LayoutSettingsPanel />
+      </SettingsPane>
+    </div>
+  );
+}
+
+const watched = vi.hoisted<{ scope: HostScope | null }>(() => ({
+  scope: null,
+}));
+vi.mock("@/hooks/host-scope/use-watch-host-scope", () => ({
+  useWatchHostScope: () => {
+    if (watched.scope === null) throw new Error("watched scope is not set");
+    return { scope: watched.scope, hasExplicitPick: true };
+  },
+}));
 
 /**
  * Which watcher is mounted first when the page becomes the modal: the host
@@ -61,25 +129,50 @@ const order: { modalMountsBeforePageUnmounts: boolean } = {
   modalMountsBeforePageUnmounts: true,
 };
 
+/** Holds the modal back once its flag is set, however long the page is gone. */
+const useModalHost = create<{ readonly ready: boolean }>(() => ({
+  ready: true,
+}));
+
+const shell: {
+  modal: SystemTabModalApi | null;
+  /** Whether the page is a tab the app keeps mounted, not its route's. */
+  retainsPage: boolean;
+} = { modal: null, retainsPage: false };
+
 function Shell() {
   useSystemPageBecomesModal();
+  const modal = useSystemTabModalController();
+  useEffect(() => {
+    shell.modal = modal;
+  }, [modal]);
   const overlay = useRouterState({
     select: (state) => state.location.search.settingsOverlay === true,
   });
   const onPage = useRouterState({
     select: (state) => state.location.pathname.startsWith("/settings"),
   });
-  const showModal = overlay && (order.modalMountsBeforePageUnmounts || !onPage);
+  const section = useSettingsSectionStore((state) => state.section);
+  const ready = useModalHost((state) => state.ready);
+  const showModal =
+    ready && overlay && (order.modalMountsBeforePageUnmounts || !onPage);
   return (
     <>
       <TabNavigationRouteBridge />
-      {showModal ? <ModalSurface /> : null}
-      <Outlet />
+      {showModal && section === "layout" ? (
+        <LayoutSurface name="modal" />
+      ) : null}
+      {showModal && section !== "layout" ? <PermissionsModal /> : null}
+      {shell.retainsPage ? (
+        <RetainedPermissionsPage shown={onPage} />
+      ) : (
+        <Outlet />
+      )}
     </>
   );
 }
 
-function buildRouter(entries: ReadonlyArray<string>) {
+function buildRouter(history: RouterHistory) {
   const rootRoute = createRootRoute({
     validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
     component: Shell,
@@ -92,15 +185,35 @@ function buildRouter(entries: ReadonlyArray<string>) {
   const settingsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/settings/permissions",
-    component: PageSurface,
+    component: PermissionsPage,
+  });
+  const layoutRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings/layout",
+    component: () => <LayoutSurface name="page" />,
   });
   return createRouter({
-    routeTree: rootRoute.addChildren([epicRoute, settingsRoute]),
-    history: createMemoryHistory({
-      initialEntries: [...entries],
-      initialIndex: entries.length - 1,
-    }),
+    routeTree: rootRoute.addChildren([epicRoute, settingsRoute, layoutRoute]),
+    history,
   });
+}
+
+/** A browser's: it cannot say what is behind the page, which is replaced. */
+function browserHistory(entries: ReadonlyArray<string>): RouterHistory {
+  return createMemoryHistory({
+    initialEntries: [...entries],
+    initialIndex: entries.length - 1,
+  });
+}
+
+/** The desktop app's: the page is stepped back from before the modal opens. */
+function desktopHistory(entries: ReadonlyArray<string>): RouterHistory {
+  const windowId = "settings-reveal-widening";
+  window.localStorage.setItem(
+    `traycer-gui-app:last-route:${windowId}`,
+    JSON.stringify({ entries, index: entries.length - 1 }),
+  );
+  return createPersistentMemoryHistory(null, windowId);
 }
 
 function seedEpicTab(): string {
@@ -143,6 +256,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   order.modalMountsBeforePageUnmounts = true;
+  useModalHost.setState({ ready: true });
+  shell.modal = null;
+  shell.retainsPage = false;
+  watched.scope = null;
   clearModalApi();
   restoreWindowWidth();
   vi.restoreAllMocks();
@@ -157,6 +274,16 @@ afterEach(() => {
   __resetTabNavigationControllerForTesting();
 });
 
+/**
+ * A closed page puts its own cleanup on a timer, which the one here is queued
+ * behind.
+ */
+async function closeTimersDue(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+  });
+}
+
 describe("a pending reveal across the phone page becoming the modal", () => {
   it.each([
     { label: "mounts before the page's watcher closes", modalFirst: true },
@@ -166,7 +293,9 @@ describe("a pending reveal across the phone page becoming the modal", () => {
     async ({ modalFirst }) => {
       order.modalMountsBeforePageUnmounts = modalFirst;
       const epicPath = seedEpicTab();
-      const router = buildRouter([epicPath, "/settings/permissions"]);
+      const router = buildRouter(
+        browserHistory([epicPath, "/settings/permissions"]),
+      );
       render(<RouterProvider router={router} />);
       await waitFor(() => {
         expect(router.state.location.pathname).toBe("/settings/permissions");
@@ -192,4 +321,139 @@ describe("a pending reveal across the phone page becoming the modal", () => {
       expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
     },
   );
+
+  it.each([
+    { label: "replaces the page", createHistory: browserHistory, ready: true },
+    {
+      label: "opens some time after the page has closed",
+      createHistory: desktopHistory,
+      ready: false,
+    },
+  ])(
+    "lands a provider's row that is still waiting for its host in the modal that $label",
+    async ({ createHistory, ready }) => {
+      useModalHost.setState({ ready });
+      const held = holdList();
+      const queryClient = createAppQueryClient();
+      watched.scope = watchedScope(
+        "ready",
+        watchedHostClient(queryClient, () => held.promise),
+      );
+      const epicPath = seedEpicTab();
+      const router = buildRouter(createHistory([epicPath, "/settings/layout"]));
+      render(
+        <QueryClientProvider client={queryClient}>
+          <HostRuntimeTestProvider>
+            <RouterProvider router={router} />
+          </HostRuntimeTestProvider>
+        </QueryClientProvider>,
+      );
+      const page = await screen.findByTestId("page");
+      act(() => {
+        navigateToLayoutRegionRow("usageLimits", PROVIDER);
+      });
+      expect(
+        within(page)
+          .getByRole("tab", { name: /^Usage and resources/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+
+      act(() => {
+        setWindowWidth(DESKTOP_WIDTH);
+        window.dispatchEvent(new Event("resize"));
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(epicPath);
+        expect(screen.queryByTestId("page")).toBeNull();
+      });
+      await closeTimersDue();
+      act(() => {
+        useModalHost.setState({ ready: true });
+      });
+      const modal = await screen.findByTestId("modal");
+      expect(document.querySelector("[data-settings-anchor-flash]")).toBeNull();
+      expect(useSettingsSearchStore.getState().pendingReveal).not.toBeNull();
+
+      held.release([listedProvider()]);
+
+      await waitFor(() => {
+        const lit = document.querySelector("[data-settings-anchor-flash]");
+        expect(lit?.getAttribute("data-sortable-id")).toBe(PROVIDER);
+        expect(modal.contains(lit)).toBe(true);
+        expect(lit?.closest("[hidden]")).toBeNull();
+      });
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+      expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
+    },
+  );
+
+  it("leaves a retained page free to land what is asked for after the window narrows again", async () => {
+    shell.retainsPage = true;
+    const epicPath = seedEpicTab();
+    const router = buildRouter(
+      desktopHistory([epicPath, "/settings/permissions"]),
+    );
+    render(<RouterProvider router={router} />);
+    const retained = await screen.findByTestId("retained");
+    act(() => {
+      setSystemTabModalApi(shell.modal);
+      navigateToSettingsAnchor("permissions", "older-anchor");
+    });
+
+    for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
+      act(() => {
+        setWindowWidth(width);
+        window.dispatchEvent(new Event("resize"));
+      });
+    }
+    act(() => {
+      navigateToSettingsAnchor("permissions", ANCHOR);
+    });
+
+    await waitFor(() => {
+      const row = retained.querySelector(`[data-settings-anchor="${ANCHOR}"]`);
+      expect(row?.hasAttribute("data-settings-anchor-flash")).toBe(true);
+    });
+    expect(retained.hidden).toBe(false);
+    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+  });
+
+  it("keeps what is asked for before the page has closed for the modal that then opens", async () => {
+    useModalHost.setState({ ready: false });
+    const epicPath = seedEpicTab();
+    const router = buildRouter(
+      desktopHistory([epicPath, "/settings/permissions"]),
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => {
+      expect(shell.modal).not.toBeNull();
+      expect(router.state.location.pathname).toBe("/settings/permissions");
+    });
+    act(() => {
+      setSystemTabModalApi(shell.modal);
+      navigateToSettingsAnchor("permissions", "older-anchor");
+    });
+
+    act(() => {
+      setWindowWidth(DESKTOP_WIDTH);
+      window.dispatchEvent(new Event("resize"));
+    });
+    act(() => {
+      navigateToSettingsAnchor("permissions", ANCHOR);
+    });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(epicPath);
+      expect(screen.queryByTestId("page")).toBeNull();
+    });
+    await closeTimersDue();
+    act(() => {
+      useModalHost.setState({ ready: true });
+    });
+
+    await waitFor(() => {
+      const row = document.querySelector(`[data-settings-anchor="${ANCHOR}"]`);
+      expect(row?.hasAttribute("data-settings-anchor-flash")).toBe(true);
+    });
+    expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
+  });
 });

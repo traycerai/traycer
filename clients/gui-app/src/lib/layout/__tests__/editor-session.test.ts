@@ -51,9 +51,9 @@ vi.mock("@/lib/settings-navigation", async (importOriginal) => ({
   // Mocked alongside its sibling rather than spied on separately: the door
   // calls it by its own name, but `navigateToLayoutArea`'s own body calls
   // `navigateToSettingsSection` through the SAME module's closure, not
-  // through this mocked export object - so overriding only the section
+  // through this mocked export object. Overriding only the section
   // navigator would leave the area navigator on its real implementation,
-  // which needs a published modal API this suite never stands up.
+  // which writes the reveal store the exit tests do not assert.
   navigateToLayoutArea: navigation.navigateToLayoutArea,
 }));
 

@@ -180,7 +180,7 @@ import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
@@ -1386,7 +1386,6 @@ function RateLimitRail({
   readonly onSelect: (tab: RateLimitPopoverTab) => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { openSettings } = useSystemTabModalActions();
   const { fetchingProviders, refreshAll } = useRateLimitRefreshAll(
     providers,
     traycerRefreshTarget,
@@ -1395,24 +1394,9 @@ function RateLimitRail({
   // control over what the popover and the footer strip show - which limits,
   // bars, timers, placement - lives in Layout's Status bar group. Per-provider
   // administration is one "Manage provider" link away, beside each name.
-  //
-  // `openSettings` carries a section and nothing finer, so the group anchor
-  // travels the way a settings SEARCH RESULT's does: armed in the reveal store
-  // first, then consumed by the watcher mounted beside the panel outlet once
-  // the Layout panel is on screen. Arming before navigating costs nothing (the
-  // watcher polls until its deadline) and removes any question of ordering.
   const openStatusBarSettings = (): void => {
     onClose();
-    useSettingsSearchStore
-      .getState()
-      .requestReveal("layout", LAYOUT.definitions.statusBar.anchor);
-    openSettings({
-      section: "layout",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    navigateToSettingsAnchor("layout", LAYOUT.definitions.statusBar.anchor);
   };
   return (
     <div className="flex min-h-0 flex-col items-center border-r bg-foreground/3 p-1.5">

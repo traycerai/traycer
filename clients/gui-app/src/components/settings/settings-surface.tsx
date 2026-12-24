@@ -2,7 +2,9 @@ import {
   SettingsDefaultHost,
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
+import { useRef } from "react";
 import { useRouterState } from "@tanstack/react-router";
+import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import {
@@ -46,6 +48,7 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
   const isMobile = useIsMobileViewport();
 
   const held = useOpenSettingsHost();
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (
     <div
       data-settings-touch-scope
@@ -61,13 +64,16 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
           `useSettingsAnchorReveal`. Marked here, by the surface, rather than
           by each panel, so a bespoke panel cannot opt out of it. */}
       <div
+        ref={paneRef}
         data-settings-panel-pane
         className="relative min-h-0 min-w-0 flex-1 overflow-y-auto"
       >
         {isMobile && section === null ? (
           <SettingsSidebar mode={{ kind: "route" }} variant="mobile-list" />
         ) : (
-          <SettingsPanelForSection section={section ?? "general"} />
+          <SettingsPaneContext value={paneRef}>
+            <SettingsPanelForSection section={section ?? "general"} />
+          </SettingsPaneContext>
         )}
       </div>
     </div>

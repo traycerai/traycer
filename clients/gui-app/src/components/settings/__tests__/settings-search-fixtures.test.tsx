@@ -19,6 +19,8 @@ import { BrowserSettingsPanel } from "@/components/settings/panels/browser-setti
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
+import { LAYOUT_LAUNCH_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
+import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
 import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
@@ -243,6 +245,9 @@ describe("settings search fixtures", () => {
             ? assertSettingsSearchTargetsByNavigation
             : assertSettingsSearchTargets;
         assert(fixture.section, shell.context, container);
+        if (fixture.section === "layout") {
+          assertLayoutLaunchMatchesForm(shell.context, container);
+        }
         executed.add(`${fixture.section} / ${shell.name}`);
       });
     }
@@ -257,6 +262,35 @@ describe("settings search fixtures", () => {
     expect([...executed].sort()).toEqual([...registered].sort());
   });
 });
+
+/**
+ * The regions search offers for this shell are the regions the form draws.
+ * Dividers and provider rows carry `data-sortable-id` too, so only registry
+ * region ids count. Access is checked by name: read off its gate alone, both
+ * sides of the comparison would move together.
+ */
+function assertLayoutLaunchMatchesForm(
+  context: SettingsAvailabilityContext,
+  container: HTMLElement,
+): void {
+  const regionIds = new Set<string>(
+    LAYOUT_REGION_LIST.map((region) => region.id),
+  );
+  const offered = LAYOUT_LAUNCH_ENTRIES.flatMap((entry) =>
+    entry.launch !== null && entry.availableWhen(context) ? [entry.launch] : [],
+  );
+  const drawn = [
+    ...container.querySelectorAll("[data-sortable-id], [data-region-section]"),
+  ].flatMap((node) => {
+    const id =
+      node.getAttribute("data-sortable-id") ??
+      node.getAttribute("data-region-section");
+    return id !== null && regionIds.has(id) ? [id] : [];
+  });
+  const drawnIds = [...new Set(drawn)].sort();
+  expect(drawnIds).toEqual([...new Set(offered)].sort());
+  expect(drawnIds.includes("access")).toBe(!context.phoneLayout);
+}
 
 /**
  * Mounts `panel` in exactly the shell `context` describes: its runner host (or

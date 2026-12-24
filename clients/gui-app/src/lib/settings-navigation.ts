@@ -4,6 +4,11 @@ import { connectorCatalogueIdForProvider } from "@traycer/protocol/environment/c
 import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-grammar";
 import type { RegionId } from "@/lib/layout/region-id";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import {
+  useSettingsSearchStore,
+  type LayoutLandingTarget,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { settingsSectionPath } from "@/stores/tabs/kinds/settings";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -36,6 +41,14 @@ import { useTabsStore } from "@/stores/tabs/store";
 export function navigateToSettingsSection(
   sectionId: SettingsSectionId,
 ): boolean {
+  return moveSettingsTo(sectionId, undefined);
+}
+
+/** `onRejected` runs when Settings turns out not to open after all. */
+function moveSettingsTo(
+  sectionId: SettingsSectionId,
+  onRejected: (() => void) | undefined,
+): boolean {
   const api = getSystemTabModalApi();
   if (api === null) return false;
   if (api.isOverlayActive("settings")) {
@@ -48,6 +61,7 @@ export function navigateToSettingsSection(
     tab: null,
     draft: null,
     hostId: null,
+    onRejected,
   });
   return true;
 }
@@ -71,22 +85,30 @@ export function closeSystemOverlay(): void {
 }
 
 /**
+ * Move the Settings surface to `sectionId` and land on the row carrying
+ * `anchor`, or at the page's top for `null`.
+ */
+export function navigateToSettingsAnchor(
+  sectionId: SettingsSectionId,
+  anchor: string | null,
+): boolean {
+  return navigateToRequest(
+    useSettingsSearchStore.getState().requestReveal(sectionId, anchor),
+  );
+}
+
+/**
  * Move the Settings surface to `Layout` AND say where on it to land: a region's
  * row, or an area.
  *
- * The companion to {@link navigateToSettingsSection} rather than a second
- * argument on it, because the target is not a section: it is a place inside
- * one, and only one page has any. Two callers: the editor's width-gate
- * redirect, which below 1100px sends the user to the region they asked for
- * instead of opening a canvas (A.5), and the editor's exit, which returns a
- * session opened from this page to the area it was opened from.
- *
- * The request OUTLIVES the call, like the settings-search reveal it sits
- * beside: the panel mounts after the navigation commits, so it is published
- * here and taken by whichever Layout page renders next.
+ * The companion to {@link navigateToSettingsAnchor}, for the places no anchor
+ * names. Two of its callers are the layout editor's: its width-gate redirect,
+ * which below 1100px sends the user to the region they asked for instead of
+ * opening a canvas (A.5), and its exit, which returns a session opened from
+ * this page to the area it was opened from.
  */
 export function navigateToLayoutRegion(regionId: RegionId): boolean {
-  return navigateToLayoutLanding({ kind: "region", regionId });
+  return navigateToLayoutPlace({ kind: "region", regionId });
 }
 
 /**
@@ -98,73 +120,34 @@ export function navigateToLayoutRegionRow(
   regionId: RegionId,
   row: string,
 ): boolean {
-  return navigateToLayoutLanding({ kind: "region-row", regionId, row });
+  return navigateToLayoutPlace({ kind: "region-row", regionId, row });
 }
 
 /** `null` is the Presets area. */
 export function navigateToLayoutArea(area: SurfaceGroupId | null): boolean {
-  return navigateToLayoutLanding({ kind: "area", area });
+  return navigateToLayoutPlace({ kind: "area", area });
 }
 
-function navigateToLayoutLanding(target: LayoutLandingTarget): boolean {
-  if (!navigateToSettingsSection("layout")) return false;
-  pendingLayoutLanding = { target, requestedAt: Date.now() };
-  for (const listener of pendingLayoutLandingListeners) listener();
-  return true;
-}
-
-export type LayoutLandingTarget =
-  | { readonly kind: "region"; readonly regionId: RegionId }
-  | {
-      readonly kind: "region-row";
-      readonly regionId: RegionId;
-      readonly row: string;
-    }
-  | { readonly kind: "area"; readonly area: SurfaceGroupId | null };
-
-export interface PendingLayoutLanding {
-  readonly target: LayoutLandingTarget;
-  /**
-   * Tells two consecutive requests for the SAME place apart, which is what
-   * asking twice produces - without it the second is a no-op and the user, who
-   * asked precisely because they wanted to be shown again, sees nothing.
-   */
-  readonly requestedAt: number;
+function navigateToLayoutPlace(place: LayoutLandingTarget): boolean {
+  return navigateToRequest(
+    useSettingsSearchStore.getState().requestPlace("layout", place),
+  );
 }
 
 /**
- * Held as one stable object, replaced only on a write, so a `useSyncExternal
- * Store` read of it is referentially stable between requests.
+ * The navigation half of a landing, once its `request` is in the store. Asked
+ * for first, so a page the navigation renders at once already finds it, and
+ * dropped when no Settings surface is reached, now or once the navigation has
+ * run its course: nothing is coming to land it, and it must not greet whoever
+ * opens Settings later.
  */
-let pendingLayoutLanding: PendingLayoutLanding | null = null;
-const pendingLayoutLandingListeners = new Set<() => void>();
-
-export function readPendingLayoutLanding(): PendingLayoutLanding | null {
-  return pendingLayoutLanding;
-}
-
-/**
- * The request is spent: one landing per request, however many pages mount.
- *
- * It notifies, like the write does. A reader that took the request while its
- * subscribers still believed it was there would keep re-rendering against a
- * value the store no longer holds.
- */
-export function takePendingLayoutLanding(): PendingLayoutLanding | null {
-  const pending = pendingLayoutLanding;
-  if (pending === null) return null;
-  pendingLayoutLanding = null;
-  for (const listener of pendingLayoutLandingListeners) listener();
-  return pending;
-}
-
-export function subscribePendingLayoutLanding(
-  listener: () => void,
-): () => void {
-  pendingLayoutLandingListeners.add(listener);
-  return () => {
-    pendingLayoutLandingListeners.delete(listener);
+function navigateToRequest(request: SettingsRevealRequest): boolean {
+  const drop = (): void => {
+    useSettingsSearchStore.getState().clearReveal(request);
   };
+  const reached = moveSettingsTo(request.section, drop);
+  if (!reached) drop();
+  return reached;
 }
 
 /**

@@ -190,6 +190,16 @@ export function isDesktopLayoutRowAvailable(
 }
 
 /**
+ * Layout › Composer ▸ Access: the phone layout's composer draws Access one
+ * way, so there the row would have nothing to choose.
+ */
+export function isAccessRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return !context.phoneLayout;
+}
+
+/**
  * Layout › Customize layout - the canvas editor, and every door that offers it
  * by name. It needs a window wider than the phone layout ever draws
  * (`LAYOUT_EDITOR_MIN_WIDTH`), and the installed app is a phone-layout product

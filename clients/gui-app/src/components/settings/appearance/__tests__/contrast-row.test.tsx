@@ -139,9 +139,9 @@ async function openContrast(): Promise<{
   const bridge = new HeldBridge();
   const preferences = await import("@/lib/persist/preference-storage");
   await preferences.openDesktopPreferences(bridge);
-  const view = await import("@/components/settings/themes/appearance-details");
+  const view = await import("@/components/settings/appearance/look-sections");
   const themes = await import("@/stores/settings/theme-library-store");
-  render(<view.AppearanceMotionRows />);
+  render(<view.ContrastRow />);
   return {
     bridge,
     contrast: () => themes.useThemeLibraryStore.getState().contrast,

@@ -2,17 +2,13 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
 import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
-const navigateToSettingsSectionMock = vi.hoisted(() => vi.fn());
 const openLayoutEditorMock = vi.hoisted(() => vi.fn());
 const navigateMock = vi.hoisted(() => vi.fn());
-
-vi.mock("@/lib/settings-navigation", () => ({
-  navigateToSettingsSection: navigateToSettingsSectionMock,
-}));
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateMock,
@@ -72,6 +68,8 @@ describe("<SettingsSearch /> launch results", () => {
   });
 
   it("clicking one opens the editor on that region, and reveals no settings row", () => {
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     render(<Harness />);
     type("microphone");
 
@@ -88,7 +86,7 @@ describe("<SettingsSearch /> launch results", () => {
         origin: { kind: "settings", area: LAYOUT_REGIONS.mic.surface },
       }),
     );
-    expect(navigateToSettingsSectionMock).not.toHaveBeenCalled();
+    expect(setSection).not.toHaveBeenCalled();
     expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
   });
 
@@ -106,6 +104,8 @@ describe("<SettingsSearch /> launch results", () => {
   });
 
   it("leaves an ordinary result on the settings path", () => {
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     render(<Harness />);
     type("interface font");
 
@@ -116,6 +116,11 @@ describe("<SettingsSearch /> launch results", () => {
     );
 
     expect(openLayoutEditorMock).not.toHaveBeenCalled();
-    expect(navigateToSettingsSectionMock).toHaveBeenCalledWith("appearance");
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("appearance");
+    expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+      section: "appearance",
+      anchor: "appearance-ui-font",
+      place: null,
+    });
   });
 });

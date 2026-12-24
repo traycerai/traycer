@@ -108,11 +108,16 @@ describe("<AppearanceSettingsPanel /> rail", () => {
     expect(within(panel).getByText("Panel animations")).toBeTruthy();
     expect(within(panel).getByText("Animation duration")).toBeTruthy();
     expect(within(panel).getByText("Text and border contrast")).toBeTruthy();
+    // One plain card: no heading over the motion rows, nothing folded away,
+    // and no font row, which Fonts and text holds.
+    expect(within(panel).queryByRole("heading")).toBeNull();
     expect(
-      areaPanel("Fonts and text").contains(
-        screen.getByText("Panel animations"),
-      ),
-    ).toBe(false);
+      within(panel).queryByRole("button", { name: "Advanced options" }),
+    ).toBeNull();
+    expect(within(panel).queryByText("Prompt font")).toBeNull();
+    expect(
+      within(panel).queryByRole("switch", { name: "Use font ligatures" }),
+    ).toBeNull();
   });
 
   it("holds Worker office default view and Color icons by type in the Tasks area", async () => {
