@@ -2321,6 +2321,12 @@ function ChatDeadTileFallbackBanner(
 ): ReactNode {
   const [choosingHost, setChoosingHost] = useState(false);
   const { continues, moves, offer, continueOffer } = props;
+  const clones = !useIsAssistantTask(props.epicId);
+  const act = (): void => {
+    if (moves) setChoosingHost(true);
+    else if (continues) continueOffer.continueHere();
+    else if (!offer.readUnavailableOnPool()) offer.clone();
+  };
   return (
     <>
       <ChatDeadTileBanner
@@ -2333,11 +2339,7 @@ function ChatDeadTileFallbackBanner(
         showsPublishedCopy={props.showsPublishedCopy}
         continueTargetLabel={continueOffer.targetLabel}
         chatKind={props.chatKind}
-        onAction={() => {
-          if (moves) setChoosingHost(true);
-          else if (continues) continueOffer.continueHere();
-          else if (!offer.readUnavailableOnPool()) offer.clone();
-        }}
+        onAction={moves || continues || clones ? act : null}
         actionUnavailable={!continues && !moves && offer.unavailableOnPool}
         actionPending={offer.cloning || continueOffer.continuing}
         extraActions={props.extraActions}
@@ -2411,7 +2413,11 @@ export function ChatDeadTileBannerContainer(
   const stateLine = chatSandboxStateLine(
     sandbox.line,
     sandboxState.kind === "destroyed" ? (
-      <SandboxEndActionButtons ended={sandboxState.ended} offer={offer} />
+      <SandboxEndActionButtons
+        epicId={props.epicId}
+        ended={sandboxState.ended}
+        offer={offer}
+      />
     ) : null,
   );
   // A copy says the same line, with these same actions, in its own place;
@@ -2459,31 +2465,42 @@ export function ChatDeadTileBannerContainer(
 
 /**
  * A destroyed sandbox's actions: continue the agent on another host, and
- * Details. They sit in the one line that states the sandbox's end.
+ * Details. They sit in the one line that states the sandbox's end. Continuing
+ * makes a new bot, so the assistant task offers Details alone.
  */
 export function SandboxEndActions(
   props: DeadTileOfferSource & { readonly ended: TaskSandboxEndedHost },
 ): ReactNode {
   const { offer } = useDeadTileCloneOffer(props);
-  return <SandboxEndActionButtons ended={props.ended} offer={offer} />;
+  return (
+    <SandboxEndActionButtons
+      epicId={props.epicId}
+      ended={props.ended}
+      offer={offer}
+    />
+  );
 }
 
 function SandboxEndActionButtons(props: {
+  readonly epicId: string;
   readonly ended: TaskSandboxEndedHost;
   readonly offer: ChatCloneOnHostSwitch;
 }): ReactNode {
   const { offer } = props;
+  const assistantTask = useIsAssistantTask(props.epicId);
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={offer.cloning}
-        onClick={offer.clone}
-      >
-        Continue on another host
-      </Button>
+      {assistantTask ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={offer.cloning}
+          onClick={offer.clone}
+        >
+          Continue on another host
+        </Button>
+      )}
       <TaskSandboxEndDetails ended={props.ended} />
     </>
   );
@@ -4399,13 +4416,16 @@ function selectTranscriptFields(session: ChatSessionState) {
  * its bot; any other chat keeps the session record's parent, which for a
  * worker is the chat that started it. A chat whose record states no parent (a
  * bot, a published copy) forks with none, whatever its owner's row says.
+ * In the assistant task a worker is not forked at all.
  */
 function chatForkParent(input: {
   readonly projected: ChatProjection | null;
   readonly cloudRow: CloudChatSummaryV13 | null;
   readonly sessionSaysThread: boolean;
   readonly sessionParentId: string | null;
+  readonly assistantTaskWorker: boolean;
 }): ChatForkParent {
+  if (input.assistantTaskWorker) return { kind: "none" };
   if (input.sessionParentId === null) return { kind: "known", parentId: null };
   const facts = input.projected ?? input.cloudRow;
   if (facts === null && input.sessionSaysThread) {
@@ -6064,6 +6084,8 @@ function useChatTileSessionViewModel(
       ) ?? null,
     [chatHostId, currentEpicId, forkCloudChats.data, forkOwnerUserId, node.id],
   );
+  const assistantTask = useIsAssistantTask(currentEpicId);
+  const assistantTaskWorker = assistantTask && chatKind === "agent";
   const forkParent = useMemo(
     () =>
       chatForkParent({
@@ -6071,8 +6093,15 @@ function useChatTileSessionViewModel(
         cloudRow: forkCloudRow,
         sessionSaysThread,
         sessionParentId,
+        assistantTaskWorker,
       }),
-    [forkCloudRow, projectedRecord, sessionParentId, sessionSaysThread],
+    [
+      assistantTaskWorker,
+      forkCloudRow,
+      projectedRecord,
+      sessionParentId,
+      sessionSaysThread,
+    ],
   );
   const {
     messageActionsFor,
@@ -6978,7 +7007,6 @@ function useChatTileSessionViewModel(
     openingChat,
     showOpeningFolders,
   );
-  const assistantTask = useIsAssistantTask(currentEpicId);
   const hostWorkspaceSelector = useMemo(() => {
     if (isCopy) return null;
     return (
@@ -7200,7 +7228,7 @@ function useChatTileSessionViewModel(
     pendingInterview?.assistantMessageId ?? null;
   const forkFromPendingInterview = useMemo(
     () =>
-      forkPendingInterviewAssistantMessageId === null
+      assistantTaskWorker || forkPendingInterviewAssistantMessageId === null
         ? null
         : (mode: ChatForkMode) =>
             forkAtAssistantMessage(
@@ -7210,6 +7238,7 @@ function useChatTileSessionViewModel(
               FORK_ON_SOURCE_HOST,
             ),
     [
+      assistantTaskWorker,
       forkPendingInterviewAssistantMessageId,
       forkAtAssistantMessage,
       pendingInterview?.blockId,

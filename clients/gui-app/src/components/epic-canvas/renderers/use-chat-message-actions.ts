@@ -76,6 +76,7 @@ import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import {
   confirmedDraftBlobHashes,
@@ -259,11 +260,13 @@ const CLONE_CARRYING_DRAFT: ForkDialogOpening = {
 /**
  * The parent a fork of this chat is created under. A thread's is its bot,
  * never the chat it was started from; until the tile knows the bot of a chat
- * its host says is a thread, the fork waits (`awaiting-bot`).
+ * its host says is a thread, the fork waits (`awaiting-bot`). A worker in the
+ * assistant task is not forked (`none`): its fork would be a second bot there.
  */
 export type ChatForkParent =
   | { readonly kind: "known"; readonly parentId: string | null }
-  | { readonly kind: "awaiting-bot" };
+  | { readonly kind: "awaiting-bot" }
+  | { readonly kind: "none" };
 
 export interface ChatMessageActionsInput {
   readonly dispatchUi: (action: ChatTileUiAction) => void;
@@ -589,7 +592,7 @@ function useChatForkActions(
       }
       // Every fork entry point lands here, so none can send a thread's origin
       // as its parent while the bot is unknown.
-      if (forkParent.kind === "awaiting-bot") return;
+      if (forkParent.kind !== "known") return;
       const workspaceSeed =
         mode === "ab-worktree"
           ? buildAbForkWorkspaceSeed(seedInput)
@@ -1377,17 +1380,20 @@ export function useChatMessageActions(
         if (!canAct) return null;
         return {
           type: "assistant",
-          fork: {
-            enabled: forkParent.kind === "known",
-            pending: forkParent.kind === "awaiting-bot",
-            onFork: (mode, interviewBlockId) =>
-              forkAtAssistantMessage(
-                assistantMessageId,
-                mode,
-                interviewBlockId,
-                FORK_ON_SOURCE_HOST,
-              ),
-          },
+          fork:
+            forkParent.kind === "none"
+              ? null
+              : {
+                  enabled: forkParent.kind === "known",
+                  pending: forkParent.kind === "awaiting-bot",
+                  onFork: (mode, interviewBlockId) =>
+                    forkAtAssistantMessage(
+                      assistantMessageId,
+                      mode,
+                      interviewBlockId,
+                      FORK_ON_SOURCE_HOST,
+                    ),
+                },
           interviewDeliveryRetry,
         };
       }
@@ -1519,13 +1525,14 @@ export function useChatMessageActions(
 
   const revertOnEditArtifactCount = revertPromptArtifactCount(revertScope);
 
-  useEffect(
-    () =>
-      registerChatCloneOpener(node.id, () => {
-        forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
-      }),
-    [forkAtAssistantMessage, node.id],
-  );
+  // A clone on another host is another bot, which the assistant task never gets.
+  const assistantTask = useIsAssistantTask(currentEpicId);
+  useEffect(() => {
+    if (assistantTask) return;
+    return registerChatCloneOpener(node.id, () => {
+      forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
+    });
+  }, [assistantTask, forkAtAssistantMessage, node.id]);
 
   return {
     messageActionsFor,

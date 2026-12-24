@@ -103,6 +103,14 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       : { hostClient: spineRef.value, hostId: null },
 }));
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: () => assistant.task,
+}));
+
 const TASK_ID = "bot-settings-task";
 const BOT_ID = "bot-settings-bot";
 const OWNER_ID = "bot-settings-owner";
@@ -453,6 +461,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanup();
   closeBotSettings();
   act(() => useEpicCanvasStore.getState().closeTabsForEpics([TASK_ID]));
@@ -944,6 +953,26 @@ describe("closing a confirmation opened from Bot settings", () => {
 
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
+
+  it("offers Delete bot, and says why it is off, in an ordinary task only, with Archive bot in both", async () => {
+    const family = botFamily({ bot: {}, thread: NOT_THEIRS });
+    const note = "Delete bot: Someone else has a chat under this bot.";
+    const ordinary = mountScenario(scenarioOf(family, {}));
+    await screen.findByRole("dialog");
+    expect(screen.getByRole("button", { name: "Archive bot" })).toBeTruthy();
+    expectDeleteBotOff(note);
+    cleanup();
+    closeBotSettings();
+    ordinary.endSession();
+
+    assistant.task = true;
+    mountScenario(scenarioOf(family, {}));
+    await screen.findByRole("dialog");
+
+    expect(screen.getByRole("button", { name: "Archive bot" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete bot" })).toBeNull();
+    expect(screen.queryByText(note)).toBeNull();
+  });
 
   it("names what goes with the bot, deletes the worker, the thread and then the bot, and closes the settings", async () => {
     const mounted = mountScenario(scenarioOf(ownFamily, {}));

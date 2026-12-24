@@ -618,19 +618,14 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it.each(["private", "task"] as const)(
-      "offers no sharing entry in the assistant task (%s thread)",
+      "offers no sharing or Make bot entry in the assistant task (%s thread)",
       async (visibility) => {
         assistant.task = true;
         setCloudChats([published(LIVE, visibility)]);
         renderTab("bots", false);
         await OPENERS[kind](LIVE);
 
-        expect(entryLabels()).toEqual([
-          "Rename",
-          "Archive",
-          "Make bot…",
-          "Delete",
-        ]);
+        expect(entryLabels()).toEqual(["Rename", "Archive", "Delete"]);
       },
     );
 
