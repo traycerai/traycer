@@ -30,6 +30,7 @@ import {
   sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import type { SandboxCreditSource } from "@traycer/protocol/host/sandbox-control";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -66,7 +67,7 @@ vi.mock("@/lib/query-client", async () => {
 
 import { queryClient } from "@/lib/query-client";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
-import { sandboxMutationKeys } from "@/lib/query-keys";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import {
   startSandboxWake,
   wakeSandboxOnPick,
@@ -210,14 +211,15 @@ function wakeMutations(): number {
 
 const WAKE_TERMS_VIEWER = "wake-terms-viewer";
 
-function signInForWakeTerms(): void {
+function signInAs(userId: string): void {
   useAuthStore.setState({
     status: "signed-in",
-    contextMetadata: {
-      userId: WAKE_TERMS_VIEWER,
-      username: WAKE_TERMS_VIEWER,
-    },
+    contextMetadata: { userId, username: userId },
   });
+}
+
+function signInForWakeTerms(): void {
+  signInAs(WAKE_TERMS_VIEWER);
 }
 
 function seedRegisteredHosts(
@@ -713,10 +715,11 @@ describe("wakeSandboxOnPick", () => {
 
     wakeSandboxOnPick(sandboxOption("suspended", false), null);
     await settleWake();
-    // The one timer left is the mutation cache's own gc timer for the settled
-    // wake; an uncancelled 120 s budget would make it two.
-    expect(vi.getTimerCount()).toBe(1);
-    // Past the cache's gc window that one is gone too.
+    await vi.advanceTimersByTimeAsync(500);
+    // The timers left are the mutation cache's own gc timers for the settled
+    // wake and host list catch-up; an uncancelled 120 s budget would make three.
+    expect(vi.getTimerCount()).toBe(2);
+    // Past the cache's gc window those are gone too.
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
 
     expect(vi.getTimerCount()).toBe(0);
@@ -1389,13 +1392,6 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
 describe("wakeSandboxOnPick across accounts", () => {
   const REGISTERED_HOSTS_KEY = ["auth", "registered-hosts"];
 
-  function signInAs(userId: string): void {
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId, username: userId },
-    });
-  }
-
   let invalidate: MockInstance<QueryClient["invalidateQueries"]>;
 
   beforeEach(() => {
@@ -1686,5 +1682,265 @@ describe("wakeSandboxOnPick across accounts", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: REGISTERED_HOSTS_KEY });
     expect(mocks.toastWarning).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+});
+
+describe("a wake answered awake", () => {
+  const SECOND_HOST_ID = "host-sbx-2";
+
+  // A catch-up left under way would run on into the next test.
+  afterEach(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.restoreAllMocks();
+  });
+
+  function row(
+    id: string,
+    hostId: string,
+    state: HostSandboxState,
+  ): SandboxSummary {
+    return sandboxSummaryFixture({ id, hostId, state });
+  }
+
+  function answeredRow(id: string, hostId: string): SandboxSummary {
+    const asleep = row(id, hostId, "suspended");
+    return {
+      ...asleep,
+      state: "awake",
+      wakeOperationId: "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11",
+      lastTransitionAt: asleep.lastTransitionAt + 1,
+    };
+  }
+
+  function directoryEntry(
+    hostId: string,
+    state: HostSandboxState,
+    websocketUrl: string | null,
+  ): RemoteHostDirectoryEntry {
+    const entry = sandboxHostEntry(hostId, null);
+    if (entry.sandbox === null) throw new Error("Expected sandbox facts");
+    return { ...entry, websocketUrl, sandbox: { ...entry.sandbox, state } };
+  }
+
+  const resuming = (hostId: string): RemoteHostDirectoryEntry =>
+    directoryEntry(hostId, "resuming", "wss://relay.invalid/attach");
+
+  function listKey(binding: FakeSandboxBinding, userId: string | null) {
+    return sandboxQueryKeys.list(binding.auth, userId);
+  }
+
+  function listedRows(
+    binding: FakeSandboxBinding,
+    userId: string | null,
+  ): readonly SandboxSummary[] | undefined {
+    return queryClient.getQueryData<{ sandboxes: SandboxSummary[] }>(
+      listKey(binding, userId),
+    )?.sandboxes;
+  }
+
+  /** Every listed sandbox reads suspended, and its wake answers it awake. */
+  function answeringBinding(userId: string | null): FakeSandboxBinding {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const rows = [
+      row("sbx_1", HOST_ID, "suspended"),
+      row("sbx_2", SECOND_HOST_ID, "suspended"),
+    ];
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: rows } }),
+    );
+    binding.auth.runSandboxVerb.mockImplementation((sandboxId) =>
+      Promise.resolve({
+        kind: "ok",
+        settled: true,
+        state: "awake",
+        sandbox: answeredRow(
+          sandboxId,
+          sandboxId === "sbx_1" ? HOST_ID : SECOND_HOST_ID,
+        ),
+      }),
+    );
+    queryClient.setQueryData(listKey(binding, userId), { sandboxes: rows });
+    return binding;
+  }
+
+  function wake(hostId: string) {
+    return startSandboxWake(
+      queryClient,
+      getHostBindingSnapshot(),
+      hostId,
+      "send",
+    );
+  }
+
+  function hostListInvalidations() {
+    const spy = vi.spyOn(queryClient, "invalidateQueries");
+    return () =>
+      spy.mock.calls.filter(
+        ([filters]) =>
+          JSON.stringify(filters?.queryKey) ===
+          JSON.stringify(authQueryKeys.registeredHostsAll()),
+      ).length;
+  }
+
+  function catchUps(hostId: string): number {
+    return queryClient.isMutating({
+      mutationKey: sandboxMutationKeys.wakeCatchUp(hostId),
+    });
+  }
+
+  it("ends on the answered row with no further list read, listing it before the outcome is handed on", async () => {
+    const binding = answeringBinding(null);
+    let listedAtOutcome: readonly SandboxSummary[] | undefined;
+
+    const outcome = wake(HOST_ID).then((result) => {
+      listedAtOutcome = listedRows(binding, null);
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(await outcome).toEqual({ kind: "awake" });
+    expect(listedAtOutcome).toContainEqual(answeredRow("sbx_1", HOST_ID));
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores and reports nothing when the account changes while the answer is under way", async () => {
+    signInForWakeTerms();
+    const binding = answeringBinding(WAKE_TERMS_VIEWER);
+    const answer = deferred<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(answer.promise);
+    const invalidations = hostListInvalidations();
+
+    const outcome = wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(0);
+    signInAs("user-b");
+    answer.resolve({
+      kind: "ok",
+      settled: true,
+      state: "awake",
+      sandbox: answeredRow("sbx_1", HOST_ID),
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(await outcome).toBeNull();
+    expect(listedRows(binding, WAKE_TERMS_VIEWER)).toContainEqual(
+      row("sbx_1", HOST_ID, "suspended"),
+    );
+    expect(binding.directory.refresh).not.toHaveBeenCalled();
+    expect(invalidations()).toBe(0);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+  });
+
+  it("reads both host lists again until the directory has the sandbox awake and reachable", async () => {
+    const binding = answeringBinding(null);
+    let entry = resuming(HOST_ID);
+    binding.directory.findById.mockImplementation(() => entry);
+    const invalidations = hostListInvalidations();
+
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
+    expect(invalidations()).toBe(2);
+    expect(catchUps(HOST_ID)).toBe(1);
+
+    entry = directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach");
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
+    expect(invalidations()).toBe(2);
+    expect(catchUps(HOST_ID)).toBe(0);
+  });
+
+  it("goes on reading while the directory has the sandbox awake but with no address", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockReturnValue(
+      directoryEntry(HOST_ID, "awake", null),
+    );
+
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads the host lists five times at most", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+    const invalidations = hostListInvalidations();
+
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(5);
+    expect(invalidations()).toBe(5);
+    expect(catchUps(HOST_ID)).toBe(0);
+  });
+
+  it("leaves only the newer catch-up going after two wakes of one computer", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(200);
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    // One read from the first wake, five from the second.
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(6);
+  });
+
+  it("gives each of two woken computers its own catch-up", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockImplementation(resuming);
+
+    await wake(HOST_ID);
+    await wake(SECOND_HOST_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(10);
+  });
+
+  it("stops reading the host lists once the account changes", async () => {
+    signInForWakeTerms();
+    const binding = answeringBinding(WAKE_TERMS_VIEWER);
+    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(500);
+    signInAs("user-b");
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops reading the host lists once the sandbox's own row is no longer awake", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(500);
+    queryClient.setQueryData(listKey(binding, null), {
+      sandboxes: [row("sbx_1", HOST_ID, "suspending")],
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the host lists once after a wake that does not end awake", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+    binding.auth.runSandboxVerb.mockResolvedValue(
+      refusal(402, "insufficient_credit"),
+    );
+    const invalidations = hostListInvalidations();
+
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+    expect(invalidations()).toBe(1);
+    expect(catchUps(HOST_ID)).toBe(0);
   });
 });

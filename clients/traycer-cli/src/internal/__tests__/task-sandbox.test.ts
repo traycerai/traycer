@@ -646,6 +646,127 @@ describe("readyTaskSandbox", () => {
     expect(new Set(proxies)).toEqual(new Set(["proxy-old", "proxy-new"]));
   });
 
+  describe("a wake answered awake", () => {
+    const asleep = summary({ state: "suspended" });
+    const answeredAt = asleep.lastTransitionAt + 1;
+
+    function awakeAnswer(
+      guestConfigured: boolean | null,
+    ): SandboxLifecycleVerbFetchResult {
+      const wakeOperationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+      return {
+        kind: "ok",
+        settled: true,
+        state: "awake",
+        wakeOperationId,
+        sandbox: summary({
+          state: "awake",
+          guestConfigured,
+          wakeOperationId,
+          lastTransitionAt: answeredAt,
+        }),
+      };
+    }
+
+    function answerAwake(guestConfigured: boolean | null): void {
+      verbMock.mockResolvedValue(awakeAnswer(guestConfigured));
+    }
+
+    function listRow(row: SandboxSummary): void {
+      listMock.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [row] },
+      });
+    }
+
+    function ready() {
+      return readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        asleep.hostId,
+        asleep,
+        null,
+      );
+    }
+
+    it("ends the wait on the answer and reads the list only to check the host", async () => {
+      answerAwake(true);
+      listRow(
+        summary({
+          state: "awake",
+          guestConfigured: true,
+          lastTransitionAt: answeredAt,
+        }),
+      );
+
+      await expect(ready()).resolves.toEqual(CONNECTABLE);
+      expect(verbMock).toHaveBeenCalledTimes(1);
+      expect(listMock).toHaveBeenCalledTimes(1);
+      expect(waitMock).toHaveBeenCalledBefore(listMock);
+    });
+
+    it("ends the pause still running when the answer arrives during a capacity wait", async () => {
+      const row = summary({
+        state: "suspended",
+        capacityWaitSupported: true,
+      });
+      const pauseEntered = Promise.withResolvers<AbortSignal | undefined>();
+      vi.mocked(sleep).mockImplementationOnce(
+        (_ms, _value, options) =>
+          new Promise((_resolve, reject) => {
+            const signal = options?.signal;
+            signal?.addEventListener("abort", () => reject(signal.reason));
+            pauseEntered.resolve(signal);
+          }),
+      );
+      const reply = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+      verbMock.mockReturnValue(reply.promise);
+      listRow(
+        summary({
+          state: "awake",
+          guestConfigured: true,
+          lastTransitionAt: answeredAt,
+        }),
+      );
+
+      const pending = readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        row.hostId,
+        row,
+        null,
+      );
+      const signal = await pauseEntered.promise;
+      expect(signal?.aborted).toBe(false);
+      reply.resolve(awakeAnswer(true));
+
+      await expect(pending).resolves.toEqual(CONNECTABLE);
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it("remembers the setup report the answer carried", async () => {
+      answerAwake(true);
+      listRow(
+        summary({
+          state: "awake",
+          guestConfigured: null,
+          lastTransitionAt: answeredAt,
+        }),
+      );
+
+      const error = await rejection(ready);
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(listMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a later list row that is older than the answered one", async () => {
+      answerAwake(null);
+      listRow(summary({ state: "awake" }));
+
+      const error = await rejection(ready);
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(listMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("while observing a sandbox", () => {
     const POLL_INTERVAL_MS = 2_000;
 
