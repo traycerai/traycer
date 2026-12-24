@@ -15,6 +15,7 @@ import type {
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import {
+  folderRepository,
   importedRepository,
   readOnlyRepository,
   unreadableRepository,
@@ -164,9 +165,11 @@ function shellRaisingIn(folder: string | null): SkillStoreShell {
   return shell;
 }
 
-async function openFolderField(user: UserEvent): Promise<HTMLElement> {
+async function openFolderField(user: UserEvent): Promise<HTMLInputElement> {
   await press(user, "Change the folder");
-  return screen.getByRole("textbox", { name: "Folder" });
+  const field = screen.getByRole("textbox", { name: "Folder" });
+  if (!(field instanceof HTMLInputElement)) throw new Error("Not a field.");
+  return field;
 }
 
 async function typeFolder(user: UserEvent, typed: string): Promise<void> {
@@ -216,7 +219,7 @@ describe("the Skills switch", () => {
     expect(isOn(skillsSwitch())).toBe(true);
     expect(underTheSwitch().filter(isLocked)).toEqual([]);
     expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
-    expect(within(newSkillsBlock()).getByText("team/skills")).toBeTruthy();
+    expect(within(newSkillsBlock()).getByText("team/skills/")).toBeTruthy();
     expect(modeValue(select("From a followed repository"))).toBe(
       "Auto-update, agents propose",
     );
@@ -373,9 +376,24 @@ describe("how new skills start", () => {
 
   it("offers a pull request only in a followed repository Traycer may write to, and then a second line", async () => {
     const shell = new SkillStoreShell();
+    const teamFolder = (team: string): RepositoryRow => ({
+      ...folderRepository(),
+      sourceId: `repo-${team}`,
+      repo: "monorepo",
+      subpath: `teams/${team}`,
+    });
     shell.repositories = [
       writableRepository(),
-      { ...writableRepository(), sourceId: "repo-tools", subpath: "tools" },
+      { ...folderRepository(), sourceId: "repo-playbooks" },
+      teamFolder("search"),
+      teamFolder("billing"),
+      // Not offered, so `acme/playbooks` still reads as one.
+      {
+        ...readOnlyRepository(),
+        sourceId: "repo-drafts",
+        repo: "playbooks",
+        subpath: "drafts",
+      },
       readOnlyRepository(),
       { ...importedRepository(), mayPropose: true },
       unreadableRepository(),
@@ -387,7 +405,9 @@ describe("how new skills start", () => {
       "Used at once",
       "Wait for approval",
       "Pull request in acme/skills",
-      "Pull request in acme/skills/tools",
+      "Pull request in acme/playbooks",
+      "Pull request in acme/monorepo/teams/search",
+      "Pull request in acme/monorepo/teams/billing",
     ]);
     expect(await optionsOf(user, select("From a followed repository"))).toEqual(
       ["Auto-update", "Auto-update, agents propose"],
@@ -442,7 +462,7 @@ describe("how new skills start", () => {
       propose: true,
     });
     // Beside the skills already there until another folder is typed.
-    expect(within(newSkillsBlock()).getByText("skills")).toBeTruthy();
+    expect(within(newSkillsBlock()).getByText("skills/")).toBeTruthy();
     expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
 
     await choose(user, "From a followed repository", "Auto-update");
@@ -456,7 +476,7 @@ describe("how new skills start", () => {
     await openFolderField(user);
     await typeFolder(user, "team/skills");
     await user.keyboard("{Enter}");
-    await findNotice("New skills: team/skills");
+    await findNotice("New skills: team/skills/");
     expect(held().createdIn).toEqual({ ...raised, folder: "team/skills" });
 
     await press(user, "Leave it off");
@@ -590,7 +610,7 @@ describe("how new skills start", () => {
     await openSettings(shell, "editor");
 
     expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
-    expect(within(newSkillsBlock()).getByText("team/skills")).toBeTruthy();
+    expect(within(newSkillsBlock()).getByText("team/skills/")).toBeTruthy();
     expect(modeValue(select("From a followed repository"))).toBe(
       "Auto-update, agents propose",
     );
@@ -812,38 +832,85 @@ describe("the folder new skills go to", () => {
     {
       typed: "a folder",
       held: null,
+      starts: "skills",
       text: "team/skills",
       sent: "team/skills",
-      shown: "team/skills",
+      line: "team/skills/",
     },
-    { typed: "a slash", held: null, text: "/", sent: "", shown: "/" },
+    {
+      typed: "a slash",
+      held: null,
+      starts: "skills",
+      text: "/",
+      sent: "",
+      line: "/",
+    },
     {
       typed: "nothing",
       held: "team/skills",
+      starts: "team/skills",
       text: "",
-      sent: null,
-      shown: "skills",
+      sent: "",
+      line: "/",
     },
   ])(
-    "saves $typed typed there and shows $shown",
-    async ({ held, text, sent, shown }) => {
+    "saves $typed typed there and shows $line",
+    async ({ held, starts, text, sent, line }) => {
       const shell = shellRaisingIn(held);
       await openSettings(shell, "admin");
       const user = userEvent.setup();
 
-      await openFolderField(user);
+      expect((await openFolderField(user)).value).toBe(starts);
+      // The whole repository is followed, so only its top stands in front.
+      expect(within(newSkillsBlock()).getByText("/")).toBeTruthy();
       await typeFolder(user, text);
       await user.keyboard("{Enter}");
 
-      await findNotice(`New skills: ${shown}`);
+      await findNotice(`New skills: ${line}`);
       expect(shell.newSkillsIn).toEqual({
         sourceId: "repo-writable",
         folder: sent,
       });
       expect(screen.queryByRole("textbox", { name: "Folder" })).toBeNull();
-      expect(within(newSkillsBlock()).getByText(shown)).toBeTruthy();
+      expect(within(newSkillsBlock()).getByText(line)).toBeTruthy();
     },
   );
+
+  it("stands the followed folder in front of the field, and sends only what is typed after it", async () => {
+    const shell = shellRaisingIn(null);
+    shell.repositories = [folderRepository()];
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    expect(within(newSkillsBlock()).getByText("playbooks/")).toBeTruthy();
+
+    const field = await openFolderField(user);
+    expect(field.value).toBe("");
+    expect(within(newSkillsBlock()).getByText("playbooks/")).toBeTruthy();
+    await user.type(field, "ops{Enter}");
+
+    await findNotice("New skills: playbooks/ops/");
+    expect(shell.newSkillsIn).toEqual({
+      sourceId: "repo-writable",
+      folder: "ops",
+    });
+    expect(within(newSkillsBlock()).getByText("playbooks/ops/")).toBeTruthy();
+    expect((await openFolderField(user)).value).toBe("ops");
+  });
+
+  it("stays open on a press of the folder that stands in front", async () => {
+    const shell = shellRaisingIn(null);
+    shell.repositories = [folderRepository()];
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    const field = await openFolderField(user);
+    await user.type(field, "ops");
+
+    await user.click(within(newSkillsBlock()).getByText("playbooks/"));
+
+    expect(screen.getByRole("textbox", { name: "Folder" })).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(changesAsked(shell)).toEqual([]);
+  });
 
   it("sends nothing for a folder left as it was, which stays beside the skills already there", async () => {
     const shell = shellRaisingIn(null);
@@ -896,18 +963,33 @@ describe("the folder new skills go to", () => {
   it.each([
     {
       refused: "a folder GitHub acts on",
+      repository: writableRepository,
       text: ".github/workflows",
+      named: ".github/workflows",
       body: { code: "skill_new_skills_folder_refused" },
+      next: "team/skills/",
     },
     {
       refused: "a path no repository has",
+      repository: writableRepository,
       text: "team//skills",
+      named: "team//skills",
       body: { error: "Bad Request" },
+      next: "team/skills/",
+    },
+    {
+      refused: "a folder inside the one followed",
+      repository: folderRepository,
+      text: "x",
+      named: "playbooks/x",
+      body: { code: "skill_new_skills_folder_refused" },
+      next: "playbooks/team/skills/",
     },
   ])(
     "says under the field that $refused can't hold skills, and saves the next one typed",
-    async ({ text, body }) => {
+    async ({ repository, text, named, body, next }) => {
       const shell = shellRaisingIn(null);
+      shell.repositories = [repository()];
       await openSettings(shell, "admin");
       const user = userEvent.setup();
       await openFolderField(user);
@@ -921,7 +1003,7 @@ describe("the folder new skills go to", () => {
       await user.keyboard("{Enter}");
 
       expect((await screen.findByRole("alert")).textContent).toBe(
-        `${text} can't hold skills. Choose another folder.`,
+        `${named} can't hold skills. Choose another folder.`,
       );
       expect(noticeIsShown("Couldn't change how new skills start.")).toBe(
         false,
@@ -931,7 +1013,7 @@ describe("the folder new skills go to", () => {
       await typeFolder(user, "team/skills");
       expect(screen.queryByRole("alert")).toBeNull();
       await user.keyboard("{Enter}");
-      await findNotice("New skills: team/skills");
+      await findNotice(`New skills: ${next}`);
     },
   );
 });
