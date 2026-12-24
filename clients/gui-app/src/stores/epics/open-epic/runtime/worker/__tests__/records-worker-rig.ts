@@ -46,14 +46,6 @@ export interface RecordsWorker {
   readonly postRawCall: (kind: string, request: unknown) => Promise<unknown>;
 }
 
-/** A worker whose lane selection is task-selected; see its entry's header. */
-export function taskStateWorker(): Worker {
-  return new Worker(
-    new URL("../test-support/task-state-worker-entry.ts", import.meta.url),
-    { type: "module" },
-  );
-}
-
 /** Main's answers to the worker about which methods the computer serves. */
 export interface MethodSupportControl {
   readonly set: (
@@ -74,7 +66,14 @@ function messageChannelWorker(): RuntimeWorkerLike {
   // returns. Each pair owns its own worker host, core and stream proxy.
   const { port1, port2 } = new MessageChannel();
   const host = startEpicRuntimeWorkerHost(createMessagePortTransport(port2));
-  installEpicRuntimeCore(host, buildProxiedRuntimeFactories);
+  // Fixtures that inject records before status exercise the older eager-open
+  // path. The boot probe below uses the shipped task selection.
+  installEpicRuntimeCore(host, (workerHost, facts) =>
+    buildProxiedRuntimeFactories(workerHost, {
+      ...facts,
+      taskStateSelectionSupported: false,
+    }),
+  );
   port1.start();
   return {
     postMessage: (message, transfers) => port1.postMessage(message, transfers),
@@ -91,11 +90,9 @@ function messageChannelWorker(): RuntimeWorkerLike {
   };
 }
 
-function recordsWorkerTarget(
-  entry: "boot-probe" | "task-state" | undefined,
-): RuntimeWorkerLike {
-  if (entry === undefined) return messageChannelWorker();
-  const worker = entry === "task-state" ? taskStateWorker() : bootProbeWorker();
+function recordsWorkerTarget(bootProbe: true | undefined): RuntimeWorkerLike {
+  if (bootProbe !== true) return messageChannelWorker();
+  const worker = bootProbeWorker();
   return {
     postMessage: (message, transfers) => worker.postMessage(message, transfers),
     addEventListener: (_kind, listener) =>
@@ -254,23 +251,12 @@ export async function openRecordsWorker(options: {
   );
 }
 
-/** The worker module an open boots through; `undefined` for the message channel. */
-function workerEntry(
-  taskState: boolean | undefined,
-  bootProbe: true | undefined,
-): "boot-probe" | "task-state" | undefined {
-  if (taskState === true) return "task-state";
-  return bootProbe === true ? "boot-probe" : undefined;
-}
-
 /** {@link openRecordsWorker} with main's end given: a store, or `null`. */
 export async function openRecordsWorkerWith(
   options: {
     readonly major: 1 | 2;
     readonly statusMinor: 3 | 4;
     readonly waitForRecordsLead: boolean;
-    /** Boots the task-selected entry instead of the pin-off boot probe. */
-    readonly taskState?: boolean;
     readonly bootProbe?: true | undefined;
     /** Receives the control for main's method support; every method is supported until set. */
     readonly onSupportControl?: (control: MethodSupportControl) => void;
@@ -280,9 +266,7 @@ export async function openRecordsWorkerWith(
   const { major, statusMinor } = options;
   const hostId = main.hostId ?? "worker-records-host";
   const recording = createRecordingStreamClient();
-  const worker = recordsWorkerTarget(
-    workerEntry(options.taskState, options.bootProbe),
-  );
+  const worker = recordsWorkerTarget(options.bootProbe);
   const supportOverrides = new Map<
     string,
     "unknown" | "supported" | "unsupported"
