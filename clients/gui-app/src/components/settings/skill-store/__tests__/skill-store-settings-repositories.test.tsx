@@ -11,6 +11,7 @@ import {
   unreadableRepository,
   writableRepository,
 } from "./skill-repository-world";
+import { openSettings } from "./skill-settings-test-support";
 import {
   ENVIRONMENT_ID,
   SkillStoreShell,
@@ -20,10 +21,8 @@ import {
   listedSkill,
   minutesAgo,
   modeValue,
-  mountSkillsPage,
   noticeIsShown,
   openPageTab,
-  openSettingsTab,
   optionsOf,
   tooltipOf,
   unmountSkillsPage,
@@ -33,14 +32,6 @@ import {
 afterEach(unmountSkillsPage);
 
 const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
-
-async function openSettings(
-  shell: SkillStoreShell,
-  role: "admin" | "editor",
-): Promise<void> {
-  mountSkillsPage(shell, "team", role);
-  await openSettingsTab();
-}
 
 function shellWith(repositories: RepositoryRow[]): SkillStoreShell {
   const shell = new SkillStoreShell();
