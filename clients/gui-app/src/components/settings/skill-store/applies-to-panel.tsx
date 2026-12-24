@@ -372,7 +372,11 @@ function TaskAndBotBoxes(props: {
       className="max-h-60 min-h-0 overflow-y-auto overscroll-contain"
     >
       {onTop.map(({ under, places }) => (
-        <ul key={taskOrBotKey(places[0])} className="flex flex-col gap-px">
+        // Apart, or a task with its own box reads as one of the task above.
+        <ul
+          key={taskOrBotKey(places[0])}
+          className="flex flex-col gap-px not-first:mt-2"
+        >
           {under === null ? null : (
             <li className="truncate px-2 pt-1 text-ui-xs text-muted-foreground">
               {under}
