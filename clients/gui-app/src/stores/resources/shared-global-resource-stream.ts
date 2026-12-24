@@ -256,6 +256,7 @@ export function acquireSharedGlobalResourceStream(
   callbacks: ResourcesStreamCallbacks,
 ): {
   readonly setDemand: (demand: ResourcesSubscribeDemand) => void;
+  readonly refreshNames: () => void;
   readonly close: () => void;
 } {
   let byHost = entries.get(client);
@@ -316,6 +317,9 @@ export function acquireSharedGlobalResourceStream(
         holder.demand = demand;
         updateDemand(held);
       }
+    },
+    refreshNames: () => {
+      if (held.holders.has(holder)) held.stream?.refreshNames();
     },
     close: () => {
       if (!held.holders.delete(holder)) return;

@@ -4,7 +4,6 @@ import {
   type SpawnOptions,
 } from "node:child_process";
 import { constants as osConstants } from "node:os";
-import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { access } from "node:fs/promises";
 import type { Readable } from "node:stream";
@@ -182,6 +181,7 @@ import {
 import { SUPERVISOR_ADMISSION_WAIT_MS } from "../host/update-budget";
 import { RELAUNCH_BACKOFF_MS } from "../host/relaunch-schedule";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
+import { kernelUuid } from "../util/kernel-uuid";
 import { refreshServiceDefinitionAtSupervisorStart } from "./service-refresh";
 
 // `traycer host start` is the long-running supervisor invoked by the OS
@@ -1222,7 +1222,7 @@ export async function runHostStart(
   // One attempt id for every marker this supervisor invocation writes so
   // readers can correlate starting → terminal pairs without relying only
   // on a pre-action log baseline (Finding F evidence identity).
-  const attemptId = randomUUID();
+  const attemptId = kernelUuid();
   const supervisorPid = process.pid;
   // `supervisor.json`'s `startedAt`: when this supervisor began, not when its
   // records were published or its current child spawned.
@@ -1924,7 +1924,7 @@ export async function runHostStart(
     // D5: a fresh id per attempt. `spawn-evidence.ts` pairs a post-baseline
     // `starting` marker with its terminal marker, so a relaunch has to read as
     // a genuinely new attempt rather than a second ending for the first one.
-    const attemptId = randomUUID();
+    const attemptId = kernelUuid();
     // Probe authority is a ONE-SHOT verdict about a specific transition, owned
     // by the install/restart lifecycle. The first exit answers it honestly;
     // later relaunches are availability work and must never re-arm or

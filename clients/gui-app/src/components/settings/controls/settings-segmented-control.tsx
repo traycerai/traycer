@@ -71,15 +71,15 @@ export function SettingsSegmentedControl<Value extends string>(
               option.count === undefined ? null : "gap-1.5",
               "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
               active
-                ? "bg-card text-foreground shadow-sm"
+                ? "bg-foreground/8 text-foreground dark:bg-foreground/15"
                 : "text-muted-foreground enabled:hover:text-foreground",
             )}
           >
             {option.label}
             {option.count === undefined ? null : (
-              <span className="text-muted-foreground tabular-nums">
-                {option.count}
-              </span>
+              // In the segment's own ink: muted ink is too faint on the picked
+              // one's fill.
+              <span className="tabular-nums">{option.count}</span>
             )}
           </button>
         );

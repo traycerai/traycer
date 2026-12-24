@@ -86,13 +86,15 @@ export interface SkillSettingOption<Setting extends SkillSetting> {
   readonly setting: Setting;
   readonly description: string;
   readonly off: boolean;
+  /** Opens what has to be decided before it can be chosen; null where nothing has. */
+  readonly onReview: (() => void) | null;
 }
 
 function option<Setting extends SkillSetting>(
   setting: Setting,
   description: string,
 ): SkillSettingOption<Setting> {
-  return { setting, description, off: false };
+  return { setting, description, off: false, onReview: null };
 }
 
 const AGENTS_AT_ONCE = "Agents change it at once.";
@@ -155,6 +157,7 @@ export const NEW_FOLLOWED_SKILL_OPTIONS = [
 export function whileWaiting(
   options: readonly SkillSettingOption<SkillMode>[],
   waiting: readonly WaitingChange[],
+  onReview: (change: WaitingChange) => void,
 ): readonly SkillSettingOption<SkillMode>[] {
   const change = waiting.at(0);
   if (change === undefined) return options;
@@ -165,6 +168,7 @@ export function whileWaiting(
       ? {
           ...each,
           off,
+          onReview: off ? () => onReview(change) : null,
           description: off
             ? DECIDE_FIRST
             : each.description.replace(

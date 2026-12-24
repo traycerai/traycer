@@ -17,6 +17,7 @@ interface LaneSelection {
   readonly selectedCount: number;
   readonly onlySelected: OnlySelectedArtifact | null;
   readonly cancelSelection: () => void;
+  readonly readSelectionRevision: () => number;
 }
 
 export interface SidebarIndexTree {

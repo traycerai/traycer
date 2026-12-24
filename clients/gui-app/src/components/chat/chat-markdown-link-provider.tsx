@@ -1,3 +1,4 @@
+import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
@@ -13,6 +14,7 @@ import {
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
+  artifactLinkAwaitingRecords,
   buildChatLinkPolicy,
   peekChatLinkTile,
   type ChatLinkPolicyDeps,
@@ -150,8 +152,21 @@ export function ChatMarkdownLinkProvider({
             toast("Can't reach the computer this file is on");
           else toast("This file is unavailable");
         };
+        const reportLoading = (): void => {
+          toast("Loading artifacts…");
+        };
         if (runChatLink === null) {
-          reportFailure();
+          if (
+            artifactLinkAwaitingRecords(
+              epicHandle,
+              artifactEpicIdFromLinkPath(link.path),
+            )
+          ) {
+            supersedePendingFileLink();
+            reportLoading();
+          } else {
+            reportFailure();
+          }
           return true;
         }
         return runChatLink(link, {
@@ -166,12 +181,14 @@ export function ChatMarkdownLinkProvider({
             token === clickTokenRef.current && isCurrentView(),
           isWorkspaceBindingCurrent,
           onAsyncFailure: reportFailure,
+          onArtifactLoading: reportLoading,
           onFileMissing: () => toast("This file isn't there anymore"),
         });
       },
     }),
     [
       computerOutOfReach,
+      epicHandle,
       isCurrentView,
       isWorkspaceBindingCurrent,
       runChatLink,

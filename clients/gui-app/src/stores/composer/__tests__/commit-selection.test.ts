@@ -546,3 +546,82 @@ describe("composer fallback order when saved harness is unavailable", () => {
     expect(legacyHostStore.getState().selection.harnessId).toBe("antigravity");
   });
 });
+
+describe("a pick made while another agent is shown in place of the person's", () => {
+  beforeEach(resetMemory);
+
+  /** Codex picked, with `codexAvailable` saying whether the host can run it. */
+  function codexPick(codexAvailable: boolean) {
+    const store = createComposerToolbarStore({
+      purpose: "run",
+      reasoningFallback: "model-default",
+      seedKey: "seed-swap",
+      values: {
+        ultracode: false,
+        permission: "supervised",
+        selection: {
+          harnessId: "codex",
+          modelSlug: "gpt-5",
+          profileId: "profile-a",
+        },
+        reasoning: "high",
+        serviceTier: "",
+      },
+      onSettingsChange: null,
+      chatLineCarriesAutoMode: null,
+      ultracodeCarried: false,
+      hostId: HOST_A,
+    });
+    const shownHarnessId = codexAvailable ? "codex" : "claude";
+    store.getState().setCatalog({
+      ...settledCatalog(
+        shownHarnessId,
+        // An agent shown in place of the pick is shown with no account.
+        codexAvailable ? "profile-a" : null,
+        codexAvailable
+          ? [model("codex", "gpt-5")]
+          : [model("claude", "opus-4"), model("claude", "sonnet-4.5")],
+      ),
+      harnesses: [
+        harness("claude"),
+        { ...harness("codex"), available: codexAvailable },
+      ],
+    });
+    expect(store.getState().selection.harnessId).toBe(shownHarnessId);
+    const picks: unknown[] = [];
+    store.setState({ onExplicitPick: (pick) => picks.push(pick) });
+    return { store, picks };
+  }
+
+  it("reports the shown agent with a model picked on it", () => {
+    const { store, picks } = codexPick(false);
+
+    commitSelection(store, "claude", "sonnet-4.5", null);
+
+    expect(picks).toEqual([
+      expect.objectContaining({ harnessId: "claude", model: "sonnet-4.5" }),
+    ]);
+  });
+
+  it("reports the shown agent and its model with an account picked on it", () => {
+    const { store, picks } = codexPick(false);
+
+    commitProfileSelection(store, "profile-b");
+
+    expect(picks).toEqual([
+      expect.objectContaining({
+        harnessId: "claude",
+        model: "opus-4",
+        profileId: "profile-b",
+      }),
+    ]);
+  });
+
+  it("reports only the account when the person's own agent is shown", () => {
+    const { store, picks } = codexPick(true);
+
+    commitProfileSelection(store, "profile-b");
+
+    expect(picks).toEqual([{ profileId: "profile-b" }]);
+  });
+});

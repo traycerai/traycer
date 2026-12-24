@@ -1480,9 +1480,11 @@ describe("open-session durability status in the connection pill", () => {
         const button = await screen.findByRole("button", {
           name: "Create comment",
         });
-        expect(pill().getAttribute("aria-label") === "All changes synced").toBe(
-          statusFirst,
-        );
+        await waitFor(() => {
+          expect(
+            pill().getAttribute("aria-label") === "All changes synced",
+          ).toBe(statusFirst);
+        });
 
         fireEvent.click(button);
         await waitFor(() => {
@@ -1537,6 +1539,7 @@ describe("open-session durability status in the connection pill", () => {
 
       try {
         renderStatus(handle, <CommentWriteButton client={client} />);
+        await waitForSyncedPill();
         fireEvent.click(
           await screen.findByRole("button", { name: "Create comment" }),
         );
@@ -1578,6 +1581,7 @@ describe("open-session durability status in the connection pill", () => {
         expect(notice.duration).toBeUndefined();
         expect(handle.store.getState().poolCommentWrites.size).toBe(0);
         if (!detach) {
+          await waitForSyncedPill();
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");
         }
       } finally {

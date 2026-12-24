@@ -28,6 +28,7 @@ const BODY_METHOD = "artifact.subscribe";
 const BODY_MOVED = Symbol("bodyMoved");
 type ExportFrame = EpicIndexExportSelectionServerFrameV10;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
+type ExportBodyIdentity = Pick<ExportEntry, "artifactId" | "authorityEpoch">;
 type ExportStreamClient = IStreamClient<HostStreamRpcRegistry>;
 type BodyVersions = HostStreamRpcRegistry[typeof BODY_METHOD][1]["versions"];
 const BODY_VERSIONS: Readonly<
@@ -159,7 +160,7 @@ function openPlan(
 }
 
 function markdownFromSeed(
-  entry: ExportEntry,
+  entry: ExportBodyIdentity,
   bytes: Uint8Array | null,
   seededFromOffer: true | undefined,
 ): string | null {
@@ -178,7 +179,7 @@ function markdownFromSeed(
 async function readBody(
   client: ExportStreamClient,
   epicId: string,
-  entry: ExportEntry,
+  entry: ExportBodyIdentity,
   signal: AbortSignal,
 ): Promise<string | null> {
   const request = {
@@ -205,7 +206,7 @@ type BodyRead = string | null | typeof BODY_MOVED;
 
 function waitForBody(
   session: IStreamSession,
-  entry: ExportEntry,
+  entry: ExportBodyIdentity,
   signal: AbortSignal,
 ): Promise<BodyRead> {
   const result = Promise.withResolvers<BodyRead>();
@@ -305,6 +306,29 @@ async function consumeEntry({
     parentId: frame.parentId,
     markdown,
   });
+}
+
+export async function readSingleIndexedArtifactExport(input: {
+  readonly client: ExportStreamClient;
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly authorityEpoch: string;
+  readonly title: string;
+  readonly signal: AbortSignal;
+}): Promise<IndexedArtifactExport> {
+  const { client, epicId, artifactId, authorityEpoch, title, signal } = input;
+  const markdown = await readBody(
+    client,
+    epicId,
+    { artifactId, authorityEpoch },
+    signal,
+  );
+  return {
+    artifacts: [{ id: artifactId, title, parentId: null, markdown }],
+    planned: 1,
+    read: markdown === null ? 0 : 1,
+    skipped: markdown === null ? 1 : 0,
+  };
 }
 
 export async function readIndexedArtifactExport(args: {

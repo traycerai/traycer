@@ -48,14 +48,18 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.dir };
 });
 
+const sdk = vi.hoisted(() => ({ startsClient: false }));
+
 // The real module with only `init` replaced, so the captured `transport`
-// factory is the one the CLI would hand the client.
+// factory is the one the CLI would hand the client. A case that needs the
+// client itself has `init` start it too.
 vi.mock("@sentry/node", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@sentry/node")>();
   return {
     ...actual,
-    init: (options: CapturedInitOptions) => {
+    init: (options: CapturedInitOptions & NodeOptions) => {
       captured.push(options);
+      if (sdk.startsClient) actual.init(options);
     },
   };
 });
@@ -113,6 +117,19 @@ const spoolFolder = (): string =>
 
 const MARKER = (): string => join(hostHomeDir(config.environment), "host-kind");
 
+function eventIdIn(envelopeLine: string | undefined): string {
+  const parsed: unknown = JSON.parse(envelopeLine ?? "null");
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("event_id" in parsed) ||
+    typeof parsed.event_id !== "string"
+  ) {
+    throw new Error("the envelope line carries no event_id");
+  }
+  return parsed.event_id;
+}
+
 beforeAll(async () => {
   ingest = await startLocalIngest();
 });
@@ -130,6 +147,7 @@ afterAll(async () => {
 
 afterEach(() => {
   captured.length = 0;
+  sdk.startsClient = false;
   rmSync(dirname(dataLocationRecordPath(osHome.dir)), {
     recursive: true,
     force: true,
@@ -337,4 +355,44 @@ describe("CLI Sentry init", () => {
       expect(captured).toHaveLength(1);
     },
   );
+
+  it("gives two reports that enter with one event_id two different ids", async () => {
+    const dsn = "https://public@sentry.invalid/1";
+    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", dsn);
+    vi.stubEnv("TRAYCER_SANDBOX", "1");
+    sdk.startsClient = true;
+    const sentry = await import("../sentry");
+    const client = await import("@sentry/node");
+    sentry.selectSandboxReportSpool(config.environment);
+    const repeated = "a".repeat(32);
+
+    try {
+      client.captureEvent({ event_id: repeated, message: "first" });
+      client.captureEvent({ event_id: repeated, message: "second" });
+      await client.flush(5_000);
+    } finally {
+      await client.close(2_000);
+    }
+
+    const spool = await import("@traycer/protocol/config/crash-report-spool");
+    const folder = spool.crashReportSpoolDir(hostHomeDir(config.environment));
+    const entries = await spool.listSpooledCrashReports(folder, Date.now());
+    const ids = await Promise.all(
+      entries.map(async (entry) => {
+        const record = await spool.readSpooledCrashReport(folder, entry, [dsn]);
+        if (record?.kind !== "deliver") {
+          throw new Error("expected a record the host would deliver");
+        }
+        const [header, , payload] = Buffer.from(record.body)
+          .toString("utf8")
+          .split("\n");
+        const id = eventIdIn(header);
+        expect(eventIdIn(payload)).toBe(id);
+        expect(id).toMatch(/^[0-9a-f]{32}$/);
+        return id;
+      }),
+    );
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
 });

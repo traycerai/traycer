@@ -333,6 +333,26 @@ describe("runner Sentry capture", () => {
     expect(process.exitCode).toBe(1);
   });
 
+  // The refusal can name the person's team, which must not leave the machine.
+  it("does not capture a config save refused on a team's computer", async () => {
+    const { CLI_ERROR_CODES, CliError } = await import("../errors");
+
+    await runThrowing(
+      new CliError({
+        code: CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+        message:
+          "This computer belongs to Acme. Change this in Settings \u25B8 Acme.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    expect((terminalEnvelope()?.error as Record<string, unknown>).code).toBe(
+      "E_CONFIG_TEAM_HOST",
+    );
+  });
+
   // The rest of the updater's user-controlled refusals, swept once against
   // the same classifier. Each reports a state of the install or of the
   // request - a version the rolling feed never had, no recorded install, a
