@@ -60,6 +60,20 @@ async function settleAnimations(target: Locator): Promise<void> {
   });
 }
 
+/** How far the Settings pane itself scrolls. */
+async function paneOverflow(surface: Locator): Promise<number> {
+  return surface
+    .locator("[data-settings-panel-pane]")
+    .evaluate((element) => element.scrollHeight - element.clientHeight);
+}
+
+async function openCleanupHistory(page: Page): Promise<void> {
+  await page.evaluate(`(async () => {
+    const { useWorktreeCleanupViewStore } = await import("/src/stores/settings/worktree-cleanup-view-store.ts");
+    useWorktreeCleanupViewStore.getState().openHistory(null);
+  })()`);
+}
+
 /** The list keeps 40% of the window, and the pane scrolls to reach its row. */
 async function expectScrollableList(
   surface: Locator,
@@ -69,12 +83,7 @@ async function expectScrollableList(
   expect((await boxOf(list)).height).toBeGreaterThanOrEqual(
     windowHeight * 0.4 - 1,
   );
-  const pane = surface.locator("[data-settings-panel-pane]");
-  expect(
-    await pane.evaluate(
-      (element) => element.scrollHeight - element.clientHeight,
-    ),
-  ).toBeGreaterThan(0);
+  expect(await paneOverflow(surface)).toBeGreaterThan(0);
   const row = surface.getByTestId("worktree-row");
   await row.scrollIntoViewIfNeeded();
   await expect(row).toBeInViewport();
@@ -256,6 +265,32 @@ test.describe("desktop window", () => {
     await page.setViewportSize({ width: 1280, height: 480 });
     await settleAnimations(modal);
     await expectScrollableList(modal, 480);
+  });
+
+  test("a long cleanup history scrolls under its back button", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openLocal(page, "worktrees");
+    const modal = frame(page);
+    await expect(modal.getByTestId("worktree-row")).toBeInViewport();
+    await openCleanupHistory(page);
+    await settleAnimations(modal);
+    const rows = modal.getByTestId("worktree-cleanup-history-runs");
+    await rows.getByRole("button").last().scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: test.info().outputPath("worktrees-cleanup-history.png"),
+    });
+    await expect(rows.getByRole("button").last()).toBeInViewport();
+    await expect(
+      modal.getByRole("button", { name: "Back to worktrees" }),
+    ).toBeInViewport();
+    expect(await paneOverflow(modal)).toBe(0);
+
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await settleAnimations(modal);
+    const history = modal.getByTestId("worktree-cleanup-history-scroll");
+    expect((await boxOf(history)).height).toBeGreaterThanOrEqual(480 * 0.4 - 1);
   });
 
   test("Settings modal opens Worktrees as its own page", async ({ page }) => {

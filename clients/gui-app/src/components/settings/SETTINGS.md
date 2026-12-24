@@ -1085,8 +1085,9 @@ Account; the rest is the app itself.
   the other showed. Picking a sandbox does not wake it. With no other host to
   choose the picker is absent, unless a host list failed to load beside the
   host shown. **Manage hosts…** ends its list and opens Hosts. Nothing of
-  the page mounts until a host is known. The list keeps at least 40% of the
-  window's height; in a window too short for that the page scrolls.
+  the page mounts until a host is known. The list, and the cleanup history in
+  its place, scroll on their own and keep at least 40% of the window's height;
+  in a window too short for that the page scrolls.
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
