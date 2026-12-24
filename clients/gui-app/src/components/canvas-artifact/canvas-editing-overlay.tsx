@@ -1,3 +1,4 @@
+import { followInsertedIds } from "@/lib/comments/board-file-order";
 import { CanvasCommentAction } from "./canvas-comments";
 import {
   type AnchoredDraftOwner,
@@ -26,6 +27,7 @@ import {
   type RetypeField,
   type RetypeRequest,
 } from "./canvas-retype-fields";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import { useCanvasEditComputerNeeded } from "./use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
@@ -34,6 +36,8 @@ import {
 } from "./canvas-inline-text-edit";
 import { selectCanvasParentElement } from "./canvas-select-parent";
 
+/** The request to retype what is selected, also where the page took in another
+ * edit since. */
 function currentRetype(
   selection: CanvasSelection | null,
   entry: CanvasSelectionFrame,
@@ -44,14 +48,19 @@ function currentRetype(
     selection === null ||
     request === null ||
     request.generation !== generation ||
-    request.sha256 !== selection.servedSha256 ||
-    entry.sha256 !== request.sha256 ||
+    request.sha256 === null ||
+    entry.sha256 !== selection.servedSha256 ||
     entry.bridge === null ||
-    entry.bridge !== request.bridge ||
-    !sameCanvasElement(request.element, selection.element)
+    entry.bridge !== request.bridge
   )
     return null;
-  return request;
+  const asked = followInsertedIds(
+    { ...selection, servedSha256: request.sha256, element: request.element },
+    selection.servedSha256,
+  );
+  return asked !== null && sameCanvasElement(asked.element, selection.element)
+    ? request
+    : null;
 }
 
 /** The field a request opens, or `null` where its text cannot be retyped. */
@@ -135,6 +144,7 @@ export function CanvasEditingOverlay(
     readonly scope: CanvasAnnotationScope;
     readonly boardPath: string;
     readonly registry: CanvasFrameRegistry;
+    readonly revisions: LiveBoardRevisions;
     /** See `CanvasSelectionOverlay`'s `pointerInPage`. */
     readonly pointerInPage: boolean;
     readonly onPick: (path: string, point: { x: number; y: number }) => void;
@@ -180,7 +190,7 @@ export function CanvasEditingOverlay(
       opened={commenting ? null : opened}
       artifactId={props.scope.artifactId}
       boardPath={boardPath}
-      registry={registry}
+      revisions={props.revisions}
     />
   );
   if (commenting)

@@ -24,6 +24,7 @@ interface PlayProbe {
   readonly releaseBoardReloadRead: () => void;
   readonly isBoardReloadReadComplete: () => boolean;
   readonly publishStampedBoardA: () => boolean;
+  readonly changeStylesheet: () => void;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -32,6 +33,15 @@ interface PlayProbe {
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
+}
+/** What board A's page on screen showed, sampled on every painted frame. */
+interface ShownNames {
+  readonly names: readonly string[];
+  readonly blankFrames: number;
+}
+interface NameWatcherWindow extends Window {
+  __boardNames?: WeakMap<MessageEventSource, string>;
+  __shownNames?: () => ShownNames;
 }
 interface PinWatchResult {
   readonly frames: number;
@@ -1869,6 +1879,144 @@ test.describe("existing pins while a board's text reloads", () => {
     ).toBeVisible();
     await expect(existingPin).toBeVisible();
     expect(await tokenOf(page, "A")).toBe(tokenBefore);
+  });
+});
+
+/**
+ * Double-clicks the element of board A that `selector` names, where it is drawn
+ * on the scaled canvas: the edit shield over the board takes the pointer, so
+ * the press is made at the point rather than on the element.
+ */
+async function doubleClickOnBoardA(
+  page: Page,
+  selector: string,
+): Promise<void> {
+  const frameBox = await page.locator('iframe[title="A"]').boundingBox();
+  if (frameBox === null) throw new Error("board A has no box");
+  const target = await board(page, "A")
+    .locator(selector)
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+        viewportWidth: innerWidth,
+      };
+    });
+  const scale = frameBox.width / target.viewportWidth;
+  await page.mouse.dblclick(
+    frameBox.x + target.x * scale,
+    frameBox.y + target.y * scale,
+  );
+}
+
+/**
+ * Has every board page tell the app's window what its name reads, each time
+ * that changes: the window cannot read into a sandboxed page.
+ */
+async function hearBoardNames(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    if (window === window.top) {
+      const names = new WeakMap<MessageEventSource, string>();
+      (window as NameWatcherWindow).__boardNames = names;
+      window.addEventListener("message", (event) => {
+        const data: unknown = event.data;
+        if (
+          event.source !== null &&
+          typeof data === "object" &&
+          data !== null &&
+          "boardName" in data &&
+          typeof data.boardName === "string"
+        )
+          names.set(event.source, data.boardName);
+      });
+      return;
+    }
+    const tell = (): void => {
+      const name = document.querySelector('[data-tid="name"]');
+      if (name !== null)
+        window.parent.postMessage({ boardName: name.textContent }, "*");
+    };
+    new MutationObserver(tell).observe(document, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+}
+
+test.describe("a retyped text", () => {
+  test("shows at once on the same page, and a board loading again never shows the old one", async ({
+    page,
+  }) => {
+    await hearBoardNames(page);
+    await open(page);
+    const token = await tokenOf(page, "A");
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const name = board(page, "A").locator('[data-tid="name"]');
+
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.fill("Renamed");
+    await field.press("Enter");
+    await expect(name).toHaveText("Renamed");
+    await expect(field).toHaveCount(0);
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    await page.evaluate(() => {
+      const watcher = window as NameWatcherWindow;
+      const names = new Set<string>();
+      let blankFrames = 0;
+      const sample = () => {
+        const frame =
+          document.querySelector<HTMLIFrameElement>('iframe[title="A"]');
+        const source = frame?.contentWindow ?? null;
+        const shown =
+          source === null ? undefined : watcher.__boardNames?.get(source);
+        if (
+          frame === null ||
+          shown === undefined ||
+          shown === "" ||
+          getComputedStyle(frame).visibility !== "visible"
+        )
+          blankFrames += 1;
+        else names.add(shown);
+        requestAnimationFrame(sample);
+      };
+      sample();
+      watcher.__shownNames = () => ({ names: [...names], blankFrames });
+    });
+    const shownNames = () =>
+      page.evaluate(() => (window as NameWatcherWindow).__shownNames?.());
+
+    // The board is loaded again for the stylesheet, from the file as it was
+    // reported before the text.
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.changeStylesheet(),
+    );
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll("iframe")).some(
+        (frame) =>
+          frame instanceof HTMLIFrameElement &&
+          frame.contentWindow !== null &&
+          (window as NameWatcherWindow).__boardNames?.get(
+            frame.contentWindow,
+          ) === "A",
+      ),
+    );
+    await nextFrames(page, 30);
+    expect(await shownNames()).toEqual({ names: ["Renamed"], blankFrames: 0 });
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    expect(
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.publishStampedBoardA(),
+      ),
+    ).toBe(true);
+    // The page of the text's version takes the screen: its script ran anew.
+    await expect.poll(() => tokenOf(page, "A")).not.toBe(token);
+    await nextFrames(page, 6);
+    expect(await shownNames()).toEqual({ names: ["Renamed"], blankFrames: 0 });
   });
 });
 

@@ -5,6 +5,7 @@ import type {
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { BoardStillSavingError } from "@/lib/comments/board-file-order";
 import { MAY_BE_IN_FILE } from "./artboard-edit-refusals";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import { useArtboardEdit } from "./use-artboard-edit";
 import {
   isSelectedOnCanvas,
@@ -39,10 +40,13 @@ function canvasEditFailureMessage(mayBeSaved: boolean): string {
     : "The change could not be saved. Try again.";
 }
 
-export function useCanvasEditAction(artifactId: string) {
+export function useCanvasEditAction(
+  artifactId: string,
+  revisions: LiveBoardRevisions,
+) {
   // An edit can outlive the control that sent it, so the save runs even after
   // unmount; only its message is then moot.
-  const mutation = useArtboardEdit(artifactId);
+  const mutation = useArtboardEdit(artifactId, revisions);
   const [message, setMessage] = useState<string | null>(null);
   const attempt = async (
     selection: CanvasSelection,
