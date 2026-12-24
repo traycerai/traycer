@@ -20,6 +20,7 @@ import type {
 import {
   sandboxCharge,
   sandboxMinutes,
+  sandboxTotalNote,
 } from "@/lib/factory-dashboard/dashboard-sandbox-figures";
 import { openSandboxUsage } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { cn } from "@/lib/utils";
@@ -34,15 +35,11 @@ export function DashboardSandboxList(props: {
   const { view, paging } = props;
   const { rows } = view;
   const firstRead = view.loading && rows.length === 0;
+  const totalNote = sandboxTotalNote(view);
   return (
     <div className="flex flex-col gap-2" data-testid="dashboard-sandbox-list">
       {firstRead ? <DashboardListLoading lines="two" /> : null}
-      {view.unavailable && !view.loading ? (
-        <p className={MUTED_TEXT}>Sandbox usage unavailable.</p>
-      ) : null}
-      {view.catchingUp ? (
-        <p className={MUTED_TEXT}>Sandbox charges are still catching up.</p>
-      ) : null}
+      {totalNote === null ? null : <p className={MUTED_TEXT}>{totalNote}</p>}
       {rows.length === 0 ? null : (
         <SandboxTable rows={rows} loading={view.loading} />
       )}

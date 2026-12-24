@@ -1,5 +1,12 @@
 /* oxlint-disable react/only-export-components -- Browser fixture keeps its components with the page that renders them. */
 import { useEffect, useState, type ReactNode } from "react";
+import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
+import type {
+  SandboxFetchResult,
+  SandboxListFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -9,6 +16,7 @@ import {
   type FactoryDashboardTab,
   type FactoryWidgetV2,
 } from "@traycer/protocol/host/factory-dashboard";
+import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -41,6 +49,7 @@ import {
   SharedTaskHostsContext,
   type SharedTaskHosts,
 } from "@/hooks/epic/task-shared-reads-context";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import {
   EpicSessionContext,
@@ -51,6 +60,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 import { emptyWorkspaceContext } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  clearSandboxUsage,
+  useSandboxUsageNavigation,
+} from "@/stores/sandboxes/sandbox-usage-navigation";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -92,7 +105,23 @@ const PARAMS = new URLSearchParams(window.location.search);
 const VIEW_TAB_ID = useEpicCanvasStore
   .getState()
   .openEpicTab(DASHBOARD_EPIC_ID, DASHBOARD_TASK_TITLE);
-const VIEWER_ID = "dashboard-viewer";
+const TOKEN = "fixture";
+const PERSON = createAuthenticatedUserFixture(undefined);
+const VIEWER_ID = PERSON.user.id;
+
+/** The person's own names for the sandboxes the fixture charges for. */
+const SANDBOXES = [
+  sandboxSummaryFixture({
+    id: "sandbox-alpha",
+    hostId: "host-alpha",
+    displayName: "sandbox-main",
+  }),
+  sandboxSummaryFixture({
+    id: "sandbox-beta",
+    hostId: "host-beta",
+    displayName: "sandbox-tests",
+  }),
+];
 
 useAuthStore.setState({
   status: "signed-in",
@@ -377,8 +406,29 @@ useAgentActivityStore.setState({
   ]),
 });
 
+/** Signed in, so the person's sandboxes are listed by name. */
+class PageRunnerHost extends MockRunnerHost {
+  override validateAuthTokenIdentity(): Promise<AuthIdentityValidationResult> {
+    return Promise.resolve({ kind: "valid", user: PERSON });
+  }
+  override listSandboxes(): Promise<SandboxListFetchResult> {
+    return Promise.resolve({ kind: "ok", response: { sandboxes: SANDBOXES } });
+  }
+  override getSandbox(
+    _bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    const sandbox = SANDBOXES.find((entry) => entry.id === sandboxId);
+    return Promise.resolve(
+      sandbox === undefined
+        ? { kind: "unauthorized" }
+        : { kind: "ok", sandbox },
+    );
+  }
+}
+
 const queryClient = createPageQueryClient();
-const runnerHost = new MockRunnerHost({
+const runnerHost = new PageRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: {
@@ -395,6 +445,10 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
+const signedIn = runnerHost.tokenStore.signIn(
+  { token: TOKEN, refreshToken: "fixture-refresh" },
+  credentialsIdentityFromAuthenticatedUser(PERSON),
+);
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-dashboard",
   extra: TASK.handlers,
@@ -414,6 +468,7 @@ window.__taskDashboard = {
 
 function InDialog(): ReactNode {
   const [open, setOpen] = useState(false);
+  const sandbox = useSandboxUsageNavigation((state) => state.request);
   return (
     <main className="p-6">
       <button type="button" onClick={() => setOpen(true)}>
@@ -428,8 +483,8 @@ function InDialog(): ReactNode {
           open={open}
           onOpenChange={setOpen}
           initialTabId={PARAMS.get("open")}
-          sandboxId={null}
-          onSandboxBack={() => undefined}
+          sandboxId={sandbox?.sandboxId ?? null}
+          onSandboxBack={clearSandboxUsage}
         />
       ) : null}
     </main>
@@ -463,35 +518,40 @@ function InTile(): ReactNode {
   );
 }
 
-/** Holds the page back until the tile's own client may ask its computer. */
+/** Holds the page back until its person is known to every client it uses. */
 function SignedInHost(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (ready || binding === null) return;
-    const unsubscribe = binding.hostClient.onChange(() => setReady(true));
+    const unsubscribe = binding.hostClient.onChange(() => {
+      void signedIn.then(() => setReady(true));
+    });
     binding.hostClient.setRequestContext(
-      createRendererContextFixture({ bearerToken: "fixture" }),
+      createRendererContextFixture({ bearerToken: TOKEN }),
     );
     return unsubscribe;
   }, [binding, ready]);
   return ready ? props.children : null;
 }
 
-/** The task's own computer, without which its sandbox charges are unread. */
+/** Its computers, without which the task's sandbox charges are unread. */
 const TASK_HOSTS: SharedTaskHosts = {
   epicId: DASHBOARD_EPIC_ID,
   view: {
     kind: "hosts",
     hosts: [
-      {
-        hostId: DASHBOARD_HOST_ID,
-        label: "Studio",
-        principal: { kind: "user", id: "dashboard-person" },
-        reach: "same_principal",
-        sandboxEnd: null,
-      },
-    ],
+      { hostId: DASHBOARD_HOST_ID, label: "Studio" },
+      ...SANDBOXES.map(({ hostId, displayName }) => ({
+        hostId,
+        label: displayName,
+      })),
+    ].map((host) => ({
+      ...host,
+      principal: { kind: "user", id: VIEWER_ID },
+      reach: "same_principal",
+      sandboxEnd: null,
+    })),
   },
 };
 
@@ -507,6 +567,7 @@ mountFixturePage(() => (
           <SharedTaskHostsContext value={TASK_HOSTS}>
             <SignedInHost>
               {PARAMS.get("surface") === "tile" ? <InTile /> : <InDialog />}
+              <ChatUsageDialog />
             </SignedInHost>
           </SharedTaskHostsContext>
         </TabHostContext>

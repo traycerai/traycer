@@ -9,6 +9,9 @@ import { useChatUsageDialogStore } from "@/stores/chats/chat-usage-dialog-store"
 interface AgentCostProps {
   readonly agentId: string;
   readonly fallback: string;
+  /** The workers its row counts in, whose turns are not its own. */
+  readonly workerCount: number;
+  /** `null` in a list without the cost, where words open the same usage. */
   readonly cost: ReactNode;
 }
 
@@ -28,7 +31,7 @@ export function DashboardAgentCost(props: AgentCostProps): ReactNode {
 function AgentCostButton(
   props: AgentCostProps & { readonly client: HostClient<HostRpcRegistry> },
 ): ReactNode {
-  const { agentId, fallback } = props;
+  const { agentId, cost, fallback, workerCount } = props;
   const { epicId, hostId } = useDashboardTabScope();
   const openUsage = useChatUsageDialogStore((state) => state.open);
   const { data } = useEpicChatTitleQuery({
@@ -41,9 +44,10 @@ function AgentCostButton(
   return (
     <Button
       type="button"
-      variant="name-link"
-      size="inline"
+      variant={cost === null ? "underlined" : "name-link"}
+      size={cost === null ? "inline-xs" : "inline"}
       data-testid={`dashboard-agent-cost-${agentId}`}
+      data-usage-export-exclude={cost === null ? "" : undefined}
       onClick={() =>
         openUsage({
           hostId,
@@ -51,11 +55,18 @@ function AgentCostButton(
           chatTitle,
           epicId,
           ownerUserId: null,
+          workersLeftOut: workerCount,
         })
       }
     >
-      {props.cost}
-      <span className="sr-only">, usage per turn</span>
+      {cost === null ? (
+        "Usage per turn"
+      ) : (
+        <>
+          {cost}
+          <span className="sr-only">, usage per turn</span>
+        </>
+      )}
     </Button>
   );
 }

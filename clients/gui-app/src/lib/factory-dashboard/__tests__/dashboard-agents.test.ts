@@ -35,8 +35,14 @@ describe("an agent's cost figures", () => {
       each: "—",
     },
     {
-      name: "no usage at all",
+      name: "turns that reported no usage",
       figures: { costUsd: 0, tokens: 0 },
+      cost: "—",
+      each: "—",
+    },
+    {
+      name: "no usage at all",
+      figures: { costUsd: 0, tokens: 0, turns: 0 },
       cost: "$0.00*",
       each: "$0.00*",
     },
@@ -122,7 +128,7 @@ describe("the list a computer without work figures draws", () => {
     },
   ];
 
-  it("holds each chat's tokens and cost, and no work figure", () => {
+  it("holds each chat's turns, tokens and cost, and no work figure", () => {
     const base = response({ servedBy: "cloud", hostBuckets: [] });
     const list = agentListFromUsage({
       ...base,
@@ -140,8 +146,8 @@ describe("the list a computer without work figures draws", () => {
         entry.turns,
       ]),
     ).toEqual([
-      ["thread", "thread", 2, 100, 2, null, null],
-      ["unpriced", null, 0, 100, null, null, null],
+      ["thread", "thread", 2, 100, 2, null, 1],
+      ["unpriced", null, 0, 100, null, null, 1],
     ]);
   });
 });

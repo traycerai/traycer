@@ -1,15 +1,12 @@
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query";
-import {
-  useTaskSandboxRows,
-  type TaskSandboxRows,
-} from "@/hooks/sandboxes/use-task-sandbox-rows";
+import { useTaskSandboxRows } from "@/hooks/sandboxes/use-task-sandbox-rows";
 import {
   taskSandboxReporting,
   useTaskSandboxList,
 } from "@/hooks/usage-analytics/use-task-sandbox-list";
 import {
+  readableSummary,
   useTaskSandboxView,
   type TaskSandboxView,
 } from "@/hooks/usage-analytics/use-task-sandbox-view";
@@ -41,7 +38,6 @@ export function useDashboardSandboxes(
   const { client, epicId, hostId, open, range } = useDashboardTabScope();
   const version = useHostMethodSchemaVersion(hostId, METHOD);
   const taskData = useTaskSandboxRows(epicId);
-  const readable = useSandboxReadsEnabled();
   const list = useTaskSandboxList({
     client,
     epicId,
@@ -63,7 +59,10 @@ export function useDashboardSandboxes(
   });
   return {
     view,
-    without: withoutView(taskData, readable, list.loading),
+    without: withoutView({
+      loading: list.loading || taskData.listPending,
+      read: known && readableSummary(list.summary) !== null,
+    }),
     hasNone:
       known &&
       taskData.taskRows.length === 0 &&
@@ -74,15 +73,11 @@ export function useDashboardSandboxes(
   };
 }
 
-function withoutView(
-  taskData: TaskSandboxRows,
-  readable: boolean,
-  loading: boolean,
-): DashboardSandboxes["without"] {
-  if (loading) return "loading";
-  if (taskData.membershipResolved && taskData.listAvailable)
-    return "no charges";
-  return !readable || taskData.listError || taskData.hosts.kind === "error"
-    ? "unavailable"
-    : "loading";
+/** Only charges that were read can say there were none. */
+function withoutView(charges: {
+  readonly loading: boolean;
+  readonly read: boolean;
+}): DashboardSandboxes["without"] {
+  if (charges.loading) return "loading";
+  return charges.read ? "no charges" : "unavailable";
 }

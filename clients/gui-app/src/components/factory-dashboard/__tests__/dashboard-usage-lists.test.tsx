@@ -10,11 +10,13 @@ import {
   tabOf,
   widget,
 } from "@/components/factory-dashboard/__tests__/dashboard-usage-setup";
+import { mocks } from "@/components/epic-canvas/panels/__tests__/epic-usage-dialog-harness";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import { DASHBOARD_EPIC_ID } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import { DASHBOARD_HOST_ID } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
@@ -43,6 +45,11 @@ const AGENT_LIST = agentsWidget(
   0,
 );
 
+const SANDBOX_TABLE = sandboxesWidget(
+  { visualization: "table", query: { sortBy: "charge", limit: 10 } },
+  0,
+);
+
 const TWELVE = [3, 11, 7, 1, 12, 5, 9, 2, 10, 4, 8, 6];
 
 async function agentRowNamed(agentId: string): Promise<HTMLElement> {
@@ -66,30 +73,94 @@ async function sandboxButton(name: string): Promise<HTMLElement> {
   return screen.findByRole("button", { name });
 }
 
-describe("an agent's cost", () => {
-  it("opens that agent's own usage, turn by turn", async () => {
+describe("an agent's row", () => {
+  it.each([
+    { columns: ["turns", "cost"] as const, way: "$61.20*, usage per turn" },
+    { columns: ["delivered"] as const, way: "Usage per turn" },
+    { columns: ["turns", "costByDay"] as const, way: "Usage per turn" },
+  ])(
+    "opens that agent's own usage, turn by turn, with $columns",
+    async ({ columns, way }) => {
+      const user = userEvent.setup();
+      const { usage } = openDashboard([
+        tabOf("usage", [
+          agentsWidget({ columns: [...columns], sortBy: "cost", limit: 10 }, 0),
+        ]),
+      ]);
+      const row = await agentRowNamed("agent-canvas");
+      await within(row).findByText("Canvas comments");
+
+      await user.click(within(row).getAllByRole("button", { name: way })[0]);
+
+      const dialog = await screen.findByTestId("chat-usage-dialog");
+      expect(within(dialog).getByText("Usage — Canvas comments")).toBeDefined();
+      // A turn a day in each harness, over the task's hundred days.
+      await user.click(
+        await within(dialog).findByRole("button", { name: "Show 200 turns" }),
+      );
+      expect(within(dialog).getByTestId("usage-turn-drilldown")).toBeDefined();
+      expect(usage.mock.calls.map(([request]) => request.chatId)).toContain(
+        "agent-canvas",
+      );
+    },
+  );
+
+  it.each([
+    { workerCount: 0, says: null },
+    { workerCount: 1, says: "Its worker's usage is not included." },
+    { workerCount: 4, says: "Its workers' usage is not included." },
+  ])(
+    "with $workerCount workers opens a dialog that says $says",
+    async ({ workerCount, says }) => {
+      const user = userEvent.setup();
+      host.agents = [agentRow("agent-canvas", { workerCount })];
+      openDashboard([tabOf("usage", [AGENT_LIST])]);
+      const row = await agentRowNamed("agent-canvas");
+
+      await user.click(
+        within(row).getAllByRole("button", { name: /usage per turn/ })[0],
+      );
+
+      const dialog = await screen.findByTestId("chat-usage-dialog");
+      expect(dialog.textContent).toContain("full history.");
+      expect(
+        within(dialog).queryByText(/not included/)?.textContent ?? null,
+      ).toBe(
+        says === null
+          ? null
+          : `Cost and token usage for this bot's full history. ${says}`,
+      );
+    },
+  );
+
+  it("names its day bars as weeks once they are weeks", async () => {
     const user = userEvent.setup();
-    const { usage } = openDashboard([tabOf("usage", [AGENT_LIST])]);
-    const row = await agentRowNamed("agent-canvas");
-    await within(row).findByText("Canvas comments");
+    openDashboard([
+      tabOf("usage", [
+        agentsWidget({ columns: ["costByDay"], sortBy: "cost", limit: 1 }, 0),
+      ]),
+    ]);
+    const bars = async () =>
+      within(await widget("agents")).findByRole("img", {
+        name: /cost the most/,
+      });
+    const heading = async () =>
+      within(await widget("agents")).getAllByRole("columnheader")[1]
+        .textContent;
+    expect((await bars()).getAttribute("aria-label")).toMatch(/^Dec \d+ cost/);
+    expect(await heading()).toBe("Cost per day");
 
-    await user.click(
-      within(row).getAllByRole("button", {
-        name: "$61.20*, usage per turn",
-      })[0],
-    );
+    await user.click(screen.getByTestId("dashboard-period"));
+    await user.click(screen.getByRole("menuitemradio", { name: "Whole task" }));
 
-    const dialog = await screen.findByTestId("chat-usage-dialog");
-    expect(within(dialog).getByText("Usage — Canvas comments")).toBeDefined();
-    await user.click(
-      await within(dialog).findByRole("button", { name: "Show 1 turn" }),
-    );
-    expect(within(dialog).getByTestId("usage-turn-drilldown")).toBeDefined();
-    expect(usage.mock.calls.map(([request]) => request.chatId)).toContain(
-      "agent-canvas",
-    );
+    await waitFor(async () => {
+      expect((await bars()).getAttribute("aria-label")).toMatch(/^Week of /);
+    });
+    expect(await heading()).toBe("Cost per week");
   });
+});
 
+describe("an agent's cost", () => {
   it("is a dash, with nothing to press, where the period has no cost to show", async () => {
     host.agents = [
       agentRow("agent-canvas", {
@@ -229,6 +300,101 @@ describe("a task's sandboxes", () => {
     );
     expect(screen.queryByTestId("factory-widget-line")).toBeNull();
   });
+
+  it.each([
+    {
+      name: "their charges could not be read",
+      arrange: () => {
+        host.sandboxes = () => {
+          throw new Error("no answer");
+        };
+      },
+    },
+    {
+      name: "their charges are not kept here",
+      arrange: () => {
+        host.sandboxes = (answer) => ({ ...answer, coverage: "unavailable" });
+      },
+    },
+    {
+      name: "the task's computers may be out of date",
+      arrange: () => {
+        mocks.taskHostsStale = true;
+      },
+    },
+    {
+      name: "nothing answers for the task's computers",
+      arrange: () => {
+        mocks.taskHostsResolved = false;
+      },
+    },
+    {
+      name: "the list that names them could not be read",
+      arrange: () => {
+        mocks.sandboxListError = true;
+      },
+    },
+  ])("are unavailable in a table while $name", async ({ arrange }) => {
+    arrange();
+    openDashboard([tabOf("usage", [SANDBOX_TABLE])]);
+
+    await within(await widget("sandboxes")).findByText(
+      "Sandbox usage unavailable.",
+    );
+  });
+
+  it("are loading in a table until the list that names them is read", async () => {
+    mocks.sandboxListPending = true;
+    const { sandboxes } = openDashboard([tabOf("usage", [SANDBOX_TABLE])]);
+    await waitFor(() => expect(sandboxes).toHaveBeenCalled());
+
+    expect(
+      within(await widget("sandboxes")).getByRole("status", {
+        name: "Loading",
+      }),
+    ).toBeDefined();
+  });
+
+  it.each([
+    {
+      total: "",
+      says: "Sandbox usage unavailable.",
+      answer: (): never => {
+        throw new Error("no answer");
+      },
+    },
+    {
+      total: "$9.00",
+      says: "Sandbox charges are still catching up.",
+      answer: (read: HostSandboxUsageSummaryResponse) => ({
+        ...read,
+        coverage: "partial" as const,
+      }),
+    },
+  ])(
+    'say "$says" on their closed line, and once when it opens',
+    async ({ total, says, answer }) => {
+      const user = userEvent.setup();
+      charge([2, 7]);
+      host.sandboxes = answer;
+      openDashboard([
+        tabOf("usage", [
+          sandboxesWidget(
+            { visualization: "stat", query: { sortBy: "charge", limit: 10 } },
+            0,
+          ),
+        ]),
+      ]);
+      const toggle = await screen.findByTestId("dashboard-sandboxes-toggle");
+
+      await within(toggle).findByText(says);
+      expect(toggle.textContent.match(/\$[\d.]+/)?.[0] ?? "").toBe(total);
+
+      await user.click(toggle);
+
+      expect(screen.getAllByText(says)).toHaveLength(1);
+    },
+  );
 
   it.each([
     { tabId: "usage", visualization: "stat" as const },

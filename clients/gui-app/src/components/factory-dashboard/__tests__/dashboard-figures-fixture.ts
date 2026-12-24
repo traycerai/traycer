@@ -296,13 +296,50 @@ function costOver(days: readonly number[]): number {
   }, 0);
 }
 
+const MODELS = { claude: "claude-sonnet-5", codex: "gpt-5" } as const;
+
+/** A turn a day in each harness, which together cost what the agent did. */
+function turnsOf(
+  agent: FixtureAgent,
+  days: readonly number[],
+): NonNullable<UsageSummaryResponse["summary"]["turnRows"]> {
+  return days.flatMap((daysAgo) =>
+    (["claude", "codex"] as const).map((harnessId, index) => {
+      const usd = agentUsd(agent, costsOf(daysAgo)[harnessId]);
+      return {
+        factId: `turn-${harnessId}-${String(daysAgo)}`,
+        occurredAt: TODAY_START - daysAgo * DAY_MS + (9 + index) * 3_600_000,
+        harnessId,
+        model: MODELS[harnessId],
+        outcome: "completed",
+        usageCompleteness: "measured",
+        tokens: tokensFor(usd),
+        reasoningTokens: null,
+        costUsd: usd,
+        costProvenance: "providerReported",
+        cacheSavingsUsd: null,
+        toolCallCount: 12,
+        toolCallErrorCount: 0,
+      };
+    }),
+  );
+}
+
+/** The task's usage, or that of the one agent a request names. */
 export function usageAnswer(
   request: UsageSummaryRequest,
 ): UsageSummaryResponse {
   const windowDays =
     request.window === "epic" ? TASK_AGE_DAYS : request.windowDays;
   const days = daysOf(windowDays);
-  const usd = costOver(days);
+  const agent =
+    DASHBOARD_AGENTS.find((row) => row.agentId === request.chatId) ?? null;
+  const share = (usd: number): number =>
+    agent === null ? usd : agentUsd(agent, usd);
+  const perDay =
+    agent === null ? { claude: 14, codex: 20 } : { claude: 1, codex: 1 };
+  const usd = share(costOver(days));
+  const factCount = days.length * (perDay.claude + perDay.codex);
   const answer = usageSummaryAnswer({ servedBy: "cloud", hostBuckets: [] });
   return {
     ...answer,
@@ -310,9 +347,18 @@ export function usageAnswer(
       ...answer.summary,
       window: windowOf(windowDays),
       epicId: DASHBOARD_EPIC_ID,
+      chatId: agent?.agentId ?? null,
       totals: {
         ...answer.summary.totals,
-        ...usageFigures(usd, days.length * 34),
+        ...usageFigures(usd, factCount),
+        provenanceSplit: {
+          ...answer.summary.totals.provenanceSplit,
+          providerReported: {
+            costUsd: usd,
+            factCount,
+            tokenCount: tokenCount(usd),
+          },
+        },
       },
       buckets: days.flatMap((daysAgo) => {
         const { codex, claude } = costsOf(daysAgo);
@@ -320,30 +366,31 @@ export function usageAnswer(
           {
             day: dayKey(daysAgo),
             harnessId: "claude",
-            model: "claude-sonnet-5",
-            ...usageFigures(claude, 14),
+            model: MODELS.claude,
+            ...usageFigures(share(claude), perDay.claude),
           },
           {
             day: dayKey(daysAgo),
             harnessId: "codex",
-            model: "gpt-5",
-            ...usageFigures(codex, 20),
+            model: MODELS.codex,
+            ...usageFigures(share(codex), perDay.codex),
           },
         ];
       }),
-      chatBuckets: DASHBOARD_AGENTS.map((agent) => ({
-        chatId: agent.agentId,
+      chatBuckets: DASHBOARD_AGENTS.map((row) => ({
+        chatId: row.agentId,
         epicId: DASHBOARD_EPIC_ID,
-        ...usageFigures(agentUsd(agent, usd), agent.weekTurns),
+        ...usageFigures(agentUsd(row, usd), row.weekTurns),
         lineage:
-          agent.kind === "bot"
-            ? { kind: "bot", workerCount: agent.workerCount }
+          row.kind === "bot"
+            ? { kind: "bot", workerCount: row.workerCount }
             : {
                 kind: "thread",
                 botChatId: null,
-                workerCount: agent.workerCount,
+                workerCount: row.workerCount,
               },
       })),
+      turnRows: agent === null ? null : turnsOf(agent, days),
     },
   };
 }

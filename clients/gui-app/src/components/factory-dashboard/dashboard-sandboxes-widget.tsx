@@ -11,7 +11,11 @@ import {
   type DashboardSandboxes,
 } from "@/hooks/factory-dashboard/use-dashboard-sandboxes";
 import type { TaskSandboxView } from "@/hooks/usage-analytics/use-task-sandbox-view";
-import { sandboxCharge } from "@/lib/factory-dashboard/dashboard-sandbox-figures";
+import {
+  SANDBOX_USAGE_UNAVAILABLE,
+  sandboxCharge,
+  sandboxTotalNote,
+} from "@/lib/factory-dashboard/dashboard-sandbox-figures";
 import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-model";
 import { cn } from "@/lib/utils";
@@ -55,6 +59,8 @@ function SandboxesLine(props: {
   const title = factoryWidgetTitle(widget, "all");
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
+  // The open list says it itself.
+  const totalNote = expanded ? null : sandboxTotalNote(view);
   return (
     <FactoryWidgetFrame
       widgetId={widget.widgetId}
@@ -83,6 +89,11 @@ function SandboxesLine(props: {
               charged separately; a sandbox shared with other tasks shows its
               full charge
             </span>
+            {totalNote === null ? null : (
+              <span className="block text-ui-xs text-muted-foreground">
+                {totalNote}
+              </span>
+            )}
           </span>
           <span className="font-medium tabular-nums">{totalCharge(view)}</span>
           <ChevronRight
@@ -148,7 +159,7 @@ function WithoutSandboxes(props: {
   return (
     <p className="text-ui-sm text-muted-foreground">
       {props.without === "unavailable"
-        ? "Sandbox usage unavailable."
+        ? SANDBOX_USAGE_UNAVAILABLE
         : "No sandbox charges in this period."}
     </p>
   );

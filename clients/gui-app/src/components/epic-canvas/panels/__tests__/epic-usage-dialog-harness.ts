@@ -38,12 +38,14 @@ type UsageSummaryResponse = ResponseOfMethod<
 const mocks = vi.hoisted(() => ({
   sandboxRows: [] as SandboxSummary[],
   sandboxListError: false,
+  sandboxListPending: false,
   sandboxListRetainsCachedData: false,
   sandboxListFetching: false,
   sandboxListStale: false,
   taskHosts: ["host-sbx-1"] as string[],
   endedTaskHosts: [] as string[],
   taskHostsDenied: false,
+  taskHostsStale: false,
   taskHostsResolved: true,
   queryStaleTime: 0,
   endpointAvailable: true,
@@ -102,12 +104,13 @@ vi.mock("@/components/sandboxes/sandbox-usage-detail", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
     data:
-      mocks.sandboxListError && !mocks.sandboxListRetainsCachedData
+      mocks.sandboxListPending ||
+      (mocks.sandboxListError && !mocks.sandboxListRetainsCachedData)
         ? undefined
         : { sandboxes: mocks.sandboxRows },
-    isSuccess: !mocks.sandboxListError,
+    isSuccess: !mocks.sandboxListError && !mocks.sandboxListPending,
     isError: mocks.sandboxListError,
-    isFetching: mocks.sandboxListFetching,
+    isFetching: mocks.sandboxListFetching || mocks.sandboxListPending,
     isStale: mocks.sandboxListStale,
     dataUpdatedAt: 100,
   }),
@@ -133,6 +136,7 @@ vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
             }
           : null,
       })),
+      ...(mocks.taskHostsStale ? { stale: true } : {}),
     };
   },
 }));
@@ -194,12 +198,14 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   mocks.sandboxRows = [];
   mocks.sandboxListError = false;
+  mocks.sandboxListPending = false;
   mocks.sandboxListRetainsCachedData = false;
   mocks.sandboxListFetching = false;
   mocks.sandboxListStale = false;
   mocks.taskHosts = ["host-sbx-1"];
   mocks.endedTaskHosts = [];
   mocks.taskHostsDenied = false;
+  mocks.taskHostsStale = false;
   mocks.taskHostsResolved = true;
   mocks.queryStaleTime = 0;
   mocks.endpointAvailable = true;
