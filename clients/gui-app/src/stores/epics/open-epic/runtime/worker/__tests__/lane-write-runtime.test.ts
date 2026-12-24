@@ -392,6 +392,81 @@ describe("a lane write in the real runtime", () => {
       }
     });
 
+    it.each(["editor", null] as const)(
+      "holds an already queued write while the role is unanswered, then receives %s",
+      async (role) => {
+        const { rig, held } = await openLane("worker-records-host");
+        try {
+          const head = await enqueue(rig, renameIntent("head", "Head", EPOCH));
+          const queued = await enqueue(
+            rig,
+            renameIntent("artifact", "New", EPOCH),
+          );
+          await vi.waitFor(() => {
+            expect(held.map((write) => write.commandId)).toEqual([head]);
+          });
+          rig.status.emitFrame(
+            { ...statusSnapshot(EPOCH, "state2Index1"), permissionRole: null },
+            null,
+          );
+          await vi.waitFor(() => {
+            expect(rig.view()).toMatchObject({
+              permissionRole: null,
+              confirmedPermissionRole: "editor",
+              accessLost: false,
+            });
+          });
+
+          held[0].answer(COMMITTED);
+          await vi.waitFor(() => {
+            expect(commandOf(rig, head).state).toBe("committed");
+          });
+          expect(commandOf(rig, queued)).toMatchObject({
+            state: "pending",
+            delivery: "queued",
+          });
+          expect(held.map((write) => write.commandId)).toEqual([head]);
+
+          rig.status.emitFrame(
+            {
+              kind: "permissionChanged",
+              authorityEpoch: EPOCH,
+              securityEpoch: 1,
+              permissionRole: role,
+              hasBinaryPayload: false,
+            },
+            null,
+          );
+          await vi.waitFor(() => {
+            expect(rig.view()).toMatchObject({
+              permissionRole: role,
+              confirmedPermissionRole: role,
+              accessLost: role === null,
+            });
+          });
+          if (role === "editor") {
+            await vi.waitFor(() => {
+              expect(held.map((write) => write.commandId)).toEqual([
+                head,
+                queued,
+              ]);
+            });
+          } else {
+            await expect(
+              rig.handle.port.call(
+                "command/enqueue",
+                { intent: renameIntent("another", "Still read-only", EPOCH) },
+                [],
+              ),
+            ).resolves.toEqual({ outcome: "refused" });
+            expect(held.map((write) => write.commandId)).toEqual([head]);
+          }
+        } finally {
+          rig.handle.dispose();
+        }
+      },
+    );
+
     it("refuses a lane write on a read-only role, and sends it once the role is granted and the write is made again", async () => {
       const { rig, held } = await openLane("worker-records-host");
       try {

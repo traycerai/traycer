@@ -1736,6 +1736,10 @@ export function createEpicReplicaRuntime(
           // A current control snapshot settles stale overlays even
           // when the role cannot yet authorize a new action.
           control.noteControlSnapshot();
+          if (event.role === null) {
+            statusRole = null;
+            reconcileLaneRole();
+          }
           return;
         }
         if (event.kind === "permission-changed") {
