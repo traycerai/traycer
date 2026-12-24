@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { useStore } from "zustand";
 import { REQUEST_END_TARGET } from "@/components/chat/segments/request-look";
 import {
@@ -7,10 +6,7 @@ import {
 } from "@/components/chat/use-open-chat-requests";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  useSandboxSetupVersionAction,
-  type SandboxSetupRefusal,
-} from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
+import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import {
   useSandboxSetupIdentity,
   useSandboxSetupVersion,
@@ -22,18 +18,18 @@ import type {
   SandboxSetupVersionReference,
   SandboxSetupVersionStatus,
 } from "./sandbox-setup-account";
-import { SandboxSetupError, SandboxSetupRefused } from "./sandbox-setup-cards";
+import { sandboxSetupActionFailure } from "./sandbox-setup-action-failure";
 import {
   sandboxSetupPastWords,
   sandboxSetupRepositoryWords,
   sandboxSetupVersionName,
 } from "./sandbox-setup-card-model";
-import { SandboxSetupSettledLine } from "./sandbox-setup-settled-line";
-import { sandboxSetupCardBlockId } from "./sandbox-setup-transcript-model";
 import {
-  SandboxSetupVersionCard,
-  SandboxSetupWorking,
-} from "./sandbox-setup-version-card";
+  SandboxSetupLineAction,
+  SandboxSetupSettledLine,
+} from "./sandbox-setup-settled-line";
+import { sandboxSetupCardBlockId } from "./sandbox-setup-transcript-model";
+import { SandboxSetupVersionCard } from "./sandbox-setup-version-card";
 
 /**
  * A version nobody can decide any more, discarded or replaced: one line at its
@@ -102,45 +98,24 @@ export function SandboxSetupPastVersion(props: {
       }
       action={
         mayUndo ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="@max-md:min-h-11"
+          <SandboxSetupLineAction
+            label="Undo"
+            working={action.pendingAction === "restore"}
             disabled={action.isPending}
-            aria-busy={action.pendingAction === "restore"}
-            onClick={() =>
-              action.mutate({
-                action: "restore",
-                versionId,
-                turnOnCount,
-                expectedState: undefined,
-              })
+            onPress={() =>
+              action.mutate({ action: "restore", versionId, turnOnCount })
             }
-          >
-            Undo
-            {action.pendingAction === "restore" ? (
-              <SandboxSetupWorking />
-            ) : null}
-          </Button>
+          />
         ) : null
       }
       // It says why Undo did nothing, so it goes when Undo does.
       notice={
         mayUndo && action.lastAction === "restore"
-          ? undoFailure(action.refusal, action.isError)
+          ? sandboxSetupActionFailure(action, "restore")
           : null
       }
     />
   );
-}
-
-function undoFailure(
-  refusal: SandboxSetupRefusal | null,
-  failed: boolean,
-): ReactNode {
-  if (refusal !== null) return <SandboxSetupRefused {...refusal} />;
-  return failed ? <SandboxSetupError operation="restore" /> : null;
 }
 
 /**

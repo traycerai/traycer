@@ -8,6 +8,7 @@ import {
   useSandboxSetupIdentity,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { useSetupSandboxHere } from "@/hooks/sandbox-setup/use-sandbox-setup-sandboxes";
+import { useSetupTime } from "@/hooks/sandbox-setup/use-setup-time";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import type {
@@ -112,20 +113,23 @@ function SavedSetup(
   const onSandbox =
     useSetupSandboxHere({ environmentId, os: version.os }) !== null;
   const waiting = onSandbox && !standing.inUse ? "waiting" : null;
+  // Its sender waited for this, so the line says when it came.
+  const when = useSetupTime(
+    version.sentAt === undefined ? undefined : version.approvedAt,
+  );
+  const about = current
+    ? null
+    : sandboxSetupLineRepositories(
+        version,
+        sandboxSetupRepositoryWords(props.repositories, evidence),
+      );
   return (
     <SandboxSetupSavedLine
       verdict={sandboxSetupSavedVerdict(version, standing.mine)}
       image={current ? image : null}
       usual={standing.usual}
       here={standing.toolsHere === null ? waiting : "has-tools"}
-      about={
-        current
-          ? null
-          : sandboxSetupLineRepositories(
-              version,
-              sandboxSetupRepositoryWords(props.repositories, evidence),
-            )
-      }
+      about={when === null ? about : `· ${when}`}
       details={
         evidence === null && image === null ? null : (
           <SavedSetupCard {...props} standing={standing} />

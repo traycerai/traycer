@@ -7,6 +7,9 @@ export const setupErrorText = {
   addAgain: "The setup changed. Pick the repository again.",
   removeAgain: "The setup changed. Try again.",
   restore: "Could not bring the setup back.",
+  send: "Could not send the setup.",
+  takeBack: "Could not take the setup back.",
+  decline: "Could not decline the setup.",
 } as const;
 
 export const setupNotDoneText: Record<SandboxSetupVersionIntent, string> = {
@@ -14,6 +17,8 @@ export const setupNotDoneText: Record<SandboxSetupVersionIntent, string> = {
   send: "Not sent.",
   discard: "Not discarded.",
   restore: "Not restored.",
+  "take-back": "Not taken back.",
+  "decline-version": "Not declined.",
 };
 
 const refusalReasons = new Map([

@@ -39,15 +39,15 @@ function Lead(props: { readonly children: ReactNode }) {
   return <span className="font-medium text-foreground">{props.children}</span>;
 }
 
-function runningEffect({ changes, here }: SandboxSetupSaveFacts): string {
+function runningEffect({ changes, writtenOn }: SandboxSetupSaveFacts): string {
   switch (changes.kind) {
     case "adds":
       return changes.count === 0
         ? "keep the tools they have."
         : `get ${plural(changes.count, "more tool", "more tools")} when it is ready. Nothing already on them changes.`;
     case "replaces": {
-      const from = here
-        ? `, this one from ${listWords(changes.tools.map(({ tool, from, to }) => `${tool} ${from} to ${to}`))}`
+      const from = writtenOn
+        ? `, ${writtenOn} from ${listWords(changes.tools.map(({ tool, from, to }) => `${tool} ${from} to ${to}`))}`
         : "";
       return `switch tools when it is ready${from}. Commands already running keep their versions.`;
     }
@@ -58,8 +58,8 @@ function runningEffect({ changes, here }: SandboxSetupSaveFacts): string {
 }
 
 /** The sandbox a proposal was written on got its OS packages while it was. */
-function packagesEffect({ here, running }: SandboxSetupSaveFacts): string {
-  if (!here)
+function packagesEffect({ writtenOn, running }: SandboxSetupSaveFacts): string {
+  if (writtenOn === null)
     return " They get the OS packages only when they are replaced by new ones.";
   return running === 1
     ? ""

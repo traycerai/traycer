@@ -13,39 +13,59 @@ import {
   type SandboxSetupSaveFacts,
 } from "./use-sandbox-setup-save-facts";
 
+/** What is asked before it is sent: a note to go with it, or a reason. */
+export type SandboxSetupMessageKind = "send" | "decline-version";
+
 export interface SandboxSetupFooterAction {
   readonly label: string;
   readonly onPress: () => void;
   /** This is the action being sent. */
   readonly working: boolean;
   readonly disabled: boolean;
+  /** The form it opens, rather than doing it at once. */
+  readonly opens: SandboxSetupMessageKind | null;
 }
 
 export interface SandboxSetupFooterActions {
   readonly primary: SandboxSetupFooterAction | null;
   readonly secondary: SandboxSetupFooterAction | null;
+  readonly openChat: SandboxSetupFooterAction | null;
   readonly discard: SandboxSetupFooterAction | null;
+}
+
+interface FooterButtonsProps {
+  readonly actions: SandboxSetupFooterActions;
+  /** Who a send goes to, beside the buttons; `null` for a card that says none. */
+  readonly to: string | null;
+  /** The form just closed, whose button takes the focus back. */
+  readonly closedForm: SandboxSetupMessageKind | null;
+  /** Forgets `closedForm`, so a button drawn anew later takes no focus. */
+  readonly onFocusReturned: () => void;
 }
 
 /**
  * The card's decision, in view for as long as the card is: a card too tall to
  * show whole keeps it at the bottom of the view.
  */
-export function SandboxSetupCardFooter(props: {
-  readonly actions: SandboxSetupFooterActions;
-  /** What became of the last press, above the buttons. */
-  readonly message: ReactNode;
-  /** What saving sets off, said above the footer; `null` with nothing to save. */
-  readonly onSave: SandboxSetupSaveFacts | null;
-}) {
-  const { onSave } = props;
-  const { primary, secondary, discard } = props.actions;
+export function SandboxSetupCardFooter(
+  props: FooterButtonsProps & {
+    /** What became of the last press, above the buttons. */
+    readonly message: ReactNode;
+    /** What saving sets off, said above the footer; `null` with nothing to save. */
+    readonly onSave: SandboxSetupSaveFacts | null;
+    /** What a press asks for before it is sent, in place of the buttons. */
+    readonly form: ReactNode;
+  },
+) {
+  const { onSave, form } = props;
+  const { primary, secondary, openChat, discard } = props.actions;
   const { footer, footerRef, covered, coveredRef, pinned } = usePinnedFooter();
   const [block, blockRef] = useState<HTMLElement | null>(null);
   const hidden = useCoveredByFooter(pinned ? block : null, footer, covered);
   if (
     primary === null &&
     secondary === null &&
+    openChat === null &&
     discard === null &&
     props.message === null
   )
@@ -70,37 +90,68 @@ export function SandboxSetupCardFooter(props: {
           <div ref={coveredRef} className="h-(--transcript-end-inset)" />
         </div>
         {props.message}
-        <SaveCost facts={hidden ? onSave : null} />
-        <div className="flex w-full flex-wrap items-center gap-2">
-          {primary === null ? null : (
-            <FooterButton
-              action={primary}
-              variant="default"
-              className={REQUEST_PRIMARY_TARGET}
-            />
-          )}
-          {/* The transcript's jump button floats over the middle of a pinned
-            footer's last line. Two buttons on that line leave it clear. */}
-          {pinned && primary !== null && secondary !== null ? (
-            <span aria-hidden className="basis-full" />
-          ) : null}
-          {secondary === null ? null : (
-            <FooterButton
-              action={secondary}
-              variant="outline"
-              className="@max-md:min-h-11"
-            />
-          )}
-          {discard === null ? null : (
-            <FooterButton
-              action={discard}
-              variant="ghost"
-              className={REQUEST_END_TARGET}
-            />
-          )}
-        </div>
+        {/* The cost is Save's, which an open form takes the place of. */}
+        <SaveCost facts={hidden && form === null ? onSave : null} />
+        {form ?? <FooterButtons {...props} pinned={pinned} />}
       </div>
     </>
+  );
+}
+
+function FooterButtons(
+  props: FooterButtonsProps & { readonly pinned: boolean },
+) {
+  const { closedForm, onFocusReturned, pinned } = props;
+  const { primary, secondary, openChat, discard } = props.actions;
+  return (
+    <div className="flex w-full flex-wrap items-center gap-2">
+      {primary === null ? null : (
+        <FooterButton
+          action={primary}
+          closedForm={closedForm}
+          onFocusReturned={onFocusReturned}
+          variant="default"
+          className={REQUEST_PRIMARY_TARGET}
+        />
+      )}
+      {/* The transcript's jump button floats over the middle of a pinned
+            footer's last line. Two buttons on that line leave it clear. */}
+      {pinned && primary !== null && (secondary ?? openChat) !== null ? (
+        <span aria-hidden className="basis-full" />
+      ) : null}
+      {secondary === null ? null : (
+        <FooterButton
+          action={secondary}
+          closedForm={closedForm}
+          onFocusReturned={onFocusReturned}
+          variant="outline"
+          className="@max-md:min-h-11"
+        />
+      )}
+      {openChat === null ? null : (
+        <FooterButton
+          action={openChat}
+          closedForm={closedForm}
+          onFocusReturned={onFocusReturned}
+          variant="outline"
+          className="@max-md:min-h-11"
+        />
+      )}
+      {props.to === null ? null : (
+        <span className="min-w-0 text-ui-xs text-muted-foreground wrap-anywhere">
+          to {props.to}
+        </span>
+      )}
+      {discard === null ? null : (
+        <FooterButton
+          action={discard}
+          closedForm={closedForm}
+          onFocusReturned={onFocusReturned}
+          variant="ghost"
+          className={REQUEST_END_TARGET}
+        />
+      )}
+    </div>
   );
 }
 
@@ -118,12 +169,20 @@ function SaveCost(props: { readonly facts: SandboxSetupSaveFacts | null }) {
 
 function FooterButton(props: {
   readonly action: SandboxSetupFooterAction;
+  readonly closedForm: SandboxSetupMessageKind | null;
+  readonly onFocusReturned: () => void;
   readonly variant: "default" | "outline" | "ghost";
   readonly className: string;
 }) {
-  const { label, onPress, working, disabled } = props.action;
+  const { label, onPress, working, disabled, opens } = props.action;
+  const takeFocus = (button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    button.focus();
+    props.onFocusReturned();
+  };
   return (
     <Button
+      ref={opens !== null && opens === props.closedForm ? takeFocus : undefined}
       type="button"
       size="sm"
       variant={props.variant}

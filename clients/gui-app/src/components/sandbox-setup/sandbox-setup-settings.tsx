@@ -14,7 +14,11 @@ import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
-import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import {
+  isSandboxSetupOn,
+  useSandboxSetupIdentity,
+  useSandboxSetupVersion,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import type {
   SandboxSetupSettings,
@@ -268,6 +272,24 @@ function SettingsWaiting(props: {
   );
 }
 
+/**
+ * Somebody else's setup is ended by declining it, in its review, so the sender
+ * reads why. Its row keeps Discard only for an account service that has no
+ * Decline, which its version read tells by leaving out when it was sent.
+ */
+function useRowDiscards(
+  environmentId: string,
+  entry: SettingsReviewEntry,
+): boolean {
+  const { userId } = useSandboxSetupIdentity();
+  const own = entry.author !== null && entry.author.userId === userId;
+  const read = useSandboxSetupVersion(
+    environmentId,
+    own ? null : entry.versionId,
+  ).data;
+  return own || (isSandboxSetupOn(read) && read?.version.sentAt === undefined);
+}
+
 function SettingsWaitingRow(props: {
   readonly entry: SettingsReviewEntry;
   readonly environmentId: string;
@@ -283,6 +305,7 @@ function SettingsWaitingRow(props: {
   const refusal = action.data?.kind === "refused" ? action.data.code : null;
   const locked = action.isPending || action.data !== undefined;
   const authorName = entry.author?.displayName ?? null;
+  const discards = useRowDiscards(environmentId, entry);
   return (
     <li className="flex min-h-12 flex-wrap items-center gap-2 py-2 ps-4 pe-2.5">
       <span className="me-auto">
@@ -305,25 +328,33 @@ function SettingsWaitingRow(props: {
       >
         Review
       </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        disabled={locked}
-        aria-busy={action.pendingAction === "discard"}
-        onClick={() =>
-          action.mutate({
-            action: "discard",
-            versionId: entry.versionId,
-            turnOnCount,
-            expectedState: "sent",
-          })
-        }
-      >
-        Discard
-        {action.pendingAction === "discard" ? <SandboxSetupWorking /> : null}
-      </Button>
-      {action.isError ? <SandboxSetupError operation="save" /> : null}
+      {discards ? (
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={locked}
+            aria-busy={action.pendingAction === "discard"}
+            onClick={() =>
+              action.mutate({
+                action: "discard",
+                versionId: entry.versionId,
+                turnOnCount,
+                expectedState: "sent",
+              })
+            }
+          >
+            Discard
+            {action.pendingAction === "discard" ? (
+              <SandboxSetupWorking />
+            ) : null}
+          </Button>
+          {action.isError && action.lastAction === "discard" ? (
+            <SandboxSetupError operation="save" />
+          ) : null}
+        </>
+      ) : null}
     </li>
   );
 }

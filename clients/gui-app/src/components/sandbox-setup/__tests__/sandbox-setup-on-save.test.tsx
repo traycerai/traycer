@@ -38,7 +38,9 @@ import {
 
 type Card = SandboxSetupVersion["content"]["card"];
 type VersionFields = Pick<SandboxSetupVersion, "sourceHostId" | "current"> &
-  Partial<Pick<SandboxSetupVersion, "state" | "approver">>;
+  Partial<
+    Pick<SandboxSetupVersion, "state" | "approver" | "sender" | "sentAt">
+  >;
 type Answer = { readonly status: number; readonly text: string };
 
 const state = vi.hoisted(() => ({
@@ -480,6 +482,31 @@ describe("what saving a proposed setup sets off", () => {
       expect(cost()).toBeNull();
     },
   );
+
+  it("takes the cost away while a reason to decline is asked", async () => {
+    const pin = stubPinnedFooter();
+    state.builds = usualBuilds;
+    const view = renderProposal(moves, {
+      ...here,
+      state: "sent",
+      sentAt: new Date(MINUTE).toISOString(),
+      sender: {
+        userId: "33333333-3333-4333-8333-333333333333",
+        displayName: "Alex Kim",
+      },
+    });
+    await screen.findByText(/about 6 min, 12 credits/);
+    pin(view.container, screen.getByRole("button", { name: "Save" }))(0);
+    const cost = () => screen.queryByText(/^Builds an image/);
+    expect(cost()).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(screen.getByRole("textbox")).toBeTruthy();
+    expect(cost()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cost()).not.toBeNull();
+  });
 
   const added = "about 6 min, 12 credits.";
 
