@@ -53,10 +53,14 @@ interface Wheel {
  * `guestScale`, so Chromium's slop plus 2 is 32 of the phone's pixels.
  */
 class DragPage {
-  under: Element = document.body.appendChild(document.createElement("div"));
+  under: Node = document.body.appendChild(document.createElement("div"));
   /** The elements that embed the finger's page, by backend node id. */
   readonly owners = new Map<number, Element>();
   outerFrames: readonly DesktopOuterFrame[] = [];
+  /** The outermost frame of the finger's session. Null for the tab's page. */
+  rootFrameId: string | null = null;
+  /** The frame each embedded page is in, as the debugger names it. */
+  readonly frameIds = new Map<Document, string>();
   sessionId: string | undefined = undefined;
   viewport: DesktopTouchViewportMetrics = ZOOMED;
   guestScale = 0.5;
@@ -66,21 +70,30 @@ class DragPage {
   /** Whether the page scrolls by what a wheel asks. */
   follows = true;
   /** Questions the page leaves open, until `answer` is called. */
-  readonly silent = new Set<"owner" | "refusal">();
+  readonly silent = new Set<"owner" | "refusal" | "describe">();
   answer: (value: unknown) => void = () => {};
+  /** The elements with a shadow root that no script is shown. */
+  readonly closedHosts = new Set<object>();
+  describeFails = false;
 
   readonly touches: SentTouch[] = [];
   readonly wheels: Wheel[] = [];
   readonly cancels: Array<string | undefined> = [];
   readonly glides: boolean[] = [];
   readonly methods: string[] = [];
+  /** The sessions of the pages that were asked whose the drag is. */
   readonly asked: Array<string | undefined> = [];
   pinchHandOvers = 0;
-  script = "";
   renew: () => void = () => {};
 
   private scrolled: Place = { x: 0, y: 0 };
   private contacts = 0;
+  /** What the debugger holds for the class, by object id. */
+  private readonly objects = new Map<
+    string,
+    { readonly sessionId: string | undefined; readonly value: unknown }
+  >();
+  private objectsMade = 0;
 
   readonly drag = new DesktopZoomedDrag({
     isTouchApplied: () => this.touchApplied,
@@ -92,7 +105,6 @@ class DragPage {
         pageX: this.scrolled.x,
         pageY: this.scrolled.y,
       }),
-    outerFrames: () => this.outerFrames,
     cancelTouch: (sessionId) => {
       this.cancels.push(sessionId);
       return Promise.resolve();
@@ -200,6 +212,8 @@ class DragPage {
       pageScale: ZOOMED.scale,
       viewport: this.viewport,
       localPoints: null,
+      rootFrameId: this.rootFrameId,
+      outerFrames: this.outerFrames,
       previousContactCount: previous,
       nextContactCount: isLift ? input.touchPoints.length : next,
       isPlain: false,
@@ -219,14 +233,32 @@ class DragPage {
         return Promise.resolve({ frameId: "frame", backendNodeId: 1 });
       case "Page.createIsolatedWorld":
         return Promise.resolve({ executionContextId: 3 });
-      case "DOM.resolveNode":
-        this.asked.push(sessionId);
+      case "DOM.resolveNode": {
+        const id = Number(params["backendNodeId"]);
+        const node = id === 1 ? this.under : this.owners.get(id);
         return Promise.resolve({
-          object: { objectId: String(params["backendNodeId"]) },
+          object: { objectId: this.keep(node, sessionId) },
         });
+      }
       case "Runtime.callFunctionOn":
-        if (this.silent.has("owner")) return this.leaveOpen();
-        return Promise.resolve({ result: { value: this.judgeOwner(params) } });
+        return this.call(params, sessionId);
+      case "Runtime.getProperties": {
+        const list = this.object(params["objectId"]);
+        if (!Array.isArray(list)) throw new Error("expected a list");
+        const items = list.map((item: unknown, index) => ({
+          name: String(index),
+          value: { objectId: this.keep(item, sessionId) },
+        }));
+        return Promise.resolve({
+          result: [...items, { name: "length", value: {} }],
+        });
+      }
+      case "DOM.describeNode":
+        return this.describe(this.object(params["objectId"]));
+      case "Runtime.releaseObjectGroup":
+        for (const [id, kept] of this.objects)
+          if (kept.sessionId === sessionId) this.objects.delete(id);
+        return Promise.resolve({});
       case "Runtime.evaluate":
         if (!String(params["expression"]).includes(".turn().then"))
           return Promise.resolve({});
@@ -246,21 +278,81 @@ class DragPage {
     });
   }
 
-  private judgeOwner(params: Record<string, unknown>): unknown {
-    this.script = String(params["functionDeclaration"]);
-    const id = Number(params["objectId"]);
-    const element = id === 1 ? this.under : this.owners.get(id);
+  private keep(value: unknown, sessionId: string | undefined): string {
+    this.objectsMade += 1;
+    const id = `object-${this.objectsMade}`;
+    this.objects.set(id, { sessionId, value });
+    return id;
+  }
+
+  private object(id: unknown): unknown {
+    const kept = this.objects.get(String(id));
+    if (kept === undefined) throw new Error(`No object ${String(id)}`);
+    return kept.value;
+  }
+
+  /** Runs a page script: the one that judges a drag takes arguments. */
+  private call(
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const node = this.object(params["objectId"]);
     const args = params["arguments"];
-    if (element === undefined || !Array.isArray(args))
-      throw new Error(`No element or arguments for node ${id}`);
-    const judge: unknown = runInNewContext(`(${this.script})`, {
-      traycerZoomedDrag: { refused: this.refusedAtStart },
-    });
-    if (typeof judge !== "function") throw new Error("expected a function");
-    const values: unknown[] = args.map(
-      (argument: { readonly value: unknown }) => argument.value,
+    const judges = Array.isArray(args);
+    if (judges) {
+      this.asked.push(sessionId);
+      if (this.silent.has("owner")) return this.leaveOpen();
+    }
+    const run: unknown = runInNewContext(
+      `(${String(params["functionDeclaration"])})`,
+      { traycerZoomedDrag: { refused: this.refusedAtStart } },
     );
-    return Reflect.apply(judge, element, values);
+    if (typeof run !== "function") throw new Error("expected a function");
+    const values: unknown[] = judges
+      ? args.map(
+          (argument: {
+            readonly value: unknown;
+            readonly objectId: string | undefined;
+          }) =>
+            argument.objectId === undefined
+              ? argument.value
+              : this.object(argument.objectId),
+        )
+      : [];
+    const result: unknown = Reflect.apply(run, node, values);
+    return Promise.resolve({
+      result: judges
+        ? { value: result }
+        : { objectId: this.keep(result, sessionId) },
+    });
+  }
+
+  /** As Chromium does, tells of every shadow root, its own included. */
+  private describe(element: unknown): Promise<unknown> {
+    if (this.silent.has("describe")) return this.leaveOpen();
+    if (this.describeFails)
+      return Promise.reject(new Error("No node with given id found"));
+    if (
+      typeof element !== "object" ||
+      element === null ||
+      !("localName" in element) ||
+      !("shadowRoot" in element)
+    )
+      throw new Error("expected an element");
+    const hasRoot =
+      element.localName === "details" ||
+      element.shadowRoot !== null ||
+      this.closedHosts.has(element);
+    // Of a root element it also names the frame.
+    const frame = [...this.frameIds].find(
+      ([page]) => page.documentElement === element,
+    );
+    return Promise.resolve({
+      node: {
+        ...(hasRoot ? { shadowRoots: [{}] } : {}),
+        ...(frame === undefined ? {} : { frameId: frame[1] }),
+      },
+    });
   }
 
   private wheel(params: Record<string, unknown>): void {
@@ -393,12 +485,6 @@ describe("a finger that drags a zoomed page", () => {
       scrolledTo: 200,
       way: { x: -15, y: -20 },
       owner: "page",
-    },
-    {
-      list: "in its middle, dragged more sideways than up",
-      scrolledTo: 200,
-      way: { x: -20, y: -15 },
-      owner: "tab",
     },
   ])("gives a drag on a list $list to the $owner", async (row) => {
     const page = new DragPage();
@@ -641,7 +727,7 @@ describe("a finger that drags a zoomed page", () => {
     await page.move(260);
 
     expect(page.heights()).toEqual([300, 280, 260]);
-    expect(page.methods).not.toContain("Runtime.callFunctionOn");
+    expect(page.asked).toEqual([]);
     expect(page.cancels).toEqual([]);
     expect(page.wheels).toEqual([]);
   });
@@ -653,12 +739,15 @@ describe("a finger that drags a zoomed page", () => {
     cutOff(first.view);
     cutOff(second.view);
     page.sessionId = "second";
+    page.rootFrameId = "second-frame";
+    page.frameIds.set(first.page, "first-frame");
+    page.frameIds.set(second.page, "second-frame");
     page.under = child(second.page.body);
     page.owners.set(2, second.frame);
     page.owners.set(3, first.frame);
     page.outerFrames = [
-      { sessionId: "first", ownerNodeId: 2 },
-      { sessionId: undefined, ownerNodeId: 3 },
+      { sessionId: "first", ownerNodeId: 2, rootFrameId: "first-frame" },
+      { sessionId: undefined, ownerNodeId: 3, rootFrameId: null },
     ];
   }
 
@@ -685,6 +774,345 @@ describe("a finger that drags a zoomed page", () => {
       expect(page.asked).toEqual(row.asked);
     },
   );
+});
+
+describe("what may want the drag", () => {
+  const DOWN = { x: 0, y: 25 };
+  const RIGHT = { x: 25, y: 0 };
+
+  /** An element under the finger, in a box with `style` that can't scroll. */
+  function within(style: string): Element {
+    const box = child(document.body);
+    box.setAttribute("style", style);
+    return child(box);
+  }
+
+  /** A box with 400px more than it shows, sideways only. */
+  function sideways(style: string): Element {
+    const box = child(document.body);
+    box.setAttribute("style", `overflow-x: auto; ${style}`);
+    Object.defineProperties(box, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 100 },
+      scrollTop: { value: 0 },
+      clientWidth: { value: 100 },
+      scrollWidth: { value: 500 },
+      scrollLeft: { value: 0 },
+    });
+    return box;
+  }
+
+  /** `host` shows its children in a slot of its own shadow root. */
+  function slotting(host: Element, mode: ShadowRootMode): void {
+    host
+      .attachShadow({ mode })
+      .appendChild(host.ownerDocument.createElement("slot"));
+  }
+
+  /** Text under the finger, slotted into a shadow root. */
+  function slottedText(page: DragPage, mode: ShadowRootMode): void {
+    const host = child(document.body);
+    slotting(host, mode);
+    if (mode === "closed") page.closedHosts.add(host);
+    page.under = host.appendChild(document.createTextNode("words"));
+  }
+
+  /** The finger on a page of another process, whose frame is in `parent`. */
+  function otherProcess(page: DragPage, parent: Element) {
+    const inner = embed(parent);
+    cutOff(inner.view);
+    page.sessionId = "embed";
+    page.rootFrameId = "embed-frame";
+    page.frameIds.set(inner.page, "embed-frame");
+    page.under = child(inner.page.body);
+    page.owners.set(2, inner.frame);
+    page.outerFrames = [
+      { sessionId: undefined, ownerNodeId: 2, rootFrameId: null },
+    ];
+    return inner;
+  }
+
+  it.each([
+    {
+      what: "a turned box",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = within("transform: matrix(0, 1, -1, 0, 0, 0)");
+      },
+    },
+    {
+      what: "a box with `rotate`",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = within("rotate: 90deg");
+      },
+    },
+    {
+      what: "a box with a negative `scale`",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = within("scale: -1 1");
+      },
+    },
+    {
+      what: "a box on an `offset-path`",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = within('offset-path: path("M0 0 L1 1")');
+      },
+    },
+    {
+      what: "a box turned by a `matrix3d`",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = within(
+          "transform: matrix3d(0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)",
+        );
+      },
+    },
+    {
+      what: "a turned frame of the same process",
+      way: UP,
+      arrange: (page: DragPage) => {
+        const inner = embed(document.body);
+        inner.frame.setAttribute(
+          "style",
+          "transform: matrix(-1, 0, 0, -1, 0, 0)",
+        );
+        page.under = child(inner.page.body);
+      },
+    },
+    {
+      what: "a turned frame of another process",
+      way: UP,
+      arrange: (page: DragPage) => {
+        otherProcess(page, document.body).frame.setAttribute(
+          "style",
+          "transform: matrix(-1, 0, 0, -1, 0, 0)",
+        );
+      },
+    },
+    {
+      what: "text slotted into a closed root",
+      way: UP,
+      arrange: (page: DragPage) => slottedText(page, "closed"),
+    },
+    {
+      what: "a frame of another process slotted into a closed root",
+      way: UP,
+      arrange: (page: DragPage) => {
+        const host = child(document.body);
+        slotting(host, "closed");
+        page.closedHosts.add(host);
+        otherProcess(page, host);
+      },
+    },
+    {
+      what: "a way the debugger fails to describe",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.describeFails = true;
+      },
+    },
+    {
+      what: "an `rtl` list that reads 0, sideways",
+      way: RIGHT,
+      arrange: (page: DragPage) => {
+        page.under = sideways("direction: rtl");
+      },
+    },
+    {
+      what: "a `column-reverse` list that reads 0",
+      way: DOWN,
+      arrange: (page: DragPage) => {
+        page.under = scroller(
+          document.body,
+          `${LIST}; flex-direction: column-reverse`,
+          0,
+        );
+      },
+    },
+    {
+      what: "a list with `align-content: end` that reads 0",
+      way: DOWN,
+      arrange: (page: DragPage) => {
+        page.under = scroller(document.body, `${LIST}; align-content: end`, 0);
+      },
+    },
+    {
+      what: "an `<embed>`",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = document.body.appendChild(document.createElement("embed"));
+      },
+    },
+    {
+      what: "a list with room sideways only, under a slanted finger",
+      way: { x: -20, y: -30 },
+      arrange: (page: DragPage) => {
+        page.under = sideways("");
+      },
+    },
+    {
+      // A script of `sub.b.test` in a page of `b.test` sees no frame around it.
+      what: "a page whose walk ends short of its session's frame",
+      way: UP,
+      arrange: (page: DragPage) => {
+        const inner = otherProcess(page, document.body);
+        page.frameIds.set(inner.page, "sub-frame");
+      },
+    },
+    {
+      what: "an outer page whose walk ends short of its session's frame",
+      way: UP,
+      arrange: (page: DragPage) => {
+        const middle = embed(document.body);
+        const inner = otherProcess(page, middle.page.body);
+        cutOff(middle.view);
+        page.frameIds.set(middle.page, "sub-frame");
+        page.owners.set(3, middle.frame);
+        page.outerFrames = [
+          {
+            sessionId: "middle",
+            ownerNodeId: 2,
+            rootFrameId: "middle-frame",
+          },
+          { sessionId: undefined, ownerNodeId: 3, rootFrameId: null },
+        ];
+        page.owners.set(2, inner.frame);
+      },
+    },
+  ])("leaves Chromium a drag on $what", async (row) => {
+    const page = new DragPage();
+    row.arrange(page);
+
+    await expect(ownerOfDrag(page, row.way)).resolves.toBe("page");
+  });
+
+  it.each([
+    {
+      what: "plain text",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = child(document.body).appendChild(
+          document.createTextNode("words"),
+        );
+      },
+    },
+    {
+      what: "a box moved by `translate` and `translateZ(0)`",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = within(
+          "translate: 10px; transform: matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 0, 0, 1)",
+        );
+      },
+    },
+    {
+      what: "a box enlarged by `scale(1.2)`",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = within("transform: matrix(1.2, 0, 0, 1.2, 0, 0)");
+      },
+    },
+    {
+      what: "a list at its top, dragged down",
+      way: DOWN,
+      arrange: (page: DragPage) => {
+        page.under = scroller(document.body, LIST, 0);
+      },
+    },
+    {
+      what: "text slotted into an open root",
+      way: UP,
+      arrange: (page: DragPage) => slottedText(page, "open"),
+    },
+    {
+      what: "a frame of another process that can't scroll",
+      way: UP,
+      arrange: (page: DragPage) => {
+        otherProcess(page, document.body);
+      },
+    },
+    {
+      what: "a list with room sideways only, under a finger nearly upright",
+      way: { x: -5, y: -30 },
+      arrange: (page: DragPage) => {
+        page.under = sideways("");
+      },
+    },
+    {
+      what: "the root element of a page of another process",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = otherProcess(page, document.body).page.documentElement;
+      },
+    },
+  ])("gives the tab a drag on $what", async (row) => {
+    const page = new DragPage();
+    row.arrange(page);
+
+    await expect(ownerOfDrag(page, row.way)).resolves.toBe("tab");
+  });
+
+  it.each([
+    { content: "overflow-y: visible", owner: "tab" },
+    { content: "overflow-y: auto", owner: "page" },
+  ])(
+    "gives a drag on text in an open <details> with $content in its content to the $owner",
+    async (row) => {
+      const page = new DragPage();
+      const details = document.body.appendChild(
+        document.createElement("details"),
+      );
+      details.open = true;
+      page.under = details.appendChild(document.createTextNode("words"));
+      // jsdom has no pseudo-elements: another element's style stands in.
+      const stand = child(document.body);
+      stand.setAttribute("style", row.content);
+      const view = document.defaultView;
+      if (view === null) throw new Error("expected a window");
+      const read = view.getComputedStyle.bind(view);
+      const stub = vi
+        .spyOn(view, "getComputedStyle")
+        .mockImplementation((element, pseudo) =>
+          read(pseudo === "::details-content" ? stand : element),
+        );
+
+      await expect(ownerOfDrag(page, UP)).resolves.toBe(row.owner);
+      stub.mockRestore();
+    },
+  );
+
+  it("leaves Chromium a drag once an element was put on the way after the press", async () => {
+    const page = new DragPage();
+    const under = child(document.body);
+    page.under = under;
+    await page.start(300);
+    child(document.body).appendChild(under);
+
+    await page.move(275);
+
+    expect(page.heights()).toEqual([300, 275]);
+    expect(page.cancels).toEqual([]);
+  });
+
+  it("sends the press while the way is still looked up, and leaves the drag after 100 ms", async () => {
+    const page = new DragPage();
+    page.silent.add("describe");
+
+    const pressed = page.start(300);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(page.sentTypes()).toEqual(["touchStart"]);
+    await pressed;
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(100);
+    await moved;
+
+    expect(page.heights()).toEqual([300, 280]);
+    expect(page.cancels).toEqual([]);
+    expect(page.methods).toContain("DOM.describeNode");
+  });
 });
 
 describe("the glide after a taken drag", () => {
@@ -805,6 +1233,10 @@ describe("what follows a taken drag", () => {
   async function takenDrag(sessionId: string | undefined): Promise<DragPage> {
     const page = new DragPage();
     page.sessionId = sessionId;
+    if (sessionId !== undefined) {
+      page.rootFrameId = "embed-frame";
+      page.frameIds.set(document, "embed-frame");
+    }
     await page.start(300);
     await page.move(280);
     expect(page.cancels).toEqual([sessionId]);

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { recordValue, stringValue } from "../guards";
 import { LONG_PRESS_DELAY_MS } from "./desktop-touch-gestures";
+import { SCROLL_ROOM, sureWay, type SureWay } from "./page-scroll-room";
 import type {
-  DesktopOuterFrame,
   DesktopTouchInput,
   DesktopTouchPlan,
   DesktopTouchPoint,
@@ -54,8 +54,6 @@ export interface DesktopZoomedDragPort {
   readonly readViewportMetrics: (
     sessionId: string | undefined,
   ) => Promise<DesktopTouchViewportMetrics | null>;
-  /** The frames around the page the finger is on, innermost first. */
-  readonly outerFrames: () => readonly DesktopOuterFrame[];
   readonly cancelTouch: (sessionId: string | undefined) => Promise<void>;
   /** The page has no fingers any more, and a second one starts a pinch. */
   readonly handToPinch: () => void;
@@ -100,6 +98,8 @@ interface ZoomedDrag {
   readonly startMs: number;
   readonly start: Point;
   readonly under: NodeUnderFinger | null;
+  /** From the finger to the tab's own page. Null when part of it is hidden. */
+  readonly ways: Promise<readonly SureWay[] | null>;
   readonly viewport: DesktopTouchViewportMetrics | null;
   /** It landed on a glide, so lifting it where it landed clicks nothing. */
   readonly stopsGlide: boolean;
@@ -165,62 +165,35 @@ const WATCH_FINGER = String.raw`(() => {
 const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.turn().then(() => globalThis.traycerZoomedDrag.refused)`;
 
 /**
- * Walks outward from an element, across the frames its process can read.
- * "page" when something there scrolls the finger's way, keeps the drag to
- * itself or takes no drag at all, or when the tab's own page has snap points
- * that way. "top" when all of it hands the drag on to the tab's own page,
- * "outer" when to a page of another process.
+ * Walks outward from a node, across the frames its process can read. "top" when
+ * it is certain that all of it hands the drag on to the tab's own page, "outer"
+ * when to a page of another process, and "page" for anything else: Chromium
+ * then keeps the drag. `sureHosts` are the elements known to hide nothing.
  */
-const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched) {
+const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched, sureHosts) {
   if (watched && globalThis.traycerZoomedDrag?.refused !== false) return "page";
-  const vertical = Math.abs(fingerY) >= Math.abs(fingerX);
-  const forward = (vertical ? fingerY : fingerX) < 0;
-  const axis = vertical ? "Y" : "X";
-  const pans = vertical ? ["pan-y", forward ? "pan-down" : "pan-up"] : ["pan-x", forward ? "pan-right" : "pan-left"];
-  const hasRoom = (el, style) => {
-    const most = vertical ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
-    const at = vertical ? el.scrollTop : el.scrollLeft;
-    const mirrored = at < 0 || (vertical
-      ? style.flexDirection === "column-reverse"
-      : style.direction === "rtl" || style.writingMode === "vertical-rl");
-    return most >= 1 && (forward ? (mirrored ? 0 : most) - at : at - (mirrored ? -most : 0)) >= 1;
-  };
-  const holds = (el, view) => {
-    const style = view.getComputedStyle(el);
-    const action = style.touchAction || "auto";
-    if (action !== "auto" && action !== "manipulation" && !action.split(" ").some((part) => pans.includes(part))) return true;
-    if (el.localName === "input" && el.type === "range") return true;
-    const page = el.ownerDocument;
-    const root = page.documentElement;
-    const rootFlow = view.getComputedStyle(root)["overflow" + axis];
-    if (el === page.body && rootFlow === "visible") return false;
-    if (el === root) {
-      // Between snap points Chromium takes the page back after each wheel.
-      if (view === view.top) return style.scrollSnapType !== "none" && !style.scrollSnapType.startsWith(vertical ? "x" : "y");
-      const flow = rootFlow === "visible" && page.body ? view.getComputedStyle(page.body)["overflow" + axis] : rootFlow;
-      if (flow !== "hidden" && flow !== "clip" && hasRoom(page.scrollingElement || root, style)) return true;
-      return style["overscrollBehavior" + axis] !== "auto";
-    }
-    const flow = style["overflow" + axis];
-    if (flow !== "auto" && flow !== "scroll" && flow !== "hidden") return false;
-    return (flow !== "hidden" && hasRoom(el, style)) || style["overscrollBehavior" + axis] !== "auto";
-  };
-  let node = this;
-  for (;;) {
-    const view = (node.ownerDocument || node).defaultView;
-    if (!view) return "page";
-    for (; node; node = node.assignedSlot || node.parentNode || node.host || null)
-      if (node.nodeType === 1 && holds(node, view)) return "page";
-    let frame = null;
-    try { frame = view.frameElement; } catch {}
-    if (!frame) return view === view.top ? "top" : "outer";
-    node = frame;
+  // What such an element shows is not in this page.
+  if (watched && ["iframe", "frame", "embed", "object", "fencedframe"].includes(this.localName)) return "page";
+  ${SCROLL_ROOM}
+  const least = Math.max(Math.abs(fingerX), Math.abs(fingerY)) / 2;
+  const ways = [[true, fingerY], [false, fingerX]].filter(([, by]) => Math.abs(by) >= least);
+  let page = null;
+  for (let node = this; node; node = outOf(node)) {
+    const host = unsureHost(node);
+    if (host && !sureHosts.includes(host)) return "page";
+    page = node.nodeType === 9 ? node : null;
+    if (node.nodeType !== 1) continue;
+    const view = node.ownerDocument.defaultView;
+    if (!view || ways.some(([vertical, by]) => mayKeep(node, view, vertical, by < 0))) return "page";
   }
+  if (!page?.defaultView) return "page";
+  return page.defaultView === page.defaultView.top ? "top" : "outer";
 }`;
 
 const verdictSchema = z.object({
   result: z.object({ value: z.enum(["page", "top", "outer"]) }),
 });
+type Verdict = z.infer<typeof verdictSchema>["result"]["value"];
 const refusedSchema = z.object({ result: z.object({ value: z.boolean() }) });
 
 /**
@@ -418,6 +391,8 @@ export class DesktopZoomedDrag {
       startMs,
       start: finger,
       under,
+      ways:
+        under === null ? Promise.resolve(null) : this.lookOutward(under, plan),
       viewport: plan.viewport,
       stopsGlide,
       velocity: null,
@@ -466,7 +441,7 @@ export class DesktopZoomedDrag {
     drag.phase = "judging";
     drag.answerBy = this.port.now() + ANSWER_LIMIT_MS;
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
-    const isHandedOn = await this.inTime(drag, this.isHandedOn(under, way));
+    const isHandedOn = await this.inTime(drag, this.isHandedOn(drag, way));
     if (!this.isJudging(drag)) return input;
     if (isHandedOn !== true) {
       this.leaveWithPage(drag);
@@ -598,27 +573,39 @@ export class DesktopZoomedDrag {
     return watching === null ? null : { sessionId, backendNodeId, contextId };
   }
 
-  /** Whether everything under the finger hands its drag on to the tab's page. */
-  private async isHandedOn(
+  /** The press doesn't wait for this: it is needed once the finger moved. */
+  private async lookOutward(
     under: NodeUnderFinger,
-    travel: Point,
-  ): Promise<boolean> {
+    { rootFrameId, outerFrames }: DesktopTouchPlan,
+  ): Promise<readonly SureWay[] | null> {
     const { sessionId, backendNodeId, contextId } = under;
-    const outerFrames = this.port.outerFrames();
-    let verdict = await this.judgeFrom(
-      { backendNodeId, executionContextId: contextId },
-      travel,
-      true,
-      sessionId,
+    const nodes = [
+      {
+        sessionId,
+        rootFrameId,
+        node: { backendNodeId, executionContextId: contextId },
+      },
+      ...outerFrames.map((outer) => ({
+        sessionId: outer.sessionId,
+        rootFrameId: outer.rootFrameId,
+        node: { backendNodeId: outer.ownerNodeId },
+      })),
+    ];
+    const ways = await Promise.all(
+      nodes.map(({ node, sessionId, rootFrameId }) =>
+        sureWay(this.ask, node, sessionId, rootFrameId, DRAG_WORLD),
+      ),
     );
-    for (const outer of outerFrames) {
+    const sure = ways.filter((way) => way !== null);
+    return sure.length === ways.length ? sure : null;
+  }
+
+  /** Whether it is certain that all under the finger hands its drag on. */
+  private async isHandedOn(drag: ZoomedDrag, travel: Point): Promise<boolean> {
+    let verdict: Verdict = "page";
+    for (const [index, way] of ((await drag.ways) ?? []).entries()) {
+      verdict = await this.judgeAlong(way, travel, index === 0);
       if (verdict !== "outer") break;
-      verdict = await this.judgeFrom(
-        { backendNodeId: outer.ownerNodeId },
-        travel,
-        false,
-        outer.sessionId,
-      );
     }
     return verdict === "top";
   }
@@ -640,41 +627,36 @@ export class DesktopZoomedDrag {
     return answer.success ? answer.data.result.value : null;
   }
 
-  private async judgeFrom(
-    node: Record<string, unknown>,
+  private async judgeAlong(
+    { sessionId, nodeId, hostsId }: SureWay,
     travel: Point,
     watched: boolean,
-    sessionId: string | undefined,
-  ): Promise<"page" | "top" | "outer"> {
-    const resolved = await this.ask("DOM.resolveNode", node, sessionId);
-    const objectId = stringValue(
-      recordValue(resolved?.["object"])?.["objectId"],
+  ): Promise<Verdict> {
+    const answer = verdictSchema.safeParse(
+      await this.ask(
+        "Runtime.callFunctionOn",
+        {
+          objectId: nodeId,
+          functionDeclaration: JUDGE_DRAG,
+          arguments: [
+            { value: travel.x },
+            { value: travel.y },
+            { value: watched },
+            { objectId: hostsId },
+          ],
+          returnByValue: true,
+        },
+        sessionId,
+      ),
     );
-    if (objectId === null) return "page";
-    const answer = await this.ask(
-      "Runtime.callFunctionOn",
-      {
-        objectId,
-        functionDeclaration: JUDGE_DRAG,
-        arguments: [
-          { value: travel.x },
-          { value: travel.y },
-          { value: watched },
-        ],
-        returnByValue: true,
-      },
-      sessionId,
-    );
-    void this.ask("Runtime.releaseObject", { objectId }, sessionId);
-    const parsed = verdictSchema.safeParse(answer);
-    return parsed.success ? parsed.data.result.value : "page";
+    return answer.success ? answer.data.result.value : "page";
   }
 
-  private async ask(
+  private readonly ask = async (
     method: string,
     params: Record<string, unknown>,
     sessionId: string | undefined,
-  ): Promise<Record<string, unknown> | null> {
+  ): Promise<Record<string, unknown> | null> => {
     try {
       return recordValue(
         await this.port.sendCommand(method, params, sessionId),
@@ -682,7 +664,7 @@ export class DesktopZoomedDrag {
     } catch {
       return null;
     }
-  }
+  };
 
   private scrollBy(aim: WheelAim, travel: Point): void {
     this.owed = {

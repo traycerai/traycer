@@ -1,6 +1,7 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
+import { isRecord } from "../../guards";
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
   DesktopTouchZoom,
@@ -540,6 +541,8 @@ const SECOND_FINGER_PLAN: DesktopTouchPlan = {
   recipient: { kind: "top" },
   sessionId: undefined,
   localPoints: null,
+  rootFrameId: null,
+  outerFrames: [],
   numbers: new Map([
     [1, 0],
     [2, 1],
@@ -2713,7 +2716,11 @@ describe("one finger dragging a zoomed page a phone holds", () => {
       result: { value: refusesTheMove },
     });
     debug.responses.set("DOM.resolveNode", { object: { objectId: "under" } });
-    debug.responses.set("Runtime.callFunctionOn", { result: { value: "top" } });
+    // One answer for both scripts: the list of hosts, and whose the drag is.
+    debug.responses.set("Runtime.callFunctionOn", {
+      result: { value: "top", objectId: "hosts" },
+    });
+    debug.responses.set("Runtime.getProperties", { result: [] });
     const lease = harness.session.acquire();
     await lease.ready();
     await harness.session.setTouchEmulation(true);
@@ -2962,8 +2969,4 @@ function firstY(params: Record<string, unknown>): number {
   const points = params["touchPoints"];
   const [point] = Array.isArray(points) ? points : [];
   return isRecord(point) ? Number(point["y"]) : Number.NaN;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }

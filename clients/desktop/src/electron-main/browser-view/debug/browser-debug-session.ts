@@ -345,7 +345,6 @@ export class BrowserDebugSession {
         this.askDocument(method, params, sessionId),
       readViewportMetrics: (sessionId) =>
         this.touchFrames.readViewportMetrics(sessionId),
-      outerFrames: () => this.touchFrames.pinnedOuterFrames(),
       cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
       handToPinch: () => {
         this.touchZoom.takeGesture();
