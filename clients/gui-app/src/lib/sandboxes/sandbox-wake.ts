@@ -556,14 +556,17 @@ async function refreshHostLists(
   await read;
 }
 
-/** Judged by the entry: a refresh can join a read sent before the wake landed. */
+/**
+ * Judged by the entry: a refresh can join a read sent before the wake landed.
+ * A computer first made by this wake is missing until a later read has it.
+ */
 function hostListsCaughtUp(
   directory: HostDirectoryService,
   hostId: string,
 ): boolean {
   const entry = directory.findById(hostId);
-  if (entry === null || !isRemoteHostDirectoryEntry(entry)) return true;
-  if (entry.sandbox === null) return true;
+  if (entry === null) return false;
+  if (!isRemoteHostDirectoryEntry(entry) || entry.sandbox === null) return true;
   return (
     entry.sandbox.state === "awake" && dialableHostEndpoint(entry) !== null
   );
@@ -614,37 +617,49 @@ function catchUpHostLists(input: {
   void mutateObserved(observer).catch(() => undefined);
 }
 
-/** The Resume or Start press being followed, per account and host. */
+/** The pressed wake being followed, per account and host. */
 const followedPresses = new Map<
   string,
   { readonly operationId: string | undefined; readonly stop: () => void }
 >();
 
 /**
- * Follows a Resume or Start button's wake until it lands. The button's
- * request is answered as soon as the wake is recorded, and nothing else reads
- * the lists again for up to a minute.
+ * Follows the wake a press started, from the row that answered it: a Resume
+ * or Start button, or an open of Automations. Nothing else reads the lists
+ * again for up to a minute. A row still on its way is followed until it
+ * lands; an `awake` one has landed, so only the host lists have to catch up.
  *
- * It only reads: from `resuming` or `starting` a wake sends no request, and a
- * sandbox back at rest ends it. It says nothing, whatever the outcome. A tab
- * opened or a message sent meanwhile runs a wake of its own, which reports as
- * ever. A later press, a wake of another operation, takes its place.
+ * It only reads: from a row on its way a wake sends no request, and a sandbox
+ * back at rest ends it. It says nothing, whatever the outcome. A tab opened or
+ * a message sent meanwhile runs a wake of its own, which reports as ever. A
+ * later press, a wake of another operation, takes its place.
+ *
+ * Returns whether it is reading the host lists already.
  */
 export function followPressedWake(input: {
   readonly client: QueryClient;
   readonly binding: SandboxWakeBinding;
   readonly row: SandboxSummary;
-}): void {
+}): boolean {
   const { client, binding, row } = input;
   const { auth, directory } = binding;
-  const { hostId, wakeOperationId: operationId } = row;
-  if (row.state !== "resuming" && row.state !== "starting") return;
+  const { hostId, state, wakeOperationId: operationId } = row;
+  const onItsWay =
+    state === "resuming" || state === "starting" || state === "creating";
+  if (row.frozen || (!onItsWay && state !== "awake")) return false;
   const chosen = auth.chosenSignIn();
   const { userId } = chosen;
   const current = (): boolean => auth.signInCurrent(chosen);
   const key = wakeKey(userId, hostId);
   const running = followedPresses.get(key);
-  if (running !== undefined && running.operationId === operationId) return;
+  if (state === "awake") {
+    running?.stop();
+    followedPresses.delete(key);
+    catchUpHostLists({ client, binding, hostId, userId, current });
+    return true;
+  }
+  if (running !== undefined && running.operationId === operationId)
+    return false;
   running?.stop();
   const controller = new AbortController();
   const press = { operationId, stop: () => controller.abort() };
@@ -678,6 +693,7 @@ export function followPressedWake(input: {
     },
   });
   void mutateObserved(observer).catch(() => undefined);
+  return false;
 }
 
 /** What a wake reads from the host runtime binding. */
