@@ -37,6 +37,7 @@ import {
   type SkillRepositoryFollowInput,
   type SkillRepositoryImportInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { readErrorMessage } from "@/lib/read-error-message";
@@ -573,9 +574,10 @@ function RepositoryInputSection(props: {
   const hasError =
     props.scanError !== null ||
     (props.scanResult !== null && props.scanResult.outcome !== "ok");
-  // The field is off while it is searched, which takes the keyboard from it.
+  // The field is off while it is searched, which takes the keyboard from it. On
+  // a touch screen giving it back would open the keyboard over the reason.
   useEffect(() => {
-    if (hasError && !scanning) input.current?.focus();
+    if (hasError && !scanning && !isCoarsePointer()) input.current?.focus();
   }, [hasError, scanning]);
   return (
     <form
