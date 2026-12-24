@@ -57,6 +57,16 @@ describe("metricValue and formatMetricFigure", () => {
     expect(figure("usage.tokens", "usage.turns", 1, 300).text).toBe("0.0033");
   });
 
+  it("keeps two significant figures of a cost ratio below a cent", () => {
+    expect(
+      figure("usage.cost", "usage.tokens", 4_300_000, 1_000_000).text,
+    ).toBe("$0.0000043");
+    expect(figure("usage.cost", "usage.turns", 7_000, 1).text).toBe("$0.007");
+    expect(figure("usage.cost", "usage.turns", 9_960, 1).text).toBe("$0.01");
+    expect(figure("usage.cost", "usage.turns", 0, 3).text).toBe("$0.00");
+    expect(figure("usage.cost", null, 4_300, null).text).toBe("<$0.01");
+  });
+
   it("reads a cost that divides in dollars", () => {
     expect(figure("work.firstDeliveries", "usage.cost", 11, 4_400_000)).toEqual(
       { value: 2.5, text: "2.5" },

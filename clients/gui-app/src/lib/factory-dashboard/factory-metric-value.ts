@@ -30,6 +30,12 @@ const PER_UNIT_FORMAT = new Intl.NumberFormat("en-US", {
 const SMALL_PER_UNIT_FORMAT = new Intl.NumberFormat("en-US", {
   maximumSignificantDigits: 2,
 });
+/** The same for a cost under a cent, such as the cost of one token. */
+const SMALL_PER_UNIT_USD_FORMAT = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumSignificantDigits: 2,
+});
 
 export function formatCount(value: number): string {
   return COUNT_FORMAT.format(value);
@@ -71,7 +77,9 @@ export function formatMetricFigure(
 ): string {
   switch (query.metric) {
     case "usage.cost":
-      return formatUsd(value);
+      return query.per !== null && value > 0 && value < 0.01
+        ? SMALL_PER_UNIT_USD_FORMAT.format(value)
+        : formatUsd(value);
     case "work.defectRate":
       return formatPercent(value);
     default:
