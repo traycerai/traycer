@@ -378,6 +378,30 @@ function sessionSnapshot(
     : null;
 }
 
+/** `gone` without the letters a record reaches; null where none is left. */
+function beyondRecords(
+  gone: OwnEditCopy,
+  records: readonly Y.Snapshot[],
+): OwnEditCopy | null {
+  const structs = new Map<number, OwnedRange[]>();
+  const deletes = Y.createDeleteSet();
+  for (const [client, ranges] of gone.proof.structs) {
+    const saved = Math.max(0, ...records.map(({ sv }) => sv.get(client) ?? 0));
+    const beyond = ranges.flatMap(({ clock, end }) =>
+      end > saved ? [{ clock: Math.max(clock, saved), end }] : [],
+    );
+    if (beyond.length === 0) continue;
+    structs.set(client, beyond);
+    deletes.clients.set(
+      client,
+      beyond.map(({ clock, end }) => ({ clock, len: end - clock })),
+    );
+  }
+  return structs.size === 0
+    ? null
+    : { ...gone, proof: { structs, deletes: Y.mergeDeleteSets([deletes]) } };
+}
+
 /**
  * Every edit this window typed and placed again in one artifact, for as long
  * as the task is open: the server that takes over next is told of the edits
@@ -396,47 +420,40 @@ export class OwnBodyEdits {
   noteGone(docGuid: string, updates: readonly Uint8Array[]): void {
     const proofs = updates.map(readBodyBatchProof);
     const deleted = Y.mergeDeleteSets(proofs.map(({ deletes }) => deletes));
-    const existing = this.gone.get(docGuid)?.proof;
-    const structs = new Map<number, OwnedRange[]>(
-      existing === undefined
-        ? []
-        : [...existing.structs].map(([client, ranges]) => [
-            client,
-            [...ranges],
-          ]),
-    );
-    const deletes = Y.createDeleteSet();
-    let added = false;
-    for (const { structs: typed } of proofs) {
+    const typed = new Map<number, ClockRange[]>();
+    for (const { structs } of proofs) {
       // An edit is typed under one Yjs client. Bytes of several are not one edit.
-      if (typed.size > 1) continue;
-      for (const [client, ranges] of typed) {
-        const both = intersectRanges(
-          ranges.map(({ clock, end }) => ({ clock, len: end - clock })),
-          deleted.clients.get(client) ?? [],
-        );
-        if (both.length === 0) continue;
-        added = true;
-        structs.set(client, [
-          ...(structs.get(client) ?? []),
-          ...both.map(({ clock, len }) => ({ clock, end: clock + len })),
-        ]);
-        deletes.clients.set(client, [
-          ...(deletes.clients.get(client) ?? []),
-          ...both,
-        ]);
+      if (structs.size > 1) continue;
+      for (const [client, ranges] of structs) {
+        const known = typed.get(client) ?? [];
+        for (const { clock, end } of ranges)
+          known.push({ clock, len: end - clock });
+        typed.set(client, known);
       }
     }
-    if (!added) return;
+    const both = Y.createDeleteSet();
+    for (const [client, ranges] of typed) {
+      const gone = intersectRanges(
+        ranges.toSorted((left, right) => left.clock - right.clock),
+        deleted.clients.get(client) ?? [],
+      );
+      if (gone.length > 0) both.clients.set(client, gone);
+    }
+    if (both.clients.size === 0) return;
+    const known = this.gone.get(docGuid)?.proof.deletes;
+    const deletes = Y.mergeDeleteSets(
+      known === undefined ? [both] : [known, both],
+    );
+    const structs = new Map(
+      [...deletes.clients].map(([client, ranges]) => [
+        client,
+        ranges.map(({ clock, len }) => ({ clock, end: clock + len })),
+      ]),
+    );
     this.gone.set(docGuid, {
       docGuid,
       update: new Uint8Array(),
-      proof: {
-        structs,
-        deletes: Y.mergeDeleteSets(
-          existing === undefined ? [deletes] : [existing.deletes, deletes],
-        ),
-      },
+      proof: { structs, deletes },
       sameDeletions: true,
       leftOut: [],
     });
@@ -568,13 +585,18 @@ export class OwnBodyEdits {
         bySession.set(name.copy.docGuid, session);
       }
     }
+    // First, as the oldest: the statement keeps the latest sessions.
+    const goneOnly = new Map<string, NamedCopy[]>();
     for (const [session, copy] of this.gone) {
       if (session === docGuid) continue;
-      const existing = bySession.get(session) ?? [];
-      existing.push({ copy, deletions: true, leftOut: [] });
-      bySession.set(session, existing);
+      const unrecorded = beyondRecords(copy, records.get(session) ?? []);
+      if (unrecorded === null) continue;
+      const name = { copy: unrecorded, deletions: true, leftOut: [] };
+      const named = bySession.get(session);
+      if (named === undefined) goneOnly.set(session, [name]);
+      else named.push(name);
     }
-    return [...bySession].flatMap(([session, copies]) => {
+    return [...goneOnly, ...bySession].flatMap(([session, copies]) => {
       const snapshot = sessionSnapshot(
         copies,
         lost.filter((copy) => copy.docGuid === session),

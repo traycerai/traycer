@@ -558,9 +558,17 @@ vi.mock("@/components/ui/sidebar", () => ({
     </aside>
   ),
   // Forwards its ref: the chat tree's virtual list scrolls this element.
-  SidebarContent: forwardRef<HTMLDivElement, { readonly children: ReactNode }>(
-    (props, ref) => <div ref={ref}>{props.children}</div>,
-  ),
+  SidebarContent: forwardRef<
+    HTMLDivElement,
+    {
+      readonly children: ReactNode;
+      readonly "data-testid"?: string;
+    }
+  >((props, ref) => (
+    <div ref={ref} data-testid={props["data-testid"]}>
+      {props.children}
+    </div>
+  )),
   SidebarGroup: (props: { readonly children: ReactNode }) => (
     <div>{props.children}</div>
   ),
@@ -1471,6 +1479,27 @@ describe("epic sidebar selection mode", () => {
     render(<EpicLeftPanelLoadingHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
     expect(screen.getByTestId("epic-sidebar")).not.toBeNull();
+  });
+
+  it("replaces the loading panel with the kept task's unpaged tree after the v1 projection arrives", () => {
+    taskStateSelection.supported = true;
+    testState.installedArm = "lanes";
+    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    expect(screen.getByTestId("artifacts-panel-skeleton")).not.toBeNull();
+
+    seedArtifactTree();
+    testState.artifactRecordMode = {
+      pair: "state1",
+      authorityEpoch: "kept-epoch",
+      replicaGeneration: 1,
+      cycle: 2,
+    };
+    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
+    expect(screen.getByTestId("epic-sidebar-item-spec-root")).not.toBeNull();
+    expect(screen.getByTestId("epic-sidebar-item-ticket-child")).not.toBeNull();
   });
 
   it("shows the empty artifact panel state when there are no artifacts", () => {

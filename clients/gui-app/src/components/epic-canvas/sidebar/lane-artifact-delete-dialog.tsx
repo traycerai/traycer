@@ -19,10 +19,16 @@ import {
 } from "@/lib/host/host-write-notice";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 
+interface HeldSubtreeAnswer {
+  readonly session: ArtifactIndexSession;
+  readonly artifactId: string;
+  readonly answer: EpicIndexSubtreeAnswer;
+}
+
 function ReadSubtree(props: {
   readonly session: ArtifactIndexSession;
   readonly artifactId: string;
-  readonly onAnswer: (answer: EpicIndexSubtreeAnswer | null) => void;
+  readonly onAnswer: (answer: HeldSubtreeAnswer | null) => void;
 }): null {
   const passId = useId();
   const client = useEpicSessionHostClient();
@@ -35,10 +41,10 @@ function ReadSubtree(props: {
     },
     passId,
   );
-  const { onAnswer } = props;
+  const { artifactId, onAnswer, session } = props;
   useLayoutEffect(() => {
-    onAnswer(answer);
-  }, [answer, onAnswer]);
+    onAnswer(answer === null ? null : { session, artifactId, answer });
+  }, [answer, artifactId, onAnswer, session]);
   return null;
 }
 
@@ -53,15 +59,27 @@ export function LaneArtifactDeleteDialog(props: {
 }) {
   const { session, tabId, nodeId, open, onOpenChange } = props;
   const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
-  const [summary, setSummary] = useState<EpicIndexSubtreeAnswer | null>(null);
+  const [held, setSummary] = useState<HeldSubtreeAnswer | null>(null);
+  const summary =
+    held?.session === session && held.artifactId === nodeId
+      ? held.answer
+      : null;
   const [wasOpen, setWasOpen] = useState(open);
   const [read, setRead] = useState(0);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) setSummary(null);
   }
+  const committedSummary = useRef<EpicIndexSubtreeAnswer | null>(null);
+  useLayoutEffect(() => {
+    committedSummary.current = open ? summary : null;
+    return () => {
+      committedSummary.current = null;
+    };
+  }, [open, summary]);
   const confirming = useRef(false);
-  const { deleteSubtrees, isPending } = useEpicIndexCheckedDelete(session);
+  const { deleteSubtrees, canDelete, isPending } =
+    useEpicIndexCheckedDelete(session);
   const applyDeleted = useApplyCheckedArtifactDeletes(session.epicId, tabId);
   const refresh = (): void => {
     setSummary(null);
@@ -76,9 +94,11 @@ export function LaneArtifactDeleteDialog(props: {
       summary.subtreeToken === null
     )
       return;
-    const action = deleteSubtrees(summary.authority, [
-      { artifactId: nodeId, subtreeToken: summary.subtreeToken },
-    ]);
+    const action = deleteSubtrees(
+      summary.authority,
+      [{ artifactId: nodeId, subtreeToken: summary.subtreeToken }],
+      () => committedSummary.current === summary,
+    );
     if (action === null) {
       refresh();
       return;
@@ -157,7 +177,9 @@ export function LaneArtifactDeleteDialog(props: {
         cascadeNestedUnder={disclosure.cascadeNestedUnder}
         actionLabel="Delete"
         blockedReason={
-          summary === null || summary.subtreeToken === null ? "" : null
+          !canDelete || summary === null || summary.subtreeToken === null
+            ? ""
+            : null
         }
         isPending={isPending}
         onConfirm={() => void confirm()}

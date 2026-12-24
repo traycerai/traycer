@@ -11,7 +11,6 @@ import {
   outdatedRecords,
   readSessionRecords,
   SESSION_RECORDS_WAIT_MS,
-  withReceipt,
   type SessionRecords,
 } from "./runtime/session-records";
 import {
@@ -5065,7 +5064,6 @@ export function createOpenEpicStore(
           notePositionRetiredSelfDeletions(
             cuts,
             seed.publishedSeq,
-            withReceipt(records, seed.receipt),
             heldContext.work,
           );
         }
@@ -6631,7 +6629,6 @@ export function createOpenEpicStore(
                       (docKey) => docKey === key,
                     ),
                     seed.publishedSeq,
-                    seed.records ?? NO_SESSION_RECORDS,
                     work,
                   );
                 }

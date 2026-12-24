@@ -265,11 +265,10 @@ export function useEnvironmentProviderComputers(
       ? environmentReadData(inventory)
       : undefined;
   const routes = new Set(connectable.hostIds);
-  // A sandbox is never read here, and no other host is dialed for it: only a
-  // computer this window already reaches without a new connection.
+  // No host is dialed for this read: only one this window already reaches
+  // without a new connection.
   const members = (environment?.hosts ?? []).filter(
-    (host) =>
-      host.kind !== "sandbox" && (!personal || !keepsPersonalLocalRow(host)),
+    (host) => !personal || !keepsPersonalLocalRow(host),
   );
   const reachable = useReadableWithoutDialing(
     members.map((host) => host.hostId),

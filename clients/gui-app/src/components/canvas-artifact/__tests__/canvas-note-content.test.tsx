@@ -29,6 +29,7 @@ function numberAttribute(element: Element, name: string): number {
 function drawLine(note: CanvasNote): DrawnLine {
   render(
     <CanvasNoteContent
+      inkGrabWidth={null}
       note={note}
       imageSource={null}
       onCommit={() => undefined}
@@ -179,6 +180,7 @@ describe("CanvasNoteContent text editing", () => {
         onKeyDown={(event) => onRootKeyDown(event.code)}
       >
         <CanvasNoteContent
+          inkGrabWidth={null}
           note={note}
           imageSource={null}
           editing
@@ -354,6 +356,7 @@ describe("CanvasNoteContent text editing", () => {
       const spy = vi.fn<(height: number) => void>();
       const view = (onGrow: (height: number) => void) => (
         <CanvasNoteContent
+          inkGrabWidth={null}
           note={note}
           imageSource={null}
           editing
@@ -384,6 +387,7 @@ describe("CanvasNoteContent text display", () => {
     const onEdit = vi.fn<() => void>();
     render(
       <CanvasNoteContent
+        inkGrabWidth={null}
         note={note}
         imageSource={null}
         viewOnly={props.viewOnly}

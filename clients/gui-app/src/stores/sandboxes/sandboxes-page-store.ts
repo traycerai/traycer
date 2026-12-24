@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxOs,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateBelongsTo } from "@/components/hosts/sandbox-create-model";
 import {
   SANDBOX_ROW_FILTER_NONE,
@@ -11,8 +14,14 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 /** A configuration the Sandboxes page is opened on: Personal, or one team. */
 export type SandboxesPageConfigurationId = SandboxCreateBelongsTo;
 
-type SandboxesPageRequest =
+export type SandboxesPageRequest =
   | SandboxesPageConfigurationId
+  /** The environment's setup, scrolled to `anchor` in it. */
+  | {
+      readonly kind: "setup";
+      readonly environmentId: string;
+      readonly anchor: string;
+    }
   | {
       readonly kind: "sandbox";
       readonly summary: Pick<
@@ -20,6 +29,22 @@ type SandboxesPageRequest =
         "id" | "environmentId" | "createdBy"
       >;
     };
+
+/** The newest build of `os` in a setup's Builds. */
+export function sandboxSetupBuildAnchor(os: SandboxOs): string {
+  return `sandbox-setup-build-${os}`;
+}
+
+const SANDBOX_SETUP_REVIEW_ANCHOR = "sandbox-setup-review-";
+
+/** The row of a version waiting to be saved. Revealing it opens its review. */
+export function sandboxSetupReviewAnchor(versionId: string): string {
+  return `${SANDBOX_SETUP_REVIEW_ANCHOR}${versionId}`;
+}
+
+export function isSandboxSetupReviewAnchor(anchor: string): boolean {
+  return anchor.startsWith(SANDBOX_SETUP_REVIEW_ANCHOR);
+}
 
 export function sandboxSettingsRowAnchor(sandboxId: string): string {
   return `sandbox-row-${sandboxId}`;
@@ -43,7 +68,7 @@ const FIRST_VIEW: SandboxesPageView = {
 
 interface SandboxesPageStore {
   /**
-   * The configuration or sandbox the caller opened Settings for, until the
+   * What the caller opened Settings for, until the
    * Environment group's pick can follow it.
    */
   readonly requestedConfiguration: SandboxesPageRequest | null;

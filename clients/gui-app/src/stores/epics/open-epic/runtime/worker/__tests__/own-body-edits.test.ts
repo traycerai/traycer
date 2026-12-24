@@ -445,7 +445,7 @@ describe("what a window's own edits prove it placed", () => {
       ...catUpdates.map((u, i) => makeCut(i, u, 13)),
       makeCut(catUpdates.length, delUpdates[0], null),
     ];
-    notePositionRetiredSelfDeletions(archive, 14, NO_SESSION_RECORDS, own);
+    notePositionRetiredSelfDeletions(archive, 14, own);
     const target = docOf(2);
     expect(
       own.readPlaced(
@@ -485,7 +485,7 @@ describe("what a window's own edits prove it placed", () => {
         rawUpdate: sourceUpdates[seq],
       },
     }));
-    notePositionRetiredSelfDeletions(archive, 13, NO_SESSION_RECORDS, own);
+    notePositionRetiredSelfDeletions(archive, 13, own);
     own.typed(id(2), sourceUpdates[2], undefined);
     own.place(id(2), translated(targetUpdates[0]));
     own.typed(id(3), sourceUpdates[3], undefined);
@@ -546,7 +546,7 @@ describe("what a window's own edits prove it placed", () => {
       },
     }));
     const records: SessionRecords = new Map([[X, [baseRecord]]]);
-    notePositionRetiredSelfDeletions(archive, 13, records, own);
+    notePositionRetiredSelfDeletions(archive, 13, own);
     own.typed(id(3), sourceUpdates[3], undefined);
     own.place(id(3), translated(targetUpdates[0]));
     own.typed(id(4), sourceUpdates[4], undefined);
@@ -563,15 +563,18 @@ describe("what a window's own edits prove it placed", () => {
     expect(stated.ds.clients.get(1)).toMatchObject([{ clock: 8, len: 3 }]);
   });
 
-  it("skips already-recorded self-deleted typos so only what the record lacks is noted", () => {
+  it("omits already-recorded self-deleted typos when building the statement", () => {
+    const own = new OwnBodyEdits();
     const source = docOf(1);
+    const target = docOf(2);
     const updates: Uint8Array[] = [];
     source.on("update", (u: Uint8Array) => updates.push(u));
     source.getText("body").insert(0, "a");
     source.getText("body").delete(0, 1);
-    const recorded = Y.snapshot(source);
+    const afterFirst = Y.snapshot(source);
     source.getText("body").insert(0, "b");
     source.getText("body").delete(0, 1);
+    const afterBoth = Y.snapshot(source);
 
     const archive: AcknowledgedBodyCarry[] = updates.map((rawUpdate, seq) => ({
       artifactId: "art-1",
@@ -587,14 +590,105 @@ describe("what a window's own edits prove it placed", () => {
         rawUpdate,
       },
     }));
-    const noted: Uint8Array[][] = [];
-    notePositionRetiredSelfDeletions(archive, 13, new Map([[X, [recorded]]]), {
-      noteGone: (_docGuid, list) => {
-        noted.push([...list]);
+    notePositionRetiredSelfDeletions(archive, 13, own);
+
+    // Without records, both typos are stated; once records arrive, only what
+    // the record does not already reach remains in the statement.
+    const [withoutRecord] = own.readPlaced(
+      { docGuid: D, holds: Y.snapshot(target), records: NO_SESSION_RECORDS },
+      [],
+    );
+    const statedAll = Y.decodeSnapshot(
+      Uint8Array.from(atob(withoutRecord.snapshotBase64), (c) =>
+        c.charCodeAt(0),
+      ),
+    );
+    expect(Object.fromEntries(statedAll.sv)).toEqual({ 1: 2 });
+    expect(statedAll.ds.clients.get(1)).toMatchObject([{ clock: 0, len: 2 }]);
+
+    const [withFirstRecord] = own.readPlaced(
+      {
+        docGuid: D,
+        holds: Y.snapshot(target),
+        records: new Map([[X, [afterFirst]]]),
       },
-    });
-    expect(noted).toHaveLength(1);
-    expect(noted[0]).toEqual([updates[2], updates[3]]);
+      [],
+    );
+    const statedSecondOnly = Y.decodeSnapshot(
+      Uint8Array.from(atob(withFirstRecord.snapshotBase64), (c) =>
+        c.charCodeAt(0),
+      ),
+    );
+    expect(Object.fromEntries(statedSecondOnly.sv)).toEqual({ 1: 2 });
+    expect(statedSecondOnly.ds.clients.get(1)).toMatchObject([
+      { clock: 1, len: 1 },
+    ]);
+
+    expect(
+      own.readPlaced(
+        {
+          docGuid: D,
+          holds: Y.snapshot(target),
+          records: new Map([[X, [afterBoth]]]),
+        },
+        [],
+      ),
+    ).toEqual([]);
+  });
+
+  it("bridges a partly deleted edit when st is typed and t is deleted later", () => {
+    const own = new OwnBodyEdits();
+    const source = docOf(1);
+    const target = docOf(2);
+    const sourceUpdates: Uint8Array[] = [];
+    source.on("update", (u: Uint8Array) => sourceUpdates.push(u));
+    source.getText("body").insert(0, "st"); // 0: clocks 0..1
+    const afterKeep = Y.snapshot(source);
+    source.getText("body").delete(1, 1); // 1: del 1 (t)
+    source.getText("body").insert(1, "u"); // 2: clock 2
+
+    const targetUpdates: Uint8Array[] = [];
+    target.on("update", (u: Uint8Array) => targetUpdates.push(u));
+    target.getText("body").insert(0, "s");
+    target.getText("body").insert(1, "u");
+
+    // Suppose the server's saved record already holds clock 0 ("s") while the
+    // partly deleted edit "st" and the later deletion of "t" were retired by
+    // chain position.
+    const savedPrefix = Y.decodeSnapshot(Y.encodeSnapshot(afterKeep));
+    savedPrefix.sv.set(1, 1);
+
+    const archive: AcknowledgedBodyCarry[] = [0, 1].map((seq) => ({
+      artifactId: "art-1",
+      binding: "window",
+      attachment: "att-1",
+      cutId: `cut-${String(seq)}`,
+      publishedSeq: 13,
+      source: {
+        sourceDocGuid: X,
+        includedLocalSequence: seq,
+        baseUpdate: new Uint8Array(),
+        localUpdate: sourceUpdates[seq],
+        rawUpdate: sourceUpdates[seq],
+      },
+    }));
+    notePositionRetiredSelfDeletions(archive, 13, own);
+    own.typed(id(2), sourceUpdates[2], undefined);
+    own.place(id(2), translated(targetUpdates[1]));
+
+    const [{ snapshotBase64 }] = own.readPlaced(
+      {
+        docGuid: D,
+        holds: Y.snapshot(target),
+        records: new Map([[X, [savedPrefix]]]),
+      },
+      [],
+    );
+    const stated = Y.decodeSnapshot(
+      Uint8Array.from(atob(snapshotBase64), (c) => c.charCodeAt(0)),
+    );
+    expect(Object.fromEntries(stated.sv)).toEqual({ 1: 3 });
+    expect(stated.ds.clients.get(1)).toMatchObject([{ clock: 1, len: 1 }]);
   });
 
   it("makes no statement without a position or without a document", () => {

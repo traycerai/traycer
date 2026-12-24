@@ -67,11 +67,11 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV111,
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
   visibleHostNotificationKinds,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import type {
-  HostNotificationsCloudFeedRowV113,
+  HostNotificationsCloudFeedRowV114,
   HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -253,7 +253,7 @@ const pendingRow = (
   pendingCount: number,
   revision: number,
   readAt: number | null,
-): HostNotificationsCloudFeedRowV113 => ({
+): HostNotificationsCloudFeedRowV114 => ({
   entryId,
   originHostId: CLOUD_ORIGIN,
   coalesceKey: `a2a-review-queue:${ENV}`,
@@ -277,7 +277,7 @@ const pendingRow = (
   presentation: { epicTitle: null, chatTitle: null },
 });
 
-const ordinaryRow = (): HostNotificationsCloudFeedRowV113 => ({
+const ordinaryRow = (): HostNotificationsCloudFeedRowV114 => ({
   entryId: "entry-done",
   originHostId: mockLocalHostEntry.hostId,
   coalesceKey: "agent.stopped:chat-cloud",
@@ -304,7 +304,7 @@ const ordinaryRow = (): HostNotificationsCloudFeedRowV113 => ({
 });
 
 function summaryOf(
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV113>,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV114>,
 ): HostNotificationsCloudFeedSummary {
   return {
     totalCount: rows.length,
@@ -326,7 +326,7 @@ function summaryOf(
  */
 interface FeedWorld {
   version: number;
-  rows: HostNotificationsCloudFeedRowV113[];
+  rows: HostNotificationsCloudFeedRowV114[];
   clock: number;
 }
 
@@ -334,22 +334,22 @@ const feedWorld: FeedWorld = { version: 0, rows: [], clock: 1_000 };
 
 const PENDING_KIND = "a2a.review.pending";
 
-function resetFeedWorld(rows: HostNotificationsCloudFeedRowV113[]): void {
+function resetFeedWorld(rows: HostNotificationsCloudFeedRowV114[]): void {
   feedWorld.version = 1;
   feedWorld.rows = rows;
   feedWorld.clock = 1_000;
 }
 
 /** A change the cloud makes on its own (a new count, a decided group): the next version. */
-function cloudChanges(rows: HostNotificationsCloudFeedRowV113[]): void {
+function cloudChanges(rows: HostNotificationsCloudFeedRowV114[]): void {
   feedWorld.version += 1;
   feedWorld.rows = rows;
 }
 
 function withReadAt(
-  row: HostNotificationsCloudFeedRowV113,
+  row: HostNotificationsCloudFeedRowV114,
   readAt: number,
-): HostNotificationsCloudFeedRowV113 {
+): HostNotificationsCloudFeedRowV114 {
   return { ...row, entry: { ...row.entry, readAt } };
 }
 
@@ -395,7 +395,7 @@ function deliverFeed(client: FeedClient, minor: 11 | 12): void {
   );
   const schema =
     minor === 12
-      ? hostNotificationsCloudFeedSubscribeServerFrameSchemaV113
+      ? hostNotificationsCloudFeedSubscribeServerFrameSchemaV114
       : hostNotificationsCloudFeedSubscribeServerFrameSchemaV111;
   const frame = schema.parse({
     kind: "snapshot",

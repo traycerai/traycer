@@ -102,41 +102,28 @@ export function proveAcknowledgedArchive(
 
 /**
  * Notes position-covered edits that cancelled themselves (letters typed and
- * deleted again within position-covered edits of the same source document)
- * when the server's records do not already hold them, so the window's placed
- * statement bridges the clock gap without re-placing cancelled text.
+ * deleted again within position-covered edits of the same source document),
+ * so the window's placed statement bridges the clock gap without re-placing
+ * cancelled text. Letters already reached by a server record are filtered
+ * out when the statement is built.
  */
 export function notePositionRetiredSelfDeletions(
   archive: readonly AcknowledgedBodyCarry[],
   seedPublishedSeq: number | undefined,
-  records: SessionRecords,
   work: Pick<OwedBodyWork, "noteGone">,
 ): void {
   if (archive.length === 0 || seedPublishedSeq === undefined) return;
-  const edits = archive.flatMap((cut) => {
+  const byDoc = new Map<string, Uint8Array[]>();
+  for (const cut of archive) {
     if (
       cut.source.restored ||
       !positionCoversAcknowledgement(cut.publishedSeq, seedPublishedSeq)
     ) {
-      return [];
-    }
-    return [
-      {
-        source: cut.source,
-        edit: readBodyBatchProof(cut.source.rawUpdate),
-      },
-    ];
-  });
-  if (edits.length === 0) return;
-  const arrived = new ArrivedEdits(records, null);
-  for (const { source, edit } of edits) arrived.hold(source, () => edit);
-  const byDoc = new Map<string, Uint8Array[]>();
-  for (const { source, edit } of edits) {
-    if (arrived.has(source.sourceDocGuid, edit, () => source.rawUpdate))
       continue;
-    const missing = byDoc.get(source.sourceDocGuid) ?? [];
-    missing.push(source.rawUpdate);
-    byDoc.set(source.sourceDocGuid, missing);
+    }
+    const known = byDoc.get(cut.source.sourceDocGuid) ?? [];
+    known.push(cut.source.rawUpdate);
+    byDoc.set(cut.source.sourceDocGuid, known);
   }
   for (const [docGuid, updates] of byDoc) work.noteGone(docGuid, updates);
 }

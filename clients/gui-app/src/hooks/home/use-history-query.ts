@@ -124,7 +124,7 @@ export interface UseHistoryQueryResult {
    * Refresh only the task page when reconciling a chat activity edge. Keeps
    * the pages loaded with "Show more"; see `refetchKeepingPages`.
    */
-  refetchTasks: () => Promise<unknown>;
+  refetchTasks: (notBefore: number) => Promise<unknown>;
   fetchNextPage: () => void;
   fetchAllItems: (
     signal: AbortSignal,
