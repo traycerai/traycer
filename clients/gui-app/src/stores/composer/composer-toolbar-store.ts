@@ -122,8 +122,8 @@ export interface ComposerToolbarCatalog {
    * The person's pick is presented and sent as it is, never swapped for the
    * first runnable harness: either the send goes to a sandbox that is staged
    * or resting, so this catalog is not its destination's, or the picked
-   * agent is still being installed on this host and the pack gate holds Send
-   * until it is done. A stage arriving keeps the pick shown at that moment, a
+   * agent is downloading on this host and the pack gate holds Send until it is
+   * installed. A stage arriving keeps the pick shown at that moment, a
    * reroute or a healed model included (`shownPickValues`).
    */
   readonly keepsUnavailablePick: boolean;
@@ -1160,11 +1160,10 @@ function classifyResolvedSlug(
  * it at Send.
  *
  * Only a stage the person picked: a restored stage returns its draft's own
- * pick, a resting chat keeps its own, and a sandbox host's reroute is an
- * install still running, which keeping exists to ride out. Written to this
- * store and the surface's draft (`onShownPickKept`), never emitted: the
- * surface's emit also writes per-host last-used settings and harness memory,
- * which are not this composer's to move.
+ * pick, a resting chat keeps its own, and an agent downloading on this host is
+ * held as the raw pick. Written to this store and the surface's draft
+ * (`onShownPickKept`), never emitted: the surface's emit also writes per-host
+ * last-used settings and harness memory, which are not this composer's to move.
  */
 function shownPickValues(
   state: ComposerToolbarState,

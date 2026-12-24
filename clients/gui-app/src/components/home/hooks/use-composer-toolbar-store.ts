@@ -484,21 +484,19 @@ export function useComposerToolbarStore(
 }
 
 /**
- * The selection's own account, and what this composer's computer's providers
- * list says about it. The store checks an account held off the seed's
- * against a new computer with it (`followSeedProfile`).
- */
-/**
- * Whether the agent the person picked is still being installed on this host
- * with nothing else to run it, or was until a moment ago. The host lists such
- * an agent as unavailable until the install is done, and the pack gate holds
- * Send meanwhile, so the pick is kept rather than swapped for whichever agent
- * is ready first. A failed attempt with a retry scheduled is still an install
- * in flight.
+ * Whether the agent the person picked is downloading on this host with nothing
+ * else to run it, or finished a moment ago. The host lists such an agent as
+ * unavailable until it is installed, and the pack gate holds Send meanwhile,
+ * so the pick is kept rather than swapped for whichever agent is ready first.
+ *
+ * A failed install holds nothing, whatever its `retryAtMs`: that is when the
+ * host will accept another attempt, not when it makes one, which can be hours
+ * later. The pick is swapped until a new download holds it again.
  *
  * The install ends on the providers list, while the swap reads the harness
- * list, which is re-read on its own slower clock. So when the install ends,
- * the harness list is re-read here and the pick stays held until it answers.
+ * list, which is re-read on its own slower clock. So once nothing blocks the
+ * agent any more, the harness list is re-read here and the pick stays held
+ * until it answers.
  */
 function usePickedAgentInstalling(input: {
   readonly store: ComposerToolbarStore;
@@ -511,32 +509,36 @@ function usePickedAgentInstalling(input: {
   const { store, list, harnessesReadAt, rereadHarnesses, active } = input;
   const pickedHarnessId = useStore(store, (s) => s.values.selection.harnessId);
   const opencodeLine = useChatOpencodeLine();
-  const installing = useMemo(() => {
-    if (list === undefined) return false;
+  // What keeps the agent from running here: its download, or a failed one.
+  const blockedBy = useMemo(() => {
+    if (list === undefined) return null;
     const preparing = providerPackPreparingByHarnessId(
       list.providers,
       opencodeLine,
     ).get(pickedHarnessId);
-    return (
-      preparing !== undefined &&
-      (preparing.kind === "downloading" || preparing.retryAtMs !== null) &&
-      providerPackBlocksExecution(preparing)
-    );
+    return preparing !== undefined && providerPackBlocksExecution(preparing)
+      ? preparing.kind
+      : null;
   }, [list, opencodeLine, pickedHarnessId]);
-  // The harness list's read time when the install ended.
+  // The harness list's read time when the block ended.
   const [endedAt, setEndedAt] = useState<number | null>(null);
-  const [wasInstalling, setWasInstalling] = useState(installing);
-  if (wasInstalling !== installing) {
-    setWasInstalling(installing);
-    setEndedAt(installing ? null : harnessesReadAt);
+  const [wasBlockedBy, setWasBlockedBy] = useState(blockedBy);
+  if (wasBlockedBy !== blockedBy) {
+    setWasBlockedBy(blockedBy);
+    setEndedAt(blockedBy === null ? harnessesReadAt : null);
   }
   const settling = endedAt === harnessesReadAt;
   useEffect(() => {
     if (settling && active) rereadHarnesses();
   }, [settling, active, rereadHarnesses]);
-  return installing || settling;
+  return blockedBy === "downloading" || settling;
 }
 
+/**
+ * The selection's own account, and what this composer's computer's providers
+ * list says about it. The store checks an account held off the seed's
+ * against a new computer with it (`followSeedProfile`).
+ */
 function useSelectionOnList(
   store: ComposerToolbarStore,
   list: ProvidersListResponse | undefined,

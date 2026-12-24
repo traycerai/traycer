@@ -2325,17 +2325,18 @@ describe("useComposerToolbarStore on an awake sandbox host", () => {
     },
   );
 
-  it("holds a failed install while a retry is scheduled, and swaps once none is and the list is read again", async () => {
-    const failed = (retryAtMs: number | null) => ({
-      providers: [
-        providerRow("codex", {
-          status: "error",
-          reason: "disk-full",
-          message: "ENOSPC",
-          retryAtMs,
-        }),
-      ],
-    });
+  const FAILED_WITH_RETRY: ProviderManagedInstallState = {
+    status: "error",
+    reason: "disk-full",
+    message: "ENOSPC",
+    retryAtMs: 5_000,
+  };
+
+  function setCodexPack(codexPack: ProviderManagedInstallState): void {
+    providerListData.value = { providers: [providerRow("codex", codexPack)] };
+  }
+
+  it("shows the agent that can run as soon as an install fails, though a retry is scheduled", async () => {
     const { result, rerender } = renderOnSandbox({
       status: "downloading",
       percent: 40,
@@ -2343,29 +2344,68 @@ describe("useComposerToolbarStore on an awake sandbox host", () => {
     await waitFor(() =>
       expect(result.current.getState().catalog.harnesses).toBeDefined(),
     );
+    expect(result.current.getState().selection.harnessId).toBe("codex");
 
-    providerListData.value = failed(5_000);
+    setCodexPack(FAILED_WITH_RETRY);
+    rerender();
+
+    expect(result.current.getState().selection.harnessId).toBe("claude");
+  });
+
+  it("holds the pick again when a failed install starts downloading again", async () => {
+    const { result, rerender } = renderOnSandbox(FAILED_WITH_RETRY);
+    await waitFor(() =>
+      expect(result.current.getState().selection.harnessId).toBe("claude"),
+    );
+
+    setCodexPack({ status: "downloading", percent: 10 });
     rerender();
 
     expect(result.current.getState().selection.harnessId).toBe("codex");
+  });
+
+  it("never writes the swap, and shows the pick again once an install that went straight from failed to installed is listed", async () => {
+    // Both agents have a model, so a written swap would have one to emit.
+    modelsData.value = {
+      models: [
+        modelOption("claude", "saved-model"),
+        modelOption("codex", "saved-model"),
+      ],
+    };
+    const onSettingsChange = vi.fn();
+    setCodexPack(FAILED_WITH_RETRY);
+    const { result, rerender } = renderHook(() =>
+      useComposerToolbarStore(
+        null,
+        fallbackSeedSource(null, null),
+        onSettingsChange,
+        { ...catalogScope(), hostId: SANDBOX_HOST_ID },
+      ),
+    );
+    await waitFor(() =>
+      expect(result.current.getState().selection.harnessId).toBe("claude"),
+    );
+    expect(result.current.getState().values.selection.harnessId).toBe("codex");
+    expect(onSettingsChange).not.toHaveBeenCalled();
     expect(harnessesRead.refetch).not.toHaveBeenCalled();
 
-    providerListData.value = failed(null);
+    setCodexPack({ status: "installed" });
     rerender();
     expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
-    expect(result.current.getState().selection.harnessId).toBe("codex");
 
     harnessesData.value = {
       harnesses: [
         { id: "claude", available: true },
-        { id: "codex", available: false },
+        { id: "codex", available: true },
       ],
     };
     harnessesRead.at = 2;
     rerender();
 
     await waitFor(() =>
-      expect(result.current.getState().selection.harnessId).toBe("claude"),
+      expect(result.current.getState().selection.harnessId).toBe("codex"),
     );
+    expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
+    expect(onSettingsChange).not.toHaveBeenCalled();
   });
 });

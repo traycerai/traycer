@@ -84,6 +84,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
+import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -2129,6 +2130,11 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
   });
   const selection = useStore(toolbarStore, (s) => s.selection);
   const picking = useStore(toolbarStore, (s) => s.pendingSettingsEmit);
+  const packGate = useProviderPackGateForClient(
+    hostClient,
+    settingsPending ? null : selection.harnessId,
+    active,
+  );
   useComposerPickerItems({
     pickerStore,
     hostClient,
@@ -2190,11 +2196,13 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     !poolUnavailable,
     workspaceCanStart,
   ].every(Boolean);
-  const canSendOpening =
-    canSubmit &&
-    launchReady &&
-    draft.submission === null &&
-    !(place.away && settingsPending);
+  const canSendOpening = [
+    canSubmit,
+    launchReady,
+    !packGate.blocked,
+    draft.submission === null,
+    !(place.away && settingsPending),
+  ].every(Boolean);
   const prestart = useChatDraftPrestart({
     draft,
     hostId: activeHostId,
@@ -2448,7 +2456,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         settingsPending={settingsPending}
         editorReadOnly={false}
         attachmentPending={held}
-        workspaceDisabledHint={workspaceDisabledHint}
+        workspaceDisabledHint={workspaceDisabledHint ?? packGate.hint}
         placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
         turnStarting={sent}
         // A retry sends the first press's message again, as it was set then.

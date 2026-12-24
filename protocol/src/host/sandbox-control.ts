@@ -1200,7 +1200,8 @@ export type SandboxCreditSource = "personal" | "team-allowance" | "team";
  *    now `failed`).
  *  - `sandbox_transition_conflict` (`409`): the row is mid-transition.
  *  - `sandbox_busy` (`409`): a suspend or stop found the guest in use (an
- *    agent turn, a live shell, an attached client); the row is `awake` again.
+ *    agent turn, a live shell, a browser tab on screen); the row is `awake`
+ *    again. An open chat, task or terminal alone is not use.
  *  - `sandbox_frozen` (`402`): a wake verb on a row frozen for lack of
  *    credits.
  *  - `sandbox_not_found` (`404`).

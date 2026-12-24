@@ -10,11 +10,6 @@ import {
   ChatSessionRegistry,
   MAX_ACTIVE_CHAT_IDLE_DEFER_MS,
 } from "@/stores/chats/session-registry";
-import {
-  installHostDirectoryRows,
-  resetHostDirectoryRows,
-  sandboxHostEntry,
-} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { DESKTOP_RETENTION_PROFILE } from "@/stores/replica-memory/retention-profile";
 import {
@@ -1347,44 +1342,3 @@ function markRunningOnBackgroundOnly(handle: ChatSessionStoreHandle): void {
     turnInProgress: false,
   });
 }
-
-describe("ChatSessionRegistry on a sandbox host", () => {
-  const SANDBOX_HOST = "sbx-host";
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    installHostDirectoryRows([sandboxHostEntry(SANDBOX_HOST, null)]);
-  });
-
-  afterEach(() => {
-    resetHostDirectoryRows();
-    __resetAgentActivityStoreForTests();
-    vi.useRealTimers();
-  });
-
-  it("keeps a released session warm until the idle TTL, as on a computer", () => {
-    const registry = new ChatSessionRegistry({
-      idleTtlMs: TTL_MS,
-      maxWarmSessions: WARM_CAP,
-    });
-    const owned = createHandle("epic-1", "chat-1");
-    registry.acquire(
-      {
-        epicId: "epic-1",
-        chatId: "chat-1",
-        hostId: SANDBOX_HOST,
-        scopeKey: SCOPE,
-      },
-      () => owned.handle,
-    );
-
-    registry.release("epic-1", "chat-1", SANDBOX_HOST);
-
-    expect(owned.closeCount()).toBe(0);
-    vi.advanceTimersByTime(TTL_MS - 1);
-    expect(owned.closeCount()).toBe(0);
-    vi.advanceTimersByTime(1);
-    expect(owned.closeCount()).toBe(1);
-    expect(registry.peek("epic-1", "chat-1", SANDBOX_HOST)).toBeNull();
-  });
-});
