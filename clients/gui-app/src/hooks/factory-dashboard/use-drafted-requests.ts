@@ -5,6 +5,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { dashboardRequestIdsInContent } from "@traycer/protocol/common/dashboard-request-mention";
 import { useDashboardChangeWrites } from "@/hooks/factory-dashboard/use-dashboard-change-writes";
 import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
 import {
@@ -12,8 +13,10 @@ import {
   subscribeDraftedRequests,
   watchRemovedRequests,
   type DraftedRequest,
+  type RequestTakenFrom,
 } from "@/lib/factory-dashboard/drafted-requests";
 import type { HostRpcRegistry } from "@/lib/host";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 
 /** The requests waiting in this person's drafts, by request id. */
 export function useDraftedRequests(
@@ -44,9 +47,26 @@ export function useDraftedRequests(
   );
 }
 
+/** A message in the queue carries it, also while that message is edited. */
+function isQueued(epicId: string, requestId: string): boolean {
+  return getChatSessionRegistry().hasSessionWhere(
+    epicId,
+    (_chatId, _hostId, handle) =>
+      handle.store
+        .getState()
+        .queue.items.some(
+          (item) =>
+            item.kind === "prompt" &&
+            dashboardRequestIdsInContent(item.message.content).includes(
+              requestId,
+            ),
+        ),
+  );
+}
+
 /**
- * Cancels a request whose draft the person removed. One that left its draft
- * because it was sent is the host's by now, and stays.
+ * Cancels a request the person took out of its draft or of the queue. One
+ * that left its draft because it was sent is the agent's by now, and stays.
  */
 export function useCancelRemovedRequests(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -59,19 +79,26 @@ export function useCancelRemovedRequests(input: {
     enabled: false,
   });
   const writes = useDashboardChangeWrites({ client, epicId });
-  const cancelRemoved = useEffectEvent(async (requestId: string) => {
-    if (client === null) return;
-    const { data } = await refetch();
-    const unsent = data?.requests.some(
-      (request) => request.requestId === requestId && request.state === "draft",
-    );
-    if (unsent === true) await writes.answer("cancel", requestId);
-  });
-  useEffect(
-    () =>
-      watchRemovedRequests(epicId, (requestId) => {
-        void cancelRemoved(requestId);
-      }),
-    [epicId],
+  const cancelRemoved = useEffectEvent(
+    async (requestId: string, from: RequestTakenFrom) => {
+      if (client === null) return;
+      const { data } = await refetch();
+      const state = data?.requests.find(
+        (request) => request.requestId === requestId,
+      )?.state;
+      const taken =
+        state === "draft" ||
+        (state === "sent" &&
+          (from === "queue" ||
+            (from === "draft" && !isQueued(epicId, requestId))));
+      if (taken) await writes.answer("cancel", requestId);
+    },
   );
+  useEffect(() => {
+    // One after the other: a message can carry more than one request.
+    let last = Promise.resolve();
+    return watchRemovedRequests(epicId, (requestId, from) => {
+      last = last.then(() => cancelRemoved(requestId, from));
+    });
+  }, [epicId]);
 }

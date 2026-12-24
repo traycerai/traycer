@@ -96,6 +96,12 @@ describe("where a request stands", () => {
     expect(requestPhase(draft, idle)).toBeNull();
   });
 
+  it("is unsent again once a queued message is taken back to the draft", () => {
+    expect(requestPhase(sent, { ...idle, inDraft: true, working: true })).toBe(
+      "unsent",
+    );
+  });
+
   it("is failed once the agent said why, and silent once it ended", () => {
     expect(
       requestPhase(

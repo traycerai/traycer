@@ -39,7 +39,7 @@ export function TaskDashboardTile(props: {
   const visible = useTileBodyVisible();
   const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
   const selection = useDashboardSelection();
-  const { cancel, selecting } = selection;
+  const { cancel, field, selecting } = selection;
   const showTab = useEpicCanvasStore(
     (state) => state.showDashboardTileTabInTab,
   );
@@ -62,13 +62,14 @@ export function TaskDashboardTile(props: {
     // handle their own dismissal.
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (field.current === null) return;
       event.preventDefault();
       event.stopPropagation();
       cancel();
     };
     tile.addEventListener("keydown", escape);
     return () => tile.removeEventListener("keydown", escape);
-  }, [cancel, selecting]);
+  }, [cancel, field, selecting]);
   if (!supported)
     return (
       <p className="p-4 text-ui-sm text-muted-foreground">
@@ -156,7 +157,7 @@ function DashboardVisit(props: TaskDashboardDialogProps): ReactNode {
         onEscapeKeyDown={(event) => {
           // A field open in the dashboard closes itself first.
           if (event.target instanceof HTMLInputElement) event.preventDefault();
-          if (!selection.selecting) return;
+          if (selection.field.current === null) return;
           event.preventDefault();
           selection.cancel();
         }}

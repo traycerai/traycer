@@ -20,6 +20,7 @@ import {
 } from "@/components/factory-dashboard/dashboard-selection";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { noticeForTab } from "@/lib/factory-dashboard/dashboard-notice";
+import type { DashboardRowTab } from "@/lib/factory-dashboard/dashboard-preview";
 import {
   dashboardNoteBlocks,
   dashboardRequestBlocks,
@@ -141,7 +142,7 @@ function useContinueInChat(
       return;
     }
     const life = selection.life.current;
-    const about = requestAbout(form, openTabId);
+    const about = requestAbout(form, open);
     const request = await writes.create({ about, note, agentId });
     if (request === null) return;
     if (selection.life.current !== life) {
@@ -157,7 +158,7 @@ function useContinueInChat(
         label: requestLabel(about, dashboard.tabs),
       }),
     );
-    const replaced = replacedRequest(form, openTabId);
+    const replaced = replacedRequest(form, open);
     if (replaced !== null)
       await writes.answer(replaced.action, replaced.requestId);
   };
@@ -165,12 +166,14 @@ function useContinueInChat(
 
 function requestAbout(
   form: DashboardFormStart,
-  openTabId: string,
+  open: DashboardRowTab,
 ): FactoryDashboardRequestAbout {
   const { about } = form;
   if (about.kind === "newTab") return about;
-  const chart = pickedChart(about, openTabId);
+  if (!open.saved) return { kind: "newTab", copyOf: null };
+  const { tabId } = open.tab;
+  const chart = pickedChart(about, tabId);
   return chart === null
-    ? { kind: "tab", tabId: openTabId }
+    ? { kind: "tab", tabId }
     : { kind: "widget", tabId: chart.tabId, widgetId: chart.widgetId };
 }

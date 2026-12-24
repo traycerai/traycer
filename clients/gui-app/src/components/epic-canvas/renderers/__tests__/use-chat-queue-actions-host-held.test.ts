@@ -7,7 +7,7 @@
  * half: it must clear that claim when the queue-edit is abandoned.
  */
 import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatQueuedPromptItem,
@@ -28,6 +28,11 @@ import {
   hostHeldImageHashes,
 } from "@/lib/composer/host-held-image-hashes";
 import { __resetComposerContentImageRootsForTests } from "@/lib/composer/composer-content-image-roots";
+import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
+import {
+  REMOVED_REQUEST_SETTLE_MS,
+  watchRemovedRequests,
+} from "@/lib/factory-dashboard/drafted-requests";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 // Side-effect only: registers the composer-draft-row root source the real
 // app always has loaded by the time a chat tile runs. Without it this
@@ -233,6 +238,24 @@ describe("editQueuedItem seeds host-held custody", () => {
 
     expect(hostHeldImageHashes(NODE_ID, null).size).toBe(0);
   });
+});
+
+it("cancelling a queued message takes its dashboard request from the queue", () => {
+  vi.useFakeTimers();
+  const removed = vi.fn();
+  const stop = watchRemovedRequests("epic-1", removed);
+  const item = queuedPromptItem(
+    "next_turn",
+    contentWithRequests(["request-1"]),
+  );
+  const { result } = renderHook(() => useChatQueueActions(baseInput({})));
+
+  result.current.cancelQueuedItem(item);
+
+  vi.advanceTimersByTime(REMOVED_REQUEST_SETTLE_MS);
+  expect(removed.mock.calls).toEqual([["request-1", "queue"]]);
+  stop();
+  vi.useRealTimers();
 });
 
 /**

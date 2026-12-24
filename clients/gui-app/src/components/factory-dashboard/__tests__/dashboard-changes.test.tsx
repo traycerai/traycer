@@ -128,6 +128,41 @@ describe("what a form takes the place of", () => {
   );
 });
 
+it.each([
+  { sentFrom: "Usage", about: { kind: "tab", tabId: "usage" } },
+  { sentFrom: "Reviews", about: { kind: "newTab", copyOf: null } },
+])(
+  "a preview of Work, Usage and a new tab is replaced from $sentFrom too",
+  async ({ about, sentFrom }) => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, async (host) =>
+      host.preview(await sentRequest(host, { kind: "tab", tabId: "work" }), [
+        { op: "renameTab", tabId: "work", title: "Work" },
+        { op: "renameTab", tabId: "usage", title: "Usage" },
+        {
+          op: "addTab",
+          tabId: "reviews",
+          title: "Reviews",
+          widgets: [],
+          copyOf: "work",
+        },
+      ]),
+    );
+    await page.user.click(
+      await screen.findByRole("button", { name: "Ask for a change" }),
+    );
+    await page.user.click(
+      screen.getByRole("tab", { name: new RegExp(sentFrom) }),
+    );
+
+    await continueInChat(page, "Count reviews by day");
+
+    await waitFor(() =>
+      expect(task.writes()).toEqual(["create", "create", "discard"]),
+    );
+    expect(task.dashboard().requests.at(-1)?.about).toEqual(about);
+  },
+);
+
 describe("a computer from before requests", () => {
   it("puts what should change about Work into the agent's chat as words", async () => {
     const { page, task } = await openWork("released", () => undefined);
@@ -187,6 +222,18 @@ describe("a computer from before requests", () => {
     expect(
       screen.getByRole("textbox", { name: "What should change" }),
     ).toHaveProperty("value", "Count reviews apart");
+  });
+
+  it("closes on the first Escape while another tab hides the form", async () => {
+    const { page } = await openWork("released", () => undefined);
+    await page.user.click(
+      screen.getByRole("button", { name: "Change dashboard" }),
+    );
+    await page.user.click(screen.getByRole("tab", { name: "Overview" }));
+
+    await page.user.keyboard("{Escape}");
+
+    expect(page.onOpenChange.mock.calls).toEqual([[false]]);
   });
 });
 

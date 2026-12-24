@@ -9,7 +9,8 @@ import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-mo
 /**
  * Where a request stands for the person who made it.
  *
- * - `unsent`: in the draft of the agent's chat.
+ * - `unsent`: in the draft of the agent's chat, also one the person took back
+ *   there from the queue.
  * - `queued`: sent, and the agent is still busy with what it began before.
  * - `working`: the agent is on it.
  * - `answered`: the agent finished without a preview or a refusal.
@@ -53,6 +54,7 @@ export function requestPhase(
     case "draft":
       return inDraft ? "unsent" : null;
     case "sent": {
+      if (inDraft) return "unsent";
       if (working)
         return runStartedAt !== null &&
           request.updatedAt - runStartedAt > EARLIER_RUN_MS

@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { FactoryDashboardRequest } from "@traycer/protocol/host/factory-dashboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDashboardChangesHost,
@@ -18,14 +17,19 @@ import {
   useCancelRemovedRequests,
   useDraftedRequests,
 } from "@/hooks/factory-dashboard/use-drafted-requests";
-import { dashboardRequestBlocks } from "@/lib/factory-dashboard/dashboard-request-draft";
+import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
 import {
   draftedRequests,
   EMPTIED_DRAFT_SETTLE_MS,
   REMOVED_REQUEST_SETTLE_MS,
   removeDraftedRequest,
+  takeRequestsFromQueue,
   watchRemovedRequests,
+  type RequestTakenFrom,
 } from "@/lib/factory-dashboard/drafted-requests";
+import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 
@@ -35,33 +39,7 @@ const TYPED: JsonContent = {
   content: [{ type: "paragraph", content: [{ type: "text", text: "Hello" }] }],
 };
 
-function draftOf(request: FactoryDashboardRequest): JsonContent {
-  return {
-    type: "doc",
-    content: [
-      ...dashboardRequestBlocks({
-        epicId: DASHBOARD_EPIC_ID,
-        request,
-        label: "Usage dashboard",
-      }),
-    ],
-  };
-}
-
-function requestNamed(requestId: string): FactoryDashboardRequest {
-  return {
-    requestId,
-    about: { kind: "tab", tabId: "usage" },
-    note: "Show tickets",
-    agentId: CHAT.chatId,
-    state: "draft",
-    reason: null,
-    createdAt: 0,
-    updatedAt: 0,
-  };
-}
-
-const drafted = draftOf(requestNamed("request-1"));
+const drafted = contentWithRequests(["request-1"]);
 
 /** What the message box records as the person types, deletes or undoes. */
 function type(content: JsonContent): void {
@@ -75,6 +53,18 @@ function emptyDraft(): void {
   act(() => {
     useComposerDraftStore.getState().clearDraft(CHAT);
   });
+}
+
+/** The agent's chat is open, and this message waits in its queue. */
+function queueMessage(content: JsonContent): void {
+  const chat = holdChatSession({
+    ...CHAT,
+    connectionStatus: "open",
+    pendingApprovals: [],
+  });
+  chat.store.setState((state) => ({
+    queue: { ...state.queue, items: [queuedMessage(content)] },
+  }));
 }
 
 async function wait(ms: number): Promise<void> {
@@ -91,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeAllChatSessions();
   vi.useRealTimers();
 });
 
@@ -101,12 +92,12 @@ describe("requests waiting in drafts", () => {
       .getState()
       .setSnapshot(
         { epicId: "another-task", chatId: "agent-canvas" },
-        draftOf(requestNamed("request-elsewhere")),
+        contentWithRequests(["request-elsewhere"]),
         null,
       );
     useNewConversationModalStore
       .getState()
-      .setContent(DASHBOARD_EPIC_ID, draftOf(requestNamed("request-2")));
+      .setContent(DASHBOARD_EPIC_ID, contentWithRequests(["request-2"]));
 
     expect(draftedRequests(DASHBOARD_EPIC_ID)).toEqual([
       { requestId: "request-1", chatId: "agent-canvas" },
@@ -131,7 +122,7 @@ describe("requests waiting in drafts", () => {
     type(drafted);
     useNewConversationModalStore
       .getState()
-      .setContent(DASHBOARD_EPIC_ID, draftOf(requestNamed("request-2")));
+      .setContent(DASHBOARD_EPIC_ID, contentWithRequests(["request-2"]));
 
     for (const held of draftedRequests(DASHBOARD_EPIC_ID))
       removeDraftedRequest(DASHBOARD_EPIC_ID, held, "Show tickets");
@@ -141,7 +132,7 @@ describe("requests waiting in drafts", () => {
 });
 
 describe("noticing a request the person removed", () => {
-  const removed = vi.fn<(requestId: string) => void>();
+  const removed = vi.fn<(requestId: string, from: RequestTakenFrom) => void>();
   let stop: () => void = () => undefined;
 
   beforeEach(() => {
@@ -158,7 +149,7 @@ describe("noticing a request the person removed", () => {
     await wait(REMOVED_REQUEST_SETTLE_MS - 1);
     expect(removed).not.toHaveBeenCalled();
     await wait(1);
-    expect(removed.mock.calls).toEqual([["request-1"]]);
+    expect(removed.mock.calls).toEqual([["request-1", "draft"]]);
   });
 
   it("says nothing of one put back in time", async () => {
@@ -176,7 +167,7 @@ describe("noticing a request the person removed", () => {
     await wait(EMPTIED_DRAFT_SETTLE_MS - 1);
     expect(removed).not.toHaveBeenCalled();
     await wait(1);
-    expect(removed.mock.calls).toEqual([["request-1"]]);
+    expect(removed.mock.calls).toEqual([["request-1", "emptiedDraft"]]);
   });
 
   it("says nothing once it has stopped watching", async () => {
@@ -192,19 +183,23 @@ describe("cancelling a removed request", () => {
   let host: DashboardChangesHost;
   let requestId: string;
 
-  beforeEach(async () => {
-    negotiateDashboardHost(DASHBOARD_METHODS);
-    host = createDashboardChangesHost({ tabs: BUILT_IN_TABS, overrides: {} });
+  async function request(): Promise<void> {
     const create = host.handlers["host.factory.dashboard.request"];
     if (create === undefined) throw new Error("no request handler");
     await create({
       action: "create",
       epicId: DASHBOARD_EPIC_ID,
-      operationId: "operation-1",
+      operationId: crypto.randomUUID(),
       about: { kind: "tab", tabId: "usage" },
       note: "Show tickets",
       agentId: CHAT.chatId,
     });
+  }
+
+  beforeEach(async () => {
+    negotiateDashboardHost(DASHBOARD_METHODS);
+    host = createDashboardChangesHost({ tabs: BUILT_IN_TABS, overrides: {} });
+    await request();
     requestId = "request-1";
     type(drafted);
   });
@@ -245,6 +240,66 @@ describe("cancelling a removed request", () => {
     await wait(100);
     expect(host.request(requestId).state).toBe("sent");
     expect(host.writes()).toEqual(["create"]);
+  });
+
+  it("cancels a sent one the person took back to the draft and deleted there", async () => {
+    watch();
+    host.send(requestId);
+    type(TYPED);
+
+    await wait(REMOVED_REQUEST_SETTLE_MS);
+    await wait(100);
+    expect(host.request(requestId).state).toBe("cancelled");
+  });
+
+  it("keeps one deleted from the edit of a message that still waits in the queue", async () => {
+    watch();
+    host.send(requestId);
+    queueMessage(drafted);
+    type(TYPED);
+
+    await wait(REMOVED_REQUEST_SETTLE_MS);
+    await wait(100);
+    expect(host.request(requestId).state).toBe("sent");
+  });
+
+  describe("in a queued message with two", () => {
+    const both = contentWithRequests(["request-1", "request-2"]);
+
+    beforeEach(async () => {
+      await request();
+      for (const id of ["request-1", "request-2"]) host.send(id);
+      emptyDraft();
+      watch();
+    });
+
+    it.each([
+      { act: "cancelled", after: null, states: ["cancelled", "cancelled"] },
+      {
+        act: "saved without the first",
+        after: contentWithRequests(["request-2"]),
+        states: ["cancelled", "sent"],
+      },
+    ])("leaves them $states when it is $act", async ({ after, states }) => {
+      const release = host.holdWrites();
+      takeRequestsFromQueue(DASHBOARD_EPIC_ID, both, after);
+
+      await wait(REMOVED_REQUEST_SETTLE_MS);
+      await wait(100);
+      release();
+      await wait(100);
+      expect(
+        ["request-1", "request-2"].map((id) => host.request(id).state),
+      ).toEqual(states);
+    });
+
+    it("keeps both when its words come back to the draft", async () => {
+      takeRequestsFromQueue(DASHBOARD_EPIC_ID, both, null);
+      type(both);
+
+      await wait(EMPTIED_DRAFT_SETTLE_MS);
+      expect(host.writes()).toEqual(["create", "create"]);
+    });
   });
 
   it("cancels nothing once the dashboard is gone", async () => {

@@ -24,7 +24,7 @@ export interface DashboardFormStart {
   readonly note: string | null;
   /** Whom it goes to; `null` offers one. */
   readonly agentId: string | null;
-  /** The answered request this one takes the place of, on its own tab only. */
+  /** The answered request this one takes the place of, where it shows. */
   readonly replaces: {
     /** `null` for one about a new tab, which is over every tab. */
     readonly tabId: string | null;
@@ -49,7 +49,10 @@ export interface DashboardSelection {
    * whether the form that waits for it is still the one on screen.
    */
   readonly life: RefObject<number>;
-  /** The form's text field, which a menu that opens the form gives the focus. */
+  /**
+   * The form's text field, which a menu that opens the form gives the focus.
+   * Empty while the open tab does not show the form.
+   */
   readonly field: RefObject<HTMLTextAreaElement | null>;
   /** "Change dashboard", which gets the focus back unless another began it. */
   readonly tool: RefObject<HTMLButtonElement | null>;
@@ -70,13 +73,21 @@ export function pickedChart(
   return about.kind === "widget" && about.tabId === openTabId ? about : null;
 }
 
-/** What the form takes the place of, were it sent with this tab open. */
+/**
+ * What the form takes the place of, were it sent with this tab open: the
+ * request it was opened for, on that one's tab and on each its preview covers.
+ */
 export function replacedRequest(
   form: DashboardFormStart,
-  openTabId: string,
+  open: DashboardRowTab,
 ): DashboardFormStart["replaces"] {
-  const tabId = form.about.kind === "newTab" ? null : openTabId;
-  return form.replaces?.tabId === tabId ? form.replaces : null;
+  const { about, replaces } = form;
+  if (replaces === null) return null;
+  const tabId = about.kind === "newTab" ? null : open.tab.tabId;
+  return replaces.tabId === tabId ||
+    replaces.requestId === open.preview?.requestId
+    ? replaces
+    : null;
 }
 
 export function useDashboardSelection(): DashboardSelection {

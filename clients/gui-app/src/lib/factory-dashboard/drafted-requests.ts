@@ -94,16 +94,55 @@ export const REMOVED_REQUEST_SETTLE_MS = 5_000;
 export const EMPTIED_DRAFT_SETTLE_MS = 180_000;
 
 /**
- * Tells of each request the person took out of its draft, once it has been in
- * no draft of the task for a while. The caller asks the host whether it was
- * sent before it cancels anything.
+ * What a request was taken out of: a draft the person edited, a draft that
+ * was emptied, as a send does, or a message that waited in the queue.
+ */
+export type RequestTakenFrom = "draft" | "emptiedDraft" | "queue";
+
+const queueListeners = new Set<
+  (epicId: string, requestIds: readonly string[]) => void
+>();
+
+/**
+ * Says that the agent will not get a queued message as it was: it was
+ * cancelled, for which `after` is `null`, or its edit was saved.
+ */
+export function takeRequestsFromQueue(
+  epicId: string,
+  before: JsonContent,
+  after: JsonContent | null,
+): void {
+  const kept = requestIdsIn(after);
+  const taken = requestIdsIn(before).filter((id) => !kept.includes(id));
+  for (const listener of queueListeners) listener(epicId, taken);
+}
+
+/**
+ * Tells of each request the person took out of its draft or of the queue,
+ * once it has been in no draft of the task for a while. The caller asks the
+ * host where the request stands before it cancels anything.
  */
 export function watchRemovedRequests(
   epicId: string,
-  onRemoved: (requestId: string) => void,
+  onRemoved: (requestId: string, from: RequestTakenFrom) => void,
 ): () => void {
   let held = heldRequests(epicId);
   const waiting = new Map<string, number>();
+  const settle = (requestId: string, from: RequestTakenFrom): void => {
+    window.clearTimeout(waiting.get(requestId));
+    waiting.set(
+      requestId,
+      window.setTimeout(
+        () => {
+          waiting.delete(requestId);
+          onRemoved(requestId, from);
+        },
+        from === "emptiedDraft"
+          ? EMPTIED_DRAFT_SETTLE_MS
+          : REMOVED_REQUEST_SETTLE_MS,
+      ),
+    );
+  };
   const read = (): void => {
     const next = heldRequests(epicId);
     for (const requestId of next.keys()) {
@@ -112,24 +151,23 @@ export function watchRemovedRequests(
     }
     for (const [requestId, was] of held) {
       if (next.has(requestId)) continue;
-      waiting.set(
+      settle(
         requestId,
-        window.setTimeout(
-          () => {
-            waiting.delete(requestId);
-            onRemoved(requestId);
-          },
-          resetsOf(epicId, was.chatId) === was.resets
-            ? REMOVED_REQUEST_SETTLE_MS
-            : EMPTIED_DRAFT_SETTLE_MS,
-        ),
+        resetsOf(epicId, was.chatId) === was.resets ? "draft" : "emptiedDraft",
       );
     }
     held = next;
   };
+  const fromQueue = (of: string, requestIds: readonly string[]): void => {
+    if (of !== epicId) return;
+    for (const requestId of requestIds)
+      if (!held.has(requestId)) settle(requestId, "queue");
+  };
   const stop = subscribeDraftedRequests(read);
+  queueListeners.add(fromQueue);
   return () => {
     stop();
+    queueListeners.delete(fromQueue);
     for (const timer of waiting.values()) window.clearTimeout(timer);
   };
 }

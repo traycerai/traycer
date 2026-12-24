@@ -32,6 +32,7 @@ import {
 } from "@/lib/chats/decide-steer-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import { takeRequestsFromQueue } from "@/lib/factory-dashboard/drafted-requests";
 import {
   EMPTY_COMPOSER_DRAFT,
   recordComposerAuthoredEdit,
@@ -839,8 +840,16 @@ export function useChatQueueActions(
         restoreQueuedEditDraft();
         dispatchUi({ type: "endQueueEdit" });
       }
+      if (item.kind === "prompt")
+        takeRequestsFromQueue(draftAddress.epicId, item.message.content, null);
     },
-    [chatActions, dispatchUi, editingQueueItemId, restoreQueuedEditDraft],
+    [
+      chatActions,
+      dispatchUi,
+      draftAddress,
+      editingQueueItemId,
+      restoreQueuedEditDraft,
+    ],
   );
 
   const abortSteerQueuedItem = useCallback(
