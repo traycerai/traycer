@@ -18,6 +18,7 @@ import {
   composerTurnStatus,
 } from "@/stores/chats/chat-run-activity";
 import {
+  acceptedActionHoldsUnrecoveredSend,
   acceptedActionIsUnsettled,
   noticeCarriesOnlyCopy,
   QUEUE_EDIT_WORKSPACE_UNCONFIRMED_NOTICE_CODE,
@@ -412,10 +413,12 @@ export class ChatSessionRegistry {
     if (isSandboxHostId(hostId)) this.sandboxKeyByHandle.set(handle, key);
   }
 
-  /** A sandbox's session does, unless it holds the only copy of a prompt. */
+  /** A sandbox's session does, unless it holds a prompt or an unconfirmed message. */
   private endsWithItsStream(handle: ChatSessionStoreHandle): boolean {
     return (
-      this.sandboxKeyByHandle.has(handle) && !holdsUnrecordedPrompt(handle)
+      this.sandboxKeyByHandle.has(handle) &&
+      !holdsUnrecordedPrompt(handle) &&
+      !holdsUnconfirmedMessage(handle)
     );
   }
 
@@ -725,6 +728,31 @@ function holdsUnrecordedPrompt(handle: ChatSessionStoreHandle): boolean {
       noticeCarriesOnlyCopy(notice) &&
       notice.clientActionId !== null &&
       !state.deliveredLastCopyActionIds.has(notice.clientActionId),
+  );
+}
+
+/**
+ * A message the host has not confirmed: a send on the wire and not yet
+ * answered, a send answered and not yet in the transcript, or an edit of a
+ * sent message not yet answered. Only the store hands a send's text back, and
+ * only its report says an edit didn't take, so the store has to hear such a
+ * session's stream close.
+ *
+ * Apart from {@link holdsUnrecordedPrompt} on purpose: that one also holds off
+ * the idle expiry of every chat. This one only keeps a left sandbox chat from
+ * ending with its stream, so the person is told and it is kept for the
+ * ordinary time, as on any other computer.
+ */
+function holdsUnconfirmedMessage(handle: ChatSessionStoreHandle): boolean {
+  const state = handle.store.getState();
+  return (
+    Object.values(state.pendingActions).some(
+      (action) =>
+        action.restore !== null || action.action === "editUserMessage",
+    ) ||
+    Object.values(state.acceptedActions).some(
+      acceptedActionHoldsUnrecoveredSend,
+    )
   );
 }
 

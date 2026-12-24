@@ -262,8 +262,14 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import {
   createChatSessionStore,
+  type ChatSessionStoreHandle,
   type ChatStreamClientFactory,
 } from "@/stores/chats/chat-session-store";
+import {
+  CONTENT,
+  SETTINGS,
+} from "@/stores/chats/__tests__/reaction-store-harness";
+import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
@@ -272,6 +278,7 @@ import {
   type ChatSessionAddress,
 } from "@/stores/chats/session-registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatOpenExpectationEntry } from "@/lib/chats/chat-open-expectations";
 import {
   __resetEpicParkingForTests,
@@ -2034,7 +2041,15 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
   /** The peer sends the chat's content: the tile now shows a working chat. */
   function loadChat(open: WireOpen | undefined): void {
-    const envelope = snapshotEnvelope([], []);
+    loadChatHolding(open, []);
+  }
+
+  /** As {@link loadChat}, with `messages` as the whole transcript. */
+  function loadChatHolding(
+    open: WireOpen | undefined,
+    messages: readonly Message[],
+  ): void {
+    const envelope = snapshotEnvelope([], messages);
     const snapshot = openChatWindowedSnapshotSchema.parse(envelope.snapshot);
     act(() => {
       open?.session.emit(
@@ -2045,6 +2060,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
           snapshot: {
             ...snapshot,
             chat: { ...snapshot.chat, id: CHAT_ID },
+            rowCount: messages.length,
           },
         },
         null,
@@ -2255,6 +2271,165 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(
       returned.result.current?.store.getState().failedSendRestoration,
     ).not.toBeNull();
+  });
+
+  /** An ordinary send from the composer, on the wire and not yet answered. */
+  function sendTypedMessage(handle: ChatSessionStoreHandle | null): string {
+    act(() => {
+      handle?.store.getState().sendMessage({
+        content: CONTENT,
+        sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
+        settings: SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content: CONTENT, browserAnnotations: [] },
+      });
+    });
+    const sent = Object.keys(handle?.store.getState().pendingActions ?? {}).at(
+      0,
+    );
+    if (sent === undefined) throw new Error("the message was not sent");
+    return sent;
+  }
+
+  /**
+   * Leaves the chat, ends its stream for good and comes back: the person is
+   * told once, and the return is the same session. Answers its state.
+   */
+  async function endForGoodAndReturn(
+    chat: {
+      readonly result: { readonly current: ChatSessionStoreHandle | null };
+      readonly unmount: () => void;
+      readonly opened: readonly WireOpen[];
+    },
+    notifications: () => number,
+  ): Promise<ChatSessionState | undefined> {
+    const left = chat.result.current;
+    chat.unmount();
+    await settle();
+
+    act(() => {
+      chat.opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect.soft(notifications()).toBe(1);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).toBe(left);
+    expect(chat.opened).toHaveLength(1);
+    const state = returned.result.current?.store.getState();
+    expect(state?.fatalClose).toMatchObject({ code: "SANDBOX_FROZEN" });
+    return state;
+  }
+
+  it.each([
+    ["has not answered", "pendingActions"],
+    ["has acknowledged but not confirmed", "acceptedActions"],
+  ] as const)(
+    "keeps a left sandbox chat holding a message the host %s when its stream ends for good, and notifies",
+    async (_answer, heldIn) => {
+      const notifications = watchNotifications();
+      const { result, unmount, opened } = await openSandboxChat();
+      loadChat(opened[0]);
+      const left = result.current;
+      const clientActionId = sendTypedMessage(left);
+      expect(opened[0]?.session.framesOfKind("send")).toHaveLength(1);
+      if (heldIn === "acceptedActions") {
+        act(() => {
+          opened[0]?.session.emit(
+            {
+              kind: "actionAck",
+              hasBinaryPayload: false,
+              epicId: ADDRESS.epicId,
+              chatId: CHAT_ID,
+              clientActionId,
+              action: "send",
+              status: "accepted",
+              reason: null,
+              code: null,
+              backgroundStopTaskIds: [],
+            },
+            null,
+          );
+        });
+        expect(
+          left?.store.getState().acceptedActions[clientActionId],
+        ).toMatchObject({ confirmedByHost: false });
+      }
+      expect(
+        left?.store.getState()[heldIn][clientActionId]?.restore,
+      ).toMatchObject({ content: CONTENT });
+      const state = await endForGoodAndReturn(
+        { result, unmount, opened },
+        notifications,
+      );
+      expect(state?.[heldIn][clientActionId]?.restore).toMatchObject({
+        content: CONTENT,
+      });
+      expect(notifications()).toBe(1);
+    },
+  );
+
+  it("keeps a left sandbox chat holding an unanswered edit of a sent message when its stream ends for good, and notifies", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChatHolding(opened[0], [userMessage("sent-message", 1000)]);
+    const left = result.current;
+    expect(left?.store.getState().messages).toMatchObject([
+      { messageId: "sent-message" },
+    ]);
+    act(() => {
+      left?.store.getState().editUserMessage({
+        targetMessageId: "sent-message",
+        content: CONTENT,
+        sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
+        settings: SETTINGS,
+        revertFileChanges: false,
+        revertArtifacts: false,
+      });
+    });
+    expect(opened[0]?.session.framesOfKind("editUserMessage")).toHaveLength(1);
+    const pendingEdit = [{ action: "editUserMessage", restore: null }];
+    expect(
+      Object.values(left?.store.getState().pendingActions ?? {}),
+    ).toMatchObject(pendingEdit);
+
+    const state = await endForGoodAndReturn(
+      { result, unmount, opened },
+      notifications,
+    );
+    expect(Object.values(state?.pendingActions ?? {})).toMatchObject(
+      pendingEdit,
+    );
+    expect(notifications()).toBe(1);
+  });
+
+  it("says nothing about a left sandbox chat whose unanswered action carries no text when its stream ends for good, and the return opens it afresh", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+    const left = result.current;
+    act(() => {
+      left?.store.getState().pauseQueue();
+    });
+    expect(
+      Object.values(left?.store.getState().pendingActions ?? {}),
+    ).toMatchObject([{ action: "pauseQueue", restore: null }]);
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect.soft(notifications()).toBe(0);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).not.toBe(left);
+    expect(opened).toHaveLength(2);
+    expect(notifications()).toBe(0);
   });
 
   it("sends no request to a computer below the line for an unchecked expectation: the pinned open is refused first", async () => {
