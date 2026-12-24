@@ -119,9 +119,7 @@ import {
 } from "@/lib/bots-in-tasks/finish-closed-draft";
 import {
   forgetSentText,
-  handedOverText,
   laterEdit,
-  laterText,
   laterTextReader,
   laterTextToSave,
   noteSavedText,
@@ -219,6 +217,7 @@ import {
   changeChatDraft,
   choosesPlace,
   editChatDraft,
+  editedDraft,
   readChatDraft,
   recordDraftPick,
   saveChatDraftLater,
@@ -620,27 +619,6 @@ function hasDraftTile(draft: ChatDraft): boolean {
   return false;
 }
 
-/**
- * Whether the new chat has all that was typed after Send, so the draft can go.
- * Text its box could not take is saved as the draft's unsent edit instead,
- * which uploads a file and offers a retry.
- */
-async function passOnLaterText(
-  draft: ChatDraft,
-  chatId: string,
-): Promise<boolean> {
-  const later = textToHandOver(draft);
-  if (later === null || handOverLaterText(draft, chatId, later)) return true;
-  await editChatDraft(draft, (current) => ({
-    ...withUnsentLaterText(draft, current, laterText(draft.id) ?? later),
-    later: null,
-    selection: null,
-  }));
-  forgetSentText(draft.id);
-  closeSentDraft(draft.id);
-  return false;
-}
-
 interface AdoptChatInput {
   readonly draft: ChatDraft;
   readonly chatId: string;
@@ -649,41 +627,44 @@ interface AdoptChatInput {
   readonly sessionHostId: string | null;
 }
 
+/**
+ * Turns the draft's tabs into its chat and gives the chat's box what was typed
+ * after Send. All of it happens in the step that removes the draft, so nothing
+ * can be typed or attached in between.
+ */
 async function adoptChat(input: AdoptChatInput): Promise<void> {
   const { draft, chatId } = input;
   if (!hasDraftTile(draft)) return;
-  if (!(await passOnLaterText(draft, chatId))) return;
-  const signedIn = () =>
-    useAuthStore.getState().profile?.userId === draft.userId;
-  // Signed out of since, the draft keeps its text for when its account is back.
-  const remaining = await changeChatDraft(draft, (current) =>
-    signedIn() &&
-    current.destination === chatId &&
-    current.issue === null &&
-    current.revision === draft.revision
-      ? null
-      : current,
-  );
-  if (remaining !== undefined) return;
-  if (!signedIn()) {
+  const remaining = await changeChatDraft(draft, (current) => {
+    if (
+      current.destination !== chatId ||
+      useAuthStore.getState().profile?.userId !== draft.userId
+    )
+      return current;
+    const later = textToHandOver(current);
+    if (
+      current.issue === null &&
+      current.revision === draft.revision &&
+      (later === null || handOverLaterText(draft, chatId, later))
+    ) {
+      // A fork's chat opens on its source's messages, not on this one alone.
+      if (draft.fork !== null) closeSentDraft(draft.id);
+      openChatInDraftTabs(input);
+      return null;
+    }
+    // The text stays the draft's unsent edit, which uploads a file and offers
+    // a retry.
     forgetSentText(draft.id);
-    return;
-  }
-  // Typed while the draft's removal was being saved.
-  const latest = sentBoxText(draft.id);
-  const handedOver = handedOverText(draft.id);
-  if (
-    latest !== null &&
-    latest !== handedOver &&
-    (handedOver !== null || !isEmptyLandingDraftContent(latest))
-  )
-    useComposerDraftStore
-      .getState()
-      .replaceDraft({ epicId: draft.epicId, chatId }, latest, null);
-  forgetSentText(draft.id);
-  // A fork's chat opens on its source's messages, not on this one alone.
-  if (draft.fork !== null) closeSentDraft(draft.id);
-  openChatInDraftTabs(input);
+    closeSentDraft(draft.id);
+    return later === null
+      ? current
+      : editedDraft(current, {
+          ...withUnsentLaterText(draft, current, later),
+          later: null,
+          selection: null,
+        });
+  });
+  if (remaining === undefined) forgetSentText(draft.id);
 }
 
 /** Puts the chat in place of every tab that shows the draft. */

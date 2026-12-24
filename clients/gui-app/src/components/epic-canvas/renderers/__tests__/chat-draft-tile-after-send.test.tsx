@@ -22,10 +22,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { untilClockless } from "@/__tests__/until-clockless";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  forgetSentText,
-  sentBoxText,
-} from "@/lib/bots-in-tasks/sent-draft-box";
+import { forgetSentText } from "@/lib/bots-in-tasks/sent-draft-box";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setHostAgentActivityHealthForTests,
@@ -390,28 +387,18 @@ describe("ChatDraftTile after Send", () => {
     ["text typed", doc("final later text")],
     ["the box cleared", { type: "doc", content: [{ type: "paragraph" }] }],
   ])(
-    "gives the new chat's box %s while the draft's removal is being saved",
+    "gives the new chat's box %s just before the draft is removed",
     async (_name, last) => {
-      const { draft, tabId, creates } = await sendWords();
+      const { draft, creates } = await sendWords();
       type(doc("first later text"));
+      await answerCreated(creates.answers[0], draft.chatId);
 
-      let changedDuringRemoval = false;
-      const unsubscribe = useChatDrafts.subscribe((state) => {
-        if (changedDuringRemoval || state.get(draft.id) !== undefined) return;
-        changedDuringRemoval = true;
-        expect(composerContent(draft.chatId)).toEqual(doc("first later text"));
+      atNextRequest("get", () => {
         bodySeam.latestProps?.onDocumentChange(last, { from: 1, to: 1 });
       });
-      try {
-        chatArrives(draft.chatId);
-        await answerCreated(creates.answers[0], draft.chatId);
-        await draftRemoved(draft.id);
-      } finally {
-        unsubscribe();
-      }
+      chatArrives(draft.chatId);
+      await draftRemoved(draft.id);
 
-      expect(changedDuringRemoval).toBe(true);
-      await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
       expect(composerContent(draft.chatId)).toEqual(last);
     },
   );
@@ -993,30 +980,17 @@ describe("ChatDraftTile after Send", () => {
     ).not.toContain("typed during removal");
   });
 
-  it("leaves later text out of the chat's box when another account signs in while the draft is being removed", async () => {
-    const { draft, creates } = await sendWords();
+  it("shows its chat from the step that removes the draft on, leaving no box to type in", async () => {
+    const { draft, tabId, creates } = await sendWords();
     await answerCreated(creates.answers[0], draft.chatId);
 
-    const removal = atNextRequest("delete", () => {
-      bodySeam.latestProps?.onDocumentChange(doc("typed during removal"), {
-        from: 1,
-        to: 1,
-      });
-      signInAnotherAccount();
+    let atRemoval: ReadonlyArray<string | undefined> = [];
+    atNextRequest("delete", () => {
+      atRemoval = tilesOf(tabId).map((tile) => tile?.type);
     });
     chatArrives(draft.chatId);
-    await act(async () => {
-      await untilClockless(
-        () =>
-          useAuthStore.getState().profile?.userId !== USER &&
-          sentBoxText(draft.id) === null,
-      );
-    });
-    removal.mockRestore();
+    await draftRemoved(draft.id);
 
-    expect(await readChatDraft(USER, draft.id)).toBeUndefined();
-    expect(
-      JSON.stringify(useComposerDraftStore.getState().drafts),
-    ).not.toContain("typed during removal");
+    expect(atRemoval).toEqual(["chat"]);
   });
 });

@@ -198,11 +198,18 @@ export async function changeChatDraft(
 
 export async function editChatDraft(
   draft: ChatDraft,
-  patch: Partial<DraftBody> | ((current: ChatDraft) => Partial<DraftBody>),
+  patch: Partial<DraftBody>,
 ): Promise<void> {
-  await changeChatDraft(draft, (current) => ({
+  await changeChatDraft(draft, (current) => editedDraft(current, patch));
+}
+
+export function editedDraft(
+  current: ChatDraft,
+  patch: Partial<DraftBody>,
+): ChatDraft {
+  return {
     ...current,
-    ...(typeof patch === "function" ? patch(current) : patch),
+    ...patch,
     issue:
       current.destination !== null && current.issue === null
         ? {
@@ -212,7 +219,7 @@ export async function editChatDraft(
           }
         : current.issue,
     revision: current.revision + 1,
-  }));
+  };
 }
 
 export async function recordDraftPick(
