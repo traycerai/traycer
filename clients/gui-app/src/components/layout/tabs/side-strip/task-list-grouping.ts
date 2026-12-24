@@ -225,7 +225,6 @@ export interface TaskListModel<
 const DRAFT_KEY = "draft";
 /** The key of the flat list's one run of rows. */
 const FLAT_KEY = "all";
-const TABS_TITLE = "Tabs";
 const MINE_KEY = "mine";
 const OTHERS_KEY = "others";
 
@@ -566,27 +565,6 @@ function drawnSectionsFor<
         grouped.viewerId,
       );
   }
-}
-
-/**
- * Whether the line over the list stands for its only section, which then draws
- * no header of its own: a lone kind's name and count would repeat that line.
- */
-export function listTitleNamesSection(
-  groupBy: TaskListGroupBy,
-  sections: readonly TaskListSection[],
-): boolean {
-  return groupBy === "kind" && sections.length === 1;
-}
-
-/** What the line over the list calls it: the lone kind's name, else "Tabs". */
-export function taskListTitle(
-  groupBy: TaskListGroupBy,
-  sections: readonly TaskListSection[],
-): string {
-  return listTitleNamesSection(groupBy, sections)
-    ? (sections[0].heading?.title ?? TABS_TITLE)
-    : TABS_TITLE;
 }
 
 /** "Factories", then "Tasks", each only while it holds a pinned or open row. */

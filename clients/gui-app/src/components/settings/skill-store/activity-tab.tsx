@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,30 +23,43 @@ import {
   ACTIVITY_PERIODS,
   OPENING_PERIOD,
   SINCE_SEEN,
-  changeWords,
+  decidedBy,
+  decidedFrom,
+  decisionSaid,
+  decisionWords,
   endsRemoved,
-  isNewSince,
   noChangesIn,
+  runWords,
   viewOf,
+  viewOfDecision,
+  whatHappened,
   type ActivityPeriod,
+  type SkillRun,
 } from "@/lib/skill-store/skill-activity";
 import type {
-  ActivitySkill,
   Author,
   PullRequestEvent,
   SkillActivity,
+  SkillDecision,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
+import {
+  authorName,
+  authorNameInLine,
+  authorWhere,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import {
   ActivityChangeDialog,
-  type SkillChange,
   type ViewedChange,
 } from "./activity-change-dialog";
 import { AuthorPicture } from "./author-picture";
 import { InfoTip } from "./info-tip";
 import { RowsNearScreen } from "./rows-near-screen";
+import {
+  DECLINED_DIFF_HEADINGS,
+  HISTORY_DIFF_HEADINGS,
+} from "./skill-dialog-words";
 import type { ListRow } from "./skill-list-model";
 import { SkillListRead } from "./skill-list-read";
 import type { OpenOverList } from "./skill-open-selection";
@@ -56,9 +70,9 @@ const NEVER_SEEN = Number.NEGATIVE_INFINITY;
 
 /**
  * The Activity tab: a row for each thing that happened over the chosen period,
- * newest first: a change to a skill of the environment, whoever made it, and a
- * pull request raised, merged or closed. A dot marks a row that is new to the
- * person.
+ * newest first: a change to a skill of the environment, whoever made it, one an
+ * admin accepted or declined, and a pull request raised, merged or closed. A dot
+ * marks a row that is new to the person.
  */
 export function ActivityTab(props: {
   readonly environment: SkillsPickEnvironment;
@@ -74,54 +88,56 @@ export function ActivityTab(props: {
   });
   const look = useActivityLook(environmentId, read);
   const [viewing, setViewing] = useState<ViewedChange | null>(null);
-  const skills = (look.shown?.answer.skills ?? []).filter(appliesHere);
   // A Skills listing read before a removal can still hold the skill's row: a
   // skill the period left removed opens nothing.
   const removed = new Set(
-    skills.filter(endsRemoved).map((skill) => skill.skillId),
+    look.shown?.answer.skills.filter(endsRemoved).map((skill) => skill.skillId),
   );
   const listed = listedOpens(props.rows ?? []);
   const opensFor = (skillId: string): OpenOverList | null =>
     removed.has(skillId) ? null : (listed.get(skillId) ?? null);
-  const newAfter = look.shown?.newAfter ?? NEVER_SEEN;
-  const happened: Happened[] = [
-    ...skills.flatMap((skill) =>
-      skill.changes.map((change) => ({
-        at: change.at,
-        isNew: isNewSince(change, newAfter),
-        changed: { skill, change },
-      })),
-    ),
-    ...(look.shown?.answer.pullRequests ?? []).map((event) => ({
-      at: event.at,
-      isNew: isNewSince(event, newAfter),
-      event,
-    })),
-  ].sort((a, b) => b.at - a.at);
-  const rows = happened.map((each, index) =>
-    "changed" in each ? (
-      <ChangeRow
-        key={`${each.changed.skill.skillId}:${String(each.at)}`}
-        rowIndex={FIRST_ROW_INDEX + index}
-        changed={each.changed}
-        isNew={each.isNew}
-        opens={opensFor(each.changed.skill.skillId)}
-        onOpen={props.onOpen}
-        onView={setViewing}
-      />
-    ) : (
+  const happened =
+    look.shown === null
+      ? []
+      : whatHappened(look.shown.answer, look.shown.newAfter);
+  const rows = happened.map((each, index) => {
+    const row = {
+      rowIndex: FIRST_ROW_INDEX + index,
+      isNew: each.isNew,
+      onOpen: props.onOpen,
+    };
+    if ("saved" in each)
+      return (
+        <ChangeRow
+          key={`${each.saved.skill.skillId}:${String(each.at)}`}
+          {...row}
+          changed={each.saved}
+          opens={opensFor(each.saved.skill.skillId)}
+          onView={setViewing}
+        />
+      );
+    if ("decision" in each)
+      return (
+        <DecisionRow
+          // A declined update can wait again and be decided on once more.
+          key={`${each.decision.request}:${String(each.at)}`}
+          {...row}
+          decision={each.decision}
+          opens={opensFor(each.decision.skillId)}
+          onView={setViewing}
+        />
+      );
+    return (
       <PullRequestRow
         key={`${each.event.url}:${each.event.kind}`}
-        rowIndex={FIRST_ROW_INDEX + index}
+        {...row}
         event={each.event}
-        isNew={each.isNew}
         opens={
           each.event.skillId === null ? null : opensFor(each.event.skillId)
         }
-        onOpen={props.onOpen}
       />
-    ),
-  );
+    );
+  });
   return (
     <div className="flex flex-col gap-3">
       <ActivityToolbar
@@ -152,12 +168,6 @@ export function ActivityTab(props: {
     </div>
   );
 }
-
-/** One thing that happened: a change to a skill, or to a pull request. */
-type Happened = {
-  readonly at: number;
-  readonly isNew: boolean;
-} & ({ readonly changed: SkillChange } | { readonly event: PullRequestEvent });
 
 /** The answer on screen, and the moment after which a change is new to the person. */
 interface ShownActivity {
@@ -226,11 +236,6 @@ function listedOpens(
   );
 }
 
-/** A skill reaches an agent of the environment, or did before it was removed. */
-function appliesHere(skill: ActivitySkill): boolean {
-  return skill.places.length > 0;
-}
-
 function ActivityToolbar(props: {
   readonly period: ActivityPeriod;
   readonly onPeriodChange: (period: ActivityPeriod) => void;
@@ -280,10 +285,11 @@ function ActivityToolbar(props: {
   );
 }
 
-// What happened, when and View have room for the longest words they hold, so a
-// row is one line; the names share the rest and are cut.
+// What happened, when and View have room for the words they mostly hold, and a
+// row is one line: longer words give up their lead or are cut, and the names
+// share the rest. The skill's has more of it than who did it.
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1fr)_minmax(11rem,0.8fr)_minmax(0,1.1fr)_minmax(2.5rem,0.2fr)_minmax(4rem,0.3fr)]",
+  grid: "@xl/skills:grid-cols-[minmax(0,1.2fr)_minmax(8.25rem,1.1fr)_minmax(0,1fr)_minmax(2.25rem,0.15fr)_minmax(4rem,0.2fr)]",
   count: 5,
 };
 
@@ -321,17 +327,18 @@ function ActivityTable(props: {
   );
 }
 
-/** One change to one skill; View shows what it changed. */
+/** One change to one skill, or several saves in a row; View shows what changed. */
 function ChangeRow(props: {
   readonly rowIndex: number;
-  readonly changed: SkillChange;
+  readonly changed: SkillRun;
   readonly isNew: boolean;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onView: (viewed: ViewedChange) => void;
 }): ReactNode {
-  const { skill, change } = props.changed;
-  const view = viewOf(change);
+  const { skill, run } = props.changed;
+  const [{ by, at }] = run;
+  const view = viewOf(run);
   return (
     <ActivityRow
       rowIndex={props.rowIndex}
@@ -339,22 +346,75 @@ function ChangeRow(props: {
       name={skill.name}
       opens={props.opens}
       onOpen={props.onOpen}
-      happened={changeWords(change)}
-      author={change.by}
-      whoLead={null}
-      at={change.at}
+      happened={<Words text={runWords(run)} />}
+      who={<Who author={by} lead={null} hover={null} />}
+      at={at}
     >
       {view === null ? null : (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => props.onView({ skill, change, view })}
-        >
-          View
-        </Button>
+        <ViewButton
+          onPress={() =>
+            props.onView({
+              skill,
+              said: `${runWords(run)} · ${authorName(by)}`,
+              at,
+              view,
+              headings: HISTORY_DIFF_HEADINGS,
+            })
+          }
+        />
       )}
     </ActivityRow>
+  );
+}
+
+/** A change an admin accepted or declined; View shows what they decided on. */
+function DecisionRow(props: {
+  readonly rowIndex: number;
+  readonly decision: SkillDecision;
+  readonly isNew: boolean;
+  readonly opens: OpenOverList | null;
+  readonly onOpen: (selection: OpenOverList) => void;
+  readonly onView: (viewed: ViewedChange) => void;
+}): ReactNode {
+  const { decision } = props;
+  const said = decisionSaid(decision);
+  const view = viewOfDecision(decision);
+  return (
+    <ActivityRow
+      rowIndex={props.rowIndex}
+      isNew={props.isNew}
+      name={decision.name}
+      opens={props.opens}
+      onOpen={props.onOpen}
+      happened={<DecisionWords decision={decision} />}
+      who={<Who author={decidedBy(decision)} lead={null} hover={said} />}
+      at={decision.at}
+    >
+      {view === null ? null : (
+        <ViewButton
+          onPress={() =>
+            props.onView({
+              skill: decision,
+              said,
+              at: decision.at,
+              view,
+              headings:
+                decision.outcome === "accepted"
+                  ? HISTORY_DIFF_HEADINGS
+                  : DECLINED_DIFF_HEADINGS,
+            })
+          }
+        />
+      )}
+    </ActivityRow>
+  );
+}
+
+function ViewButton(props: { readonly onPress: () => void }): ReactNode {
+  return (
+    <Button type="button" variant="ghost" size="sm" onClick={props.onPress}>
+      View
+    </Button>
   );
 }
 
@@ -375,16 +435,28 @@ function PullRequestRow(props: {
       name={event.name}
       opens={props.opens}
       onOpen={props.onOpen}
-      happened={`Pull request #${String(event.number)} ${event.kind}`}
-      author={event.by}
-      whoLead="Proposed by"
+      happened={
+        <GivingWay
+          lead="Pull request"
+          text={`#${String(event.number)} ${event.kind}`}
+        />
+      }
+      who={
+        <Who
+          author={event.by}
+          // Whoever proposed it also raised it. Who merged or closed it is not
+          // known, and the name alone would say that they did.
+          lead={{ words: "Proposed by", stays: event.kind !== "raised" }}
+          hover={null}
+        />
+      }
       at={event.at}
     >
       <Button
         type="button"
         variant="ghost"
         size="sm"
-        aria-label={`Open pull request #${String(event.number)}`}
+        aria-label={`View pull request #${String(event.number)}`}
         onClick={(press) => void openLink(event.url, "github", press)}
       >
         View
@@ -406,10 +478,8 @@ function ActivityRow(props: {
   readonly name: string;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
-  readonly happened: string;
-  readonly author: Author;
-  /** Words before who did it, which give way to the name; null for none. */
-  readonly whoLead: string | null;
+  readonly happened: ReactNode;
+  readonly who: ReactNode;
   readonly at: number;
   readonly children: ReactNode;
 }): ReactNode {
@@ -453,7 +523,7 @@ function ActivityRow(props: {
       </div>
       <div
         role="cell"
-        className="min-w-0 wrap-anywhere @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3 @xl/skills:truncate"
+        className="min-w-0 @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3"
       >
         {props.happened}
       </div>
@@ -461,7 +531,7 @@ function ActivityRow(props: {
         role="cell"
         className="flex min-w-0 text-muted-foreground @max-xl/skills:row-start-3 @max-xl/skills:ps-3"
       >
-        <Who author={props.author} lead={props.whoLead} />
+        {props.who}
       </div>
       <div
         role="cell"
@@ -471,7 +541,8 @@ function ActivityRow(props: {
       </div>
       <div
         role="cell"
-        className="flex justify-end @max-xl/skills:col-start-2 @max-xl/skills:row-start-1"
+        // As high as its View, so that a row without one is as high as the others.
+        className="flex min-h-7 justify-end @max-xl/skills:col-start-2 @max-xl/skills:row-start-1"
       >
         {props.children}
       </div>
@@ -490,9 +561,7 @@ function NewDot(props: { readonly words: string }): ReactNode {
 
 /**
  * The Activity label's dot, while another tab is open: something the tab would
- * mark as new. A change someone else made to a skill of the environment, or
- * what happened to a pull request, unless they raised it, after they last
- * looked.
+ * mark as new since they last looked.
  */
 export function ActivityTabDot(props: {
   readonly environmentId: string;
@@ -500,43 +569,95 @@ export function ActivityTabDot(props: {
 }): ReactNode {
   const sinceSeen = useSkillActivityQuery(props.environmentId, SINCE_SEEN);
   if (props.activityOpen || !sinceSeen.data) return null;
-  const { skills, pullRequests } = sinceSeen.data;
-  const anyNew =
-    pullRequests.some((event) => !event.mine) ||
-    skills.some(
-      (skill) =>
-        appliesHere(skill) && skill.changes.some((change) => !change.mine),
-    );
-  if (!anyNew) return null;
+  if (!whatHappened(sinceSeen.data, NEVER_SEEN).some(({ isNew }) => isNew))
+    return null;
   return <NewDot words="New changes since you last looked" />;
 }
 
+/** What happened, whole on hover where it is cut. */
+function Words(props: { readonly text: string }): ReactNode {
+  return (
+    <TruncatedTextWithTooltip
+      text={props.text}
+      className="block wrap-anywhere @xl/skills:truncate"
+    />
+  );
+}
+
 /**
- * Who did it on one line, whole on hover with where they did it. When `lead`
- * and the name do not fit beside each other, the name wraps under it and only
- * the name's line shows; a name too long for that line is cut.
+ * What was decided, then whose change it was, whole on hover. The second is cut
+ * first, and with no room for a few letters it wraps out of sight.
+ */
+function DecisionWords(props: { readonly decision: SkillDecision }): ReactNode {
+  const { decision } = props;
+  const words = decisionWords(decision);
+  const from = decidedFrom(decision);
+  if (from === null) return <Words text={words} />;
+  return (
+    <TooltipWrapper
+      label={decisionSaid(decision)}
+      side="top"
+      sideOffset={undefined}
+      align="start"
+    >
+      <span className="flex h-lh min-w-0 flex-wrap gap-x-1 overflow-hidden">
+        <span className="shrink-0">{words} </span>
+        <span className="min-w-0 grow basis-14 truncate text-muted-foreground">
+          {from}
+        </span>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
+/**
+ * Words after a lead, on one line. When both do not fit beside each other, the
+ * words wrap under the lead and only their line shows; words too long for that
+ * line are cut.
+ */
+function GivingWay(props: {
+  readonly lead: string | null;
+  readonly text: string;
+}): ReactNode {
+  return (
+    <span className="flex h-lh min-w-0 flex-wrap content-end gap-x-1 overflow-hidden">
+      {props.lead === null ? null : <span>{props.lead} </span>}
+      <span className="max-w-full truncate">{props.text}</span>
+    </span>
+  );
+}
+
+/**
+ * Who did it on one line. On hover it says `hover`, or for null the whole name
+ * and where they did it.
  */
 function Who(props: {
   readonly author: Author;
-  readonly lead: string | null;
+  /**
+   * Words before the name, null for none. Where there is no room for both, the
+   * name is cut when they stay, and else they give way to it.
+   */
+  readonly lead: { readonly words: string; readonly stays: boolean } | null;
+  readonly hover: string | null;
 }): ReactNode {
   const { author, lead } = props;
-  const name = authorName(author);
+  const name = lead === null ? authorName(author) : authorNameInLine(author);
   const where = authorWhere(author);
-  const whole = lead === null ? name : `${lead} ${name}`;
+  const whole = lead === null ? name : `${lead.words} ${name}`;
   return (
     <TooltipWrapper
-      label={where === null ? whole : `${whole}. ${where}`}
+      label={props.hover ?? (where === null ? whole : `${whole}. ${where}`)}
       side="top"
       sideOffset={undefined}
       align="start"
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <AuthorPicture author={author} />
-        <span className="flex h-lh min-w-0 flex-wrap content-end gap-x-1 overflow-hidden">
-          {lead === null ? null : <span>{lead} </span>}
-          <span className="max-w-full truncate">{name}</span>
-        </span>
+        {lead?.stays === true ? (
+          <span className="min-w-0 truncate">{whole}</span>
+        ) : (
+          <GivingWay lead={lead?.words ?? null} text={name} />
+        )}
       </span>
     </TooltipWrapper>
   );

@@ -1,9 +1,22 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 
 const ROWS_IN_BLOCK = 25;
 
-/** What a row that was never drawn is taken to measure. */
-const ROW_PX = 46;
+/** What a row measures, and the list's width it does so at. */
+interface RowHeight {
+  readonly px: number;
+  readonly width: number;
+}
+
+/** Taken for every row until one was drawn: a wide row of the Skills table. */
+const NOT_MEASURED: RowHeight = { px: 46, width: 0 };
 
 /**
  * A table's rows, drawn only near the screen: with thousands of them, each
@@ -18,6 +31,7 @@ export function RowsNearScreen(props: {
   readonly always: number;
 }): ReactNode {
   const { rows, always } = props;
+  const [listHeight, setListHeight] = useState(NOT_MEASURED);
   const starts = rows.flatMap((_, index) =>
     index % ROWS_IN_BLOCK === 0 ? [index] : [],
   );
@@ -28,6 +42,8 @@ export function RowsNearScreen(props: {
         key={start}
         rows={block}
         always={always >= start && always < start + block.length}
+        listHeight={listHeight}
+        onListHeight={setListHeight}
       />
     );
   });
@@ -36,17 +52,20 @@ export function RowsNearScreen(props: {
 function RowBlock(props: {
   readonly rows: readonly ReactNode[];
   readonly always: boolean;
+  /** What a row of this list measures, for a block that was not drawn at this width. */
+  readonly listHeight: RowHeight;
+  readonly onListHeight: Dispatch<SetStateAction<RowHeight>>;
 }): ReactNode {
+  const { rows, listHeight, onListHeight } = props;
   const box = useRef<HTMLDivElement>(null);
-  // The height kept for each row while the block is empty; null while drawn.
-  const [emptyRowPx, setEmptyRowPx] = useState<number | null>(ROW_PX);
+  const [near, setNear] = useState(false);
+  const [ownHeight, setOwnHeight] = useState(NOT_MEASURED);
   useLayoutEffect(() => {
     const block = box.current;
     if (block === null) return;
     // The observer answers after the first paint, which would show no rows.
-    if (block.getBoundingClientRect().top <= window.innerHeight)
-      setEmptyRowPx(null);
-    const observer = new IntersectionObserver(
+    if (block.getBoundingClientRect().top <= window.innerHeight) setNear(true);
+    const nearness = new IntersectionObserver(
       (entries) => {
         const { isIntersecting, boundingClientRect } =
           entries[entries.length - 1];
@@ -54,25 +73,34 @@ function RowBlock(props: {
         // which is not being far away.
         if (boundingClientRect.width === 0) return;
         // A focused row stays: without it the keyboard would no longer scroll.
-        const near = isIntersecting || block.contains(document.activeElement);
-        const rowPx = boundingClientRect.height / block.childElementCount;
-        setEmptyRowPx((kept) => (near ? null : (kept ?? rowPx)));
+        setNear(isIntersecting || block.contains(document.activeElement));
       },
       {
         root: block.closest("[data-settings-panel-pane]"),
         rootMargin: "100% 0px",
       },
     );
-    observer.observe(block);
-    return () => observer.disconnect();
-  }, []);
-  const drawn = props.always || emptyRowPx === null;
+    const size = new ResizeObserver((entries) => {
+      const { width, height } = entries[entries.length - 1].contentRect;
+      if (width === 0 || block.childElementCount === 0) return;
+      const measured = { px: height / block.childElementCount, width };
+      setOwnHeight(measured);
+      // The first block drawn at a width speaks for the others, so the scroll
+      // bar does not change under the hand with every block.
+      onListHeight((known) => (known.width === width ? known : measured));
+    });
+    nearness.observe(block);
+    size.observe(block);
+    return () => {
+      nearness.disconnect();
+      size.disconnect();
+    };
+  }, [onListHeight]);
+  const drawn = props.always || near;
+  const { px } = ownHeight.width === listHeight.width ? ownHeight : listHeight;
   return (
-    <div
-      ref={box}
-      style={drawn ? undefined : { height: props.rows.length * emptyRowPx }}
-    >
-      {drawn ? props.rows : null}
+    <div ref={box} style={drawn ? undefined : { height: rows.length * px }}>
+      {drawn ? rows : null}
     </div>
   );
 }

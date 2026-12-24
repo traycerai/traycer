@@ -63,6 +63,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   authorName,
+  authorNameInLine,
   ownerEnvironmentName,
   skillModeLabel,
   sourceUpdateName,
@@ -226,7 +227,7 @@ function useSkillSettingOptions(
   if (followed === null) {
     const options = skillModeOptions(source, skill.owner.kind === "user");
     return skill.mode === "self_evolving"
-      ? whileInUse(options, skill.waiting)
+      ? whileInUse(options, skill.waiting, skill.owner)
       : whileWaiting(options, skill.waiting);
   }
   const mayPropose =
@@ -527,7 +528,7 @@ function RemovedLine(props: {
   readonly at: number;
 }): ReactNode {
   const age = useCompactRelativeTime(props.at);
-  return removedLine(authorName(props.by), age);
+  return removedLine(authorNameInLine(props.by), age);
 }
 
 /**
