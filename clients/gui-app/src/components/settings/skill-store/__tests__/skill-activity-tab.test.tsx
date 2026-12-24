@@ -1536,7 +1536,7 @@ describe("Activity's rows for what admins decided", () => {
 
     const gone = await viewRow(user, removed);
     expect(await within(gone).findByText("the steps")).toBeTruthy();
-    expect(within(gone).getByText("All of traycerai")).toBeTruthy();
+    expect(within(gone).getByText("All of Acme")).toBeTruthy();
     expect(diffLines()).toEqual({ removed: [], added: [] });
     await closeDialog(user, gone);
 
