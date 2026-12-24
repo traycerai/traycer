@@ -98,6 +98,25 @@ function stampEdit(basePosition: number): CanvasEditStamp {
 }
 
 /**
+ * `next`, with the objects of `shown` for what it leaves as it was. Every
+ * snapshot is new objects throughout, and the canvas draws what is new.
+ */
+function keepUnchanged(
+  shown: CanvasLayoutSnapshot,
+  next: CanvasLayoutSnapshot,
+): CanvasLayoutSnapshot {
+  const kept = replaceEqualDeep(shown, next);
+  // That ignores the order of keys, and of two notes the later is on top.
+  const ids = Object.keys(next.notes);
+  if (Object.keys(kept.notes).every((id, index) => id === ids[index]))
+    return kept;
+  return {
+    ...kept,
+    notes: Object.fromEntries(ids.map((id) => [id, kept.notes[id]])),
+  };
+}
+
+/**
  * Records-backed implementation of {@link CanvasLayoutStorePort} driven over
  * `canvas.subscribe`, which the task's current peer serves. The peer owns the
  * records client and passing task presence. This store shows server snapshots
@@ -441,9 +460,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         };
     this.state = {
       ...this.state,
-      // Every snapshot is new objects throughout. What it leaves as it was
-      // keeps its own, so the canvas draws only what changed.
-      layout: replaceEqualDeep(
+      layout: keepUnchanged(
         this.state.layout,
         this.outstanding.over(this.served.layout),
       ),

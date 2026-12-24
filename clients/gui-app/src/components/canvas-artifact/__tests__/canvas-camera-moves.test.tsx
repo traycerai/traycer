@@ -442,6 +442,28 @@ describe("a change to one item", () => {
     expect(partsDrawn()).toEqual(["note:first"]);
   });
 
+  it("puts the notes on top of each other in the order they are served in", () => {
+    const { store } = mountEditor({
+      boards: BOARDS,
+      liveSlotBudget: BOARDS.length,
+    });
+    // One in front of another is the later one on the page.
+    const shownNotes = (): (string | undefined)[] =>
+      [
+        ...document.querySelectorAll<HTMLElement>(".react-flow__node-sticky"),
+      ].map((note) => note.dataset.id);
+    expect(shownNotes()).toEqual(["note:first", "note:second"]);
+
+    act(() =>
+      store.changeElsewhere((layout) => {
+        const { first, second } = structuredClone(layout.notes);
+        return { ...structuredClone(layout), notes: { second, first } };
+      }),
+    );
+
+    expect(shownNotes()).toEqual(["note:second", "note:first"]);
+  });
+
   it("moves a note along with someone else's drag, and draws no other", () => {
     const { store } = mountEditor({
       boards: BOARDS,
