@@ -35,6 +35,7 @@ import {
   clearOpeningSends,
   holdOpeningSelection,
   holdOpeningText,
+  noteOpeningLeavesTask,
   readOpeningSend,
   recordOpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
@@ -259,8 +260,9 @@ describe("a send that moves on while a word is composed", () => {
 });
 
 describe("an opening whose send ends with no chat", () => {
-  it("closes the tile and drops the record, and it cannot be reopened", () => {
+  it("closes the tile and drops the record when its text is elsewhere, and it cannot be reopened", () => {
     seedPane([SPEC_A, OPENING_TILE], INSTANCE_ID);
+    noteOpeningLeavesTask(SEND_ID, "text-elsewhere");
 
     usePendingSandboxSendStore.setState({ sends: {} });
 

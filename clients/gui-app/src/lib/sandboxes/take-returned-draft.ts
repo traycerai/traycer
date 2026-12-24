@@ -1,9 +1,6 @@
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
-import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
-import { contentHasInput } from "@/lib/composer/composer-content";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   captureDraftOwnerLifetime,
@@ -44,8 +41,8 @@ type ReturnedDraftMove =
    */
   | "failed"
   /**
-   * In the Start-page draft, and in the New bot draft with `typed`, whole: that
-   * draft was edited while its save, which failed, was out.
+   * In both drafts, whole: the New bot draft was edited while its save, which
+   * failed, was out.
    */
   | "both"
   /** No Start-page draft came in time. One that comes later stays there until the next call. */
@@ -57,10 +54,8 @@ const DELETE_ATTEMPTS = 3;
 
 /**
  * Takes a returned message out of its Start-page draft into its task's New bot
- * draft, with `typed` below it. The Start-page draft goes only once the New bot
- * draft is on disk, so a quit at any point leaves the message in one of them or
- * in both. On "moved" and "both" the New bot draft has `typed`; otherwise it is
- * still the caller's to keep.
+ * draft. The Start-page draft goes only once the New bot draft is on disk, so a
+ * quit at any point leaves the message in one of them or in both.
  *
  * Call it once for each send, with no New bot box of the task open in this
  * window: that box would not show the message, and its next key would replace
@@ -75,18 +70,17 @@ export async function takeReturnedDraft(message: {
   readonly parentId: string | null;
   readonly placement: ExplicitTilePlacement | null;
   readonly settings: ChatRunSettings;
-  readonly typed: JsonContent;
 }): Promise<ReturnedDraftMove> {
   const { sendId, epicId, parentId, placement } = message;
   const lifetime = captureDraftOwnerLifetime();
   if (lifetime?.owner !== message.userId) return "absent";
-  const draft = await returnedDraft(pendingSandboxRecoveryDraftId(sendId));
+  const draft = await returnedStartPageDraft(sendId);
   if (draft === null || !draftOwnerLifetimeCurrent(lifetime)) return "absent";
   if (draft.sandboxSetupFixFile !== undefined) return "failed";
   // `giveBackToNewChat` refuses only text of another window.
   if (
     isNewConversationDraftOccupied(newChatDraft(epicId), message.userId) ||
-    !giveBackToNewChat(epicId, withTyped(draft, message.typed), undefined)
+    !giveBackToNewChat(epicId, draft.content, undefined)
   )
     return "occupied";
   const modal = useNewConversationModalStore.getState();
@@ -133,8 +127,8 @@ function newChatDraft(
  * What became of the message since it was `placed` in the New bot draft, now
  * `draft`. "added-to" only while the draft has every placed block, side by
  * side. Another window's first key replaces the whole draft when it had not
- * heard of the message yet. One edited block is enough for "replaced": the
- * caller then keeps `typed`, and text kept twice can be deleted.
+ * heard of the message yet. One edited block is enough for "replaced": text
+ * kept twice can be deleted.
  */
 function placedMessageNow(
   draft: NewConversationModalDraftPatch | undefined,
@@ -149,10 +143,11 @@ function placedMessageNow(
   return whole && before.length > 0 ? "added-to" : "replaced";
 }
 
-function withTyped(draft: LandingDraftTab, typed: JsonContent): JsonContent {
-  return contentHasInput(typed)
-    ? appendBlocks(draft.content, typed.content ?? [])
-    : draft.content;
+/** The Start-page draft of a returned message, if this window has it. */
+export function readReturnedStartPageDraft(
+  sendId: string,
+): LandingDraftTab | null {
+  return startPageDraft(pendingSandboxRecoveryDraftId(sendId));
 }
 
 function startPageDraft(draftId: string): LandingDraftTab | null {
@@ -163,8 +158,14 @@ function startPageDraft(draftId: string): LandingDraftTab | null {
   );
 }
 
-/** The returned draft once main has shown it to this window, or `null` in time. */
-async function returnedDraft(draftId: string): Promise<LandingDraftTab | null> {
+/**
+ * The Start-page draft of a returned message, once this window has it, or
+ * `null` after 10 s.
+ */
+export async function returnedStartPageDraft(
+  sendId: string,
+): Promise<LandingDraftTab | null> {
+  const draftId = pendingSandboxRecoveryDraftId(sendId);
   if (startPageDraft(draftId) === null) await draftShown(draftId);
   // An edit its open editor has not written yet is part of it.
   draftRuntimeRegistry.flush(draftId);

@@ -227,6 +227,31 @@ export function openStagedShapeSheet(surfaceKey: string): void {
   setShapeSheet(surfaceKey, stageConfigurationKey(stage.target.configuration));
 }
 
+/** The surfaces whose picker is to show its list, which nobody pressed there. */
+const useAskedHostListStore = create<{
+  readonly surfaceKeys: ReadonlySet<string>;
+}>(() => ({ surfaceKeys: new Set() }));
+
+function setHostListAsked(surfaceKey: string, asked: boolean): void {
+  useAskedHostListStore.setState((state) => {
+    if (state.surfaceKeys.has(surfaceKey) === asked) return state;
+    const surfaceKeys = new Set(state.surfaceKeys);
+    if (asked) surfaceKeys.add(surfaceKey);
+    else surfaceKeys.delete(surfaceKey);
+    return { surfaceKeys };
+  });
+}
+
+/** Opens the surface's host list: a returned message's `Use another host`. */
+export function openHostList(surfaceKey: string): void {
+  setHostListAsked(surfaceKey, true);
+}
+
+/** For a box that went with its list open: the next one opens without it. */
+export function closeHostList(surfaceKey: string): void {
+  setHostListAsked(surfaceKey, false);
+}
+
 /** The surface a picker stages for: its pin key, and its task once one exists. */
 export interface SandboxStagingSurface {
   readonly surfaceKey: string;
@@ -346,6 +371,7 @@ export function useSandboxStaging(input: {
   const stage = useStagedSandbox(surfaceKey);
   const { openSettings } = useSystemTabModalActions();
   const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
+  const listAsked = useAskedHostListStore((s) => s.surfaceKeys.has(surfaceKey));
   const setSheetKey = useCallback(
     (configurationKey: string | null): void => {
       setShapeSheet(surfaceKey, configurationKey);
@@ -649,6 +675,8 @@ export function useSandboxStaging(input: {
         return facts !== undefined && stageNew(facts);
       },
       onOpenShape: setSheetKey,
+      listAsked,
+      onListClosed: () => closeHostList(surfaceKey),
       onManage: () => {
         requestSandboxesPageConfiguration(
           managedConfiguration(stage, input.hosts, memoryHostId),
@@ -674,6 +702,7 @@ export function useSandboxStaging(input: {
     inThisTask,
     input.hosts,
     lastConfigurationByHost,
+    listAsked,
     memoryHostId,
     now,
     openSettings,

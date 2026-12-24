@@ -50,15 +50,13 @@ function fakeTimers(): void {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 }
 
-const MOVED_CONTENT = paragraphs(FIRST, "second, typed");
-
 describe("taking a returned message into its task's New bot draft", () => {
   afterEach(async () => {
     vi.useRealTimers();
     await cleanUp();
   });
 
-  it("moves the message, with what was typed below it, and deletes the Start-page draft", async () => {
+  it("moves the message and deletes the Start-page draft", async () => {
     const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
     fakeTimers();
 
@@ -67,7 +65,7 @@ describe("taking a returned message into its task's New bot draft", () => {
     );
 
     expect(w.newBot()).toMatchObject({
-      content: MOVED_CONTENT,
+      content: composerDoc(FIRST),
       settings: PICKED_SETTINGS,
       returnedSandbox: { target: TARGET, userId: USER },
     });
@@ -81,21 +79,6 @@ describe("taking a returned message into its task's New bot draft", () => {
     await expect(giveBack(m, w.windowId, composerDoc(FIRST))).resolves.toBe(
       false,
     );
-  });
-
-  it("adds no empty paragraph when nothing was typed", async () => {
-    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
-    fakeTimers();
-
-    await during(
-      m,
-      w.takeReturnedDraft({
-        ...MESSAGE,
-        typed: { type: "doc", content: [{ type: "paragraph" }] },
-      }),
-    );
-
-    expect(w.newBot()?.content).toEqual(composerDoc(FIRST));
   });
 
   it("keeps the message's picture through later collections", async () => {
@@ -195,7 +178,7 @@ describe("taking a returned message into its task's New bot draft", () => {
       "moved",
     );
 
-    expect(w.newBot()?.content).toEqual(MOVED_CONTENT);
+    expect(w.newBot()?.content).toEqual(composerDoc(FIRST));
     expect(w.startPageIds()).toEqual([]);
   });
 
@@ -224,7 +207,7 @@ describe("taking a returned message into its task's New bot draft", () => {
     await expect(during(m, w.takeReturnedDraft(MESSAGE))).resolves.toBe(
       "moved",
     );
-    expect(w.newBot()?.content).toEqual(MOVED_CONTENT);
+    expect(w.newBot()?.content).toEqual(composerDoc(FIRST));
     expect(w.startPageIds()).toEqual([]);
   });
 
@@ -286,7 +269,7 @@ describe("taking a returned message into its task's New bot draft", () => {
     await expect(during(m, w.takeReturnedDraft(MESSAGE))).resolves.toBe(
       "moved",
     );
-    expect(w.newBot()?.content).toEqual(MOVED_CONTENT);
+    expect(w.newBot()?.content).toEqual(composerDoc(FIRST));
     expect(w.startPageIds()).toEqual([]);
   });
 
@@ -332,7 +315,7 @@ describe("taking a returned message into its task's New bot draft", () => {
       save: "fails",
       edit: "added below the message",
       typist: "this window",
-      newer: paragraphs(FIRST, "second, typed", "newer"),
+      newer: paragraphs(FIRST, "newer"),
       move: "both",
       startPage: [DRAFT],
     },
@@ -348,7 +331,7 @@ describe("taking a returned message into its task's New bot draft", () => {
       save: "succeeds",
       edit: "added below the message",
       typist: "this window",
-      newer: paragraphs(FIRST, "second, typed", "newer"),
+      newer: paragraphs(FIRST, "newer"),
       move: "moved",
       startPage: [],
     },
@@ -433,7 +416,7 @@ describe("taking a returned message into its task's New bot draft", () => {
     save.answer(true);
 
     await expect(during(m, took)).resolves.toBe("moved");
-    expect(w.newBot()?.content).toEqual(MOVED_CONTENT);
+    expect(w.newBot()?.content).toEqual(composerDoc(FIRST));
     expectStartPageEdit(w);
   });
 
@@ -448,7 +431,7 @@ describe("taking a returned message into its task's New bot draft", () => {
     save.answer(true);
 
     await expect(during(m, took)).resolves.toBe("moved");
-    expect(w.newBot()?.content).toEqual(MOVED_CONTENT);
+    expect(w.newBot()?.content).toEqual(composerDoc(FIRST));
     expect(w.startPageIds()).toEqual([DRAFT]);
   });
 
@@ -499,7 +482,7 @@ describe("taking a returned message into its task's New bot draft", () => {
       "moved",
     );
 
-    expect(w.newBot()?.content).toEqual(paragraphs("edited", "second, typed"));
+    expect(w.newBot()?.content).toEqual(composerDoc("edited"));
     expect(w.startPageIds()).toEqual([]);
   });
 
@@ -538,7 +521,7 @@ describe("taking a returned message into its task's New bot draft", () => {
 
       expect(m.sends.read(key)).toBe("null");
       expect(w.pending.usePendingSandboxSendStore.getState().sends).toEqual({});
-      expect(w.newBot()?.content).toEqual(MOVED_CONTENT);
+      expect(w.newBot()?.content).toEqual(composerDoc(FIRST));
       expect(w.startPageIds()).toEqual([]);
     });
   });

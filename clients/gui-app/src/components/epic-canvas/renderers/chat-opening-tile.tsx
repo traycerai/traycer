@@ -21,6 +21,7 @@ import {
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import { SandboxReadyLineRoom } from "@/components/composer/sandbox-setup-line";
 import { OpeningBotContext } from "@/components/courier/use-courier-chat";
+import { ChatEndedView } from "@/components/epic-canvas/renderers/chat-ended-view";
 import {
   openingPreviews,
   type OpeningChat,
@@ -32,7 +33,7 @@ import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
-import { retireOpeningTile } from "@/lib/sandboxes/opening-send-delivery";
+import { retireOpeningTile } from "@/lib/sandboxes/opening-tile-place";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpeningRows } from "@/stores/chats/rendered-messages";
 import type { ChatOpeningTileRef } from "@/stores/epics/canvas/types";
@@ -68,7 +69,8 @@ type SentOpening = Pick<
 /**
  * A new task's first chat while its first message waits for a computer: the
  * message, what is happening to it, and a box to write the next one in, each
- * where the delivered chat draws its own.
+ * where the delivered chat draws its own. Where no computer took the message,
+ * the task's New bot box with the message in it.
  *
  * One tile draws an opening, the one its record names. A copy of it, or one
  * whose record is gone, has nothing to draw and leaves its pane.
@@ -84,6 +86,11 @@ export function ChatOpeningTile(props: ChatOpeningTileProps): ReactNode {
       return { sendId, content, settings, createdAt };
     }),
   );
+  const ended = useOpeningSendStore((state) =>
+    Object.hasOwn(state.byChatId, node.id)
+      ? state.byChatId[node.id].ended
+      : null,
+  );
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   if (sent === null)
     return (
@@ -95,6 +102,16 @@ export function ChatOpeningTile(props: ChatOpeningTileProps): ReactNode {
       />
     );
   if (userId === null) return null;
+  if (ended !== null && ended !== "returning")
+    return (
+      <ChatEndedView
+        chatId={node.id}
+        sendId={sent.sendId}
+        ended={ended}
+        viewTabId={viewTabId}
+        isActive={props.isActive}
+      />
+    );
   return <OpeningChatBody {...props} sent={sent} userId={userId} />;
 }
 

@@ -77,6 +77,10 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
+  noteOpeningLeavesTask,
+  returnsToOpeningTask,
+} from "@/stores/sandboxes/opening-send-store";
+import {
   markedPendingSendFacts,
   readPendingSandboxSend,
   pendingSendSurfaceKey,
@@ -133,6 +137,7 @@ import {
 } from "@/lib/persist/phone-draft-journal";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { closeEmptyNewBotBox } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   isNewConversationDraftOccupied,
   newChatDraftTakeSource,
@@ -151,7 +156,6 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import { parseLandingDraftIntro } from "@/stores/home/landing-draft-intro";
-import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import type { DraftTakeSource } from "@traycer-clients/shared/draft-take-operations";
 import {
   currentDesktopClearRevision,
@@ -1276,6 +1280,7 @@ function tombstoneMarkedSend(
       useLandingDraftStore
         .getState()
         .setDraftReturnedSandbox(draftId, stagedSandboxDestination(stage));
+    noteOpeningLeavesTask(id, "text-elsewhere");
     usePendingSandboxSendStore.setState((state) => {
       if (state.sends[id] !== send) return state;
       const sends = { ...state.sends };
@@ -1428,6 +1433,7 @@ export function recoverPendingSandboxSendsAfterTaskLoss(
       send.userId === userId && lost.has(send.epicId) && send.delivery === null,
   );
   for (const send of affected) {
+    noteOpeningLeavesTask(send.id, "task-deleted");
     const ownership = holdPendingSandboxSendOwnership(send.id);
     void ownership.ready
       .then((granted) => {
@@ -3908,11 +3914,10 @@ function restorePendingMessage(
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
 ): ReturnedPendingSandboxSend | null {
-  const saveRecoveryDraft =
-    send.ended === true ||
-    saveInDrafts ||
-    send.sandboxSetupFixFile !== undefined;
-  const putAway = saveRecoveryDraft || !canRestoreToNewChat(send);
+  const toOpening = returnsToOpeningTask(send);
+  const putAway =
+    (!toOpening && keptInDrafts(send, saveInDrafts)) ||
+    !canRestoreToNewChat(send);
   const prepared = prepareDesktopSandboxDraftReturn(
     send.id,
     send.userId,
@@ -3920,18 +3925,14 @@ function restorePendingMessage(
   );
   if (prepared === "held") return null;
   if (prepared === "cleared") return { kind: "none" };
+  if (toOpening) closeEmptyNewBotBox(send.epicId, send.userId);
   const displaced = displacedFromTaskDraft(send, request, prepared, putAway);
   if ((putAway || displaced) && request.browserAnnotations?.length) {
     queueCaptureReturn(send, true, destination);
     return null;
   }
-  if (saveRecoveryDraft || displaced)
+  if (putAway || displaced)
     return restoreSavedPendingMessage(send, destination);
-  if (putAway) {
-    const draftId = allocateLandingDraftId();
-    installReturnedLandingDraft(draftId, send, destination, send.content);
-    return { kind: "landing-draft", draftId };
-  }
   if (!desktopLandingSends()) {
     if (
       !usePendingSandboxSendStore
@@ -3949,6 +3950,18 @@ function restorePendingMessage(
     parentId: request.parentId,
     placement: request.placement,
   };
+}
+
+/** With no opening to return to, some messages go to Drafts from any task. */
+function keptInDrafts(
+  send: PendingSandboxSend,
+  saveInDrafts: boolean,
+): boolean {
+  return (
+    send.ended === true ||
+    saveInDrafts ||
+    send.sandboxSetupFixFile !== undefined
+  );
 }
 
 function canRestoreToNewChat(send: PendingSandboxSend): boolean {

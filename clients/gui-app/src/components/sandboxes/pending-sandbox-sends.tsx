@@ -37,7 +37,7 @@ import {
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
-import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
+import { useStageFallbackHostName } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import {
   useSandboxSettingsStatus,
   type SandboxSettingsStatusNow,
@@ -99,11 +99,16 @@ import {
 import { RestedTaskMessageLine } from "@/components/sandboxes/rested-task-message-line";
 import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
 import {
-  afterOpeningComposed,
   deliverOpeningSend,
   followOpeningSends,
 } from "@/lib/sandboxes/opening-send-delivery";
-import { readOpeningSend } from "@/stores/sandboxes/opening-send-store";
+import { afterOpeningComposed } from "@/lib/sandboxes/opening-tile-place";
+import {
+  noteOpeningPressed,
+  readOpeningSend,
+  useOpeningSendStore,
+  type OpeningChoice,
+} from "@/stores/sandboxes/opening-send-store";
 import {
   queueOwnerBlobClient,
   useEarlyImageUpload,
@@ -136,6 +141,7 @@ import {
   type PendingChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { useNewChatDraftHost } from "@/hooks/epic/use-new-chat-draft-host";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import {
@@ -276,6 +282,7 @@ import {
   configurationLabel,
   sandboxAwakeChargeSentence,
   type SandboxConfigurationCopy,
+  stageFallbackHostLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import {
   SANDBOX_CAPACITY_WAIT_CANCELLED,
@@ -463,8 +470,9 @@ function returnStoppedMarkedSend(
 ): void {
   const accountId = send.userId;
   const here =
-    attention !== undefined &&
-    attention.userId === (useAuthStore.getState().profile?.userId ?? null);
+    stoppedFromOpening(send.id) ||
+    (attention !== undefined &&
+      attention.userId === (useAuthStore.getState().profile?.userId ?? null));
   let destination: ReturnedSandbox | null = null;
   if (stage !== undefined && (here || rowState === "suspended")) {
     const pick = returnedSandboxPick(send, stage, rowState);
@@ -502,6 +510,15 @@ function returnStoppedMarkedSend(
   );
 }
 
+/**
+ * This window's own Stop of a send that has an opening here. It outlives the
+ * item that drew the button: a phone mounts only the tile in front.
+ */
+function stoppedFromOpening(sendId: string): boolean {
+  const opening = readOpeningSend(pendingSandboxSendChatId(sendId));
+  return opening !== null && opening.pressed !== null;
+}
+
 function giveBackStopped(
   send: PendingSandboxSend,
   stage: StagedSandbox | undefined,
@@ -509,7 +526,8 @@ function giveBackStopped(
   rowState: HostSandboxState | null,
 ): ReturnedPendingSandboxSend {
   if (attention === undefined) {
-    return rowState === "suspended" && stage !== undefined
+    return stage !== undefined &&
+      (rowState === "suspended" || stoppedFromOpening(send.id))
       ? returnPendingSandboxSendToSandbox(
           send.id,
           returnedSandboxPick(send, stage, rowState),
@@ -597,14 +615,31 @@ export function PendingSandboxSendsDriver(): ReactNode {
     ),
   );
   useEffect(followOpeningSends, []);
+  const openingTaskIds = useOpeningSendStore(
+    useShallow((state) => [
+      ...new Set(Object.values(state.byChatId).map(({ epicId }) => epicId)),
+    ]),
+  );
   return (
     <>
       <StoppedSandboxSendReceipts />
+      {openingTaskIds.map((epicId) => (
+        <OpeningDraftHost key={epicId} epicId={epicId} />
+      ))}
       {ids.map((id) => (
         <OwnedPendingSendDriver key={id} id={id} />
       ))}
     </>
   );
+}
+
+/**
+ * A returned message goes to its task's New bot draft only while that draft
+ * has a computer, which otherwise an open New bot box gives it.
+ */
+function OpeningDraftHost(props: { readonly epicId: string }): null {
+  useNewChatDraftHost(props.epicId, useEpicSessionHostIdForEpic(props.epicId));
+  return null;
 }
 
 /**
@@ -4796,8 +4831,9 @@ export function PendingSandboxSendStrip(props: {
       <StoppedSandboxSendReceiptStrip
         epicId={props.epicId}
         tabId={props.tabId}
+        saidInTiles={drawnInTiles}
       />
-      {ids.length === 0 ? (
+      {ids.length === 0 && drawnInTiles.length === 0 ? (
         <RestedTaskMessageLine epicId={props.epicId} tabId={props.tabId} />
       ) : null}
       {drawnHere.length === 0 ? null : (
@@ -4818,6 +4854,8 @@ export function PendingSandboxSendStrip(props: {
     </>
   );
 }
+
+const NO_SEND_IDS: readonly string[] = [];
 
 /** A bound send's setup and pending bubble stay beside that chat on every copy. */
 export function PendingSandboxSendForChat(props: {
@@ -4847,6 +4885,7 @@ export function PendingSandboxSendForChat(props: {
         epicId={props.epicId}
         tabId={props.tabId}
         chatId={props.chatId}
+        saidInTiles={NO_SEND_IDS}
       />
       {ids.length === 0 ? null : (
         <div
@@ -4902,8 +4941,12 @@ function usePendingSendWithdrawal(id: string): {
  * return, and the message goes back to its Start-page draft, as a legacy
  * Cancel records its receipt. Held or uncertain leaves the row and its Cancel.
  */
-function cancelMarkedPendingSend(send: PendingSandboxSend): void {
+function cancelMarkedPendingSend(
+  send: PendingSandboxSend,
+  tabId: string,
+): void {
   const accountId = send.userId;
+  noteOpeningPressed(send, tabId, null);
   void returnMarkedPendingSandboxSend(
     send.id,
     { ended: null },
@@ -5024,6 +5067,12 @@ function stagedSendGiveBacks(input: {
   };
 }
 
+/** Every model recovery opens the picker on the models a sandbox can run. */
+const MODEL_CHOICE = {
+  kind: "model",
+  harnessId: "traycer",
+} satisfies OpeningChoice;
+
 interface MarkedGiveBackActions {
   readonly onChangeShape: () => void;
   readonly onChooseAnotherHost: () => void;
@@ -5035,24 +5084,30 @@ interface MarkedGiveBackActions {
  * to its Start-page draft through main: Change shape keeps the sandbox it
  * asked for and opens the shape sheet on it; Choose another host keeps no
  * sandbox; Choose model keeps the sandbox as Cancel would and opens the
- * picker. Each opens the draft, where legacy opens the task composer.
+ * picker. Each opens the draft, where legacy opens the task composer. A send
+ * with an opening in this window leaves both to its tile.
  */
 function markedGiveBackActions(input: {
   readonly send: PendingSandboxSend;
+  readonly tabId: string;
+  readonly namedHostId: string | null;
   readonly stage: StagedSandbox;
   readonly rowState: HostSandboxState | null;
   readonly router: KeybindingRouter | null;
   readonly startPageKey: string;
 }): MarkedGiveBackActions {
-  const { send, stage, rowState, router, startPageKey } = input;
+  const { send, tabId, namedHostId, stage, rowState, router, startPageKey } =
+    input;
   const accountId = send.userId;
   const returnedDraftId = pendingSandboxRecoveryDraftId(send.id);
   const current = (): boolean =>
     (useAuthStore.getState().profile?.userId ?? null) === accountId;
   const giveBack = (
     destination: ReturnedSandbox | null,
+    choice: OpeningChoice,
     opened: () => void,
   ): void => {
+    const inOpening = noteOpeningPressed(send, tabId, choice);
     void returnMarkedPendingSandboxSend(
       send.id,
       { ended: null, destination },
@@ -5066,6 +5121,7 @@ function markedGiveBackActions(input: {
             toast.error("Couldn't give this message back.");
           return;
         }
+        if (inOpening) return;
         openMarkedReturnedDraft(send.id, router);
         opened();
       },
@@ -5074,14 +5130,16 @@ function markedGiveBackActions(input: {
   };
   return {
     onChangeShape: () => {
-      const destination = { target: stage.target, clientRequestId: null };
-      giveBack(destination, () =>
+      const { target } = stage;
+      const destination = { target, clientRequestId: null };
+      giveBack(destination, { kind: "shape", target }, () =>
         whenStartPageStaged(startPageKey, returnedDraftId, stage.target, () =>
           openStagedShapeSheet(startPageKey),
         ),
       );
     },
-    onChooseAnotherHost: () => giveBack(null, () => undefined),
+    onChooseAnotherHost: () =>
+      giveBack(null, { kind: "host", hostId: namedHostId }, () => undefined),
     onChooseModel: () => {
       const pick = returnedSandboxPick(send, stage, rowState);
       giveBack(
@@ -5089,6 +5147,7 @@ function markedGiveBackActions(input: {
           target: pick.target,
           clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
         },
+        MODEL_CHOICE,
         () => whenStartPagePicker(startPageKey, returnedDraftId),
       );
     },
@@ -5676,12 +5735,12 @@ function pendingMessageRemedies(
  * What the line calls giving the send back with no sandbox, named for the host
  * of the composer that shows it: its task's, or the Start Page's when the
  * message goes to Drafts. A sandbox staged there stays staged, so that
- * composer's chip will not show its host.
+ * composer's chip will not show its host. `hostId` is the host it names.
  */
-function usePendingGiveBackLabel(
+function usePendingGiveBackHost(
   send: PendingSandboxSend,
   taskDraftOccupied: boolean,
-): string {
+): { readonly label: string; readonly hostId: string | null } {
   const taskKey = newConversationSurfaceKey(send.epicId);
   const startPageKey = useComposerSurfaceHostKey();
   const taskPin = useSurfaceHostPinWithDefault(
@@ -5693,9 +5752,13 @@ function usePendingGiveBackLabel(
     !send.epicConfirmed || (send.request.kind === "chat" && taskDraftOccupied);
   const destinationStage = useStagedSandbox(toDrafts ? startPageKey : taskKey);
   const destinationPin = toDrafts ? startPagePin : taskPin;
-  return useStageFallbackHostLine(
-    destinationStage === null ? destinationPin.resolvedHostId : null,
-  );
+  const hostId =
+    destinationStage === null ? destinationPin.resolvedHostId : null;
+  const name = useStageFallbackHostName(hostId);
+  return {
+    label: stageFallbackHostLine(name),
+    hostId: name === null ? null : hostId,
+  };
 }
 
 /** Model recovery needs an undispatched message and an empty destination draft. */
@@ -5722,6 +5785,7 @@ function pendingSandboxModelRecovery(input: {
       tabId: input.tabId,
       restage: false,
       pick: input.pick,
+      namedHostId: null,
       modelPickerHarnessId: "traycer",
     });
   };
@@ -5744,7 +5808,7 @@ function PendingStagedSendItem(props: {
       send.userId,
     ),
   );
-  const giveBackLabel = usePendingGiveBackLabel(send, taskDraftOccupied);
+  const giveBackHost = usePendingGiveBackHost(send, taskDraftOccupied);
   const surfaceKey = pendingSendSurfaceKey(send.id);
   const observedStage = useStagedSandbox(surfaceKey);
   const stage = observedStage ?? send.stopStage ?? null;
@@ -5849,6 +5913,7 @@ function PendingStagedSendItem(props: {
       tabId: props.tabId,
       restage,
       pick,
+      namedHostId: giveBackHost.hostId,
     });
   };
   const stop = (): void => {
@@ -5864,6 +5929,7 @@ function PendingStagedSendItem(props: {
             backToComposer(false, returnedSandboxPick(send, stage, rowState)),
         };
         stopAttention.set(send.id, attention.current);
+        noteOpeningPressed(send, props.tabId, null);
       },
       () => sandboxList.refetch({ cancelRefetch: false }),
     );
@@ -5884,18 +5950,26 @@ function PendingStagedSendItem(props: {
     send,
     withdrawal,
     markedActions: () =>
-      markedGiveBackActions({ send, stage, rowState, router, startPageKey }),
+      markedGiveBackActions({
+        send,
+        tabId: props.tabId,
+        namedHostId: giveBackHost.hostId,
+        stage,
+        rowState,
+        router,
+        startPageKey,
+      }),
     chooseModel,
     backToComposer,
   });
   const lineRemedies = pendingMessageRemedies(send, {
     onChooseModel: giveBacks.onChooseModel,
     onChooseAnotherHost: giveBacks.onChooseAnotherHost,
-    chooseAnotherHostLabel: giveBackLabel,
+    chooseAnotherHostLabel: giveBackHost.label,
   });
   const cancelSend = (): void => {
     if (marked) {
-      cancelMarkedPendingSend(send);
+      cancelMarkedPendingSend(send, props.tabId);
       return;
     }
     if (send.request.kind === "message") {
@@ -5934,6 +6008,7 @@ function PendingStagedSendItem(props: {
       request={send.request}
       harnessId={send.settings.harnessId}
       withdrawalAllowed={giveBacks.canWithdraw}
+      waitCancelWithdraws={place === "chat"}
       stage={stage}
       name={name}
       facts={facts}
@@ -5990,6 +6065,7 @@ function PendingSendSetupLine(props: {
   readonly name: string;
   readonly facts: SandboxSetupLineFacts;
   readonly withdrawalAllowed: boolean;
+  readonly waitCancelWithdraws: boolean;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
   const { request, actions, ...line } = props;
@@ -6191,6 +6267,26 @@ function useOpenTerminalWhenUp(
   ]);
 }
 
+interface SendBackToComposer {
+  readonly send: PendingSandboxSend;
+  readonly stage: StagedSandbox;
+  readonly tabId: string;
+  readonly restage: boolean;
+  readonly pick: ReturnedSandboxPick | null;
+  /** The host the button named, when it gives the sandbox up for one. */
+  readonly namedHostId: string | null;
+  readonly modelPickerHarnessId?: GuiHarnessId;
+}
+
+/** The control its opening's tile opens, as the task composer does. */
+function openingChoice(input: SendBackToComposer): OpeningChoice | null {
+  const { restage, stage, pick, modelPickerHarnessId } = input;
+  if (restage) return { kind: "shape", target: stage.target };
+  if (modelPickerHarnessId !== undefined)
+    return { kind: "model", harnessId: modelPickerHarnessId };
+  return pick === null ? { kind: "host", hostId: input.namedHostId } : null;
+}
+
 /**
  * Ends the send and puts the message back in this task's new-agent
  * composer, opened unnamed so its picker stays live. `pick` keeps it on the
@@ -6198,16 +6294,12 @@ function useOpenTerminalWhenUp(
  * recovery), staged when it rests so the composer's Send wakes it again;
  * `null` leaves the person to pick a host. `restage` stages the same
  * sandbox's shape there, for a shape change. A fork has no message to put
- * back: it ends, and the chat it came from is where to fork again.
+ * back: it ends, and the chat it came from is where to fork again. A send
+ * with an opening in this window opens no composer: its tile shows it.
  */
-function endSendBackToComposer(input: {
-  readonly send: PendingSandboxSend;
-  readonly stage: StagedSandbox;
-  readonly tabId: string;
-  readonly restage: boolean;
-  readonly pick: ReturnedSandboxPick | null;
-  readonly modelPickerHarnessId?: GuiHarnessId;
-}): ReturnedPendingSandboxSend {
+function endSendBackToComposer(
+  input: SendBackToComposer,
+): ReturnedPendingSandboxSend {
   const { send } = input;
   if (
     input.modelPickerHarnessId !== undefined &&
@@ -6217,10 +6309,12 @@ function endSendBackToComposer(input: {
     )
   )
     return { kind: "none" };
+  const inOpening = noteOpeningPressed(send, input.tabId, openingChoice(input));
   const returned =
     input.pick === null
       ? returnPendingSandboxSend(send.id)
       : returnPendingSandboxSendToSandbox(send.id, input.pick);
+  if (inOpening) return returned;
   if (
     returned.kind !== "task" &&
     Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
