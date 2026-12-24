@@ -30,7 +30,7 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { NotificationWatchDialog } from "../notification-watch-dialog";
 
-it("saves task and thread overrides on their respective hosts", async () => {
+it("saves task and thread overrides across scope changes and preserves retry focus", async () => {
   const taskHost = mockLocalHostEntry;
   const threadHost = mockRemoteHostEntry;
   const method = "host.notifications.watch";
@@ -39,8 +39,9 @@ it("saves task and thread overrides on their respective hosts", async () => {
   });
   const modes = new Map<string | null, NotificationWatchMode>();
   let failNextMute = true;
+  let failRetryAfterWait = false;
   let releaseRetry: (() => void) | undefined;
-  const retryPending = new Promise<void>((resolve) => {
+  let retryPending = new Promise<void>((resolve) => {
     releaseRetry = resolve;
   });
   let requestId = 0;
@@ -53,7 +54,10 @@ it("saves task and thread overrides on their respective hosts", async () => {
           failNextMute = false;
           throw new Error("Save failed");
         }
-        if (request.mode === "mute") await retryPending;
+        if (request.mode === "mute") {
+          await retryPending;
+          if (failRetryAfterWait) throw new Error("Retry failed");
+        }
         if (request.mode !== undefined) modes.set(request.chatId, request.mode);
         return { mode: modes.get(request.chatId) ?? "automatic" };
       },
@@ -115,19 +119,23 @@ it("saves task and thread overrides on their respective hosts", async () => {
     screen.getByRole("option", { name: "Task · Carrier Retry" }),
   ).toBeTruthy();
   await user.keyboard("{Escape}");
-  expect(
-    screen
-      .getByRole("combobox", { name: "Notification level" })
-      .getAttribute("aria-describedby"),
-  ).toBeTruthy();
+  const levelDescription = screen
+    .getByRole("combobox", { name: "Notification level" })
+    .getAttribute("aria-describedby");
+  expect(levelDescription).not.toBeNull();
+  expect(document.getElementById(levelDescription ?? "")?.textContent).toBe(
+    "Mute silences mentions too.",
+  );
   await user.click(
     await screen.findByRole("combobox", { name: "Notification level" }),
   );
-  expect(
-    screen
-      .getByRole("option", { name: "Mute" })
-      .getAttribute("aria-describedby"),
-  ).toBeTruthy();
+  const muteDescription = screen
+    .getByRole("option", { name: "Mute" })
+    .getAttribute("aria-describedby");
+  expect(muteDescription).not.toBeNull();
+  expect(document.getElementById(muteDescription ?? "")?.textContent).toBe(
+    "Mute silences mentions too.",
+  );
   await user.click(screen.getByRole("option", { name: "Watch" }));
   await screen.findByText("Watch", { selector: '[data-slot="select-value"]' });
   await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
@@ -141,13 +149,13 @@ it("saves task and thread overrides on their respective hosts", async () => {
   await user.click(screen.getByRole("option", { name: "Mute" }));
   await screen.findByText("Couldn’t save your notification settings.");
   const retry = screen.getByRole("button", { name: "Retry" });
+  retry.focus();
   act(() => {
     fireEvent.click(retry);
     fireEvent.click(retry);
   });
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Retry" }).disabled,
-  ).toBe(true);
+  expect(retry.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(retry);
   await waitFor(() =>
     expect(
       messenger.calls.filter(
@@ -160,6 +168,17 @@ it("saves task and thread overrides on their respective hosts", async () => {
       ),
     ).toHaveLength(2),
   );
+  await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
+  await user.click(
+    screen.getByRole("option", { name: "Task · Carrier Retry" }),
+  );
+  await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
+  await user.click(screen.getByRole("option", { name: /Release/ }));
+  expect(
+    screen.getByRole<HTMLButtonElement>("combobox", {
+      name: "Notification level",
+    }).disabled,
+  ).toBe(true);
   releaseRetry?.();
   await screen.findByText("Mute", { selector: '[data-slot="select-value"]' });
   expect(
@@ -185,4 +204,57 @@ it("saves task and thread overrides on their respective hosts", async () => {
       params: { epicId: "task-id", chatId: "thread", mode: "mute" },
     },
   ]);
+  await user.click(
+    screen.getByRole("combobox", { name: "Notification level" }),
+  );
+  await user.click(screen.getByRole("option", { name: "Watch" }));
+  await screen.findByText("Watch", { selector: '[data-slot="select-value"]' });
+  failNextMute = true;
+  retryPending = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  await user.click(
+    screen.getByRole("combobox", { name: "Notification level" }),
+  );
+  await user.click(screen.getByRole("option", { name: "Mute" }));
+  await screen.findByText("Couldn’t save your notification settings.");
+  const focusedRetry = screen.getByRole("button", { name: "Retry" });
+  focusedRetry.focus();
+  await user.click(focusedRetry);
+  expect(document.activeElement).toBe(focusedRetry);
+  releaseRetry?.();
+  await screen.findByText("Mute", { selector: '[data-slot="select-value"]' });
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("combobox", { name: "Notification level" }),
+    ),
+  );
+
+  await user.click(
+    screen.getByRole("combobox", { name: "Notification level" }),
+  );
+  await user.click(screen.getByRole("option", { name: "Watch" }));
+  await screen.findByText("Watch", { selector: '[data-slot="select-value"]' });
+  failNextMute = true;
+  retryPending = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  await user.click(
+    screen.getByRole("combobox", { name: "Notification level" }),
+  );
+  await user.click(screen.getByRole("option", { name: "Mute" }));
+  await screen.findByText("Couldn’t save your notification settings.");
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
+  await user.click(
+    screen.getByRole("option", { name: "Task · Carrier Retry" }),
+  );
+  await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
+  await user.click(screen.getByRole("option", { name: /Release/ }));
+  failRetryAfterWait = true;
+  releaseRetry?.();
+  await screen.findByText("Couldn’t save your notification settings.");
+  failRetryAfterWait = false;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("Mute", { selector: '[data-slot="select-value"]' });
 });

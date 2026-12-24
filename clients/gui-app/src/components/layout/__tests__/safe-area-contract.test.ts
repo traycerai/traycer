@@ -234,11 +234,13 @@ describe("safe-area token contract", () => {
   it("defaults every anchored primitive to inset-aware collision padding and a width cap", () => {
     // The other half of the contract above: the allowlist is only meaningful
     // while the primitives actually carry the default a call site opts out of.
+    // Radix measures its available width inside the collision padding, so a cap
+    // on that width already leaves the insets out.
     const uncovered = ANCHORED_PRIMITIVES.filter((suffix) => {
       const source = stripComments(findSource(suffix));
       return (
         !source.includes("useSafeAreaCollisionPadding") ||
-        !source.includes("max-w-safe-dvw")
+        !/max-w-(?:safe-dvw|\S*-content-available-width\))/.test(source)
       );
     });
 
@@ -247,7 +249,7 @@ describe("safe-area token contract", () => {
       "an anchored primitive collides against the viewport, which includes the " +
         "strips the app never paints into: default collisionPadding to " +
         "useSafeAreaCollisionPadding() and cap the portalled content with " +
-        "max-w-safe-dvw (tooltip.tsx reads the insets inline and is exempt)",
+        "max-w-safe-dvw or Radix's available width (tooltip.tsx reads the insets inline and is exempt)",
     ).toEqual([]);
   });
 

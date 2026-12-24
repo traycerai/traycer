@@ -156,6 +156,7 @@ export function recentFeedItems(input: {
   readonly createdAtByFeedId: ReadonlyMap<string, number>;
   readonly now: number;
   readonly relocatedIds: ReadonlySet<string>;
+  readonly suppressSoleEarlier: boolean;
 }): readonly NotificationFeedItem[] {
   const { ids, createdAtByFeedId, now, relocatedIds } = input;
   const classifyGroup = createTemporalGroupClassifier(now);
@@ -204,7 +205,7 @@ export function recentFeedItems(input: {
   const groups = new Set(
     items.flatMap((item) => (item.kind === "separator" ? [item.group] : [])),
   );
-  if (groups.size === 1 && groups.has("earlier")) {
+  if (input.suppressSoleEarlier && groups.size === 1 && groups.has("earlier")) {
     return items.filter((item) => item.kind !== "separator");
   }
   return items;

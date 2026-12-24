@@ -41,6 +41,7 @@ export function useRecentFeedItems(
   ids: readonly string[],
   others: readonly TimedFeedRow[],
   relocatedIds: ReadonlySet<string>,
+  suppressSoleEarlier: boolean,
 ): readonly NotificationFeedItem[] {
   const rows = useMergedNotificationRows();
   const todayStart = startOfLocalDay(useSampledNow());
@@ -54,6 +55,7 @@ export function useRecentFeedItems(
       createdAtByFeedId,
       now: todayStart,
       relocatedIds,
+      suppressSoleEarlier,
     });
-  }, [ids, others, relocatedIds, rows, todayStart]);
+  }, [ids, others, relocatedIds, rows, todayStart, suppressSoleEarlier]);
 }

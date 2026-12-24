@@ -22,6 +22,11 @@ createRoot(root).render(
     <Command variant="embedded">
       <CommandInput aria-label="Folder search" placeholder="Search…" />
     </Command>
+    <div data-slot="popover-content" className="bg-raised-surface p-2">
+      <Command variant="embedded">
+        <CommandInput aria-label="Raised search" placeholder="Search…" />
+      </Command>
+    </div>
     <InputGroup>
       <InputGroupInput aria-label="Form field" />
     </InputGroup>

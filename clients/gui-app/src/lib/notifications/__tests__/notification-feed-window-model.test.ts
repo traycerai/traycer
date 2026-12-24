@@ -12,8 +12,21 @@ describe("recent notification groups", () => {
       createdAtByFeedId: new Map([["older", older]]),
       now,
       relocatedIds: new Set(),
+      suppressSoleEarlier: true,
     });
     expect(items.map((item) => item.kind)).toEqual(["row"]);
+  });
+
+  it("retains the sole Earlier heading in the phone layout", () => {
+    const items = recentFeedItems({
+      ids: ["older"],
+      others: [],
+      createdAtByFeedId: new Map([["older", older]]),
+      now,
+      relocatedIds: new Set(),
+      suppressSoleEarlier: false,
+    });
+    expect(items.map((item) => item.kind)).toEqual(["separator", "row"]);
   });
 
   it("retains Earlier to distinguish it from today's activity", () => {
@@ -26,6 +39,7 @@ describe("recent notification groups", () => {
       ]),
       now,
       relocatedIds: new Set(),
+      suppressSoleEarlier: true,
     });
     expect(
       items.flatMap((item) => (item.kind === "separator" ? [item.group] : [])),

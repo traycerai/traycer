@@ -236,3 +236,110 @@ test("reserves feed space when a narrow top filter cannot fit beside it", async 
     )
     .toBe("");
 });
+
+test("short top notification filters leave the feed and footer usable", async ({
+  page,
+}) => {
+  const shell = await openSurface(page, 800, {
+    name: "top",
+    page: "app-column-top",
+    query: "?placement=top&account=1&host=1&viewer=1",
+    trigger: "notifications-bell",
+    windows: [800],
+  });
+  await page.evaluate(
+    notificationSeedRows.replace(
+      "recent: { entries, nextCursor: null }",
+      "recent: { entries, nextCursor: { kind: 'chronological', updatedAt: now - 1000000, id: 'next-page' } }",
+    ),
+  );
+  await page.setViewportSize({ width: 800, height: 400 });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "20px";
+  });
+  await nextFrames(page, 4);
+  const trigger = page.getByTestId("notifications-filter-trigger");
+  await trigger.click();
+  const menu = page.getByTestId("notifications-filter-menu");
+  await expect(menu).toBeVisible();
+  await nextFrames(page, 5);
+  const scroll = page.getByTestId("notifications-feed-scrollport");
+  const footer = page.getByTestId("notifications-load-older");
+  await expect(footer).toBeVisible();
+  const [menuBox, scrollBox, shellBox, footerBox] = await Promise.all([
+    menu.boundingBox(),
+    scroll.boundingBox(),
+    shell.boundingBox(),
+    footer.boundingBox(),
+  ]);
+  if (!menuBox || !scrollBox || !shellBox || !footerBox)
+    throw new Error("Missing notification bounds");
+  expect(scrollBox.height).toBeGreaterThanOrEqual(60);
+  expect(scrollBox.y).toBeGreaterThanOrEqual(menuBox.y + menuBox.height - 1);
+  const firstRow = await page
+    .getByTestId("notification-entry")
+    .first()
+    .boundingBox();
+  if (firstRow === null) throw new Error("Missing notification row");
+  expect(
+    Math.min(scrollBox.y + scrollBox.height, firstRow.y + firstRow.height) -
+      Math.max(scrollBox.y, firstRow.y),
+  ).toBeGreaterThanOrEqual(20);
+  expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(
+    shellBox.y + shellBox.height + 1,
+  );
+  await page.screenshot({
+    path: test.info().outputPath("short-notification-filter.png"),
+    animations: "disabled",
+  });
+  await menu.getByTestId("notifications-filter-unread-only").click();
+  await menu.getByTestId("notifications-filter-unread-only").click();
+  await page.keyboard.press("End");
+  const lastCategory = menu.getByTestId("notifications-filter-category-system");
+  await expect(lastCategory).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(lastCategory).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Space");
+  await expect(lastCategory).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+});
+
+test("filter keeps some feed visible in a 300px-high window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 300 });
+  await page.goto(
+    `${fixture("app-column-top")}?placement=top&account=1&host=1&viewer=1`,
+  );
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "20px";
+  });
+  await page.evaluate(
+    notificationSeedRows.replace(
+      "recent: { entries, nextCursor: null }",
+      "recent: { entries, nextCursor: { kind: 'chronological', updatedAt: now - 1000000, id: 'next-page' } }",
+    ),
+  );
+  await page.getByTestId("notifications-bell").click();
+  const shell = page.getByTestId("notifications-popover");
+  await expect(shell).toBeVisible();
+  await expect(page.getByTestId("notifications-load-older")).toBeVisible();
+  await page.getByTestId("notifications-filter-trigger").click();
+  const menu = page.getByTestId("notifications-filter-menu");
+  await expect(menu).toBeVisible();
+  await nextFrames(page, 5);
+  const [menuBox, scrollBox, shellBox, footerBox] = await Promise.all([
+    menu.boundingBox(),
+    page.getByTestId("notifications-feed-scrollport").boundingBox(),
+    shell.boundingBox(),
+    page.getByTestId("notifications-load-older").boundingBox(),
+  ]);
+  if (!menuBox || !scrollBox || !shellBox || !footerBox)
+    throw new Error("Missing notification bounds");
+  expect(scrollBox.height).toBeGreaterThan(0);
+  expect(scrollBox.y).toBeGreaterThanOrEqual(menuBox.y + menuBox.height - 1);
+  expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(
+    shellBox.y + shellBox.height + 1,
+  );
+});

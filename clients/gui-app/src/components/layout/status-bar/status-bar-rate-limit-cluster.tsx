@@ -286,6 +286,7 @@ export function StatusBarUsageTrigger(props: {
   const { cluster, display } = props;
   const mobile = useIsMobileViewport();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const failureFocused = useRef(false);
   const openingFailure = useRef(false);
   const nextFailure = useRef(0);
   const composer = useFocusedComposerEntry();
@@ -297,6 +298,13 @@ export function StatusBarUsageTrigger(props: {
     sample: props.sampleLabel === true,
     percentMode: display.percentMode,
   });
+  const hasFailureAction = !mobile && summary.secondaryFailure !== undefined;
+  useLayoutEffect(() => {
+    if (!hasFailureAction && failureFocused.current) {
+      failureFocused.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [hasFailureAction]);
   let accessibleLabel =
     summary.secondaryFailure !== undefined
       ? `${summary.label} · ${summary.secondaryFailureLabel}`
@@ -347,7 +355,9 @@ export function StatusBarUsageTrigger(props: {
               if (
                 !mobile &&
                 summary.secondaryFailure !== undefined &&
-                !summary.limitWarning
+                !summary.limitWarning &&
+                (summary.target === undefined ||
+                  !usageSegmentFailed(summary.target))
               ) {
                 useRateLimitPopoverStore.setState({
                   activeTab: "overview",
@@ -423,6 +433,12 @@ export function StatusBarUsageTrigger(props: {
         >
           <button
             type="button"
+            onFocus={() => {
+              failureFocused.current = true;
+            }}
+            onBlur={() => {
+              failureFocused.current = false;
+            }}
             aria-label="Review usage failures"
             aria-description={
               summary.secondaryFailures.length > 1

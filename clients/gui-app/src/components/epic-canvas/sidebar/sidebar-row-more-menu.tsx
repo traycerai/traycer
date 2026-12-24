@@ -64,7 +64,7 @@ export function SidebarRowMoreMenu(props: {
     content: contentRef,
     preferred: mobile || props.drawn === null ? undefined : placement?.side,
     open,
-    minimumWidthRem: 13,
+    minimumWidthRem: 8,
   });
   const triggerProps = {
     ref: triggerRef,

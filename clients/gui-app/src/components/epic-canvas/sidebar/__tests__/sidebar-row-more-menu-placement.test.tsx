@@ -3,7 +3,7 @@
  * drawer. The trigger mounts its Radix root lazily on
  * first use (`use-sidebar-row-dropdown-mount.ts`).
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
@@ -33,13 +33,21 @@ function renderMoreMenu(
 ): void {
   render(
     <ColumnEdgeContext.Provider value={edge}>
-      <SidebarRowMoreMenu
-        nodeId={ROW_ID}
-        label="Row actions"
-        drawn={drawn}
-        entries={entries()}
-      />
+      <div data-epic-sidebar-panel data-testid="panel">
+        <SidebarRowMoreMenu
+          nodeId={ROW_ID}
+          label="Row actions"
+          drawn={drawn}
+          entries={entries()}
+        />
+      </div>
     </ColumnEdgeContext.Provider>,
+  );
+  vi.spyOn(
+    screen.getByTestId("panel"),
+    "getBoundingClientRect",
+  ).mockReturnValue(
+    DOMRect.fromRect({ x: 300, y: 0, width: 280, height: 600 }),
   );
 }
 

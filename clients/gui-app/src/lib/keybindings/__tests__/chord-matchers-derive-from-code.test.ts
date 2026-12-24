@@ -156,7 +156,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // or cmdk's Ctrl+N/J/P/K and checks Enter against it. The letters follow
   // the layout so the guard agrees with cmdk and the pane opener.
   "gui-app/src/components/command-palette/use-browser-host-command-guard.ts": 4,
-  "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 5,
+  "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 9,
   "gui-app/src/components/comments/comment-composer.tsx": 2,
   // A tapped message's overlay on a touch screen: Escape closes it, a held
   // Enter or Space acts once, and inside it the arrows, Home and End move
@@ -198,6 +198,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/zoom-controls/zoom-controls.tsx": 9,
   // The search box's Escape (clears a non-empty query; not a registered chord).
   "gui-app/src/components/epics/epics-list-panel.tsx": 1,
+  "gui-app/src/components/home/host-workspace-selector/folder-location-control.tsx": 3,
   // The layout editor's sortable list: Space grabs a row (or activates it in
   // an unordered list), Enter activates, arrows move a grabbed row or, with
   // Alt, reorder it (L-31), and Escape cancels a grab. All named keys, none of
@@ -267,6 +268,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Track the named Control modifier to distinguish held Ctrl+wheel from a
   // trackpad pinch; this does not resolve a registered shortcut.
+  "gui-app/src/hooks/ui/use-escape-clears-search.ts": 1,
   "gui-app/src/hooks/ui/use-wheel-zoom.ts": 1,
   "gui-app/src/hooks/use-primary-action-shortcut.ts": 1,
   // A key typed at a page that takes none is reported to main with its

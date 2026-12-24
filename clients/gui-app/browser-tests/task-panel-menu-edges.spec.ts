@@ -241,3 +241,114 @@ test("artifact filter shows the All choice and checkbox column", async ({
   await all.click();
   await expect(all).toHaveAttribute("aria-checked", "true");
 });
+
+test("compact row menus use the available side beside a split panel", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  for (const edge of ["left", "right"] as const) {
+    await page.goto(`${fixture("task-panel-bot-row")}?col=420&edge=${edge}`);
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    const panel = page.getByTestId("panel-column");
+    await panel.evaluate((element) => {
+      element.style.marginLeft = "182px";
+      element.style.marginRight = "0";
+    });
+    const row = page.locator(
+      '[data-testid="task-panel-bot-row"][data-chat-id="bot-row-idle"]',
+    );
+    const trigger = row.getByTestId("epic-sidebar-more-bot-row-idle");
+    await row.hover();
+    await trigger.click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await nextFrames(page, 4);
+    const [panelBox, menuBox] = await Promise.all([
+      panel.boundingBox(),
+      menu.boundingBox(),
+    ]);
+    if (panelBox === null || menuBox === null)
+      throw new Error("Missing menu bounds");
+    expect(menuBox.width).toBeLessThanOrEqual(170);
+    if (edge === "left")
+      expect(menuBox.x).toBeGreaterThanOrEqual(panelBox.x + panelBox.width - 1);
+    else expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(panelBox.x + 1);
+    await page.screenshot({
+      path: test.info().outputPath(`compact-menu-${edge}.png`),
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("open panel and notification menus stop measuring when idle", async ({
+  page,
+}) => {
+  const idleReads = async (selectors: readonly string[]) =>
+    page.evaluate(async (targets) => {
+      const elements = targets.map((selector) =>
+        document.querySelector<HTMLElement>(selector),
+      );
+      if (elements.some((element) => element === null))
+        throw new Error("Missing geometry target");
+      let reads = 0;
+      const restore = elements.flatMap((element) => {
+        if (element === null) return [];
+        const previous = element.getBoundingClientRect.bind(element);
+        element.getBoundingClientRect = () => {
+          reads += 1;
+          return previous();
+        };
+        return [
+          () => {
+            element.getBoundingClientRect = previous;
+          },
+        ];
+      });
+      try {
+        for (let index = 0; index < 12; index += 1) {
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          );
+        }
+        return reads;
+      } finally {
+        restore.forEach((reset) => reset());
+      }
+    }, selectors);
+  await page.setViewportSize({ width: 960, height: 900 });
+  await page.goto(`${fixture("task-panel-bot-row")}?col=280&edge=left`);
+  await page.addStyleTag({
+    content:
+      "*, *::before, *::after { transition: none !important; animation: none !important; }",
+  });
+  await page.waitForFunction("window.__botRowProbe?.ready === true");
+  const row = page.locator(
+    '[data-testid="task-panel-bot-row"][data-chat-id="bot-row-idle"]',
+  );
+  await row.hover();
+  await row.getByTestId("epic-sidebar-more-bot-row-idle").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await nextFrames(page, 8);
+  const panelReads = await idleReads([
+    '[data-testid="epic-sidebar-more-bot-row-idle"]',
+    '[data-testid="panel-column"]',
+  ]);
+  await page.goto(`${fixture("app-column-top")}?placement=top&account=1`);
+  await page.addStyleTag({
+    content:
+      "*, *::before, *::after { transition: none !important; animation: none !important; }",
+  });
+  await page.getByTestId("notifications-bell").click();
+  await page.getByTestId("notifications-filter-trigger").click();
+  await expect(page.getByTestId("notifications-filter-menu")).toBeVisible();
+  await nextFrames(page, 8);
+  const filterReads = await idleReads([
+    '[data-testid="notifications-filter-trigger"]',
+    "[data-notification-center]",
+  ]);
+  expect(
+    Math.max(panelReads, filterReads),
+    `panel ${panelReads}, filter ${filterReads}`,
+  ).toBeLessThan(8);
+});
