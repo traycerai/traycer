@@ -8,15 +8,24 @@ import "@/index.css";
 /**
  * THE REAL SETTING OF AN IMPORTED SKILL, on Supervised, which is not its first
  * value. The window event `self-evolving-off` turns Self-evolving off, as a
- * read of the list does once two changes wait.
+ * read of the list does once two changes wait. `decide-first` turns it off with
+ * "Review" beside it, `decided` turns it back on and takes "Review" away, and
+ * a press on "Review" says so on the page.
  */
 export function Fixture(): ReactElement {
-  const [off, setOff] = useState(false);
+  const [off, setOff] = useState<"no" | "plain" | "decide-first">("no");
+  const [reviewed, setReviewed] = useState(false);
   const [value, setValue] = useState<SkillMode>("supervised");
   useEffect(() => {
-    const turnOff = (): void => setOff(true);
-    window.addEventListener("self-evolving-off", turnOff);
-    return () => window.removeEventListener("self-evolving-off", turnOff);
+    const events = new AbortController();
+    const on = (name: string, next: typeof off): void =>
+      window.addEventListener(name, () => setOff(next), {
+        signal: events.signal,
+      });
+    on("self-evolving-off", "plain");
+    on("decide-first", "decide-first");
+    on("decided", "no");
+    return () => events.abort();
   }, []);
   return (
     <div style={{ padding: 16 }}>
@@ -38,8 +47,8 @@ export function Fixture(): ReactElement {
           {
             setting: "self_evolving",
             description: "Third",
-            off,
-            onReview: null,
+            off: off !== "no",
+            onReview: off === "decide-first" ? () => setReviewed(true) : null,
           },
           {
             setting: "frozen",
@@ -54,6 +63,7 @@ export function Fixture(): ReactElement {
         ariaLabel="Skill setting"
         onChange={setValue}
       />
+      {reviewed ? <p>The review opened.</p> : null}
     </div>
   );
 }
