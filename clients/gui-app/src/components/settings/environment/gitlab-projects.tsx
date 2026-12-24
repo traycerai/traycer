@@ -326,14 +326,9 @@ function ProjectChoices(props: {
     props.choices,
     wanted,
   );
-  const matches = (project: GitlabFoundProject): boolean =>
-    project.name.toLowerCase().includes(wanted);
+  const matching = new Set(answered.map((project) => project.id));
   const found =
-    wanted === ""
-      ? []
-      : answered.filter(
-          (project) => matches(project) && !listed.has(project.id),
-        );
+    wanted === "" ? [] : answered.filter((project) => !listed.has(project.id));
   const tickAll = (on: boolean): void => {
     setChanged(true);
     setAll(on);
@@ -365,7 +360,7 @@ function ProjectChoices(props: {
         />
         {COPY.every}
       </label>
-      {offered.length < SEARCH_FROM ? null : (
+      {offered.length < SEARCH_FROM && !props.choices.more ? null : (
         <Input
           type="search"
           aria-label={COPY.search}
@@ -375,7 +370,14 @@ function ProjectChoices(props: {
         />
       )}
       <ul className="max-h-[50vh] min-h-0 overflow-y-auto rounded-md border py-1">
-        {[...projects.filter(matches), ...found].map((project) => (
+        {[
+          ...projects.filter(
+            (project) =>
+              project.name.toLowerCase().includes(wanted) ||
+              matching.has(project.id),
+          ),
+          ...found,
+        ].map((project) => (
           <li key={project.id}>
             <label className="flex cursor-pointer items-center gap-3 px-3 py-2 text-ui-sm">
               <Checkbox

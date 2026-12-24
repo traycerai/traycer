@@ -341,6 +341,46 @@ describe("finding GitLab projects beyond the list", () => {
     expect(rows()).toEqual(["acme/app-11"]);
   });
 
+  it("shows the server's answer as it came, and filters it by the path once the box holds another text", async () => {
+    const { harness } = await openSearch(partialChoices(11, []));
+    const answer = json(200, {
+      projects: [found(101, "zeta/one"), found(102, "acme/other")],
+    });
+    answerSearches(harness, { zeta: answer, "zeta/": answer });
+    type("zeta");
+    await pauseTyping();
+    await settle(harness);
+    expect(rows()).toEqual(["zeta/one", "acme/other"]);
+    tick("acme/other");
+    expect(rows()).toEqual(["acme/other", "zeta/one"]);
+    expect(ticked()).toEqual(["acme/other"]);
+
+    const served = holdNext(harness, SEARCH);
+    type("zeta/");
+    expect(rows()).toEqual(["zeta/one"]);
+    await pauseTyping();
+    await advance(10);
+    expect(searches(harness)).toEqual([searched("zeta"), searched("zeta/")]);
+    expect(rows()).toEqual(["zeta/one"]);
+    served.release(null);
+    await settle(harness);
+
+    expect(rows()).toEqual(["acme/other", "zeta/one"]);
+  });
+
+  it("has the box on a short list that leaves projects out, and finds one through it", async () => {
+    const { harness } = await openSearch(partialChoices(3, []));
+    answerSearches(harness, {
+      zeta: json(200, { projects: [found(101, "zeta/one")] }),
+    });
+
+    type("zeta");
+    await pauseTyping();
+    await settle(harness);
+
+    expect(rows()).toEqual(["zeta/one"]);
+  });
+
   it.each([
     { title: "a server without the search", answer: json(404, {}) },
     { title: "a list that is over", answer: json(409, {}) },

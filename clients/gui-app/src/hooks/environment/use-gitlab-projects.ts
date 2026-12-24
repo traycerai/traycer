@@ -138,7 +138,8 @@ export function useGitlabProjectChoicesQuery(
 /**
  * What GitLab has beyond an open list for the text in its search box. Empty
  * while nothing is known, so a list that can't be searched stays as it is. The
- * last answer stands until the next one, and its caller filters by the text.
+ * server decides what matches. Until it has answered this text, the last answer
+ * stands for the projects whose path contains the text.
  */
 export function useFoundGitlabProjects(
   environmentId: string,
@@ -183,7 +184,11 @@ export function useFoundGitlabProjects(
     }),
   );
   if (searchable && found.data === null) setSearchable(false);
-  return found.data ?? NONE_FOUND;
+  const projects = found.data ?? NONE_FOUND;
+  // The box is ahead of the question while someone types.
+  return search === text && !found.isPlaceholderData
+    ? projects
+    : projects.filter(({ name }) => name.toLowerCase().includes(text));
 }
 
 interface GitlabProjectsSave {
