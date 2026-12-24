@@ -11,23 +11,39 @@ import {
   pendingSendSurfaceKey,
   publishAccountBinding,
   readStagedSandbox,
+  receiptRecordedFor,
   recoveryDraftIdOf,
   reloadFromMain,
   seedMarkedClaim,
   seedRefusedMarkedRow,
   seedUnconfirmedMarked,
   servedPending,
+  toast,
   usePendingSandboxSendStore,
   useStagedSandboxStore,
   type MarkedRow,
 } from "./marked-pending-send-harness";
+import { RUNNER_HOST } from "./pending-sandbox-send-fixture";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { ChatOpeningTile } from "@/components/epic-canvas/renderers/chat-opening-tile";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { syncDraftOwnerFromAuth } from "@/lib/persist/draft-owner";
+import { returnMarkedPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -67,6 +83,72 @@ vi.mock("@/lib/persist/draft-take-source", async (importOriginal) => ({
 vi.mock("@/lib/persist/restored-draft-save", () => ({
   saveRestoredDraft: () => Promise.resolve(true),
 }));
+
+// What the tile's boxes read that this harness does not answer.
+vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
+  useComposerPickerItems: () => undefined,
+}));
+vi.mock(
+  "@/hooks/host/use-host-negotiated-method-version",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/host/use-host-negotiated-method-version")
+    >()),
+    useHostNegotiatedMethodVersion: () => null,
+  }),
+);
+vi.mock(
+  "@/components/chat/composer/use-task-profile-rate-limit-switch",
+  () => ({
+    useTaskProfileRateLimitSwitch: () => ({
+      affectedChatCount: 0,
+      switchOtherTaskChats: () => undefined,
+    }),
+  }),
+);
+vi.mock("@/hooks/composer/use-composer-dictation", () => ({
+  useComposerDictation: () => ({
+    dictationControl: null,
+    dictationPreparing: false,
+  }),
+}));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => null,
+}));
+// A sheet an earlier case opened stays open in module state, with no catalog.
+vi.mock("@/components/hosts/sandbox-shape-sheet", () => ({
+  SandboxShapeSheet: () => null,
+}));
+vi.mock("@/components/home/toolbar/composer-toolbar", () => ({
+  ComposerToolbar: () => null,
+}));
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useEpicPermissionRole: () => "owner",
+  useEpicConnectionStatus: () => "open",
+  useEpicNodeOwnerKind: () => "chat",
+  useEpicTitle: () => "Sandbox task",
+}));
+vi.mock("@/hooks/use-epic-store", () => ({
+  useEpicStore: () => ({ chats: { byId: {}, allIds: [] } }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
+}));
+vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
+  latestCreatedConversationOwner: () => null,
+}));
+vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
+  useHostDirectoryList: () => ({ data: [] }),
+}));
+vi.mock(
+  "@/hooks/environment/use-environment-status-lifecycle",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-status-lifecycle")
+    >()),
+    useEnvironmentStatusLifecycle: () => undefined,
+  }),
+);
 
 const TYPED = "and then the tests";
 const BOTH = `fix the login bug\n${TYPED}`;
@@ -378,6 +460,128 @@ describe("a button in another tab than the desktop send's tile", () => {
     await backInTask(chatId, opened);
     expect(readStagedSandbox(TASK_KEY)).toBeNull();
   });
+});
+
+/** The opening tile of `chatId`, as its tab draws it. */
+function showTile(chatId: string, tabId: string): void {
+  render(
+    <RunnerHostContext.Provider value={RUNNER_HOST}>
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false, gcTime: 0 } },
+          })
+        }
+      >
+        <TooltipProvider delayDuration={0}>
+          <ChatOpeningTile
+            node={{
+              type: "chat-opening",
+              id: chatId,
+              instanceId: INSTANCE_ID,
+              name: "New chat",
+              hostId: UNKNOWN_HOST_PLACEHOLDER,
+            }}
+            epicId="epic-1"
+            viewTabId={tabId}
+            paneId="pane-1"
+            isActive
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>,
+  );
+}
+
+/** A refused send whose tile is on screen, cancelled from the tile's line. */
+async function cancelledOnScreen(): Promise<{
+  row: MarkedRow;
+  chatId: string;
+}> {
+  const row = await seedRefusedMarkedRow();
+  const chatId = openTile(row, "tab-1");
+  showTile(chatId, "tab-1");
+  await press("sandbox-refusal-cancel");
+  await waitFor(() => {
+    expect(readOpeningSend(chatId)?.ended).toBe("returning");
+  });
+  return { row, chatId };
+}
+
+describe("the desktop tile while its message is on the way back", () => {
+  it("says the message is returning, with Cancel off, until its draft comes", async () => {
+    insert.shown = false;
+    const { row } = await cancelledOnScreen();
+
+    expect(await screen.findByText("Returning your message…")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Cancel the message" }),
+    ).toHaveProperty("disabled", true);
+
+    act(() => showMainDraft(recoveryDraftIdOf(row.id), MESSAGE_CONTENT));
+
+    await screen.findByTestId("chat-ended-view");
+    expect(screen.queryByText("Returning your message…")).toBeNull();
+  });
+
+  it("has only the typed text in its box, and no line above it, when the draft was deleted first", async () => {
+    insert.shown = false;
+    const { row } = await cancelledOnScreen();
+    await waitFor(() => {
+      expect(receiptRecordedFor(row.id)).toBeDefined();
+    });
+
+    act(() => {
+      const draftId = recoveryDraftIdOf(row.id);
+      showMainDraft(draftId, MESSAGE_CONTENT);
+      useLandingDraftStore.getState().deleteDraft(draftId);
+    });
+
+    // The returning tile draws a box too: the one asserted is the ended view's.
+    const view = await screen.findByTestId("chat-ended-view");
+    const box = await within(view).findByTestId("composer-editor");
+    await waitFor(() => expect(editorOf(box).getText()).toBe(TYPED));
+    expect(screen.queryByTestId("sandbox-stopped-line")).toBeNull();
+  });
+});
+
+describe("a desktop return that main refuses", () => {
+  it.each([
+    ["sandbox-refusal-cancel", "Couldn't cancel this message."],
+    ["sandbox-refusal-change-shape", "Couldn't give this message back."],
+  ])(
+    "keeps the row, says so, and leaves a later ending alone: %s",
+    async (button, message) => {
+      const error = vi.spyOn(toast, "error");
+      onTestFinished(() => error.mockRestore());
+      const { row, chatId } = await refused();
+      useStagedSandboxStore
+        .getState()
+        .report(pendingSendSurfaceKey(row.id), { failure: { kind: "shape" } });
+      main.script("return-driver", "held", false);
+
+      await press(button);
+
+      await waitFor(() => {
+        expect(error).toHaveBeenCalledWith(message);
+      });
+      expect(screen.getByTestId(button)).toBeDefined();
+      expect(servedPending(row)).not.toHaveProperty("returnRequested");
+      expect(readOpeningSend(chatId)?.ended).toBeNull();
+
+      // Main gives it back later with nobody at a button.
+      await act(async () => {
+        await expect(
+          returnMarkedPendingSandboxSend(row.id, { ended: null }, () => true),
+        ).resolves.toBe(true);
+      });
+      await waitFor(() => {
+        expect(readOpeningSend(chatId)?.ended).toMatchObject({ mount: 1 });
+      });
+      expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+      expect(readStagedSandbox(TASK_KEY)).toBeNull();
+    },
+  );
 });
 
 describe("a desktop send whose text is elsewhere already", () => {

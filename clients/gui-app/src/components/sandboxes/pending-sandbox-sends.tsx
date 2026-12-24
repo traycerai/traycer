@@ -104,6 +104,7 @@ import {
 } from "@/lib/sandboxes/opening-send-delivery";
 import { afterOpeningComposed } from "@/lib/sandboxes/opening-tile-place";
 import {
+  forgetOpeningPress,
   noteOpeningPressed,
   readOpeningSend,
   useOpeningSendStore,
@@ -4953,18 +4954,28 @@ function cancelMarkedPendingSend(
     () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
   ).then(
     (returned) => {
-      const left = readPendingSandboxSend(send.id);
-      if (returned && left === null)
+      if (returned && readPendingSandboxSend(send.id) === null)
         recordCancelledSandboxSend(send, {
           kind: "landing-draft",
           draftId: pendingSandboxRecoveryDraftId(send.id),
         });
       // Main kept the message here: the row and its Cancel stay.
-      else if (!returned && left !== null && left.returnRequested === undefined)
+      else if (!returned && pressEndedNothing(send.id))
         toast.error("Couldn't cancel this message.");
     },
     () => undefined,
   );
+}
+
+/**
+ * Whether the send is still held with no return under way, after a button that
+ * was to give its message back. Its opening then forgets the press.
+ */
+function pressEndedNothing(sendId: string): boolean {
+  const left = readPendingSandboxSend(sendId);
+  if (left === null || left.returnRequested !== undefined) return false;
+  forgetOpeningPress(sendId);
+  return true;
 }
 
 /** Opens a marked send's returned Start-page draft, where legacy opens the task composer. */
@@ -5115,6 +5126,7 @@ function markedGiveBackActions(input: {
     ).then(
       (returned) => {
         if (!returned) {
+          pressEndedNothing(send.id);
           if (
             Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
           )
@@ -5190,12 +5202,16 @@ function startUnknownLine(place: PendingSendPlace): ReactNode {
 export function PendingSendStatus(props: {
   readonly id: string;
   readonly tabId: string;
+  /** Its send is gone, and its message not yet in the draft it goes back to. */
+  readonly returning: boolean;
 }): ReactNode {
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
   );
   const unconfirmed = useUnconfirmedMarkedSend(send);
   const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
+  if (props.returning)
+    return <MessageReturnLine failed={false} onTryAgain={undefined} />;
   // Delivered, it has nothing left to say: the chat's own tile is about to
   // take this one's place.
   if (send === null || send.delivery !== null) return null;
@@ -5279,6 +5295,23 @@ function PendingMessageReturnItem(props: {
     };
   }, [attempt, giveBack, send.id]);
   return (
+    <MessageReturnLine
+      failed={failed}
+      onTryAgain={() => {
+        setFailed(false);
+        setAttempt((value) => value + 1);
+      }}
+    />
+  );
+}
+
+/** A message on its way back to a draft, and once that `failed`, the way to ask again. */
+function MessageReturnLine(props: {
+  readonly failed: boolean;
+  readonly onTryAgain: (() => void) | undefined;
+}): ReactNode {
+  const { failed, onTryAgain } = props;
+  return (
     <div className="flex w-full min-w-0 items-center gap-3 text-ui-xs text-muted-foreground">
       <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
       <div className="flex min-w-0 flex-wrap items-center justify-center gap-2 wrap-anywhere">
@@ -5305,10 +5338,7 @@ function PendingMessageReturnItem(props: {
           size="inline-xs"
           aria-busy={!failed}
           disabled={!failed}
-          onClick={() => {
-            setFailed(false);
-            setAttempt((value) => value + 1);
-          }}
+          onClick={onTryAgain}
         >
           Cancel the message
         </Button>
@@ -6020,7 +6050,9 @@ function PendingStagedSendItem(props: {
           stage,
           facts.capacityWaitSummary,
           () => {
-            if (mounted()) cancelSend();
+            // An opening is kept with its tile gone, as Stop's press is.
+            const opening = readOpeningSend(pendingSandboxSendChatId(send.id));
+            if (mounted() || opening !== null) cancelSend();
           },
         ),
         onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
@@ -6314,6 +6346,10 @@ function endSendBackToComposer(
     input.pick === null
       ? returnPendingSandboxSend(send.id)
       : returnPendingSandboxSendToSandbox(send.id, input.pick);
+  const refused = pressEndedNothing(send.id) && returned.kind === "none";
+  // An opening finds its message in one draft only, which main can refuse.
+  if (refused && readOpeningSend(pendingSandboxSendChatId(send.id)) !== null)
+    toast.error("Couldn't give this message back.");
   if (inOpening) return returned;
   if (
     returned.kind !== "task" &&

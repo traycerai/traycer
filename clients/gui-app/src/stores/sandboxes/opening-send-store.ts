@@ -3,6 +3,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import {
+  captureDraftOwnerLifetime,
+  type DraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import type { NewConversationModalOpenRequest } from "@/stores/epics/new-conversation-modal-open-store";
@@ -55,6 +59,10 @@ export interface OpeningSend {
    * text already, or the task was deleted.
    */
   readonly leavesTask: "text-elsewhere" | "task-deleted" | null;
+  /** The drafts its texts go to: an account change or a clear ends them, and the opening. */
+  readonly drafts: DraftOwnerLifetime | null;
+  /** The Start-page draft its message comes back in was in this window. */
+  readonly returnedDraftSeen: boolean;
   /** "returning": no chat came of it, and its message is on its way to a draft. */
   readonly ended: "returning" | EndedOpening | null;
 }
@@ -79,13 +87,23 @@ export function readOpeningSend(chatId: string): OpeningSend | null {
 
 /** Records a held send under the chat it will start. */
 export function recordOpeningSend(
-  opening: Omit<OpeningSend, "pressed" | "leavesTask" | "ended">,
+  opening: Omit<
+    OpeningSend,
+    "pressed" | "leavesTask" | "drafts" | "returnedDraftSeen" | "ended"
+  >,
 ): void {
   const chatId = pendingSandboxSendChatId(opening.sendId);
   useOpeningSendStore.setState((state) => ({
     byChatId: {
       ...state.byChatId,
-      [chatId]: { ...opening, pressed: null, leavesTask: null, ended: null },
+      [chatId]: {
+        ...opening,
+        pressed: null,
+        leavesTask: null,
+        drafts: captureDraftOwnerLifetime(),
+        returnedDraftSeen: false,
+        ended: null,
+      },
     },
   }));
 }
@@ -122,12 +140,21 @@ export function noteOpeningPressed(
   return true;
 }
 
+/** Forgets a press that ended nothing: a later ending is not the person's. */
+export function forgetOpeningPress(sendId: string): void {
+  changeOpening(pendingSandboxSendChatId(sendId), { pressed: null });
+}
+
 /** Notes why the message will not come back to its task, before its send goes. */
 export function noteOpeningLeavesTask(
   sendId: string,
   leavesTask: NonNullable<OpeningSend["leavesTask"]>,
 ): void {
   changeOpening(pendingSandboxSendChatId(sendId), { leavesTask });
+}
+
+export function markReturnedDraftSeen(chatId: string): void {
+  changeOpening(chatId, { returnedDraftSeen: true });
 }
 
 export function markOpeningReturning(chatId: string): void {
@@ -149,6 +176,14 @@ export function showOpeningNewBot(
     selection: null,
     ended: { request, mount: mountsOf(opening) + 1 },
   });
+}
+
+/** Its models are open: the box drawn again, after another tab, opens without them. */
+export function forgetOpeningModels(chatId: string): void {
+  const ended = readOpeningSend(chatId)?.ended ?? null;
+  if (ended === null || ended === "returning") return;
+  const { modelPickerHarnessId: _opened, ...request } = ended.request;
+  changeOpening(chatId, { ended: { ...ended, request } });
 }
 
 function mountsOf({ ended }: OpeningSend): number {
@@ -180,7 +215,12 @@ function changeOpening(
   change: Partial<
     Pick<
       OpeningSend,
-      "typed" | "selection" | "pressed" | "leavesTask" | "ended"
+      | "typed"
+      | "selection"
+      | "pressed"
+      | "leavesTask"
+      | "returnedDraftSeen"
+      | "ended"
     >
   >,
 ): void {

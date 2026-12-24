@@ -45,7 +45,10 @@ type ReturnedDraftMove =
    * failed, was out.
    */
   | "both"
-  /** No Start-page draft came in time. One that comes later stays there until the next call. */
+  /**
+   * No Start-page draft came in time, or the one here is being sent. One that
+   * is there later stays until the next call.
+   */
   | "absent";
 
 const RETURNED_DRAFT_WAIT_MS = 10_000;
@@ -159,21 +162,31 @@ function startPageDraft(draftId: string): LandingDraftTab | null {
 }
 
 /**
- * The Start-page draft of a returned message, once this window has it, or
- * `null` after 10 s.
+ * The Start-page draft of a returned message, once this window has it and
+ * nothing is under way in it. `null` after 10 s, or as soon as a draft that
+ * was there has changed or gone: look again then.
  */
 export async function returnedStartPageDraft(
   sendId: string,
 ): Promise<LandingDraftTab | null> {
   const draftId = pendingSandboxRecoveryDraftId(sendId);
-  if (startPageDraft(draftId) === null) await draftShown(draftId);
-  // An edit its open editor has not written yet is part of it.
-  draftRuntimeRegistry.flush(draftId);
-  return startPageDraft(draftId);
+  const draft = settledStartPageDraft(draftId);
+  if (draft !== null) return draft;
+  await draftMoves(draftId);
+  return settledStartPageDraft(draftId);
 }
 
-/** Resolves once `draftId` is in this window's Start page, or in time. */
-function draftShown(draftId: string): Promise<void> {
+/** Not a draft that is being sent: its text would then be in two places. */
+function settledStartPageDraft(draftId: string): LandingDraftTab | null {
+  // An edit its open editor has not written yet is part of it.
+  draftRuntimeRegistry.flush(draftId);
+  const draft = startPageDraft(draftId);
+  return draft === null || draftHasWorkInFlight(draft) ? null : draft;
+}
+
+/** Resolves once `draftId` comes to, changes in or leaves this window's Start page, or in time. */
+function draftMoves(draftId: string): Promise<void> {
+  const before = startPageDraft(draftId);
   return new Promise((resolve) => {
     const settle = (): void => {
       stop();
@@ -181,7 +194,7 @@ function draftShown(draftId: string): Promise<void> {
       resolve();
     };
     const stop = useLandingDraftStore.subscribe(() => {
-      if (startPageDraft(draftId) !== null) settle();
+      if (startPageDraft(draftId) !== before) settle();
     });
     const timer = setTimeout(settle, RETURNED_DRAFT_WAIT_MS);
   });

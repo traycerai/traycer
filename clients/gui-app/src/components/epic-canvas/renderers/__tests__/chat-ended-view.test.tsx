@@ -48,6 +48,7 @@ import {
   vi,
 } from "vitest";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -58,13 +59,18 @@ import {
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
-import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  PaneSurfaceActivityContext,
+  PaneVisibilityContext,
+} from "@/components/epic-tabs/pane-visibility-context";
 import {
   PendingSandboxSendStrip,
   PendingSandboxSendsDriver,
 } from "@/components/sandboxes/pending-sandbox-sends";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
+import * as retirement from "@/lib/drafts/landing-draft-retirement";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -72,6 +78,7 @@ import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { returnPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import {
   readStagedSandbox,
@@ -328,6 +335,31 @@ async function cancelMessage(): Promise<void> {
   );
 }
 
+/** A second tab of the task, where a button can be pressed. */
+function addTab(): void {
+  useEpicCanvasStore
+    .getState()
+    .seedEpic("epic-1", { tabId: "tab-2", name: "Sandbox task" }, []);
+}
+
+/** The driver and a second tab's strip; the tile's own tab is not drawn yet. */
+function openInOtherTab(around: ReactNode): () => void {
+  addTab();
+  const client = newClient();
+  render(
+    driverTree(
+      client,
+      <>
+        <PendingSandboxSendStrip epicId="epic-1" tabId="tab-2" />
+        {around}
+      </>,
+    ),
+  );
+  return () => {
+    render(tileTree(client, NODE, true));
+  };
+}
+
 function noPick(): void {
   useSurfaceHostSelectionStore.setState({ selections: {} });
 }
@@ -364,6 +396,11 @@ describe("the tile once the start ended with no chat", () => {
     const lines = screen.getAllByTestId("sandbox-stopped-line");
     expect(lines).toHaveLength(1);
     expect(screen.getByTestId("chat-ended-view").contains(lines[0])).toBe(true);
+    expect(
+      within(screen.getByTestId("chat-ended-view"))
+        .getAllByRole("status")
+        .filter((status) => status.contains(lines[0])),
+    ).toHaveLength(1);
     expect(
       within(lines[0]).queryByRole("button", {
         name: /Open draft|Add bot|Start/,
@@ -631,22 +668,224 @@ describe("the control a button that ended the start leaves open", () => {
     expect(await screen.findByTestId("sandbox-shape-sheet")).toBeTruthy();
   });
 
-  it("Choose a model: the box is asked to open the model picker", async () => {
-    answerHost(SANDBOX_HOST, {
-      harnesses: [],
-      providers: [],
-    });
-    open(null);
-    await refuse({ kind: "no-provider" });
+  /** The New bot box's model picker, which this file's toolbar mock leaves out. */
+  function modelPicker() {
+    const openForHarness = vi.fn<(harnessId: string) => void>();
+    onTestFinished(
+      registerActiveModelPicker({
+        toggle: () => undefined,
+        openForHarness,
+        getSurfaceKey: () => TASK_KEY,
+        getSelectionSummary: () => null,
+      }),
+    );
+    return openForHarness;
+  }
 
+  async function chooseModel(): Promise<void> {
+    await refuse({ kind: "no-provider" });
     fireEvent.click(await screen.findByTestId("sandbox-refusal-choose-model"));
+  }
+
+  it("Choose a model: the model picker opens once, not again after another tab", async () => {
+    answerHost(SANDBOX_HOST, { harnesses: [], providers: [] });
+    const opened = modelPicker();
+    const { client, tile } = open(null);
+
+    await chooseModel();
+    await endedEditor();
+    expect(opened.mock.calls).toEqual([["traycer"]]);
+
+    tile.rerender(tileTree(client, NODE, false));
+    tile.rerender(tileTree(client, NODE, true));
+    await editor();
+
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("Choose a model in another tab: the dialog there opens the models, and the tile's box does not", async () => {
+    answerHost(SANDBOX_HOST, { harnesses: [], providers: [] });
+    const opened = modelPicker();
+    const showTile = openInOtherTab(
+      <NewConversationModalHost epicId="epic-1" tabId="tab-2" active />,
+    );
+
+    await chooseModel();
+    await screen.findByRole("dialog");
+    await editor();
+    expect(opened.mock.calls).toEqual([["traycer"]]);
+    act(() => useNewConversationModalOpenStore.getState().close());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    showTile();
     await endedEditor();
 
-    const ended = readOpeningSend(CHAT_ID)?.ended;
-    if (ended === null || ended === undefined || ended === "returning")
-      throw new Error("expected an ended opening");
-    expect(ended.request.modelPickerHarnessId).toBe("traycer");
+    expect(opened).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [
+      "closed before its list was opened",
+      () => useNewConversationModalOpenStore.getState().close(),
+    ],
+    [
+      "taken by another task",
+      () =>
+        useNewConversationModalOpenStore.getState().open({
+          epicId: "epic-2",
+          tabId: "tab-2",
+          placement: null,
+          parentId: null,
+          hostId: null,
+        }),
+    ],
+  ])(
+    "Use another host in another tab, the dialog there %s: the next box opens with the list closed",
+    async (_name, leave) => {
+      noPick();
+      const showTile = openInOtherTab(null);
+      await refuse({ kind: "shape" });
+      fireEvent.click(
+        await screen.findByTestId("sandbox-refusal-choose-another-host"),
+      );
+      await waitFor(() =>
+        expect(
+          useNewConversationModalOpenStore.getState().request,
+        ).toMatchObject({ tabId: "tab-2" }),
+      );
+
+      act(leave);
+      showTile();
+      await endedEditor();
+
+      expect(screen.queryByTestId("settings-host-switcher-list")).toBeNull();
+    },
+  );
+
+  it("Use another host, then another tab: the list is closed on the way back", async () => {
+    noPick();
+    const { client, tile } = open(null);
+    await refuse({ kind: "shape" });
+    fireEvent.click(
+      await screen.findByTestId("sandbox-refusal-choose-another-host"),
+    );
+    await endedEditor();
+    await screen.findByTestId("settings-host-switcher-list");
+
+    tile.rerender(tileTree(client, NODE, false));
+    tile.rerender(tileTree(client, NODE, true));
+    await editor();
+
+    expect(screen.queryByTestId("settings-host-switcher-list")).toBeNull();
+  });
+});
+
+describe("a split with the ended view beside the focused tab", () => {
+  it("draws no box while the New bot dialog is open there, and draws it again after", async () => {
+    addTab();
+    const client = newClient();
+    render(driverTree(client, null));
+    const beside = (node: ReactNode) => (
+      <PaneSurfaceActivityContext.Provider
+        value={{ visible: true, focused: false }}
+      >
+        {node}
+      </PaneSurfaceActivityContext.Provider>
+    );
+    render(beside(tileTree(client, NODE, true)));
+    await cancelMessage();
+    await endedEditor();
+
+    act(() =>
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-2",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      }),
+    );
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    act(() => useNewConversationModalOpenStore.getState().close());
+
+    expect(editorOf(await editor()).getText()).toContain(TYPED);
+  });
+});
+
+describe("a return that main refuses", () => {
+  it("keeps the message held, says so, and leaves a later ending alone", async () => {
+    const error = vi.spyOn(toast, "error");
+    onTestFinished(() => error.mockRestore());
+    // Another message in the box sends this one to Drafts, which main can't read.
+    useNewConversationModalStore.getState().setContent("epic-1", {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "mine" }] },
+      ],
+    });
+    const unreadable = vi
+      .spyOn(retirement, "landingDraftAdmission")
+      .mockReturnValue("unavailable");
+    onTestFinished(() => unreadable.mockRestore());
+    open(null);
+    await refuse({ kind: "shape" });
+
+    fireEvent.click(await screen.findByTestId("sandbox-refusal-change-shape"));
+
+    expect(error).toHaveBeenCalledWith("Couldn't give this message back.");
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    expect(screen.getByTestId("sandbox-refusal-change-shape")).toBeDefined();
+    expect(readOpeningSend(CHAT_ID)?.ended).toBeNull();
+
+    // It goes back later with nobody at a button.
+    unreadable.mockRestore();
+    act(() =>
+      useNewConversationModalStore.getState().clearDraft("epic-1", null),
+    );
+    act(() => {
+      returnPendingSandboxSend(SEND_ID);
+    });
+    expect(editorOf(await endedEditor()).getText()).toContain(
+      "fix the login bug",
+    );
+    expect(readStagedSandbox(TASK_KEY)).toBeNull();
+  });
+});
+
+describe("a start its sandbox ended by itself", () => {
+  it.each([
+    [
+      "suspended",
+      "build-box is suspended. Your message wasn't sent. It's back in the composer.",
+    ],
+    ["destroyed", "Destroyed build-box · pending"],
+  ] as const)(
+    "the tile says the sandbox's own line: %s",
+    async (state, words) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      seed({
+        ...SEEDED,
+        target: RESUME_TARGET,
+        phase: "creating",
+        created: true,
+      });
+      const rows = [
+        sandboxSummaryFixture({
+          id: SANDBOX_ID,
+          hostId: SANDBOX_HOST,
+          state,
+        }),
+      ];
+      mocks.listReadAt = Date.now() + 60_000;
+      mocks.sandboxes = rows;
+      mocks.listSandboxes.mockResolvedValue(listAnswers(rows));
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      open(<PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />);
+      await endedEditor();
+
+      const line = await screen.findByTestId("sandbox-stopped-line");
+      expect(line.textContent).toBe(words);
+    },
+  );
 });
 
 describe("sending again from the ended view", () => {
@@ -787,6 +1026,27 @@ describe("Waiting for room", () => {
       "fix the login bug",
     );
     expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+  });
+
+  it("brings the message back when the tile is gone before the wait's Cancel answers", async () => {
+    const held = deferred<{ kind: "ok" }>();
+    mocks.cancelSandboxWake.mockReturnValue(held.promise);
+    const view = await queue();
+    view.dropStrip();
+    const tile = render(tileTree(view.client, NODE, true));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1),
+    );
+
+    tile.unmount();
+    await act(async () => {
+      held.resolve({ kind: "ok" });
+      await held.promise;
+    });
+
+    await waitFor(() => expect(draftText()).toContain("fix the login bug"));
+    expect(draftText()).toContain(TYPED);
   });
 
   it("keeps Cancel and Cancel the message in the strip outside it", async () => {

@@ -112,7 +112,14 @@ export function ChatOpeningTile(props: ChatOpeningTileProps): ReactNode {
         isActive={props.isActive}
       />
     );
-  return <OpeningChatBody {...props} sent={sent} userId={userId} />;
+  return (
+    <OpeningChatBody
+      {...props}
+      sent={sent}
+      userId={userId}
+      returning={ended !== null}
+    />
+  );
 }
 
 function LeavePane(props: {
@@ -132,6 +139,7 @@ function OpeningChatBody(
   props: ChatOpeningTileProps & {
     readonly sent: SentOpening;
     readonly userId: string;
+    readonly returning: boolean;
   },
 ): ReactNode {
   const { node, epicId, viewTabId, isActive, sent, userId } = props;
@@ -197,6 +205,7 @@ function OpeningChatBody(
               rows={rows}
               sendId={sendId}
               viewTabId={viewTabId}
+              returning={props.returning}
             />
           </OpeningChatComposerOwner>
         </ComposerCompositionContext>
@@ -211,8 +220,9 @@ function OpeningMessage(props: {
   readonly rows: OpeningRows;
   readonly sendId: string;
   readonly viewTabId: string;
+  readonly returning: boolean;
 }): ReactNode {
-  const { chat, rows, sendId, viewTabId } = props;
+  const { chat, rows, sendId, viewTabId, returning } = props;
   const owner = use(RestoredComposerContext);
   const dockRows = owner?.dockRows ?? null;
   const presentation = use(EpicSessionPresentationContext);
@@ -234,7 +244,11 @@ function OpeningMessage(props: {
         : createPortal(
             <ChatDockStatus>
               <div inert={readOnly}>
-                <PendingSendStatus id={sendId} tabId={viewTabId} />
+                <PendingSendStatus
+                  id={sendId}
+                  tabId={viewTabId}
+                  returning={returning}
+                />
               </div>
             </ChatDockStatus>,
             dockRows,

@@ -177,6 +177,7 @@ import {
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useNewBotHandoffPending } from "@/hooks/sandboxes/use-new-bot-handoff-pending";
+import { useAskedModelPicker } from "@/hooks/epic/use-asked-model-picker";
 import { useNewChatDraftHost } from "@/hooks/epic/use-new-chat-draft-host";
 import { useEndedChatInTab } from "@/components/epic-canvas/hooks/use-tab-openings";
 import { openNewBotInTile } from "@/lib/sandboxes/opening-send-ending";
@@ -288,6 +289,7 @@ import { modalWorkspaceHostScope } from "./new-conversation-modal-host-scope";
 import { CHAT_FORK_NEEDS_UPDATE_WORD } from "@/components/chat/chat-fork-target";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
+import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
 import { ComposerBody } from "@/components/home/composer/composer-body";
 import { VisibleDraftImagePrefetch } from "@/components/home/visible-draft-image-prefetch";
 import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
@@ -318,10 +320,6 @@ import {
   useNewConversationModalOpenStore,
   type NewConversationModalOpenRequest,
 } from "@/stores/epics/new-conversation-modal-open-store";
-import {
-  openActiveModelPickerForHarness,
-  subscribeActiveModelPicker,
-} from "@/lib/commands/active-model-picker-registry";
 import {
   tileIntent,
   type ExplicitTilePlacement,
@@ -1333,6 +1331,11 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
   );
 }
 
+/** In a tile the box has a chat composer's room, not the dialog's. */
+function newBotEditorClass(inTile: boolean): string {
+  return inTile ? CHAT_EDITOR_CLASS : COMPOSER_EDITOR_CLASSNAME;
+}
+
 function ComputerNewConversationModalBody(
   props: NewConversationModalBodyProps & {
     readonly composerPlacement: ComposerPlacement;
@@ -1353,20 +1356,7 @@ function ComputerNewConversationModalBody(
     onSubmitted,
   } = props;
   const isMobile = useIsMobileViewport();
-  useEffect(() => {
-    const harnessId = props.modelPickerHarnessId;
-    if (harnessId === undefined) return;
-    let opened = false;
-    const open = (): void => {
-      if (!opened)
-        opened = openActiveModelPickerForHarness(
-          harnessId,
-          newConversationSurfaceKey(epicId),
-        );
-    };
-    open();
-    return subscribeActiveModelPicker(open);
-  }, [epicId, props.modelPickerHarnessId]);
+  useAskedModelPicker(epicId, props.modelPickerHarnessId, null);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
@@ -3101,7 +3091,7 @@ function ComputerNewConversationModalBody(
         editorRef={editorRef}
         toolbarStore={toolbarStore}
         chatEditorIsActive={ownsKeyboard}
-        editorClassName={COMPOSER_EDITOR_CLASSNAME}
+        editorClassName={newBotEditorClass(inTile)}
         initialContent={initialContent}
         initialSelection={initialSelection}
         canSubmit={canSubmit}

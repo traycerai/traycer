@@ -14,10 +14,9 @@ import {
 import type { NewBotSent } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { contentHasInput } from "@/lib/composer/composer-content";
-import {
-  captureDraftOwnerLifetime,
-  draftOwnerLifetimeCurrent,
-} from "@/lib/persist/draft-owner";
+import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import { draftOwnerLifetimeCurrent } from "@/lib/persist/draft-owner";
+import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
   afterOpeningComposed,
   openingTilePlace,
@@ -25,6 +24,7 @@ import {
   retireOpeningTile,
   showOpeningTile,
 } from "@/lib/sandboxes/opening-tile-place";
+import { returnedNewChatDraftId } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   readReturnedStartPageDraft,
   returnedStartPageDraft,
@@ -43,6 +43,7 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
+  emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -71,6 +72,9 @@ import {
   useStoppedSandboxSendReceiptStore,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
+/** The draft that holds a returned message: "neither" once it was sent, deleted or moved away. */
+type MessagePlace = "new-bot" | "start-page" | "neither";
+
 /**
  * The chat's held send is gone and no computer took it. `last` is the send as
  * this window last saw it. Where its message went, and what was typed for the
@@ -81,6 +85,9 @@ import {
  *   and for a message with a setup log to fix: the tile goes at once, before
  *   its caller drops a task's unused tab, which must look as it was opened;
  * - nowhere, when another draft or send has its text: the tile and the record go.
+ *
+ * A clear or another account drops the record too, and a tile with no record
+ * leaves its pane: its texts have no draft left to go to.
  */
 export function endOpeningSend(
   chatId: string,
@@ -88,14 +95,19 @@ export function endOpeningSend(
 ): void {
   const opening = readOpeningSend(chatId);
   if (opening === null || opening.ended !== null) return;
+  const current = (): boolean =>
+    readOpeningSend(chatId) !== null &&
+    opening.drafts?.owner === last?.userId &&
+    draftOwnerLifetimeCurrent(opening.drafts);
   if (last === null || opening.leavesTask === "text-elsewhere") {
     leaveTask(opening);
     dropOpeningSend(chatId);
     return;
   }
-  const lifetime = captureDraftOwnerLifetime();
-  const current = (): boolean =>
-    readOpeningSend(chatId) !== null && draftOwnerLifetimeCurrent(lifetime);
+  if (!current()) {
+    dropOpeningSend(chatId);
+    return;
+  }
   const inTask = returnsToOpeningTask(last);
   markOpeningReturning(chatId);
   if (inTask) {
@@ -121,45 +133,81 @@ async function showMessageInNewBot(
   send: PendingSandboxSend,
   current: () => boolean,
 ): Promise<void> {
-  const { id: sendId, epicId } = send;
-  closeEmptyNewBotBox(epicId, send.userId);
-  const inNewBot = await messageInNewBotDraft(send, current);
-  if (!current()) return;
+  closeEmptyNewBotBox(send.epicId, send.userId);
+  const place = await messagePlace(chatId, send, current);
   // Read last: the person can type until the box is replaced.
   afterOpeningComposed(chatId, () => {
     const opening = readOpeningSend(chatId);
-    if (opening === null || !current()) return;
-    const typed = typedBlocks(opening);
-    if (typed.length > 0) {
-      if (inNewBot) appendBlocksToNewConversationDraft(epicId, typed);
-      else addToStartPageDraft(sendId, typed);
+    if (opening === null || !current()) {
+      dropOpeningSend(chatId);
+      return;
     }
-    showNewBot(chatId, opening, send, inNewBot);
+    const typed = typedBlocks(opening);
+    if (typed.length > 0) keepTyped(opening, send.userId, place, typed);
+    showNewBot(chatId, opening, send, {
+      place,
+      toShow: place !== "neither" || typed.length > 0,
+    });
   });
 }
 
-/** Whether the New bot draft holds the message; otherwise a Start-page draft does. */
-async function messageInNewBotDraft(
+async function messagePlace(
+  chatId: string,
   send: PendingSandboxSend,
   current: () => boolean,
-): Promise<boolean> {
+): Promise<MessagePlace> {
   const { id: sendId, epicId, userId, settings } = send;
   const viaStartPage =
     Object.hasOwn(send, "landingSource") ||
     readReturnedStartPageDraft(sendId) !== null;
-  if (userId === null || !viaStartPage) {
-    // Another window may have written it: this one reads the draft again.
-    const draft =
-      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
-    if (!isNewConversationDraftOccupied(draft, userId))
-      await useNewConversationModalStore.persist.rehydrate();
-    return true;
-  }
+  if (userId === null || !viaStartPage) return placeInTask(send);
   const message = { sendId, userId, epicId, settings, ...newBotPlace(send) };
-  let move = await takeReturnedDraft(message);
-  while (move === "absent" && current())
-    move = await takeReturnedDraft(message);
-  return move === "moved" || move === "both";
+  const move = await onceReturned(chatId, sendId, current, async () => {
+    const taken = await takeReturnedDraft(message);
+    return taken === "absent" ? null : taken;
+  });
+  if (move === null) return "neither";
+  return move === "moved" || move === "both" ? "new-bot" : "start-page";
+}
+
+/**
+ * What `look` finds of the returned draft, which on the desktop can be a while
+ * behind the end of its send. `null` once it can no longer come.
+ */
+async function onceReturned<Found>(
+  chatId: string,
+  sendId: string,
+  current: () => boolean,
+  look: () => Promise<Found | null>,
+): Promise<Found | null> {
+  while (current() && !returnedDraftGone(chatId, sendId)) {
+    const found = await look();
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** The returned draft was here and is not, or main says it was sent or deleted. */
+function returnedDraftGone(chatId: string, sendId: string): boolean {
+  return (
+    readReturnedStartPageDraft(sendId) === null &&
+    (readOpeningSend(chatId)?.returnedDraftSeen === true ||
+      landingDraftIsRetired(pendingSandboxRecoveryDraftId(sendId)))
+  );
+}
+
+/** Whether the New bot draft the message was put in holds it, and not another tab's text. */
+async function placeInTask(send: PendingSandboxSend): Promise<MessagePlace> {
+  const { id: sendId, epicId, userId } = send;
+  const draft = () =>
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  const isMessage = (): boolean =>
+    desktopLandingSends()
+      ? isNewConversationDraftOccupied(draft(), userId)
+      : draft()?.draftId === returnedNewChatDraftId(sendId);
+  // Another window may have written it: this one reads the draft again.
+  if (!isMessage()) await useNewConversationModalStore.persist.rehydrate();
+  return desktopLandingSends() || isMessage() ? "new-bot" : "neither";
 }
 
 /** What was typed joins the message in the draft the Start page gives it back in. */
@@ -170,12 +218,11 @@ async function typedToStartPage(
 ): Promise<void> {
   const opening = readOpeningSend(chatId);
   const typed = opening === null ? [] : typedBlocks(opening);
-  if (typed.length > 0) {
-    let draft = await returnedStartPageDraft(sendId);
-    while (draft === null && current())
-      draft = await returnedStartPageDraft(sendId);
-    if (!current()) return;
-    addToStartPageDraft(sendId, typed);
+  if (opening !== null && typed.length > 0) {
+    await onceReturned(chatId, sendId, current, () =>
+      returnedStartPageDraft(sendId),
+    );
+    if (current()) addToStartPageDraft(opening, typed);
   }
   dropOpeningSend(chatId);
 }
@@ -185,17 +232,51 @@ function typedBlocks(opening: OpeningSend): ReadonlyArray<JsonContent> {
   return typed !== null && contentHasInput(typed) ? (typed.content ?? []) : [];
 }
 
+/** With the message, or in the New bot box alone where that box holds no other text. */
+function keepTyped(
+  opening: OpeningSend,
+  userId: string | null,
+  place: MessagePlace,
+  typed: ReadonlyArray<JsonContent>,
+): void {
+  const { epicId } = opening;
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  if (
+    place === "new-bot" ||
+    (place === "neither" &&
+      !isNewConversationDraftOccupied(draftPatchesByEpicId[epicId], userId))
+  )
+    appendBlocksToNewConversationDraft(epicId, typed);
+  else addToStartPageDraft(opening, typed);
+}
+
+/** Below the message in its Start-page draft, or in a draft of its own where that is gone. */
 function addToStartPageDraft(
-  sendId: string,
+  { sendId, settings }: OpeningSend,
   blocks: ReadonlyArray<JsonContent>,
 ): void {
   const draft = readReturnedStartPageDraft(sendId);
-  if (draft === null) return;
-  const { id } = draft;
-  const content = appendBlocks(draft.content, blocks);
-  useLandingDraftStore.getState().setDraftContent(id, content, null);
-  // An editor that has the draft open does not follow the store.
-  draftRuntimeRegistry.applyHostDocument(id, content, null, true);
+  if (draft === null) {
+    useLandingDraftStore.getState().installLandingDraft({
+      // From the send, so that no second look makes a second draft.
+      id: pendingSandboxRecoveryDraftId(`${sendId}:typed`),
+      content: { type: "doc", content: [...blocks] },
+      selection: null,
+      lastTouchedAt: Date.now(),
+      settings,
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: true,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "in-memory",
+    });
+  } else {
+    const { id } = draft;
+    const content = appendBlocks(draft.content, blocks);
+    useLandingDraftStore.getState().setDraftContent(id, content, null);
+    // An editor that has the draft open does not follow the store.
+    draftRuntimeRegistry.applyHostDocument(id, content, null, true);
+  }
   void flushLandingDraftProjection().catch(() => undefined);
 }
 
@@ -208,6 +289,10 @@ function newBotPlace(
     : { parentId: null, placement: null };
 }
 
+function pressedChoice({ pressed }: OpeningSend): OpeningChoice | null {
+  return pressed === null ? null : pressed.choice;
+}
+
 /**
  * The New bot box takes the opening's place in its tile, with the control the
  * person's button asked for. The dialog is that box where the tile is not:
@@ -217,32 +302,38 @@ function showNewBot(
   chatId: string,
   opening: OpeningSend,
   send: PendingSandboxSend,
-  inNewBot: boolean,
+  returned: { readonly place: MessagePlace; readonly toShow: boolean },
 ): void {
-  const { epicId, pressed } = opening;
-  // A box that kept another message is not the one the button was about.
-  const choice = inNewBot ? (pressed?.choice ?? null) : null;
+  const { place, toShow } = returned;
+  const { epicId } = opening;
+  // A box without the message is not the one the button was about.
+  const choice = place === "new-bot" ? pressedChoice(opening) : null;
   askForChoice(newConversationSurfaceKey(epicId), choice);
   const request: Omit<NewConversationModalOpenRequest, "tabId"> = {
     epicId,
     ...newBotPlace(send),
     hostId: null,
-    ...(choice?.kind === "model"
-      ? { modelPickerHarnessId: choice.harnessId }
-      : {}),
   };
   const tile = openingTilePlace(opening);
-  if (tile === null) dropOpeningSend(chatId);
-  else {
-    sayWhereMessageIs(send, inNewBot);
-    showOpeningNewBot(chatId, { ...request, tabId: tile.tabId });
-  }
   const dialog = useNewConversationModalOpenStore.getState();
   const openInTab =
     dialog.request?.epicId === epicId ? dialog.request.tabId : null;
-  const tabId = pressed?.tabId ?? openInTab;
-  if (tabId !== null && tabId !== tile?.tabId)
-    dialog.open({ ...request, tabId, box: chatId });
+  const askedInTab = toShow ? (opening.pressed?.tabId ?? openInTab) : null;
+  const dialogTab = askedInTab === tile?.tabId ? null : askedInTab;
+  // One box opens the models, not each that draws the draft.
+  const models =
+    choice?.kind === "model" ? { modelPickerHarnessId: choice.harnessId } : {};
+  if (tile === null) dropOpeningSend(chatId);
+  else {
+    if (place !== "neither") sayWhereMessageIs(send, place);
+    showOpeningNewBot(chatId, {
+      ...request,
+      ...(dialogTab === null ? models : {}),
+      tabId: tile.tabId,
+    });
+  }
+  if (dialogTab !== null)
+    dialog.open({ ...request, ...models, tabId: dialogTab, box: chatId });
 }
 
 /** The New bot box was asked for where an ended chat's tile already draws it. */
@@ -297,13 +388,16 @@ export function goOnAsNewChat(chatId: string, sent: NewBotSent): void {
 }
 
 /** Not every ending has a line of its own; one that has writes it over this. */
-function sayWhereMessageIs(send: PendingSandboxSend, inNewBot: boolean): void {
+function sayWhereMessageIs(
+  send: PendingSandboxSend,
+  place: Exclude<MessagePlace, "neither">,
+): void {
   const { id, epicId } = send;
   const { receipts } = useStoppedSandboxSendReceiptStore.getState();
   if (Object.hasOwn(receipts, id)) return;
   recordCancelledSandboxSend(
     send,
-    inNewBot
+    place === "new-bot"
       ? { kind: "task", epicId, ...newBotPlace(send) }
       : { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(id) },
   );

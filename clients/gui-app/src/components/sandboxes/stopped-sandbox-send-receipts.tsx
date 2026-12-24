@@ -43,7 +43,7 @@ import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   CHOOSE_ANOTHER_HOST,
-  restedDraftLine,
+  restedMessageLine,
   returnedSandboxMessageLine,
   stoppedAddBotLine,
   stoppedSandboxLine,
@@ -221,16 +221,22 @@ export function OpeningSendReceipt(props: {
     (state) => ownValue(state.receipts, sendId) ?? null,
   );
   if (receipt === null) return null;
-  if (receipt.returned.kind !== "task")
-    return <StoppedReceipt receipt={receipt} tabId={tabId} onBox />;
+  const offersStart =
+    receipt.kind === "stopped" && receipt.returned.kind === "task";
   return (
-    <ReturnedSendReceipt
-      receipt={receipt}
-      tabId={tabId}
-      onBox
-      startSandbox={null}
-      sandboxLine={null}
-    />
+    <div role="status">
+      {offersStart ? (
+        <ReturnedSendReceipt
+          receipt={receipt}
+          tabId={tabId}
+          onBox
+          startSandbox={null}
+          sandboxLine={null}
+        />
+      ) : (
+        <StoppedReceipt receipt={receipt} tabId={tabId} onBox />
+      )}
+    </div>
   );
 }
 
@@ -270,15 +276,18 @@ function SandboxStateReceipt(props: {
   readonly tabId: string;
   readonly onBox: boolean;
 }): ReactNode {
-  const { receipt } = props;
+  const { receipt, onBox } = props;
   const state = useChatSandboxState(receipt.epicId, receipt.hostId, false);
   const { line } = resolveChatSandbox(state, RECEIPT_VIEWER);
   const taskMessageLine = useRestedTaskMessageLine(receipt.epicId);
+  const inTask = receipt.returned.kind === "task";
   // That line says this and where the message is: the task strip shows it.
-  if (receipt.returned.kind === "task" && taskMessageLine !== null) return null;
+  if (inTask && taskMessageLine !== null && !onBox) return null;
   let sandboxLine: ReactNode = null;
+  if (line !== null && state.kind === "resting" && inTask && onBox)
+    sandboxLine = <span>{restedMessageLine(line.text, false)}</span>;
   // A state not known here says nothing of this task: the receipt's sentence does.
-  if (line !== null && state.kind !== "pending") {
+  else if (line !== null && state.kind !== "pending") {
     // Only a message put away in Drafts needs saying: one back in the
     // composer is in plain sight.
     const inDrafts =
@@ -298,7 +307,7 @@ function SandboxStateReceipt(props: {
             </TabHostContext.Provider>
           </>
         )}
-        {inDrafts ? <span>{restedDraftLine(line.text)}</span> : null}
+        {inDrafts ? <span>{restedMessageLine(line.text, true)}</span> : null}
       </>
     );
   }
@@ -306,7 +315,7 @@ function SandboxStateReceipt(props: {
     <ReturnedSendReceipt
       receipt={receipt}
       tabId={props.tabId}
-      onBox={props.onBox}
+      onBox={onBox}
       startSandbox={null}
       sandboxLine={sandboxLine}
     />

@@ -2,21 +2,33 @@ import { v4 as uuidv4 } from "uuid";
 import { closeHostList } from "@/components/composer/use-sandbox-staging";
 import { handOverComposerFocus } from "@/lib/composer/composer-focus-handover";
 import { ownValue } from "@/lib/own-value";
+import {
+  draftOwnerLifetimeCurrent,
+  subscribeDraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
 import { endOpeningSend } from "@/lib/sandboxes/opening-send-ending";
 import {
   afterOpeningComposed,
   openingTilePlace,
   replaceOpeningTile,
 } from "@/lib/sandboxes/opening-tile-place";
-import { closeEmptyNewBotBox } from "@/stores/epics/new-conversation-modal-open-store";
+import { readReturnedStartPageDraft } from "@/lib/sandboxes/take-returned-draft";
+import {
+  closeEmptyNewBotBox,
+  useNewConversationModalOpenStore,
+  type NewConversationModalOpenRequest,
+} from "@/stores/epics/new-conversation-modal-open-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { addTypedToChatDraft } from "@/stores/home/pending-task-stores";
 import {
   dropOpeningSend,
+  markReturnedDraftSeen,
   readOpeningSend,
   returnsToOpeningTask,
   useOpeningSendStore,
+  type OpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
 import {
   readPendingSandboxSend,
@@ -63,18 +75,51 @@ export function deliverOpeningSend(chat: {
  * the opening is its tile's, and goes with it.
  */
 export function followOpeningSends(): () => void {
+  noteReturnedDrafts();
   const now = usePendingSandboxSendStore.getState();
   settleOpeningSends(now, now);
   const stops = [
+    // Before its send ends: gone by then, the draft is told from one to come.
+    useLandingDraftStore.subscribe(noteReturnedDrafts),
     usePendingSandboxSendStore.subscribe(settleOpeningSends),
     useEpicCanvasStore.subscribe(dropClosedNewBots),
+    useNewConversationModalOpenStore.subscribe(closeLeftHostList),
+    subscribeDraftOwnerLifetime(dropClearedOpenings),
   ];
   return () => stops.forEach((stop) => stop());
 }
 
+function openings(): ReadonlyArray<[string, OpeningSend]> {
+  return Object.entries(useOpeningSendStore.getState().byChatId);
+}
+
+function noteReturnedDrafts(): void {
+  for (const [chatId, { sendId, returnedDraftSeen }] of openings())
+    if (!returnedDraftSeen && readReturnedStartPageDraft(sendId) !== null)
+      markReturnedDraftSeen(chatId);
+}
+
+/** A tile with no record leaves its pane by itself. */
+function dropClearedOpenings(): void {
+  for (const [chatId, { drafts }] of openings())
+    if (!draftOwnerLifetimeCurrent(drafts)) dropOpeningSend(chatId);
+}
+
+/** A host list asked for in a dialog goes with it: the next one opens without it. */
+function closeLeftHostList(
+  { request }: OpenRequest,
+  { request: left }: OpenRequest,
+): void {
+  if (left !== null && request?.epicId !== left.epicId)
+    closeHostList(newConversationSurfaceKey(left.epicId));
+}
+
+interface OpenRequest {
+  readonly request: NewConversationModalOpenRequest | null;
+}
+
 function dropClosedNewBots(): void {
-  const openings = Object.entries(useOpeningSendStore.getState().byChatId);
-  for (const [chatId, opening] of openings) {
+  for (const [chatId, opening] of openings()) {
     const { ended } = opening;
     if (ended === null || ended === "returning") continue;
     if (openingTilePlace(opening) !== null) continue;
@@ -88,8 +133,7 @@ interface HeldSends {
 }
 
 function settleOpeningSends(state: HeldSends, previous: HeldSends): void {
-  const openings = Object.entries(useOpeningSendStore.getState().byChatId);
-  for (const [chatId, { sendId, epicId, ended }] of openings) {
+  for (const [chatId, { sendId, epicId, ended }] of openings()) {
     if (ended !== null) continue;
     const held = ownValue(state.sends, sendId) ?? null;
     if (held !== null && held.delivery === null) {

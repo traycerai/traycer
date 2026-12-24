@@ -19,12 +19,16 @@ import {
   expect,
   it,
   onTestFinished,
+  vi,
 } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import * as retirement from "@/lib/drafts/landing-draft-retirement";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
   recoverPendingSandboxSendsAfterTaskLoss,
@@ -46,8 +50,12 @@ import type {
   EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  NEW_CONVERSATION_DRAFTS_KEY,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import {
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
@@ -260,6 +268,94 @@ describe("an ended start whose task already has another New bot draft", () => {
     expect(textOf(startPageDraft()?.content)).toBe(BOTH);
     expect(readStagedSandbox(TASK_KEY)).toBeNull();
     expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
+  });
+});
+
+describe("an ended start whose New bot box another tab took meanwhile", () => {
+  it("leaves that text alone, keeps the typed text in a draft, and brings the message back once the box is free", async () => {
+    const send = await hold({});
+    useSurfaceHostSelectionStore.setState({ selections: {} });
+    const locks = installFakeWebLocks();
+    onTestFinished(() => locks.restore());
+    const release = locks.holdGrants();
+    press(send, {
+      kind: "shape",
+      target: {
+        kind: "existing",
+        hostId: "sbx-host",
+        sandboxId: "sbx-1",
+        name: "box",
+        configuration: { kind: "personal" },
+        verb: "resume",
+      },
+    });
+    returnPendingSandboxSend(SEND_ID);
+    const returning =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+    const sibling = JSON.stringify({
+      state: {
+        draftPatchesByEpicId: {
+          "@user-1/epic-1": {
+            ...returning,
+            draftId: "sibling",
+            content: doc("theirs"),
+            generation: (returning?.generation ?? 0) + 1,
+            revision: (returning?.revision ?? 0) + 1,
+            returnedSandbox: undefined,
+          },
+        },
+      },
+    });
+    const key = recordMapStorageKey(
+      recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+      JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
+    );
+    localStorage.setItem(key, sibling);
+
+    release();
+
+    await expect
+      .poll(() => readOpeningSend(CHAT_ID)?.ended)
+      .toMatchObject({ mount: 1 });
+    expect(localStorage.getItem(key)).toBe(sibling);
+    expect(newBotText()).toBe("theirs");
+    expect(
+      textOf(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(
+            ({ id }) =>
+              id === pendingSandboxRecoveryDraftId(`${SEND_ID}:typed`),
+          )?.content,
+      ),
+    ).toBe("and then the tests");
+    expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual({});
+    expect(readStagedSandbox(TASK_KEY)).toBeNull();
+    expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
+
+    useNewConversationModalStore.getState().clearDraft("epic-1", null);
+
+    await expect.poll(newBotText).toBe("fix the login bug");
+  });
+});
+
+describe("an ended start on a window that cannot check its drafts", () => {
+  it("still gives a send with no opening back in a Start-page draft", async () => {
+    await hold({ epicConfirmed: false });
+    clearOpeningSends();
+    const unreadable = vi
+      .spyOn(retirement, "landingDraftAdmission")
+      .mockReturnValue("unavailable");
+    onTestFinished(() => unreadable.mockRestore());
+
+    returnPendingSandboxSend(SEND_ID);
+
+    expect(readPendingSandboxSend(SEND_ID)).toBeNull();
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.map(({ content }) => textOf(content)),
+    ).toEqual(["fix the login bug"]);
   });
 });
 

@@ -40,6 +40,7 @@ import {
 } from "@/stores/composer/composer-canvas-persistence";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { v4 as uuidv4 } from "uuid";
+import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 export { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 export { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
@@ -78,6 +79,7 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import {
   noteOpeningLeavesTask,
+  readOpeningSend,
   returnsToOpeningTask,
 } from "@/stores/sandboxes/opening-send-store";
 import {
@@ -156,6 +158,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import { parseLandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import type { DraftTakeSource } from "@traycer-clients/shared/draft-take-operations";
 import {
   currentDesktopClearRevision,
@@ -3566,6 +3569,11 @@ function phoneReturnCurrent(id: string, source: string): boolean {
   }
 }
 
+/** The New bot draft that a browser gives this send's message back in. */
+export function returnedNewChatDraftId(sendId: string): string {
+  return pendingSandboxRecoveryDraftId(`new-chat:${sendId}`);
+}
+
 /** A stable ID on the task row is the receipt for this send, including
  * after a crash or an edit made while waiting for the account grant.
  * Its closed landing fallback has a distinct identity. */
@@ -3577,7 +3585,7 @@ async function resumePhoneTaskReturn(
   const { id, userId, epicId } = send;
   const lifetime = captureDraftOwnerLifetime();
   if (userId === null || lifetime?.owner !== userId) return { kind: "none" };
-  const draftId = pendingSandboxRecoveryDraftId(`new-chat:${id}`);
+  const draftId = returnedNewChatDraftId(id);
   const receipt = () => phoneDraftReturnStatus(userId, epicId, draftId);
   const source = pendingSandboxSendRecordText(send);
   const occupied = await installPhoneReturn(send, request, {
@@ -3915,9 +3923,8 @@ function restorePendingMessage(
   destination: ReturnedSandbox | null,
 ): ReturnedPendingSandboxSend | null {
   const toOpening = returnsToOpeningTask(send);
-  const putAway =
-    (!toOpening && keptInDrafts(send, saveInDrafts)) ||
-    !canRestoreToNewChat(send);
+  const saveRecoveryDraft = !toOpening && keptInDrafts(send, saveInDrafts);
+  const putAway = saveRecoveryDraft || !canRestoreToNewChat(send);
   const prepared = prepareDesktopSandboxDraftReturn(
     send.id,
     send.userId,
@@ -3932,7 +3939,7 @@ function restorePendingMessage(
     return null;
   }
   if (putAway || displaced)
-    return restoreSavedPendingMessage(send, destination);
+    return putMessageAway(send, destination, saveRecoveryDraft || displaced);
   if (!desktopLandingSends()) {
     if (
       !usePendingSandboxSendStore
@@ -3950,6 +3957,19 @@ function restorePendingMessage(
     parentId: request.parentId,
     placement: request.placement,
   };
+}
+
+/** `recovery` or an opening finds the message again by the id that comes from its send. */
+function putMessageAway(
+  send: PendingSandboxSend,
+  destination: ReturnedSandbox | null,
+  recovery: boolean,
+): ReturnedPendingSandboxSend | null {
+  if (recovery || readOpeningSend(pendingSandboxSendChatId(send.id)) !== null)
+    return restoreSavedPendingMessage(send, destination);
+  const draftId = allocateLandingDraftId();
+  installReturnedLandingDraft(draftId, send, destination, send.content);
+  return { kind: "landing-draft", draftId };
 }
 
 /** With no opening to return to, some messages go to Drafts from any task. */
