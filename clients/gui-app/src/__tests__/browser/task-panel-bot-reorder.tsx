@@ -273,11 +273,7 @@ const TEAMMATE_ROW: CloudChatSummaryV13 = {
   isOwnedByViewer: false,
   chatKind: "bot",
 };
-const TEAMMATES = teammateTaskBots(
-  [TEAMMATE_ROW],
-  { heldParentKind: () => null },
-  new Set(),
-);
+const TEAMMATES = teammateTaskBots([TEAMMATE_ROW], new Set());
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
