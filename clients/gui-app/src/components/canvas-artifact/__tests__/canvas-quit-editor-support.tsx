@@ -49,7 +49,6 @@ vi.mock("@xyflow/react", async () => {
             screenToFlowPosition: (point: object) => point,
             zoomTo: () => undefined,
             setCenter: () => undefined,
-            fitView: () => undefined,
             setViewport: () => Promise.resolve(true),
           }),
         [onInit],

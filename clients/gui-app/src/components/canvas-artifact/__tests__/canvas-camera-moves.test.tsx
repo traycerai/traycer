@@ -221,6 +221,36 @@ describe("moving the camera over a canvas of boards and notes", () => {
   );
 });
 
+describe("going to a board on the same page", () => {
+  it.each([
+    {
+      by: "a link in the playing board",
+      go: (): void => {
+        press("Play home on canvas");
+        act(() => pages.get("home")?.onRelativeLink?.("checkout.html"));
+      },
+    },
+    {
+      by: "the reading order",
+      go: (): void => {
+        press("Pages");
+        fireEvent.click(screen.getByRole("button", { name: /^2\s*checkout$/ }));
+      },
+    },
+  ])("centres it by $by", ({ go }) => {
+    mountEditor();
+
+    go();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    // Checkout's middle, (1020, 240) at zoom 0.6, in the middle of the
+    // 500 x 500 React Flow takes a pane to be when nothing is laid out.
+    expect(drawnCamera()).toBe("translate(-362px,106px) scale(0.6)");
+  });
+});
+
 describe("a move to another page in the middle of a zoom", () => {
   // The zoom is only on the layer: React Flow, and with it the editor's own
   // state, still has the view from before the gesture.

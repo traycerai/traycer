@@ -345,11 +345,11 @@ function CanvasFlowSize({
 const REVEAL_REFIT_WINDOW_MS = 1000;
 /** How long a reveal glides to its target viewport. */
 const REVEAL_GLIDE_MS = 200;
-const REVEAL_BOARD_PADDING = 0.15;
+const REVEAL_AREA_PADDING = 0.15;
 
 type RevealTarget =
   | {
-      readonly kind: "board";
+      readonly kind: "area";
       readonly bounds: {
         readonly x: number;
         readonly y: number;
@@ -370,14 +370,14 @@ function revealTargetViewport(
   minZoom: number,
   maxZoom: number,
 ): Viewport {
-  if (reveal.kind === "board") {
+  if (reveal.kind === "area") {
     return getViewportForBounds(
       reveal.bounds,
       pane.width,
       pane.height,
       minZoom,
       maxZoom,
-      REVEAL_BOARD_PADDING,
+      REVEAL_AREA_PADDING,
     );
   }
   return {
@@ -429,8 +429,9 @@ interface CanvasRevealController {
 }
 
 /**
- * Glides a comment reveal to its target and refits it if the comments list
- * resizes the pane within {@link REVEAL_REFIT_WINDOW_MS}.
+ * Glides the camera to a target and refits it if something, such as the
+ * comments list opening, resizes the pane within {@link REVEAL_REFIT_WINDOW_MS}.
+ * Every glide of this canvas goes through here.
  *
  * Driven frame by frame through `flow.setViewport` rather than a d3 transition
  * on React Flow's selection: `<ReactFlow viewport={shownViewport}>` syncs its
@@ -1177,14 +1178,15 @@ function CanvasEditorSurface({
       pageViews.moveTo(boardPage, current);
       setChosenPage(boardPage);
       const frame = boardFrame(board);
+      const x = frame.x + frame.w / 2;
+      const y = frame.y + frame.h / 2;
+      const zoom = Math.min(1, current.zoom);
       // A move on the current page glides so the eye can follow it; a page
       // switch remounts the boards, so there is nothing to animate through.
-      void flow?.setCenter(frame.x + frame.w / 2, frame.y + frame.h / 2, {
-        zoom: Math.min(1, current.zoom),
-        duration: boardPage === page ? 300 : 0,
-      });
+      if (boardPage === page) startReveal({ kind: "point", x, y, zoom });
+      else void flow?.setCenter(x, y, { zoom });
     },
-    [snapshot, flow, page, pageViews, cancelWheelSettlement],
+    [snapshot, flow, page, pageViews, cancelWheelSettlement, startReveal],
   );
   const stopPlay = useCallback((): void => {
     if (playingBoard === null) return;
@@ -1262,7 +1264,7 @@ function CanvasEditorSurface({
       setChosenPage(boardPage);
       const frame = boardFrame(board);
       startReveal({
-        kind: "board",
+        kind: "area",
         bounds: { x: frame.x, y: frame.y, width: frame.w, height: frame.h },
       });
       return true;
@@ -2110,17 +2112,18 @@ function CanvasEditorSurface({
                               },
                               onFit: () => {
                                 cancelWheelSettlement();
-                                void flow?.fitView({
-                                  nodes: [
-                                    ...items.boards.map(([path]) => ({
-                                      id: `board:${path}`,
-                                    })),
-                                    ...items.notes.map(([path]) => ({
-                                      id: `note:${path}`,
-                                    })),
-                                  ],
-                                  padding: 0.15,
-                                  duration: 200,
+                                const shown = [
+                                  ...items.boards.map(
+                                    ([path]) => `board:${path}`,
+                                  ),
+                                  ...items.notes.map(
+                                    ([path]) => `note:${path}`,
+                                  ),
+                                ];
+                                if (flow === null || shown.length === 0) return;
+                                startReveal({
+                                  kind: "area",
+                                  bounds: flow.getNodesBounds(shown),
                                 });
                               },
                               onZoom: (zoom) => {

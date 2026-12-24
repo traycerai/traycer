@@ -792,6 +792,36 @@ async function waitForBoardCentred(page: Page, title: string): Promise<void> {
   }).toPass({ timeout: 2000 });
 }
 
+/** Waits until everything on the canvas, taken together, sits in its middle. */
+async function waitForCanvasCentred(page: Page): Promise<void> {
+  await expect(async () => {
+    const stage = await boxOf(canvasStage(page));
+    const nodes = await page
+      .locator(".react-flow__node")
+      .evaluateAll((elements) =>
+        elements.map((element) => {
+          const box = element.getBoundingClientRect();
+          return {
+            left: box.left,
+            top: box.top,
+            right: box.right,
+            bottom: box.bottom,
+          };
+        }),
+      );
+    const left = Math.min(...nodes.map((node) => node.left));
+    const right = Math.max(...nodes.map((node) => node.right));
+    const top = Math.min(...nodes.map((node) => node.top));
+    const bottom = Math.max(...nodes.map((node) => node.bottom));
+    expect(
+      Math.abs((left + right) / 2 - (stage.x + stage.width / 2)),
+    ).toBeLessThan(1);
+    expect(
+      Math.abs((top + bottom) / 2 - (stage.y + stage.height / 2)),
+    ).toBeLessThan(1);
+  }).toPass({ timeout: 2000 });
+}
+
 /**
  * Ctrl-wheel at `cursor` and assert the zoom changed with no added pan: the
  * flow-space point under the cursor, read back through xyflow's own
@@ -2140,6 +2170,28 @@ test.describe("the C keyboard shortcut toggles comment mode", () => {
     await page.keyboard.press("c");
     await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
   });
+});
+
+test("Fit to screen shows the whole canvas from every zoom", async ({
+  page,
+}) => {
+  await open(page);
+  const zoomMenu = page.getByRole("button", { name: /%, zoom$/ });
+
+  const fitted = new Set<string>();
+  for (let round = 0; round < 2; round += 1) {
+    // The view a glide starts from differs each round, and so would a glide
+    // that stopped partway.
+    for (let step = 0; step <= round; step += 1) {
+      await zoomMenu.click();
+      await page.getByRole("menuitem", { name: /^Zoom in/ }).click();
+    }
+    await zoomMenu.click();
+    await page.getByRole("menuitem", { name: "Fit to screen" }).click();
+    await waitForCanvasCentred(page);
+    fitted.add((await zoomMenu.getAttribute("aria-label")) ?? "");
+  }
+  expect(fitted.size).toBe(1);
 });
 
 test.describe("relative links and the query-navigation reload", () => {
