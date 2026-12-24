@@ -137,6 +137,10 @@ function DashboardSurface({
 
   const [selecting, setSelecting] = useState(false);
   const tool = useRef<HTMLButtonElement>(null);
+  const startSelection = useCallback(() => {
+    setSelecting(true);
+    tool.current?.focus();
+  }, []);
   const cancelSelection = useCallback(() => {
     setSelecting(false);
     tool.current?.focus();
@@ -163,10 +167,19 @@ function DashboardSurface({
       windowDays,
       selecting,
       tool,
+      startSelection,
       cancelSelection,
       onLeave: onOpenChange === null ? null : () => onOpenChange(false),
     }),
-    [epicId, viewTabId, windowDays, onOpenChange, selecting, cancelSelection],
+    [
+      epicId,
+      viewTabId,
+      windowDays,
+      onOpenChange,
+      selecting,
+      startSelection,
+      cancelSelection,
+    ],
   );
   const controls = (
     <div className="flex max-w-full flex-wrap items-center gap-1">
@@ -178,26 +191,6 @@ function DashboardSurface({
         triggerClassName="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
       />
 
-      {usage ? null : (
-        <TooltipWrapper
-          label="Comment on the dashboard or a widget"
-          side="bottom"
-          align={undefined}
-          sideOffset={undefined}
-        >
-          <Button
-            ref={tool}
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            aria-label="Comment on the dashboard or a widget"
-            aria-pressed={selecting}
-            onClick={() => setSelecting((value) => !value)}
-          >
-            <MessageSquarePlus />
-          </Button>
-        </TooltipWrapper>
-      )}
       {onOpenChange !== null ? (
         <TooltipWrapper
           label="Open as tile"
@@ -239,6 +232,20 @@ function DashboardSurface({
       windowDays={windowDays}
       config={config}
       widgets={widgets}
+      requestTool={
+        <Button
+          ref={tool}
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-pressed={selecting}
+          data-testid="factory-dashboard-ask-bot"
+          onClick={() => setSelecting((value) => !value)}
+        >
+          <MessageSquarePlus />
+          Ask a bot to change this
+        </Button>
+      }
       itemsSupported={itemsSupported}
       readSupported={readSupported}
       customSupported={customSupported}
