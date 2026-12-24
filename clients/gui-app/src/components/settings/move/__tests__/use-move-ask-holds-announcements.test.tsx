@@ -294,8 +294,7 @@ describe("useMoveAskHoldsAnnouncements", () => {
       "environment.status": read,
       "providers.list": listProviders,
     });
-    renderOn(computer, () => {
-      useMoveAskHoldsAnnouncements(true);
+    const hold = renderOn(computer, () => {
       useHostQuery<HostRpcRegistry, "providers.list">({
         cacheKeyIdentity: undefined,
         client: computer.client,
@@ -303,9 +302,11 @@ describe("useMoveAskHoldsAnnouncements", () => {
         params: { native: null },
         options: {},
       });
+      return useMoveAskHoldsAnnouncements(true);
     });
+    // Released once the first status is on screen: a later revision is compared with it.
     await waitFor(() => {
-      expect(read).toHaveBeenCalledTimes(1);
+      expect(hold.current()).toBe(false);
       expect(listProviders).toHaveBeenCalledTimes(1);
     });
     read.mockReturnValue(
