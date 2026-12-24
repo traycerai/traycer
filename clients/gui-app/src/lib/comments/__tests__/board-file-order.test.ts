@@ -40,12 +40,14 @@ describe("an offset followed through the ids written since it was read", () => {
       length: 5,
       sha256After: SECOND,
       textAfter: "second",
+      authority: null,
     });
     recordInsertedId(file, SECOND, {
       at: 20,
       length: 7,
       sha256After: THIRD,
       textAfter: "third",
+      authority: null,
     });
 
     expect(followInsertedIds(file, THIRD)).toMatchObject({
@@ -61,6 +63,7 @@ describe("an offset followed through the ids written since it was read", () => {
       length: 5,
       sha256After: SECOND,
       textAfter: "second",
+      authority: null,
     });
 
     expect(followInsertedIds(file, THIRD)).toBeNull();
@@ -73,6 +76,7 @@ describe("an offset followed through the ids written since it was read", () => {
       length: 5,
       sha256After: SECOND,
       textAfter: "second",
+      authority: null,
     });
     noteServedRevision(file, SECOND);
 
@@ -92,6 +96,7 @@ describe("how long the ids written to a file are kept", () => {
       length: 5,
       sha256After: SECOND,
       textAfter: "second",
+      authority: null,
     });
   });
 
@@ -142,6 +147,7 @@ describe("how long the ids written to a file are kept", () => {
       length: 7,
       sha256After: THIRD,
       textAfter: "third",
+      authority: null,
     });
 
   it.each([
@@ -154,7 +160,7 @@ describe("how long the ids written to a file are kept", () => {
 
       noteServedRevision(file, sha256);
 
-      expect(insertedText(file, SECOND)).toBe(text);
+      expect(insertedText(file, SECOND, null)).toBe(text);
     },
   );
 
@@ -164,7 +170,7 @@ describe("how long the ids written to a file are kept", () => {
 
     forgetInsertedId(file, SECOND);
 
-    expect(insertedText(file, SECOND)).toBe("second");
+    expect(insertedText(file, SECOND, null)).toBe("second");
   });
 
   /** Whether any id is still known, from the first revision or the second. */

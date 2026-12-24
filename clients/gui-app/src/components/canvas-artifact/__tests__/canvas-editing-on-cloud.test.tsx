@@ -484,6 +484,7 @@ describe("an element edit while a comment is being saved into its board", () => 
     length: 17,
     sha256After: "c".repeat(64),
     textAfter: "",
+    authority: null,
   };
   let leave: (changed: boolean) => void;
 
