@@ -341,6 +341,15 @@ export interface ReleaseRig {
     edit: BodyEdit,
     version: number | undefined,
   ) => Promise<void>;
+  /**
+   * The pool built the document again from its text, and serves that copy under
+   * the same identity. `typed` is made as soon as the window knows the version
+   * of that copy, while it still shows the old one.
+   */
+  readonly poolServesRebuiltCopy: (
+    seed: { readonly paragraphs: readonly string[]; readonly position: number },
+    typed: BodyEdit,
+  ) => Promise<void>;
   /** The pool takes what w2 sent and answers it. */
   readonly poolAnswers: (
     position: number | undefined,
@@ -1440,6 +1449,32 @@ export async function openReleaseRig(
         await pool().worker.flush();
       });
       await flushAll();
+    },
+    poolServesRebuiltCopy: async ({ paragraphs, position }, typed) => {
+      const { lane, handle, worker, guid } = pool();
+      const doc = served(base + 7, paragraphs, undefined);
+      const shown = shownFragment();
+      const shownWhenTyped: Y.XmlFragment[] = [];
+      const stop = handle.store.subscribe(({ artifactRooms }) => {
+        if (
+          shownWhenTyped.length > 0 ||
+          artifactRooms.bodyPublishedSeqByArtifactId?.[artifactId] !== position
+        )
+          return;
+        shownWhenTyped.push(shownFragment());
+        typed(shown);
+      });
+      await act(async () => {
+        sendDoc(lane, guid, doc, { position, receipt: undefined });
+        await worker.flush();
+      });
+      await flushAll();
+      stop();
+      expect(shownWhenTyped.length).toBe(1);
+      expect(shownWhenTyped[0] === shown).toBe(true);
+      // The editor mounts again on the copy that is shown now.
+      tile.handle = null;
+      followTile();
     },
     poolAnswers: async (position, take) => {
       await waitFor(() =>

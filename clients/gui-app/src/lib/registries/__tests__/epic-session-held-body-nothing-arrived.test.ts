@@ -112,3 +112,34 @@ it("leaves a word someone else typed when edits are placed again that the questi
   for (const word of ["words", "theirs", "too", "held", "mine"])
     expect(saved).toContain(word);
 });
+
+it("makes a deletion typed after the edit before it was saved, on the version of that save", async () => {
+  const rig = await openOnPool("after-save", 8);
+  await rig.type(edits.append(0, "saved"));
+  await rig.poolAnswers(POOL_VERSION + 1, undefined);
+  // The server then states where its text stands, with nothing new in it.
+  await rig.poolEdits(() => undefined, POOL_VERSION + 1);
+  rig.typeWithoutSending(edits.remove(0, "words"));
+  await moveTo(rig, POOL_VERSION + 1, "published words saved");
+
+  expect(rig.transportSpy.heldSinceAsked.at(-1)).toBe(POOL_VERSION + 1);
+  expect(rig.computerSaved()).toEqual(["published saved"]);
+});
+
+it("leaves a word someone else typed again when it was deleted while a rebuilt copy was on its way, before a move", async () => {
+  const rig = await openOnPool("rebuilt", 8);
+  // Someone else took the word out and typed it again, which is saved as the
+  // next version, and the pool serves a copy built from that. The window knows
+  // its version already, but the person still sees the old copy, and deletes
+  // the word there. Then the pool goes away.
+  await rig.poolServesRebuiltCopy(
+    { paragraphs: ["published words"], position: POOL_VERSION + 1 },
+    edits.remove(0, "words"),
+  );
+  await moveTo(rig, POOL_VERSION + 1, "published words");
+
+  // Had the deletion counted as typed on that version, the server would say
+  // "nothing", and the deletion would take the other person's word.
+  await rig.reaches({ text: ["published words"], order: "exact" });
+  expect(rig.transportSpy.heldSinceAsked).toEqual([undefined]);
+});
