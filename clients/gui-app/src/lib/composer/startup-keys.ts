@@ -24,6 +24,8 @@ import { isMac } from "@/lib/keybindings/platform";
  *   composition start or a dead key ends keeping. That key is not kept and
  *   goes wherever focus is. What is delivered is therefore always an unbroken
  *   prefix of what was typed.
+ * - Once the person opens something else before the window has restored its
+ *   tabs, keeping ends and the text is dropped: it was not meant for that.
  * - Delivered only into the composer of the chat tile the window restored
  *   with focus, only when that composer is what mounts there, and only for
  *   the account the restored tab was bound under. Anything else drops the
@@ -226,7 +228,10 @@ export function bindStartupKeysToAccount(userId: string): void {
   if (current.userId !== userId) finish(current);
 }
 
-/** Drops the kept text: the window signed out. */
+/**
+ * Drops the kept text: the window signed out, or the person opened something
+ * else while it was starting.
+ */
 export function dropStartupKeys(): void {
   const current = live();
   if (current !== null) finish(current);
