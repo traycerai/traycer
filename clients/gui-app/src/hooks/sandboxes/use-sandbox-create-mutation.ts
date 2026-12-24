@@ -30,7 +30,10 @@ import {
 } from "@/lib/sandboxes/sandbox-account-fence";
 import { watchCreatedRow } from "@/lib/sandboxes/created-sandbox-row";
 import { sandboxFailedChatLine } from "@/lib/sandboxes/sandbox-row-lines";
-import { STARTING_SANDBOX } from "@/lib/sandboxes/sandbox-strings";
+import {
+  alreadyDestroyedLine,
+  STARTING_SANDBOX,
+} from "@/lib/sandboxes/sandbox-strings";
 import {
   followPressedWake,
   readListedRow,
@@ -89,12 +92,20 @@ export type SandboxCreateRefusals = "toast" | "inline";
 function sayCreateAnswer(sandbox: SandboxSummary): void {
   switch (sandbox.state) {
     case "failed":
-      toast.error(sandboxFailedChatLine(sandbox));
+      // Each press follows the same sandbox to its end: one id, one toast.
+      toast.error(sandboxFailedChatLine(sandbox), {
+        id: `sandbox-create-failed:${sandbox.id}`,
+      });
       return;
     case "creating":
     case "starting":
     case "resuming":
       toast.success(`${STARTING_SANDBOX} · ${sandbox.displayName}`);
+      return;
+    case "destroyed":
+      toast.info(alreadyDestroyedLine(sandbox.displayName));
+      return;
+    case "destroying":
       return;
     default:
       toast.success(`Created ${sandbox.displayName}`);
@@ -181,8 +192,8 @@ export function useSandboxCreate(
           current,
         }),
       );
-      // The server ends a create that outlasts its own budget; twice that is
-      // for a row no list ever holds.
+      // The server's own recovery ends an abandoned create at about twice its
+      // budget. A row that no list ever holds stops being read here too.
       window.setTimeout(created.stop, 2 * wakeBudgetMs(sandbox));
       void created.answer.then((row) => {
         if (row?.state === "failed") sayCreateAnswer(row);
