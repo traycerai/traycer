@@ -14,6 +14,7 @@ import {
 } from "@/lib/drafts/landing-draft-retirement";
 import { setMobileApp } from "@/lib/mobile-app";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   applyLandingHostDocument,
@@ -24,6 +25,13 @@ import {
 const ID = "legacy-marked-adopted";
 const TEST_OWNER = "marked-adopted-test-owner";
 const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
+const MARKER: LandingDraftIntro = {
+  kind: "task",
+  badgeColor: null,
+  openedAt: 1,
+  accountId: null,
+  hostId: null,
+};
 
 const deletes: string[] = [];
 
@@ -78,8 +86,8 @@ async function rehydrate(): Promise<void> {
   await useLandingDraftStore.persist.rehydrate();
 }
 
-it("a row both marked and synced, reloaded, takes a newer remote edit and keeps it through Close without a delete", async () => {
-  // What the earlier code made: an adopted empty resume row, then marked.
+/** An adopted empty resume row, then marked. */
+function seedMarkedAdoptedRow(): void {
   const empty = landingDocument(ID, 3, "");
   expect(
     applyLandingHostDocuments([
@@ -90,13 +98,11 @@ it("a row both marked and synced, reloaded, takes a newer remote edit and keeps 
     ]),
   ).toEqual([{ taken: true }]);
   useLandingDraftStore.getState().setResumeDraft(ID);
-  useLandingDraftStore.getState().setDraftIntro(ID, {
-    kind: "task",
-    badgeColor: null,
-    openedAt: 1,
-    accountId: null,
-    hostId: null,
-  });
+  useLandingDraftStore.getState().setDraftIntro(ID, MARKER);
+}
+
+it("a row both marked and synced, reloaded, takes a newer remote edit and keeps it through Close without a delete", async () => {
+  seedMarkedAdoptedRow();
   const before = useLandingDraftStore
     .getState()
     .drafts.find((draft) => draft.id === ID);
@@ -117,6 +123,7 @@ it("a row both marked and synced, reloaded, takes a newer remote edit and keeps 
     .getState()
     .drafts.find((draft) => draft.id === ID);
   expect(withText?.content).toEqual(remote.portable.content);
+  expect(withText?.intro).toEqual(MARKER);
 
   useLandingDraftStore.getState().closeDraft(ID);
 
@@ -127,4 +134,34 @@ it("a row both marked and synced, reloaded, takes a newer remote edit and keeps 
   expect(closed?.content).toEqual(remote.portable.content);
   expect(deletes).toEqual([]);
   expect(landingDraftIsRetired(ID)).toBe(false);
+});
+
+it("a host document that supersedes a marked draft gives its successor the same marker", () => {
+  seedMarkedAdoptedRow();
+  const successor = {
+    ...landingDocument("marked-successor", 4, "typed on the laptop"),
+    supersedes: ID,
+  };
+
+  expect(applyLandingHostDocument(successor, successor.portable.content)).toBe(
+    true,
+  );
+
+  const row = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === "marked-successor");
+  expect(row?.intro).toEqual(MARKER);
+});
+
+it("a fork of a marked draft carries its marker", () => {
+  seedMarkedAdoptedRow();
+
+  expect(useLandingDraftStore.getState().forkDraft(ID, "marked-fork")).toBe(
+    true,
+  );
+
+  const fork = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === "marked-fork");
+  expect(fork?.intro).toEqual(MARKER);
 });
