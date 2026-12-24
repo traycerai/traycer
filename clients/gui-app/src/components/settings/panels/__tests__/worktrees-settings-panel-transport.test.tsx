@@ -387,8 +387,8 @@ function renderTwoComputers(
           },
           "worktree.listAutoCleanupRuns": () => ({
             runs: [
-              runFixture({ runId: "run-newest" }),
-              runFixture({ runId: "run-named" }),
+              runFixture({ runId: `${hostId}-newest` }),
+              runFixture({ runId: `${hostId}-named` }),
             ],
             nextCursor: null,
           }),
@@ -545,7 +545,7 @@ describe("<WorktreesSettingsPanel /> host picker", () => {
 describe("<WorktreesSettingsPanel /> a cleanup notification for a named host", () => {
   it("opens the named run once the pending host entry completes", async () => {
     const view = renderTwoComputers(["host-a", "host-x"], () => {
-      useWorktreeCleanupViewStore.getState().openHistory("run-named");
+      useWorktreeCleanupViewStore.getState().openHistory("host-x-named");
       useSettingsHostScopeStore.getState().requestHost("host-x");
     });
     expect(screen.queryByText("Automatic cleanup history")).toBeNull();
@@ -561,12 +561,16 @@ describe("<WorktreesSettingsPanel /> a cleanup notification for a named host", (
     expect(
       screen.getByText("Worktrees Traycer created on Host X."),
     ).toBeTruthy();
-    const expandedRuns = screen
-      .getAllByTestId("worktree-cleanup-run")
+    const rows = screen.getAllByTestId("worktree-cleanup-run");
+    expect(rows.map((row) => row.getAttribute("data-run-id"))).toEqual([
+      "host-x-newest",
+      "host-x-named",
+    ]);
+    const expandedRuns = rows
       .filter(
         (row) => within(row).queryByRole("button", { expanded: true }) !== null,
       )
       .map((row) => row.getAttribute("data-run-id"));
-    expect(expandedRuns).toEqual(["run-named"]);
+    expect(expandedRuns).toEqual(["host-x-named"]);
   });
 });
