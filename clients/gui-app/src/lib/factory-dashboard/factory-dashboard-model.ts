@@ -313,24 +313,15 @@ export function planFactoryMetrics(
   };
 }
 
-/**
- * Every answered result by its query id, and the window the answers share
- * (each batch is the same epic, zone and window).
- */
+/** Every answered result by its query id. */
 export function indexFactoryMetrics(
   responses: readonly (HostFactoryMetricsResponse | undefined)[],
-): {
-  readonly results: ReadonlyMap<string, FactoryMetricResult>;
-  readonly window: HostFactoryMetricsResponse["window"] | null;
-} {
-  const results = new Map<string, FactoryMetricResult>();
-  let window: HostFactoryMetricsResponse["window"] | null = null;
-  for (const response of responses) {
-    if (response === undefined) continue;
-    window ??= response.window;
-    for (const result of response.results) results.set(result.queryId, result);
-  }
-  return { results, window };
+): ReadonlyMap<string, FactoryMetricResult> {
+  return new Map(
+    responses.flatMap((response) =>
+      (response?.results ?? []).map((result) => [result.queryId, result]),
+    ),
+  );
 }
 
 /** One group's total over the window, or over the day when bucketed. */

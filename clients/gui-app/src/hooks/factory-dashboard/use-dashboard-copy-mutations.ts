@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -40,30 +41,38 @@ export function useDashboardCopyLayoutMutation(
 
 /**
  * `host.factory.dashboard.layoutDefault`'s two writes. The default is the
- * person's, so every task's read of it takes the answer.
+ * person's, so every task's read of it takes the answer, and no read of an
+ * account the person changed to meanwhile.
  */
 export function useDashboardLayoutDefaultMutation(
   surfaceClient: HostClient<HostRpcRegistry> | null,
 ) {
   const client = usePoolTierHostClient(surfaceClient);
   const queryClient = useQueryClient();
-  const reads = {
-    predicate: ({ queryKey }: { readonly queryKey: readonly unknown[] }) =>
-      hostQueryKeys.matchesMethodOnAnyHost(
-        queryKey,
-        "host.factory.dashboard.layoutDefault",
-      ),
-  };
+  const viewerId = useCloudChatViewerId();
+  const isRead = (queryKey: readonly unknown[]): boolean =>
+    hostQueryKeys.matchesMethodOnAnyHost(
+      queryKey,
+      "host.factory.dashboard.layoutDefault",
+    );
   return useHostMutation<
     HostRpcRegistry,
-    "host.factory.dashboard.layoutDefault"
+    "host.factory.dashboard.layoutDefault",
+    { readonly viewerId: string }
   >({
     client,
     method: "host.factory.dashboard.layoutDefault",
     mapVariables: (variables) => variables,
     options: {
-      onSuccess: (response) => {
-        queryClient.setQueriesData(reads, response);
+      onMutate: () => ({ viewerId }),
+      onSuccess: (response, _variables, pressed) => {
+        queryClient.setQueriesData(
+          {
+            predicate: ({ queryKey }) =>
+              isRead(queryKey) && queryKey.at(-1) === pressed.viewerId,
+          },
+          response,
+        );
       },
       onError: (error, variables) => {
         toastFromHostError(
@@ -73,7 +82,10 @@ export function useDashboardLayoutDefaultMutation(
             : "Couldn't copy the layout.",
         );
       },
-      onSettled: () => queryClient.invalidateQueries(reads),
+      onSettled: () =>
+        queryClient.invalidateQueries({
+          predicate: ({ queryKey }) => isRead(queryKey),
+        }),
     },
   });
 }

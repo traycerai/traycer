@@ -170,7 +170,7 @@ function WorkWidgetState(props: {
       </p>
     );
   }
-  if (result === null) {
+  if (result === null || metrics.failed) {
     const height =
       widget.visualization === "stat"
         ? STAT_HEIGHT

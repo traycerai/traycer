@@ -46,13 +46,17 @@ const WORK_KIND_SERIES: ReadonlyArray<{
 
 /**
  * Metrics counted once per item in whatever they cover. Their days do not add
- * up to a week, so they keep one bar a day.
+ * up to a week or a period, so they keep one bar a day and have no total.
  */
 const COUNTED_ONCE: ReadonlySet<FactoryMetric> = new Set([
   "work.iteratedItems",
   "work.defectRate",
   "work.openDefects",
 ]);
+
+function countedOnce(query: FactoryWorkWidget["query"]): boolean {
+  return factoryMetricSides(query).some((side) => COUNTED_ONCE.has(side));
+}
 
 /** Whether a widget's bars are weeks in a period long enough for them. */
 export function drawsWeeks(
@@ -62,7 +66,7 @@ export function drawsWeeks(
   return (
     weekly &&
     widget.visualization === "timeseries" &&
-    !factoryMetricSides(widget.query).some((side) => COUNTED_ONCE.has(side))
+    !countedOnce(widget.query)
   );
 }
 
@@ -85,8 +89,9 @@ export interface FactoryChart {
   readonly columns: readonly UsageChartColumn[];
   readonly scale: UsageSeriesScale;
   /**
-   * Each series over the period. `null` for a ratio, whose days do not add
-   * up; its day with nothing to divide by is a gap, not a zero.
+   * Each series over the period. `null` where days do not add up: a ratio,
+   * whose day with nothing to divide by is a gap and not a zero, and a metric
+   * counted once per item.
    */
   readonly totals: ReadonlyMap<string, number> | null;
   readonly formatValue: (value: number) => string;
@@ -174,7 +179,7 @@ export function buildFactoryChart(input: {
   const base = buildUsageSeriesScale(keys);
   return {
     columns,
-    totals: ratio ? null : seriesTotals(columns),
+    totals: ratio || countedOnce(query) ? null : seriesTotals(columns),
     scale: {
       ...base,
       colorVar: (seriesKey) =>

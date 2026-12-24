@@ -22,7 +22,9 @@ export interface WorkWidgetMetrics {
   /** `null` while its request is on its way, and after it failed. */
   readonly result: FactoryMetricResult | null;
   readonly companion: FactoryMetricResult | null;
+  /** The window `result` covers: requests can be answered on two days. */
   readonly window: MetricsWindow | null;
+  /** A request it needs failed and left no answer to draw. */
   readonly failed: boolean;
   readonly retry: () => void;
   readonly tooManyLabels: boolean;
@@ -66,7 +68,7 @@ export function useDashboardTabMetrics(input: {
     enabled: input.enabled && plan.batches.length > 0,
   });
   const answered = indexFactoryMetrics(queries.map((query) => query.data));
-  const freshness = factoryFreshness(answered.results.values());
+  const freshness = factoryFreshness(answered.values());
   const rereading = input.enabled && freshness.lagging;
   const reread = useEffectEvent(() => {
     for (const query of queries) void query.refetch();
@@ -80,23 +82,35 @@ export function useDashboardTabMetrics(input: {
     });
   }, [rereading]);
   const resultOf = (queryId: string | undefined): FactoryMetricResult | null =>
-    queryId === undefined ? null : (answered.results.get(queryId) ?? null);
+    queryId === undefined ? null : (answered.get(queryId) ?? null);
+  const requestOf = (queryId: string | undefined) => {
+    const batch = plan.batches.findIndex((queriesOfBatch) =>
+      queriesOfBatch.some((query) => query.queryId === queryId),
+    );
+    return batch === -1 ? undefined : queries[batch];
+  };
   return {
     freshness,
     forWidget: (widgetId) => {
       const queryId = plan.primaryQueryIds.get(widgetId);
-      const batch = plan.batches.findIndex((queriesOfBatch) =>
-        queriesOfBatch.some((query) => query.queryId === queryId),
+      const companionId = plan.companionQueryIds.get(widgetId);
+      const request = requestOf(queryId);
+      const requests = [...new Set([request, requestOf(companionId)])].filter(
+        (entry) => entry !== undefined,
       );
-      const request = batch === -1 ? undefined : queries[batch];
       return {
         result: resultOf(queryId),
-        companion: resultOf(plan.companionQueryIds.get(widgetId)),
-        window: answered.window,
-        failed: request !== undefined && request.error !== null,
+        companion: resultOf(companionId),
+        window: request?.data?.window ?? null,
+        failed: [queryId, companionId].some(
+          (id) =>
+            resultOf(id) === null && (requestOf(id)?.error ?? null) !== null,
+        ),
         retry: () => {
-          if (request !== undefined)
-            retryDashboardRead(hostId, request.refetch);
+          if (requests.length === 0) return;
+          retryDashboardRead(hostId, () =>
+            Promise.all(requests.map((entry) => entry.refetch())),
+          );
         },
         tooManyLabels: plan.tooManyLabels.has(widgetId),
         hiddenByLabels: plan.hiddenByLabels.has(widgetId),

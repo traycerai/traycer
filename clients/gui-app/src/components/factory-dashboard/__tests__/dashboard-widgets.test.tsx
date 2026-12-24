@@ -180,6 +180,84 @@ describe("a tab's work charts", () => {
   });
 });
 
+describe("a tab with more figures than one request holds", () => {
+  /** `count` figures of one query each, then `last`. */
+  const after = (count: number, last: FactoryWidgetV2): FactoryWidgetV2[] =>
+    [
+      ...Array.from({ length: count }, (_, index) => ({
+        ...defaultWidget("costPerDelivery"),
+        widgetId: `cost-${String(index)}`,
+      })),
+      last,
+    ].map((widget, order) => ({
+      ...widget,
+      layout: { order, span: 1, hidden: false },
+    }));
+
+  it.each([
+    { split: "another request", count: 11, asked: [12, 1] },
+    { split: "the same request", count: 10, asked: [12] },
+  ])(
+    "says a figure failed when the line under it did, in $split, and asks once for each",
+    async ({ count, asked }) => {
+      let failing = true;
+      const metrics = vi.fn(metricsAnswer);
+      const { user } = await renderTab(
+        after(count, defaultWidget("iterations")),
+        {
+          "host.factory.metrics": (request) => {
+            const answer = metrics(request);
+            const holdsTheLine = request.queries.some(
+              (query) => query.metric === "work.iteratedItems",
+            );
+            if (failing && holdsTheLine) throw new Error("no answer");
+            return answer;
+          },
+        },
+      );
+      const chart = within(screen.getByTestId("factory-widget-iterations"));
+      const retry = await chart.findByRole("button", { name: "Try again" });
+      failing = false;
+      metrics.mockClear();
+
+      await user.click(retry);
+
+      await chart.findByText("Across 4 work items");
+      expect(
+        metrics.mock.calls.map(([request]) => request.queries.length),
+      ).toEqual(asked);
+    },
+  );
+
+  it("draws a chart over the days its own request answered for", async () => {
+    const DAY_MS = 86_400_000;
+    await renderTab(after(12, defaultWidget("firstDeliveries")), {
+      "host.factory.metrics": (request) => {
+        const answer = metricsAnswer(request);
+        if (request.queries.length === 1) return answer;
+        // The first request was answered the day before.
+        const { startAtInclusive, endAtExclusive } = answer.window;
+        return {
+          ...answer,
+          window: {
+            ...answer.window,
+            startAtInclusive: startAtInclusive - DAY_MS,
+            endAtExclusive: endAtExclusive - DAY_MS,
+          },
+        };
+      },
+    });
+    await within(screen.getByTestId("factory-widget-cost-0")).findByTestId(
+      "factory-stat-value",
+    );
+    const chart = within(screen.getByTestId("factory-widget-firstDeliveries"));
+
+    const days = await chart.findAllByRole("rowheader");
+
+    expect(days.at(-1)?.textContent).toBe("Dec 21");
+  });
+});
+
 describe("recent work", () => {
   it("opens an item's history from its row", async () => {
     const { user } = await renderTab([RECENT_WORK], {});

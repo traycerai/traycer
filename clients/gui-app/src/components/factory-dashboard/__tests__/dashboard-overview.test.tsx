@@ -206,6 +206,37 @@ describe("Overview", () => {
     expect(screen.queryByText(/the week before/)).toBeNull();
   });
 
+  it("drops the week before once midnight falls between its answer and the week's", async () => {
+    let nextDay = false;
+    const { agentChanges } = await openDashboard({
+      overrides: {
+        "host.factory.metrics": (request) => {
+          const answer = metricsAnswer(request);
+          if (!nextDay || request.windowDays !== 14) return answer;
+          const { window } = answer;
+          return {
+            ...answer,
+            window: {
+              ...window,
+              endAtExclusive: window.endAtExclusive + 86_400_000,
+            },
+          };
+        },
+      },
+    });
+    await within(card("workSummary")).findByText("9 the week before");
+
+    nextDay = true;
+    await agentChanges((dashboard) => dashboard);
+
+    await waitFor(() =>
+      expect(
+        within(card("workSummary")).queryByText(/the week before/),
+      ).toBeNull(),
+    );
+    expect(within(card("workSummary")).getByText("14 delivered")).toBeDefined();
+  });
+
   it("shows the picked day's figures on both cards until the chart is left", async () => {
     const { user } = await openDashboard({});
     await summaries();
