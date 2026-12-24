@@ -205,8 +205,10 @@ import {
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import {
   EpicSessionContext,
+  EpicSessionPresentationContext,
   __getOpenEpicRegistryForTests,
   handleHostIds,
+  type EpicSessionPresentation,
 } from "@/lib/registries/epic-session-registry";
 import {
   chatProjection,
@@ -1272,6 +1274,14 @@ const TERMINAL: EpicCanvasTileRef = {
   cwd: "/repo",
 };
 
+const DRAFT: EpicCanvasTileRef = {
+  id: "draft-1",
+  instanceId: "inst-draft-1",
+  type: "chat-draft",
+  name: "New bot",
+  hostId: "host-A",
+};
+
 function specTab(n: number): EpicCanvasTileRef {
   return {
     id: `spec-${n}`,
@@ -1498,6 +1508,32 @@ function LivePaneView(): ReactNode {
   );
   if (root?.kind !== "pane") return null;
   return <TabGroupView epicId="epic-1" tabId={VIEW_TAB_ID} pane={root} />;
+}
+
+/** The pane while its task's session is in the state `kind`. */
+function LivePaneInSession(props: {
+  readonly kind: EpicSessionPresentation["kind"];
+}): ReactNode {
+  const { kind } = props;
+  const presentation: EpicSessionPresentation = {
+    kind,
+    successorPending: false,
+    targetHostId: "host-A",
+    originalHostId: null,
+    retry: () => undefined,
+    openOnOriginalHost: () => undefined,
+  };
+  return (
+    <EpicSessionPresentationContext value={presentation}>
+      <QueryClientProvider client={routingMenuQueryClient}>
+        <TooltipProvider>
+          <PaneVisibilityContext.Provider value>
+            <LivePaneView />
+          </PaneVisibilityContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </EpicSessionPresentationContext>
+  );
 }
 
 /**
@@ -2174,6 +2210,70 @@ describe("<TabGroupView />", () => {
       coolAllEpics();
       useTabsStore.setState(useTabsStore.getInitialState(), true);
     }
+  });
+
+  describe("while the task's session is made again", () => {
+    afterEach(() => {
+      cleanup();
+      coolAllEpics();
+    });
+
+    it("keeps a tab's name being typed, and saves it once the session is back", async () => {
+      warmEpic("epic-1", [
+        chatProjection(CHAT.id, { hostId: CHAT.hostId, title: "Login test" }),
+      ]);
+      const session = warmEpicHandle();
+      seedCanvas([CHAT], CHAT.instanceId);
+      testState.captureChatRename = true;
+      const inSession = (kind: EpicSessionPresentation["kind"]): ReactNode => (
+        <EpicSessionContext.Provider value={session}>
+          <LivePaneInSession kind={kind} />
+        </EpicSessionContext.Provider>
+      );
+      const view = render(inSession("ready"));
+      fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Edit Title" }));
+      const field = screen.getByTestId(`tab-title-input-${CHAT.instanceId}`);
+      fireEvent.change(field, { target: { value: "Flaky lo" } });
+
+      view.rerender(inSession("establishing"));
+      expect(field.closest("[inert]")).toBeNull();
+      expect(document.activeElement).toBe(field);
+      fireEvent.change(field, { target: { value: "Flaky login" } });
+      fireEvent.keyDown(field, { key: "Enter", code: "Enter" });
+      expect(field.isConnected).toBe(true);
+
+      view.rerender(inSession("ready"));
+      expect(testState.chatRenameRequests).toEqual([]);
+      fireEvent.keyDown(field, { key: "Enter", code: "Enter" });
+      await waitFor(() => {
+        expect(testState.chatRenameRequests).toEqual([
+          {
+            epicId: "epic-1",
+            chatId: CHAT.id,
+            title: "Flaky login",
+            hostId: CHAT.hostId,
+          },
+        ]);
+      });
+    });
+
+    it.each([
+      { tab: DRAFT, establishing: false, failed: true },
+      { tab: specTab(1), establishing: false, failed: false },
+      { tab: fileTab(1), establishing: true, failed: true },
+    ])(
+      "makes a $tab.type tab's body inert: $establishing, and once the session ended: $failed",
+      ({ tab, establishing, failed }) => {
+        seedCanvas([tab], tab.instanceId);
+        const view = render(<LivePaneInSession kind="establishing" />);
+        const layer = screen.getByTestId("pane-tab-layer");
+        expect(layer.closest("[inert]") !== null).toBe(establishing);
+
+        view.rerender(<LivePaneInSession kind="failed" />);
+        expect(layer.closest("[inert]") !== null).toBe(failed);
+      },
+    );
   });
 
   describe("whether a person opened a tile", () => {

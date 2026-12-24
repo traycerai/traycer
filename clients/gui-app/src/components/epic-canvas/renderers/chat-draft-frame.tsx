@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
   COMPOSER_COLUMN_CLASS,
   composerFrame,
@@ -19,6 +19,10 @@ import {
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { SentThreadStart } from "@/components/courier/courier-thread-start";
 import { OpeningTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
+import {
+  useSessionHold,
+  useSurfaceHold,
+} from "@/components/epic-canvas/surface-host/surface-hold";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -61,6 +65,8 @@ export function ChatDraftFrame(props: ChatDraftFrameProps): ReactNode {
 function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
   const { draft, sentTo, startMessage, children } = props;
   const readingWidth = useReadingWidthStyle();
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const held = useSurfaceHold(useSessionHold(), paneRef);
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const sentThreadStart = useMemo(() => sentThreadStartOf(draft), [draft]);
@@ -74,7 +80,14 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
   return (
     // `contain-layout`: the box's sheet for a long message is laid out against
     // this tab, as a chat's is against its tile.
-    <div className="relative flex h-full min-h-0 flex-col contain-layout">
+    <div
+      ref={paneRef}
+      inert={held.inert}
+      className={cn(
+        "relative flex h-full min-h-0 flex-col contain-layout",
+        held.className,
+      )}
+    >
       {sentTo === null && draft.startMessage ? (
         <div className="flex min-h-0 flex-1 flex-col px-4 pt-4">
           <div

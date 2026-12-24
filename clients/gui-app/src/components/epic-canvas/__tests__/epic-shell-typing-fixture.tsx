@@ -143,8 +143,6 @@ async function mountMovingDocument(loss: string) {
   );
   if (documentPane === null || otherPane === null)
     throw new Error("Expected both real panes");
-  const docTab = within(documentPane).getByTestId("tab-item-document-instance");
-  const otherTab = within(otherPane).getByTestId("tab-item-blank-instance");
   const resize = within(result.container).getByTestId("split-resize-handle");
   const otherBody = otherPane.querySelector<HTMLElement>(
     '[data-tab-instance-id="blank-instance"]',
@@ -152,8 +150,6 @@ async function mountMovingDocument(loss: string) {
   if (otherBody === null) throw new Error("Expected the other tile body");
   const expectFence = (active: boolean) => {
     expect(editor().closest("[inert]")).toBeNull();
-    expect(docTab.closest("[inert]") !== null).toBe(active);
-    expect(otherTab.closest("[inert]") !== null).toBe(active);
     expect(otherBody.closest("[inert]") !== null).toBe(active);
     expect(resize.closest("[inert]") !== null).toBe(active);
   };

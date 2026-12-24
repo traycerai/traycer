@@ -8,7 +8,9 @@ import {
 import { toast } from "sonner";
 import { CHAT_STREAM_RECONNECTING_COPY } from "@/components/chat/composer/chat-composer-delivery-status";
 import { HOSTED_TILE_RECORD_SELECTOR } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /**
  * What a surface refuses while its task has no session to act on.
@@ -54,6 +56,18 @@ export function useRefuseHeldAct(): () => boolean {
     sayActHeld(hold);
     return hold !== "none";
   }, [hold]);
+}
+
+/**
+ * Whether a tab's body is inert under `hold`. A New bot's or New thread's tab
+ * holds its own controls, and a document stays live.
+ */
+export function tabBodyInert(
+  kind: EpicCanvasTileRef["type"],
+  hold: SurfaceHold,
+): boolean {
+  if (hold === "none") return false;
+  return kind === "chat-draft" ? hold === "all" : !isMarkdownArtifactKind(kind);
 }
 
 const TEXT_FIELD_SELECTOR = [
