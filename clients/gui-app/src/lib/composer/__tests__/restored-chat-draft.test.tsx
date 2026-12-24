@@ -1,6 +1,14 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
@@ -13,7 +21,14 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { emptyTabStripLayout } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
-import { useRestoredChatDraft } from "../restored-chat-draft";
+import { createAppRouter, type AppRouter } from "@/router";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { epicPathname } from "@/lib/routes";
+import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import {
+  useRestoredChatDraft,
+  useShownRestoredChatDraft,
+} from "../restored-chat-draft";
 
 const ACCOUNT = "user-owner";
 const OTHER_ACCOUNT = "user-other";
@@ -54,8 +69,8 @@ function changeTile(
   });
 }
 
-function renderRestoredDraft() {
-  const wrapper = ({ children }: { readonly children: ReactNode }) => (
+function RestoredWindow(props: { readonly children: ReactNode }): ReactNode {
+  return (
     <WindowsBridgeContext.Provider
       value={{
         bridge: null,
@@ -71,13 +86,32 @@ function renderRestoredDraft() {
         },
       }}
     >
-      {children}
+      {props.children}
     </WindowsBridgeContext.Provider>
   );
+}
+
+function renderRestoredDraft() {
   return renderHook(
     () => useRestoredChatDraft(EPIC_ID, viewTabId, TILE_INSTANCE_ID),
-    { wrapper },
+    { wrapper: RestoredWindow },
   );
+}
+
+function openOtherTask(epicId: string): string {
+  const tabId = useEpicCanvasStore.getState().openEpicTab(epicId, epicId);
+  useTabsStore.getState().ensurePresent({ kind: "epic", id: tabId });
+  return tabId;
+}
+
+/** Shows a task the way a press on its tab does: the strip, then the page. */
+function showTask(router: AppRouter, epicId: string, tabId: string): void {
+  act(() => {
+    useTabsStore.getState().focusRef({ kind: "epic", id: tabId });
+    router.history.push(epicPathname({ epicId, tabId }));
+    router.updateLatestLocation();
+    router.stores.location.set(router.latestLocation);
+  });
 }
 
 beforeEach(() => {
@@ -194,13 +228,67 @@ describe("useRestoredChatDraft", () => {
 
   it("does not admit a tile in a different focused task tab", () => {
     const { result, rerender } = renderRestoredDraft();
-    const otherTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-other", "Other task");
-    useTabsStore.getState().ensurePresent({ kind: "epic", id: otherTabId });
+    const otherTabId = openOtherTask("epic-other");
     useTabsStore.getState().focusRef({ kind: "epic", id: otherTabId });
     rerender();
 
     expect(result.current).toBeNull();
+  });
+});
+
+describe("useShownRestoredChatDraft", () => {
+  beforeEach(() => {
+    useOnboardingStore.getState().complete();
+  });
+
+  afterEach(() => {
+    useOnboardingStore.getState().reset();
+  });
+
+  function renderShownDraft(router: AppRouter) {
+    let draws = 0;
+    const view = renderHook(
+      () => {
+        draws += 1;
+        return useShownRestoredChatDraft(router);
+      },
+      { wrapper: RestoredWindow },
+    );
+    return { shown: () => view.result.current, draws: () => draws };
+  }
+
+  it("draws nothing in a switch between two other tasks", () => {
+    const first = openOtherTask("epic-first");
+    const second = openOtherTask("epic-second");
+    const router = createAppRouter("/", null);
+    showTask(router, "epic-first", first);
+    const view = renderShownDraft(router);
+    const before = view.draws();
+
+    showTask(router, "epic-second", second);
+
+    expect(router.state.location.pathname).toBe(`/epics/epic-second/${second}`);
+    expect(view.draws()).toBe(before);
+    expect(view.shown()).toBeNull();
+  });
+
+  it("follows its page: given up on another task, bound again on return", () => {
+    const controller = getEpicSessionController();
+    const unclaimed = controller.readTabSnapshot(EPIC_ID, viewTabId);
+    const claims = vi
+      .spyOn(controller, "readTabSnapshot")
+      .mockReturnValue({ ...unclaimed, desktopOwnershipClaimed: true });
+    onTestFinished(() => claims.mockRestore());
+    const other = openOtherTask("epic-other");
+    const router = createAppRouter("/", null);
+    showTask(router, EPIC_ID, viewTabId);
+    const view = renderShownDraft(router);
+    expect(view.shown()?.mayEdit()).toBe(true);
+
+    showTask(router, "epic-other", other);
+    expect(view.shown()).toBeNull();
+
+    showTask(router, EPIC_ID, viewTabId);
+    expect(view.shown()?.mayEdit()).toBe(true);
   });
 });

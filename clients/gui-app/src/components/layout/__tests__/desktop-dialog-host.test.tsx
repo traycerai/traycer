@@ -19,6 +19,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Profiler } from "react";
 import { create, createStore } from "zustand";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
@@ -799,11 +800,21 @@ function buildEpicTask(
   };
 }
 
+/** The phase of every commit that drew the dialogs' host. */
+const dialogHostCommits: string[] = [];
+
 function buildRouter(runnerHost: IRunnerHost, initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
       <RunnerHostProvider runnerHost={runnerHost}>
-        <DesktopDialogHost />
+        <Profiler
+          id="dialogs"
+          onRender={(_id, phase) => {
+            dialogHostCommits.push(phase);
+          }}
+        >
+          <DesktopDialogHost />
+        </Profiler>
         <ReportIssueDialogHost />
       </RunnerHostProvider>
     ),
@@ -863,6 +874,7 @@ async function flushDialogEffects(): Promise<void> {
 
 function resetStores(): void {
   cloudEpicTasks.data = [];
+  dialogHostCommits.length = 0;
   useDesktopDialogStore.getState().close();
   useDesktopDialogStore.setState({
     reportIssueAvailable: false,
@@ -889,6 +901,21 @@ describe("<DesktopDialogHost />", () => {
   afterEach(() => {
     cleanup();
     resetStores();
+  });
+
+  it("draws nothing in a task switch while no dialog is open", async () => {
+    const store = useEpicCanvasStore.getState();
+    const first = store.openEpicTab("e-first", "First");
+    store.openEpicTab("e-second", "Second");
+    renderDesktopDialogHost(createRunnerHost([], [], []), "/");
+    await flushDialogEffects();
+    expect(dialogHostCommits).toContain("mount");
+    dialogHostCommits.length = 0;
+
+    act(() => useEpicCanvasStore.getState().setActiveTab(first));
+
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(first);
+    expect(dialogHostCommits).toEqual([]);
   });
 
   it("renders About Details from the desktop support snapshot", async () => {

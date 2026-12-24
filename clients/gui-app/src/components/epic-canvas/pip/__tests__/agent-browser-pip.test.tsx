@@ -98,9 +98,7 @@ describe("<AgentBrowserPip /> for a tab on another host", () => {
     if (pending === null) throw new Error("expected a pending PiP target");
     completePipConversion("epic-1", pending.selectionId);
 
-    render(
-      <AgentBrowserPip epicId="epic-1" viewTabId="view-tab-1" surfaceVisible />,
-    );
+    render(<AgentBrowserPip epicId="epic-1" viewTabId="view-tab-1" />);
 
     const pip = screen.getByTestId("agent-browser-pip");
     expect(screen.getByText("Remote page")).toBeTruthy();

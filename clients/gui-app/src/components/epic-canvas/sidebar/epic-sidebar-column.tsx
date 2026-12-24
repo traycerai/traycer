@@ -121,9 +121,8 @@ export interface EpicSidebarColumnProps {
   readonly side: EdgeSide;
 }
 
-// Top-level activation rerenders every retained EpicSurface with new activity
-// context values. The sidebar identity does not change, and its live inputs use
-// context or component-owned store subscriptions that update through this memo.
+// Draws for its own props only. Its live inputs, a task switch's among them, use
+// context or component-owned store subscriptions, which update through the memo.
 export const EpicSidebarColumn = memo(function EpicSidebarColumn(
   props: EpicSidebarColumnProps,
 ): ReactNode {

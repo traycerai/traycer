@@ -1,5 +1,5 @@
 import { act, cleanup, render } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { Profiler, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
@@ -121,22 +121,45 @@ describe("registration", () => {
     expect(node.getAttribute("data-layout-region")).toBe("minimap");
   });
 
-  it("leaves a hidden pane's copy out of the editor, and unnamed", () => {
+  it("leaves a hidden pane's copy out of the editor until its pane is shown", () => {
     openSession();
-    const view = render(
-      <PaneVisibilityContext value={false}>
+    const pane = (shown: boolean): ReactElement => (
+      <PaneVisibilityContext value={shown}>
         <Region regionId="mic" instanceId="tile-a" testId="mic" />
-      </PaneVisibilityContext>,
+      </PaneVisibilityContext>
     );
+    const view = render(pane(false));
+    const node = view.getByTestId("mic");
+    const registered = (): HTMLElement | undefined =>
+      preferredRegionInstance(useLayoutEditorStore.getState(), "mic")?.node;
 
-    // Unnamed as well as unregistered: a second element carrying the same
-    // region name is one `closest` could resolve a menu to.
-    expect(view.getByTestId("mic").hasAttribute("data-layout-region")).toBe(
-      false,
+    expect(registered()).toBeUndefined();
+    view.rerender(pane(true));
+    expect(registered()).toBe(node);
+    view.rerender(pane(false));
+    expect(registered()).toBeUndefined();
+  });
+
+  it("draws no region again when its pane is hidden or shown outside a session", () => {
+    const commits: string[] = [];
+    // One element for every pane: a new one would draw the region itself.
+    const region = (
+      <Profiler id="region" onRender={(id) => commits.push(id)}>
+        <Region regionId="mic" instanceId="tile-a" testId="mic" />
+      </Profiler>
     );
-    expect(
-      preferredRegionInstance(useLayoutEditorStore.getState(), "mic"),
-    ).toBeNull();
+    const pane = (shown: boolean): ReactElement => (
+      <PaneVisibilityContext value={shown}>{region}</PaneVisibilityContext>
+    );
+    const view = render(pane(true));
+    const node = view.getByTestId("mic");
+    commits.length = 0;
+
+    view.rerender(pane(false));
+    view.rerender(pane(true));
+
+    expect(commits).toEqual([]);
+    expect(node.getAttribute("data-layout-region")).toBe("mic");
   });
 
   it("unregisters and leaves the app's element as it was found", () => {

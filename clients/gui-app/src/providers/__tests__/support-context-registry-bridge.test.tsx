@@ -1,7 +1,8 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter } from "@tanstack/react-router";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { routeTree } from "@/routeTree.gen";
 import type { AppRouter } from "@/router";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -13,6 +14,13 @@ import {
 } from "@/lib/support-context-registry";
 import { SupportContextRegistryBridge } from "../support-context-registry-bridge";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 
 /**
  * The bridge sits above every tab, so its `hostId` is the app-wide effective
@@ -29,8 +37,9 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => mocks.addressableHostId,
 }));
 
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: () => ({ data: undefined, isError: false }),
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => null,
 }));
 
 // A real router, never loaded: the bridge only reads `state`/`subscribe`, and
@@ -100,8 +109,58 @@ function openActiveTile(ref: EpicCanvasTileRef): void {
   store.openTileInTab(viewTabId, ref);
 }
 
+/** Every commit the bridge drew, by the profiler's phase. */
+function renderBridge(): string[] {
+  const commits: string[] = [];
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Profiler
+        id="bridge"
+        onRender={(_id, phase) => {
+          commits.push(phase);
+        }}
+      >
+        <SupportContextRegistryBridge router={ROUTER} />
+      </Profiler>
+    </QueryClientProvider>,
+  );
+  return commits;
+}
+
+/** Opens a task holding one chat on `model`, and returns the task's tab. */
+function openTaskWithChat(epicId: string, model: string): string {
+  const chatId = `chat-of-${epicId}`;
+  warmEpic(epicId, [
+    chatProjection(chatId, { settings: { ...PRESTART_SETTINGS, model } }),
+  ]);
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.openEpicTab(epicId, epicId);
+  store.openTileInTab(tabId, {
+    id: chatId,
+    instanceId: `instance-of-${epicId}`,
+    type: "chat",
+    name: "Chat",
+    hostId: `host-of-${epicId}`,
+  });
+  return tabId;
+}
+
+function changeModel(epicId: string, model: string): void {
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null) throw new Error(`${epicId} is not open`);
+  const chat = chatProjection(`chat-of-${epicId}`, {
+    settings: { ...PRESTART_SETTINGS, model },
+  });
+  act(() => {
+    handle.store.setState({
+      chats: { allIds: [chat.id], byId: { [chat.id]: chat } },
+    });
+  });
+}
+
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   __resetSupportContextRegistryForTests();
   mocks.addressableHostId = "host-app-default";
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -111,7 +170,7 @@ describe("SupportContextRegistryBridge tab host", () => {
   it("records the chat tab's own host beside the app-wide host", () => {
     openActiveTile(recordRef("chat", "host-tab-bound"));
 
-    render(<SupportContextRegistryBridge router={ROUTER} />);
+    renderBridge();
 
     const snapshot = getSupportContextSnapshot();
     expect(snapshot.hostId).toEqual({
@@ -129,7 +188,7 @@ describe("SupportContextRegistryBridge tab host", () => {
     (type) => {
       openActiveTile(recordRef(type, "host-bound"));
 
-      render(<SupportContextRegistryBridge router={ROUTER} />);
+      renderBridge();
 
       expect(getSupportContextSnapshot().tabHostId).toEqual({
         status: "known",
@@ -146,7 +205,7 @@ describe("SupportContextRegistryBridge tab host", () => {
   ] as const)("records a %s tile's bound host", (_kind, ref) => {
     openActiveTile(ref);
 
-    render(<SupportContextRegistryBridge router={ROUTER} />);
+    renderBridge();
 
     expect(getSupportContextSnapshot().tabHostId).toEqual({
       status: "known",
@@ -157,7 +216,7 @@ describe("SupportContextRegistryBridge tab host", () => {
   it("leaves the tab host unavailable for a blank tab, whose host is a placeholder", () => {
     openActiveTile(blankRef("placeholder-host"));
 
-    render(<SupportContextRegistryBridge router={ROUTER} />);
+    renderBridge();
 
     expect(getSupportContextSnapshot().tabHostId).toEqual({
       status: "unavailable",
@@ -174,7 +233,7 @@ describe("SupportContextRegistryBridge tab host", () => {
       }),
     );
 
-    render(<SupportContextRegistryBridge router={ROUTER} />);
+    renderBridge();
 
     expect(getSupportContextSnapshot().tabHostId).toEqual({
       status: "unavailable",
@@ -182,7 +241,7 @@ describe("SupportContextRegistryBridge tab host", () => {
   });
 
   it("leaves the tab host unavailable when there is no active tile", () => {
-    render(<SupportContextRegistryBridge router={ROUTER} />);
+    renderBridge();
 
     const snapshot = getSupportContextSnapshot();
     expect(snapshot.hostId).toEqual({
@@ -190,5 +249,78 @@ describe("SupportContextRegistryBridge tab host", () => {
       value: "host-app-default",
     });
     expect(snapshot.tabHostId).toEqual({ status: "unavailable" });
+  });
+});
+
+describe("SupportContextRegistryBridge in a task switch", () => {
+  it("draws nothing", () => {
+    const first = openTaskWithChat("epic-a", "model-a");
+    openTaskWithChat("epic-b", "model-b");
+    const commits = renderBridge();
+    commits.length = 0;
+
+    act(() => useEpicCanvasStore.getState().setActiveTab(first));
+
+    expect(getSupportContextSnapshot().epicId).toEqual({
+      status: "known",
+      value: "epic-a",
+    });
+    expect(commits).toEqual([]);
+  });
+
+  it("names the arriving task and its own chat before anything is drawn", () => {
+    const first = openTaskWithChat("epic-a", "model-a");
+    openTaskWithChat("epic-b", "model-b");
+    renderBridge();
+
+    act(() => {
+      useEpicCanvasStore.getState().setActiveTab(first);
+      // Still inside the press: a crash while the task is drawn comes later.
+      expect(getSupportContextSnapshot()).toMatchObject({
+        epicId: { status: "known", value: "epic-a" },
+        tabId: { status: "known", value: first },
+        tabHostId: { status: "known", value: "host-of-epic-a" },
+        chatId: { status: "known", value: "chat-of-epic-a" },
+        model: { status: "known", value: "model-a" },
+      });
+    });
+  });
+
+  it("follows the model of the chat that arrived", () => {
+    const first = openTaskWithChat("epic-a", "model-a");
+    openTaskWithChat("epic-b", "model-b");
+    renderBridge();
+    act(() => useEpicCanvasStore.getState().setActiveTab(first));
+
+    changeModel("epic-a", "model-a2");
+
+    expect(getSupportContextSnapshot().model).toEqual({
+      status: "known",
+      value: "model-a2",
+    });
+  });
+
+  it("learns the chat of a task whose session opens after the task is shown", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-late", "Late");
+    store.openTileInTab(tabId, {
+      ...recordRef("chat", "host-late"),
+      id: "chat-late",
+    });
+    renderBridge();
+    expect(getSupportContextSnapshot().model).toEqual({
+      status: "unavailable",
+    });
+
+    warmEpic("epic-late", [
+      chatProjection("chat-late", {
+        settings: { ...PRESTART_SETTINGS, model: "model-late" },
+      }),
+    ]);
+
+    expect(getSupportContextSnapshot().model).toEqual({
+      status: "known",
+      value: "model-late",
+    });
   });
 });

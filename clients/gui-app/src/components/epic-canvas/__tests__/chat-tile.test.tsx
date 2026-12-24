@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { HIDDEN_FLUSH_INTERVAL_MS } from "@/stores/chats/stream-flush-coordinator";
 import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
@@ -7534,11 +7535,12 @@ describe("<ChatTile />", () => {
             tileId="pane-test"
             isActive
           />
-          <NewConversationModalHost
-            epicId={EPIC_ID}
-            tabId={NEXT_CONVERSATION_TAB_ID}
-            active
-          />
+          <EpicSurfaceActiveContext value>
+            <NewConversationModalHost
+              epicId={EPIC_ID}
+              tabId={NEXT_CONVERSATION_TAB_ID}
+            />
+          </EpicSurfaceActiveContext>
         </>,
         CHAT_ARTIFACT.hostId,
       ),

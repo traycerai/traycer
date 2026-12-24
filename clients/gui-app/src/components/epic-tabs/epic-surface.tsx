@@ -1,4 +1,3 @@
-import { useMatch } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-session-body";
 import { MobileEpicHeaderActionsBinder } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
@@ -8,10 +7,8 @@ import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-h
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
-import {
-  PaneSurfaceActivityContext,
-  PaneVisibilityContext,
-} from "@/components/epic-tabs/pane-visibility-context";
+import { EpicSurfaceRoute } from "@/components/epic-tabs/epic-surface-route";
+import { useEpicSurfaceAddress } from "@/components/epic-tabs/epic-surface-route-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { browserGuestCssSheetAnchorName } from "@/lib/browser-view/guest/persistent-browser-guest-host";
@@ -21,10 +18,6 @@ import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip"
 import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
 import { SimulatorCatalogProvider } from "@/components/epic-canvas/renderers/simulator-catalog-provider";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
-import {
-  retireAdoptedTaskReservation,
-  useTaskReservationForTab,
-} from "@/stores/home/pending-task";
 import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
 import { cn } from "@/lib/utils";
 
@@ -33,54 +26,16 @@ interface EpicSurfaceProps {
   readonly tabId: string;
 }
 
-/** One independently retained Epic pane: sidebar and canvas share its session. */
+/**
+ * One independently retained Epic pane: sidebar and canvas share its session.
+ *
+ * Reads neither whether it is shown nor the page address: both change in every
+ * task switch, and what reads them here draws the whole pane again. The readers
+ * are small and ask for themselves (`EpicSurfaceRoute`, `usePaneVisible`).
+ */
 export function EpicSurface(props: EpicSurfaceProps) {
-  const activity = useTabSurfaceActivity();
-  // Report visibility for the agent-tab-surfacing pipeline: PiP auto-surfacing
-  // only arms while this epic is the visible surface. Renderer parking rolls
-  // the same per-epic set up with a debounce - see `lib/epics/epic-parking.ts`,
-  // which keys its ENTRIES on the open tab rather than on this surface, so a
-  // tab past the retention pool (unmounted, therefore never reporting here)
-  // still parks. All this owes it is the visibility edge.
-  useEffect(() => {
-    setEpicSurfaceVisibility(props.epicId, props.tabId, activity.visible);
-    return () => {
-      setEpicSurfaceVisibility(props.epicId, props.tabId, false);
-    };
-  }, [activity.visible, props.epicId, props.tabId]);
-  const activeRoute = useMatch({
-    from: "/epics/$epicId/$tabId",
-    shouldThrow: false,
-    select: (match) => ({
-      epicId: match.params.epicId,
-      tabId: match.params.tabId,
-      search: match.search,
-    }),
-    structuralSharing: true,
-  });
   const isMobile = useIsMobileViewport();
   const sidebarSide = useArrangementValue("sidebarSide");
-  const route = activeRoute ?? null;
-  const activeSearch =
-    route !== null &&
-    route.epicId === props.epicId &&
-    route.tabId === props.tabId
-      ? route.search
-      : null;
-  const routeMatches = activeSearch !== null;
-  // From its Send until the route moves to the task, the draft's route shows
-  // this tab, and the surface takes focus as it would on its own route.
-  const reservation = useTaskReservationForTab(props.tabId);
-  const draftRoute = useMatch({
-    from: "/draft/$draftId",
-    shouldThrow: false,
-    select: (match) => match.params.draftId,
-  });
-  const shownBySend =
-    reservation !== null && draftRoute === reservation.draftId;
-  useEffect(() => {
-    if (routeMatches) retireAdoptedTaskReservation(props.tabId);
-  }, [props.tabId, routeMatches]);
   // Phones present one full-screen surface at a time: the epic sidebar
   // (artifact/chat/terminal tree + resize rail) is dropped below md so the
   // pane container spans the full width. Its navigation re-homes into the
@@ -93,13 +48,12 @@ export function EpicSurface(props: EpicSurfaceProps) {
     />
   );
   return (
-    <PaneSurfaceActivityContext.Provider value={activity}>
-      <PaneVisibilityContext.Provider value={activity.visible}>
-        <EpicSessionProvider epicId={props.epicId} tabId={props.tabId}>
-          <EpicViewTabContext.Provider value={props.tabId}>
-            <BrowserSessionsProvider epicId={props.epicId}>
-              <SimulatorCatalogProvider epicId={props.epicId}>
-                {/* Registers the mobile header's right actions (the tab switcher
+    <>
+      <EpicSessionProvider epicId={props.epicId} tabId={props.tabId}>
+        <EpicViewTabContext.Provider value={props.tabId}>
+          <BrowserSessionsProvider epicId={props.epicId}>
+            <SimulatorCatalogProvider epicId={props.epicId}>
+              {/* Registers the mobile header's right actions (the tab switcher
                   trigger) for this epic PANE - focused or merely retained - so a
                   focus switch onto an already-retained tab resolves its trigger
                   in that same commit, with no register-on-focus gap. Which pane's
@@ -109,8 +63,9 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   tab but the router boots at `/`, leaving the route-active
                   effects below unmounted. Self-gates on mobile, so desktop
                   registers nothing either way. */}
-                <MobileEpicHeaderActionsBinder tabId={props.tabId} />
-                <ArtifactFolderActivationBridge tabId={props.tabId} />
+              <MobileEpicHeaderActionsBinder tabId={props.tabId} />
+              <ArtifactFolderActivationBridge tabId={props.tabId} />
+              <EpicSurfaceRoute epicId={props.epicId} tabId={props.tabId}>
                 <EpicSurfaceSheets
                   tabId={props.tabId}
                   sidebarSide={sidebarSide}
@@ -119,32 +74,55 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   <EpicRouteSessionBody
                     epicId={props.epicId}
                     tabId={props.tabId}
-                    active={Boolean(
-                      activity.focused && (routeMatches || shownBySend),
-                    )}
-                    focusedAt={activeSearch?.focusedAt}
-                    focusArtifactId={activeSearch?.focusArtifactId}
-                    focusAgentPublicId={activeSearch?.focusAgentPublicId}
-                    focusThreadId={activeSearch?.focusThreadId}
-                    focusPaneId={activeSearch?.focusPaneId}
-                    focusTileInstanceId={activeSearch?.focusTileInstanceId}
                   />
                 </EpicSurfaceSheets>
                 <AgentBrowserPip
                   epicId={props.epicId}
                   viewTabId={props.tabId}
-                  surfaceVisible={activity.visible}
                 />
-                <BotSettingsDialogMount
-                  epicId={props.epicId}
-                  usageActive={Boolean(activity.focused && routeMatches)}
-                />
-              </SimulatorCatalogProvider>
-            </BrowserSessionsProvider>
-          </EpicViewTabContext.Provider>
-        </EpicSessionProvider>
-      </PaneVisibilityContext.Provider>
-    </PaneSurfaceActivityContext.Provider>
+                <SurfaceBotSettingsDialog epicId={props.epicId} />
+              </EpicSurfaceRoute>
+            </SimulatorCatalogProvider>
+          </BrowserSessionsProvider>
+        </EpicViewTabContext.Provider>
+      </EpicSessionProvider>
+      <EpicSurfaceVisibilityReport epicId={props.epicId} tabId={props.tabId} />
+    </>
+  );
+}
+
+/**
+ * Reports visibility for the agent-tab-surfacing pipeline: PiP auto-surfacing
+ * only arms while this epic is the visible surface. Renderer parking rolls
+ * the same per-epic set up with a debounce - see `lib/epics/epic-parking.ts`,
+ * which keys its ENTRIES on the open tab rather than on this surface, so a
+ * tab past the retention pool (unmounted, therefore never reporting here)
+ * still parks. All this owes it is the visibility edge.
+ */
+function EpicSurfaceVisibilityReport(props: EpicSurfaceProps): null {
+  const { epicId, tabId } = props;
+  const { visible } = useTabSurfaceActivity();
+  useEffect(() => {
+    setEpicSurfaceVisibility(epicId, tabId, visible);
+    return () => {
+      setEpicSurfaceVisibility(epicId, tabId, false);
+    };
+  }, [epicId, tabId, visible]);
+  return null;
+}
+
+/**
+ * Usage opens on the task's own route and not before: a Send makes the surface
+ * active while the page is still the draft's.
+ */
+function SurfaceBotSettingsDialog(props: {
+  readonly epicId: string;
+}): ReactNode {
+  const { focused } = useTabSurfaceActivity();
+  const onOwnRoute = useEpicSurfaceAddress() !== null;
+  const usageActive = focused && onOwnRoute;
+  return (
+    <BotSettingsDialogMount epicId={props.epicId} usageActive={usageActive} />
   );
 }
 

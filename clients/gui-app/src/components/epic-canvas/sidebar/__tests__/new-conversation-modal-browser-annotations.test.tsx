@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -752,7 +753,9 @@ function renderOpenedModalWithBinding(
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={QUERY_CLIENT}>
         <SurfacePresentationBoundary visible focused>
-          <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" active />
+          <EpicSurfaceActiveContext value>
+            <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" />
+          </EpicSurfaceActiveContext>
           <Toaster />
         </SurfacePresentationBoundary>
       </QueryClientProvider>

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -44,6 +44,26 @@ export function useCachedProvidersList(
   return hostId === null
     ? undefined
     : queryClient.getQueryData<ProvidersListResponse>(providersListKey(hostId));
+}
+
+export interface CachedProvidersListRead {
+  readonly list: ProvidersListResponse | undefined;
+  readonly readFailed: boolean;
+}
+
+/** Read when called, never fetched: the caller is not drawn when the list changes. */
+export function useCachedProvidersListReader(
+  client: HostClient<HostRpcRegistry> | null,
+): () => CachedProvidersListRead {
+  const queryClient = useQueryClient();
+  return useCallback(() => {
+    const hostId = activeHostId(client);
+    if (hostId === null) return { list: undefined, readFailed: false };
+    const state = queryClient.getQueryState<ProvidersListResponse>(
+      providersListKey(hostId),
+    );
+    return { list: state?.data, readFailed: state?.status === "error" };
+  }, [client, queryClient]);
 }
 
 export interface CachedProviderProfilesRead {

@@ -2390,6 +2390,43 @@ describe("<TabGroupView />", () => {
     expect(testState.unmounts.get("terminal-1")).toBeUndefined();
   });
 
+  it("hides and shows a pane without drawing its tab strip or losing a kept body", () => {
+    const tabs = [TERMINAL, CHAT, specTab(1), specTab(2)];
+    seedCanvas(tabs, "inst-spec-2");
+    const group = (
+      <TabGroupView
+        epicId="epic-1"
+        tabId={VIEW_TAB_ID}
+        pane={{
+          ...pane(tabs, "inst-spec-2"),
+          activationHistory: ["inst-spec-2", CHAT.instanceId],
+        }}
+      />
+    );
+    const shown = (paneVisible: boolean): ReactNode => (
+      <QueryClientProvider client={routingMenuQueryClient}>
+        <TooltipProvider>
+          <PaneVisibilityContext.Provider value={paneVisible}>
+            {group}
+          </PaneVisibilityContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(shown(true));
+    const kept = [TERMINAL.id, CHAT.id, "spec-2"];
+    for (const id of kept) expect(testState.mounts.get(id)).toBe(1);
+    const touched = trackTabOwners();
+
+    rerender(shown(false));
+    rerender(shown(true));
+
+    expect([...touched]).toEqual([]);
+    for (const id of kept) {
+      expect(testState.mounts.get(id)).toBe(1);
+      expect(testState.unmounts.get(id)).toBeUndefined();
+    }
+  });
+
   // A body that unmounts under a floating video leaves the detached video
   // playing in its window with nothing to stop it.
   it("keeps a floating file tile's body mounted in a hidden pane while it is not the active tab, until it stops floating", async () => {
