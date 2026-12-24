@@ -148,6 +148,10 @@ vi.mock("@/hooks/epic/use-epic-batch-delete-mutation", () => {
     useIsEpicDeleteInFlight: nothingInFlight,
     useEpicDeleteInFlightReader: () => nothingInFlight,
     useEpicDeleteRequestUserId: () => () => "user-test",
+    useEpicDeleteDestination: () => () => ({
+      kind: "direct",
+      hostId: "host-test",
+    }),
   };
 });
 

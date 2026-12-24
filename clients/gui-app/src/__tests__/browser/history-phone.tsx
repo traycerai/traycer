@@ -35,6 +35,8 @@ import {
   type OrganizationDialog,
 } from "@/components/organization/organization-dialogs";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
+import type { TaskMoveRead } from "@/hooks/task-move/use-task-move-calls";
 import {
   OrganizationContext,
   type OrganizationContextValue,
@@ -49,9 +51,11 @@ import {
 } from "@/lib/host";
 import { poolListedTaskAt17 } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import { parseHistorySearch, patchHistorySearch } from "@/lib/history-search";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import {
@@ -59,6 +63,7 @@ import {
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { historyWorktree } from "./history-worktree";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
@@ -71,7 +76,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * `?theme=dark` sets dark mode; `?filters=on` starts with a repository, a
  * computer and two labels on; `?inset=34` stands in for the home indicator's
- * height.
+ * height; `?stakes=on` gives one task a working agent and twelve a worktree
+ * each, for a delete to name; `?pinned=4` pins that many, from the first.
  */
 const params = new URLSearchParams(window.location.search);
 const USER_ID = FIXTURE_ORGANIZATION_OWNER_ID;
@@ -131,7 +137,6 @@ interface FixtureTask {
   readonly labels: ReadonlyArray<string>;
   readonly repos: ReadonlyArray<string>;
   readonly kind: TaskKind;
-  readonly pinned: boolean;
   readonly mine: boolean;
 }
 
@@ -146,21 +151,18 @@ function task(
     labels: [],
     repos: ["traycer-internal"],
     kind: "task",
-    pinned: false,
     mine: true,
     ...over,
   };
 }
 
 const TASKS: ReadonlyArray<FixtureTask> = [
-  task("SOC II Audit", 11 * DAY_MS, { labels: ["Security"], pinned: true }),
+  task("SOC II Audit", 11 * DAY_MS, { labels: ["Security"] }),
   task("VAPT Remediation for SOC2", 17 * DAY_MS, {
     labels: ["Security", "Infra", "Release"],
-    pinned: true,
   }),
   task("Post-Quantum Cryptography Audit", 21 * DAY_MS, {
     labels: ["Security"],
-    pinned: true,
   }),
   task("Migrate the notification store", 35 * MINUTE_MS, {
     labels: ["Connectors"],
@@ -183,6 +185,8 @@ const TASKS: ReadonlyArray<FixtureTask> = [
   ),
 ];
 
+const PINNED_COUNT = Number(params.get("pinned") ?? "3");
+
 const taskId = (listed: FixtureTask): string => `fixture-${listed.title}`;
 
 function wireRow(listed: FixtureTask): ListTaskLight {
@@ -197,7 +201,7 @@ function wireRow(listed: FixtureTask): ListTaskLight {
       grantedBy: listed.mine ? USER_ID : "fixture-teammate",
       grantedAt: 1,
     },
-    pinned: listed.pinned,
+    pinned: TASKS.indexOf(listed) < PINNED_COUNT,
     recentAt: updatedAt,
     updatedAt,
   });
@@ -315,6 +319,57 @@ const runnerHost = new MockRunnerHost({
 
 const queryClient = createPageQueryClient();
 
+/** The teams a task can be moved to. */
+queryClient.setQueryData(settingsEnvironmentListKey(USER_ID, []), {
+  environments: ["Design", "Platform"].map((name) => ({
+    environmentId: `fixture-environment-${name}`,
+    ownerKind: "organization",
+    ownerId: `fixture-team-${name}`,
+    roomId: `fixture-room-${name}`,
+    label: name,
+    effectiveRole: "editor",
+    kind: "team",
+    hostCount: 1,
+    providerHandle: name.toLowerCase(),
+  })),
+});
+const NOT_MOVING: TaskMoveRead = {
+  kind: "move",
+  move: null,
+  startsAllowed: true,
+};
+for (const listed of TASKS) {
+  queryClient.setQueryData(
+    taskMoveQueryKeys.move(USER_ID, taskId(listed)),
+    NOT_MOVING,
+  );
+}
+
+const STAKES = params.get("stakes") === "on";
+if (STAKES) {
+  const agents = new Set(["fixture-agent"]);
+  useAgentActivityStore.setState({
+    byHost: new Map([
+      [
+        LOCAL_HOST.hostId,
+        {
+          servedBy: null,
+          connectionStatus: "open",
+          cloudSyncStatus: null,
+          byEpic: new Map([
+            [
+              taskId(TASKS[1]),
+              { working: agents, turn: agents, doing: new Map() },
+            ],
+          ]),
+          stateFrameSeenThisEpoch: true,
+          settled: true,
+        },
+      ],
+    ]),
+  });
+}
+
 let requestCounter = 0;
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -364,6 +419,19 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         };
       },
       "epic.listTasks": (request) => historyPage(request),
+      "worktree.listAllForHost": () => ({
+        worktrees: TASKS.slice(0, STAKES ? 12 : 0).map((listed, index) =>
+          historyWorktree(
+            {
+              epicId: taskId(listed),
+              title: listed.title,
+              repo: listed.repos[0],
+            },
+            index,
+          ),
+        ),
+        nextCursor: null,
+      }),
       "organization.history": (request) => historyPage(request),
       "chat.search": (request) => ({
         chatMatches: [],

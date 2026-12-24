@@ -73,6 +73,7 @@ export interface MobileHistoryRowProps {
   readonly isTrayOpen: boolean;
   readonly isPinPending: boolean;
   readonly onTrayOpenChange: (epicId: string, open: boolean) => void;
+  readonly onMenuOpen: (id: string) => void;
   readonly onToggleSelection: (id: string) => void;
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
@@ -89,9 +90,9 @@ export interface MobileHistoryRowProps {
  * with this row already checked.
  *
  * The recognizers cancel each other rather than vote: the swipe cancels a
- * pending hold the moment it declares an axis, and either one having fired
- * swallows the click the browser synthesises afterwards. Without that swallow
- * a long press would select the row AND open it.
+ * pending hold the moment it declares an axis, and swallows the click the
+ * browser synthesises after it. The click after a hold can land anywhere, so
+ * `MobileHistory` swallows that one.
  */
 export const MobileHistoryRow = memo(function MobileHistoryRow(
   props: MobileHistoryRowProps,
@@ -187,7 +188,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   // down.
   const handleActivate = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
-    if (longPress.consumedTap() || swipe.consumedTap()) return;
+    if (swipe.consumedTap()) return;
     if (selectionMode) {
       handleToggleSelection(event);
       return;
@@ -280,6 +281,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             swipe={swipe}
             isRenaming={isRenaming}
             titleBusy={titleBusy}
+            onMenuOpen={() => props.onMenuOpen(item.id)}
             onTogglePinned={() => {
               // The pin flips optimistically, so a second one landing inside
               // the mutation's window would toggle it straight back.
@@ -352,6 +354,7 @@ function RowActions(props: {
   readonly swipe: RowSwipeTray;
   readonly isRenaming: boolean;
   readonly titleBusy: boolean;
+  readonly onMenuOpen: () => void;
   readonly onTogglePinned: () => void;
   readonly onRename: () => void;
   readonly onSelect: () => void;
@@ -361,6 +364,11 @@ function RowActions(props: {
   // Where the menu was opened from is kept while it closes, so a Delete it
   // left to the tray does not appear on the way out.
   const [menu, setMenu] = useState({ open: false, fromTray: false });
+  const changeMenu = (open: boolean, fromTray: boolean) => {
+    setMenu({ open, fromTray });
+    if (open) props.onMenuOpen();
+    else swipe.close();
+  };
   return (
     <>
       <MobileHistoryRowTray
@@ -368,9 +376,7 @@ function RowActions(props: {
         revealedPx={swipe.offsetPx}
         widthPx={swipe.trayWidthPx}
         isDragging={swipe.isDragging}
-        onMore={
-          actions.hasMenu ? () => setMenu({ open: true, fromTray: true }) : null
-        }
+        onMore={actions.hasMenu ? () => changeMenu(true, true) : null}
         onDelete={
           actions.canDelete
             ? () => {
@@ -385,10 +391,7 @@ function RowActions(props: {
           item={props.item}
           displayTitle={props.displayTitle}
           open={menu.open}
-          onOpenChange={(open) => {
-            setMenu({ open, fromTray: open ? false : menu.fromTray });
-            if (!open) swipe.close();
-          }}
+          onOpenChange={(open) => changeMenu(open, !open && menu.fromTray)}
           pinUnavailableReason={actions.pinUnavailableReason}
           canRename={actions.canRename}
           isRenaming={props.isRenaming}

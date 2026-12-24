@@ -71,15 +71,20 @@ async function swipeOpen(page: Page): Promise<void> {
   await settled(page);
 }
 
-/** Holds a row until it starts selecting. */
-async function holdToSelect(page: Page): Promise<void> {
-  const row = page.getByTestId("epics-list-row").filter({ hasText: TITLE });
+/** Holds the task's row until it starts selecting, by its title. */
+function holdToSelect(page: Page): Promise<void> {
+  return holdRow(page, TITLE, 80);
+}
+
+/** Holds a row until it starts selecting, `atX` from its left edge. */
+async function holdRow(page: Page, title: string, atX: number): Promise<void> {
+  const row = page.getByTestId("epics-list-row").filter({ hasText: title });
   await row.scrollIntoViewIfNeeded();
   const box = await boxOf(row);
   const touch = await page.context().newCDPSession(page);
   await touch.send("Input.dispatchTouchEvent", {
     type: "touchStart",
-    touchPoints: [{ x: box.x + 80, y: box.y + box.height / 2 }],
+    touchPoints: [{ x: box.x + atX, y: box.y + box.height / 2 }],
   });
   await expect(page.getByText("1 selected")).toBeVisible();
   await touch.send("Input.dispatchTouchEvent", {
@@ -102,10 +107,58 @@ async function openMore(page: Page): Promise<void> {
   await settled(page);
 }
 
+async function openMoveTo(page: Page): Promise<void> {
+  await openMore(page);
+  await page.getByRole("menuitem", { name: "Move to…" }).tap();
+  await expect(page.getByRole("menuitem", { name: "Platform" })).toBeVisible();
+  await settled(page);
+}
+
+async function openSort(page: Page): Promise<void> {
+  await openFilters(page);
+  await page.getByRole("button", { name: /^Sort/ }).tap();
+  await expect(page.getByRole("button", { name: "Back" })).toBeVisible();
+  await settled(page);
+}
+
+async function openAllComputers(page: Page): Promise<void> {
+  await openFilters(page);
+  await page
+    .getByRole("region", { name: "Computers" })
+    .getByRole("button", { name: "Browse all" })
+    .tap();
+  await expect(page.getByRole("button", { name: "Back" })).toBeVisible();
+  await settled(page);
+}
+
+async function openDelete(page: Page): Promise<void> {
+  await swipeOpen(page);
+  await page.getByRole("button", { name: `Delete ${TITLE}` }).tap();
+  await expect(
+    page.getByRole("alertdialog", { name: `Delete "${TITLE}"?` }),
+  ).toBeVisible();
+  await settled(page);
+}
+
+/** Every task's delete, with one total and one group of worktrees open. */
+async function openDeleteAll(page: Page): Promise<void> {
+  await holdToSelect(page);
+  await page.getByRole("button", { name: "Select all" }).tap();
+  await page.getByRole("button", { name: "Delete", exact: true }).tap();
+  const sheet = page.getByRole("alertdialog");
+  await sheet.getByRole("button", { name: /are pinned/ }).tap();
+  await sheet
+    .getByRole("button", { name: /with no uncommitted changes/ })
+    .tap();
+  await expect(sheet.getByText("SOC II Audit", { exact: true })).toBeVisible();
+  await settled(page);
+}
+
 /**
  * Every control on screen that a finger cannot hit over 44 × 44 px, found by
- * walking out from its centre until something else is hit. One cut off by the
- * edge of a scroller is left out: scrolling brings it in whole.
+ * walking out from its centre until something else is hit. A label around it
+ * counts as part of it. One cut off by the edge of a scroller is left out:
+ * scrolling brings it in whole.
  */
 function smallTargets(page: Page): Promise<string[]> {
   return page.evaluate((target) => {
@@ -147,9 +200,10 @@ function smallTargets(page: Page): Promise<string[]> {
       if (box.width < 2 || box.height < 2 || cutOff(element)) return [];
       const x = box.left + box.width / 2;
       const y = box.top + box.height / 2;
+      const pressed = element.closest("label") ?? element;
       const hits = (atX: number, atY: number): boolean => {
         const hit = document.elementFromPoint(atX, atY);
-        return hit !== null && element.contains(hit);
+        return hit !== null && pressed.contains(hit);
       };
       // Under a sheet or a menu, so not on screen to the finger.
       if (!hits(x, y)) return [];
@@ -189,31 +243,37 @@ function sidewaysScrollers(page: Page): Promise<string[]> {
 
 interface Surface {
   readonly name: string;
+  readonly query: string;
   readonly show: (page: Page) => Promise<void>;
 }
 
 const SURFACES: ReadonlyArray<Surface> = [
-  { name: "the list", show: settled },
-  { name: "an open tray", show: swipeOpen },
-  { name: "a row's menu", show: openMore },
+  { name: "the list", query: "filters=on", show: settled },
+  { name: "an open tray", query: "filters=on", show: swipeOpen },
+  { name: "a row's menu", query: "filters=on", show: openMore },
+  { name: "the menu's Move to…", query: "filters=on", show: openMoveTo },
   {
     name: "the header's menu",
+    query: "filters=on",
     show: async (page) => {
       await page.getByRole("button", { name: "History actions" }).tap();
       await expect(page.getByRole("menu")).toBeVisible();
       await settled(page);
     },
   },
-  { name: "selecting", show: holdToSelect },
-  { name: "the Filters sheet", show: openFilters },
+  { name: "selecting", query: "filters=on", show: holdToSelect },
+  { name: "the Filters sheet", query: "filters=on", show: openFilters },
+  { name: "the sheet's Sort panel", query: "filters=on", show: openSort },
   {
-    name: "the sheet's Sort panel",
-    show: async (page) => {
-      await openFilters(page);
-      await page.getByRole("button", { name: /^Sort/ }).tap();
-      await expect(page.getByRole("button", { name: "Back" })).toBeVisible();
-      await settled(page);
-    },
+    name: "the sheet's Browse all panel",
+    query: "filters=on",
+    show: openAllComputers,
+  },
+  { name: "the delete sheet", query: "stakes=on", show: openDelete },
+  {
+    name: "the delete sheet for every task",
+    query: "stakes=on",
+    show: openDeleteAll,
   },
 ];
 
@@ -229,7 +289,7 @@ for (const viewport of [
       test(`${surface.name} has 44 px targets and only the chips scroll sideways`, async ({
         page,
       }) => {
-        await openHistory(page, "filters=on");
+        await openHistory(page, surface.query);
         await surface.show(page);
 
         expect(await smallTargets(page)).toEqual([]);
@@ -277,33 +337,74 @@ for (const viewport of [
   test.describe(`over a home indicator at ${String(viewport.width)} × ${String(viewport.height)}`, () => {
     test.use({ viewport });
 
-    test("keeps the Filters sheet's button above it", async ({ page }) => {
-      await openHistory(page, `inset=${String(INSET_PX)}`);
-      await openFilters(page);
-      const button = await boxOf(
-        page.getByRole("button", { name: "Show tasks" }),
-      );
+    const OVER_IT: ReadonlyArray<
+      Surface & { readonly buttons: ReadonlyArray<string> }
+    > = [
+      {
+        name: "the Filters sheet's button",
+        query: "",
+        show: openFilters,
+        buttons: ["Show tasks"],
+      },
+      {
+        name: "the selection bar's buttons",
+        query: "",
+        show: holdToSelect,
+        buttons: ["Sweep worktrees", "Delete"],
+      },
+      {
+        name: "the delete sheet's buttons",
+        query: "stakes=on",
+        show: openDelete,
+        buttons: ["Delete task", "Cancel"],
+      },
+      {
+        name: "Sort's last choice",
+        query: "",
+        show: openSort,
+        buttons: ["Title Z → A"],
+      },
+      {
+        name: "the last computer of Browse all",
+        query: "",
+        show: openAllComputers,
+        buttons: ["workstation-7"],
+      },
+    ];
 
-      expect(button.y + button.height).toBeLessThanOrEqual(
-        viewport.height - INSET_PX,
-      );
-    });
+    for (const { name, query, show, buttons } of OVER_IT) {
+      test(`keeps ${name} above it`, async ({ page }) => {
+        await openHistory(page, `${query}&inset=${String(INSET_PX)}`);
+        await show(page);
 
-    test("keeps the selection bar's buttons above it", async ({ page }) => {
-      await openHistory(page, `inset=${String(INSET_PX)}`);
-      await holdToSelect(page);
-
-      for (const name of ["Sweep worktrees", "Delete"]) {
-        const button = await boxOf(
-          page.getByRole("button", { name, exact: true }),
-        );
-        expect(button.y + button.height).toBeLessThanOrEqual(
-          viewport.height - INSET_PX,
-        );
-      }
-    });
+        for (const label of buttons) {
+          const button = page.getByRole("button", { name: label, exact: true });
+          await button.scrollIntoViewIfNeeded();
+          const box = await boxOf(button);
+          expect(box.y).toBeGreaterThanOrEqual(0);
+          expect(box.y + box.height).toBeLessThanOrEqual(
+            viewport.height - INSET_PX,
+          );
+        }
+      });
+    }
   });
 }
+
+test.describe("a hold on a row's icon", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  // With four pinned tasks the list moves by next to nothing, so the row's new
+  // checkbox comes to stand under the finger and gets the click.
+  test("leaves the row picked", async ({ page }) => {
+    await openHistory(page, "pinned=4");
+    await holdRow(page, "Release Bot", 14);
+
+    await expect(
+      page.getByRole("checkbox", { name: "Select Release Bot" }),
+    ).toBeChecked();
+  });
+});
 
 for (const theme of ["dark", "light"] as const) {
   test.describe(`a row's menu in ${theme}`, () => {

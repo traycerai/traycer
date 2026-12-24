@@ -53,6 +53,16 @@ const MAX_NAMED_TASKS = 3;
 
 export const DELETE_TASKS_DESCRIPTION = "This can't be undone.";
 
+/**
+ * The sentence above the worktrees. `computer` is the one they are read from,
+ * as "this computer" or a name; null when there is no other to confuse it with.
+ */
+export function worktreeListDescription(computer: string | null): string {
+  return computer === null
+    ? "Only worktrees nothing else is using are listed."
+    : `Only worktrees on ${computer} that nothing else is using are listed.`;
+}
+
 function agentSentence(
   outcome: DeleteAgentOutcome,
   subject: "It" | "The agent" | "They",
@@ -126,11 +136,13 @@ function deleteAgentOutcome(
   if (deletingHostId === null || deletingHostId === POOL_HOST_ID)
     return { kind: "unknown" };
   // `chatHostIds` covers the person's own agents only, so it cannot say where
-  // another member's agent on a shared task runs.
+  // another member's agent on a shared task runs. Null and empty both mean the
+  // row does not know.
+  const agentHostIds = item.chatHostIds ?? [];
   const everyAgentIsThere =
     !shared &&
-    item.chatHostIds !== null &&
-    item.chatHostIds.every((hostId) => hostId === deletingHostId);
+    agentHostIds.length > 0 &&
+    agentHostIds.every((hostId) => hostId === deletingHostId);
   if (everyAgentIsThere) return { kind: "stop" };
   const computer = context.computerName(deletingHostId);
   return computer === null ? { kind: "unknown" } : { kind: "partly", computer };

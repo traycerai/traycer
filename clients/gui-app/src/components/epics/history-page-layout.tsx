@@ -20,10 +20,8 @@ import {
   HistorySearchInput,
   type HistorySearchBoxProps,
 } from "@/components/epics/history-search-input";
-import {
-  ActiveSelectionControls,
-  type HistoryTaskControlsProps,
-} from "@/components/epics/history-task-controls";
+import { HistorySelectionBar } from "@/components/epics/history-selection-bar";
+import type { HistoryTaskControlsProps } from "@/components/epics/history-task-controls";
 import { HistoryToolbar } from "@/components/epics/history-toolbar";
 import { useHistoryKindView } from "@/components/epics/use-history-kind-view";
 import { useOrganization } from "@/hooks/organization/organization-context";
@@ -140,9 +138,7 @@ export function HistoryPageLayout(props: {
             {kinds === null ? null : <HistoryKindNote view={kinds} />}
           </div>
           {selection.kind === "active" ? (
-            <div className="flex flex-wrap items-center gap-1">
-              <ActiveSelectionControls selection={selection} />
-            </div>
+            <HistorySelectionBar {...selection} />
           ) : null}
           {filterCount === 0 ? null : (
             <HistoryFilterChips

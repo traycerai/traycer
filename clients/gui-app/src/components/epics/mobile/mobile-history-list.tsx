@@ -348,59 +348,66 @@ const PINNED_SHOWN = 2;
 /**
  * The rows under their headings. Tasks the server deleted come first and
  * apart, as on desktop: only edits it never received remain of them.
+ *
+ * The rest are one flat list rather than one per group: a task that moves to
+ * another group (pinned, or active again) keeps its row, with its open menu or
+ * the title being typed.
  */
 function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
   const { items, sort, selectionMode } = props;
   const now = useSampledNow();
   const [allPinned, setAllPinned] = useState(false);
+  // A pinned row the person is acting on is not folded away under them.
+  const [lastMenuRowId, setLastMenuRowId] = useState<string | null>(null);
   const preserved = items.filter((item) => item.isPreservedOrphan === true);
   const groups = groupHistoryRows(
     items.filter((item) => item.isPreservedOrphan !== true),
     sort,
     now,
   );
-  const rows = (listed: ReadonlyArray<HistoryItem>) => (
-    <ul>
-      {listed.map((item) => (
-        <MobileHistoryRow
-          key={item.id}
-          item={item}
-          sort={sort}
-          filteredLabels={props.filteredLabels}
-          query={props.query}
-          selectionMode={selectionMode}
-          isSelected={props.selectedIds.has(item.epicId)}
-          isTrayOpen={props.openTrayEpicId === item.epicId}
-          isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
-          onTrayOpenChange={props.onTrayOpenChange}
-          onToggleSelection={props.onToggleSelection}
-          onRequestDelete={props.onRequestDelete}
-          onSetPinned={props.onSetPinned}
-          onOpen={props.onOpenItem}
-        />
-      ))}
-    </ul>
+  const row = (item: HistoryItem) => (
+    <MobileHistoryRow
+      key={item.id}
+      item={item}
+      sort={sort}
+      filteredLabels={props.filteredLabels}
+      query={props.query}
+      selectionMode={selectionMode}
+      isSelected={props.selectedIds.has(item.epicId)}
+      isTrayOpen={props.openTrayEpicId === item.epicId}
+      isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
+      onTrayOpenChange={props.onTrayOpenChange}
+      onMenuOpen={setLastMenuRowId}
+      onToggleSelection={props.onToggleSelection}
+      onRequestDelete={props.onRequestDelete}
+      onSetPinned={props.onSetPinned}
+      onOpen={props.onOpenItem}
+    />
   );
   return (
-    <div data-testid="epics-list-rows">
+    <>
       {preserved.length === 0 ? null : (
         <section data-testid="epics-list-preserved-section">
           <h2 className="px-2 py-2 text-ui-xs font-medium text-destructive">
             Deleted &mdash; unsynced edits kept
           </h2>
-          {rows(preserved)}
+          <ul>{preserved.map(row)}</ul>
         </section>
       )}
-      {groups.map((group) => {
-        // Every pinned task can be picked, so none is folded away meanwhile.
-        const folded =
-          group.key === "pinned" &&
-          group.items.length > PINNED_SHOWN &&
-          !allPinned &&
-          !selectionMode;
-        return (
-          <section key={group.key} aria-label={group.label}>
-            <div
+      <ul data-testid="epics-list-rows">
+        {groups.flatMap((group) => {
+          // Every pinned task can be picked, so none is folded away meanwhile.
+          const shown =
+            group.key === "pinned" && !allPinned && !selectionMode
+              ? group.items.filter(
+                  (item, index) =>
+                    index < PINNED_SHOWN || item.id === lastMenuRowId,
+                )
+              : group.items;
+          const folded = shown.length < group.items.length;
+          return [
+            <li
+              key={`group:${group.key}`}
               className={cn(
                 "flex items-center justify-between gap-2 px-2",
                 folded ? "min-h-[44px]" : "min-h-9",
@@ -418,11 +425,11 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
                   Show all {group.items.length}
                 </Button>
               ) : null}
-            </div>
-            {rows(folded ? group.items.slice(0, PINNED_SHOWN) : group.items)}
-          </section>
-        );
-      })}
-    </div>
+            </li>,
+            ...shown.map(row),
+          ];
+        })}
+      </ul>
+    </>
   );
 }

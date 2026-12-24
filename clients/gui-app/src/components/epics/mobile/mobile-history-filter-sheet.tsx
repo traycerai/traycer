@@ -177,7 +177,7 @@ function SortPanel(
         </Button>
         <h3 className="text-ui-sm font-semibold">Sort</h3>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-safe-bottom-gutter">
+      <div className="mb-safe-bottom-gutter min-h-0 flex-1 overflow-y-auto">
         {sorts.map((sort) => (
           <Button
             key={sort}

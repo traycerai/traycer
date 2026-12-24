@@ -1,10 +1,4 @@
-import {
-  useRef,
-  useState,
-  type MouseEvent,
-  type PointerEvent,
-  type ReactNode,
-} from "react";
+import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useHistoryFilterSections } from "@/components/epics/history-filter-sections";
 import {
@@ -35,6 +29,7 @@ import {
   MobileHistorySelectionBar,
   MobileHistorySelectionHeader,
 } from "@/components/epics/mobile/mobile-history-selection";
+import { isHistoryKnownEmpty } from "@/components/epics/mobile/is-history-known-empty";
 import { useHistoryKindView } from "@/components/epics/use-history-kind-view";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { Button } from "@/components/ui/button";
@@ -62,6 +57,8 @@ export interface MobileHistoryProps extends Omit<
   /** Null where History shows no message results. */
   readonly messageHits: HistoryMessageHitsInputs | null;
   readonly controls: HistoryTaskControlsProps;
+  /** Whether reading the list again could bring missing tasks back. */
+  readonly retryCompletesList: boolean;
   /** Whose header carries the "⋯": the page's, or the modal's. */
   readonly headerPlace: HistoryHeaderPlace;
 }
@@ -72,7 +69,14 @@ export interface MobileHistoryProps extends Omit<
  * a count on top and what to do with them at the bottom.
  */
 export function MobileHistory(props: MobileHistoryProps): ReactNode {
-  const { searchBox, controls, headerPlace, messageHits, ...list } = props;
+  const {
+    searchBox,
+    controls,
+    headerPlace,
+    messageHits,
+    retryCompletesList,
+    ...list
+  } = props;
   const { search, onSearchChange, selection, refresh } = controls;
   const [filtersOpen, setFiltersOpen] = useState(false);
   const sections = useHistoryFilterSections({
@@ -85,24 +89,17 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
   const searching = search.query.trim().length > 0;
   const picking = selection.kind === "active";
   const sheetOpen = filtersOpen && !picking;
-  const press = useRef<{
-    readonly row: Element | null;
-    readonly picking: boolean;
-  } | null>(null);
-  const handlePointerDownCapture = (event: PointerEvent<HTMLElement>) => {
-    const row =
-      event.target instanceof Element ? event.target.closest("li") : null;
-    press.current = { row, picking };
+  const pressedWhilePicking = useRef<boolean | null>(null);
+  const handlePointerDownCapture = () => {
+    pressedWhilePicking.current = picking;
   };
   // A hold that starts picking moves the list under the finger, so its click
-  // can land on the row or the button that came to stand there.
+  // can land on whatever came to stand there: another row, a button, or the
+  // held row's own checkbox.
   const handleClickCapture = (event: MouseEvent<HTMLElement>) => {
-    const pressed = press.current;
-    press.current = null;
-    if (pressed === null || pressed.picking === picking) return;
-    if (event.target instanceof Node && pressed.row?.contains(event.target)) {
-      return;
-    }
+    const pressed = pressedWhilePicking.current;
+    pressedWhilePicking.current = null;
+    if (pressed === null || pressed === picking) return;
     event.preventDefault();
     event.stopPropagation();
   };
@@ -136,7 +133,7 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
         value={{
           noMatches: historyNoMatches(search),
           onApply: onSearchChange,
-          onRetry: list.onRetry,
+          onRetry: retryCompletesList ? list.onRetry : null,
         }}
       >
         <MobileHistoryList
@@ -168,12 +165,7 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
         onSortChange={controls.onSortChange}
         createdSortAvailable={controls.createdSortAvailable}
         hasQuery={searching}
-        noMatches={
-          list.items.length === 0 &&
-          list.error === null &&
-          !list.isPending &&
-          !list.isFetching
-        }
+        noMatches={isHistoryKnownEmpty(list)}
       />
     </div>
   );

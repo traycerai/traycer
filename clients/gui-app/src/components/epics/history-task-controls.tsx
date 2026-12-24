@@ -1,11 +1,14 @@
 import { OrganizationHistoryOverflow } from "@/components/organization/organization-history-controls";
 import { useCallback, type ReactNode } from "react";
-import { ListChecks, Paintbrush, Trash2, X } from "lucide-react";
+import { ListChecks } from "lucide-react";
 import { RefreshIcon } from "@/components/refresh-icon";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { EpicsSortMenu } from "@/components/epics/epics-sort-menu";
 import { EpicsFilterPopover } from "@/components/epics/epics-filter-popover";
+import {
+  HistorySelectionBar,
+  type HistorySelectionBarProps,
+} from "@/components/epics/history-selection-bar";
 import type {
   HistorySortOption,
   HistoryWorkspaceRef,
@@ -24,27 +27,13 @@ interface PanelFilterControls {
   readonly onClear: () => void;
 }
 
-type PanelSelectionControls =
+export type PanelSelectionControls =
   | {
       readonly kind: "idle";
       readonly canSelect: boolean;
       readonly onStart: () => void;
     }
-  | {
-      readonly kind: "active";
-      readonly canSelect: boolean;
-      readonly selectedCount: number;
-      readonly isSelectAllPending: boolean;
-      readonly allVisibleSelected: boolean;
-      readonly isDeletePending: boolean;
-      /** At least one selected task owns a worktree the dialog could list. */
-      readonly canSweepSelected: boolean;
-      readonly onSelectAll: () => void;
-      readonly onDeselectAll: () => void;
-      readonly onCancel: () => void;
-      readonly onDeleteSelected: () => void;
-      readonly onSweepSelected: () => void;
-    };
+  | ({ readonly kind: "active" } & HistorySelectionBarProps);
 
 interface PanelRefreshControls {
   readonly isFetching: boolean;
@@ -85,7 +74,7 @@ export function HistoryTaskControls(
   return (
     <div className="flex min-w-0 grow flex-wrap items-center justify-end gap-1">
       {props.selection.kind === "active" ? (
-        <ActiveSelectionControls selection={props.selection} />
+        <HistorySelectionBar {...props.selection} />
       ) : (
         // Paired sub-groups so a wrap breaks between pairs instead of
         // orphaning a lone icon on its own line. Intra- and inter-group
@@ -137,87 +126,5 @@ export function HistoryTaskControls(
         </>
       )}
     </div>
-  );
-}
-
-export function ActiveSelectionControls(props: {
-  readonly selection: Extract<
-    PanelSelectionControls,
-    { readonly kind: "active" }
-  >;
-}): ReactNode {
-  return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        disabled={
-          !props.selection.canSelect || props.selection.isSelectAllPending
-        }
-        onClick={
-          props.selection.allVisibleSelected
-            ? props.selection.onDeselectAll
-            : props.selection.onSelectAll
-        }
-      >
-        {props.selection.isSelectAllPending ? (
-          <AgentSpinningDots
-            variant="dots"
-            className={undefined}
-            testId={undefined}
-            tone="muted"
-          />
-        ) : null}
-        {props.selection.allVisibleSelected ? "Deselect all" : "Select all"}
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={props.selection.onCancel}
-      >
-        <X />
-        Cancel
-      </Button>
-      <Button
-        type="button"
-        variant="muted"
-        size="icon-sm"
-        aria-label={
-          props.selection.selectedCount > 0
-            ? `Sweep worktrees for ${props.selection.selectedCount} selected tasks`
-            : "Sweep worktrees for selected tasks"
-        }
-        aria-haspopup="dialog"
-        data-testid="epics-list-sweep-selected"
-        disabled={
-          !props.selection.canSweepSelected ||
-          props.selection.isSelectAllPending
-        }
-        onClick={props.selection.onSweepSelected}
-      >
-        <Paintbrush />
-      </Button>
-      <Button
-        type="button"
-        variant="destructive-ghost"
-        size="icon-sm"
-        aria-label={
-          props.selection.selectedCount > 0
-            ? `Delete ${props.selection.selectedCount} selected tasks`
-            : "Delete selected tasks"
-        }
-        data-testid="epics-list-delete-selected"
-        disabled={
-          props.selection.selectedCount === 0 ||
-          props.selection.isDeletePending ||
-          props.selection.isSelectAllPending
-        }
-        onClick={props.selection.onDeleteSelected}
-      >
-        <Trash2 />
-      </Button>
-    </>
   );
 }

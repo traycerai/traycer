@@ -1,42 +1,44 @@
 import type { ReactNode } from "react";
-import type { HistoryTaskControlsProps } from "@/components/epics/history-task-controls";
+import { historySelectAllAction } from "@/components/epics/history-select-all-action";
+import type { HistorySelectionBarProps } from "@/components/epics/history-selection-bar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
-type ActiveHistorySelectionControls = Extract<
-  HistoryTaskControlsProps["selection"],
-  { readonly kind: "active" }
->;
-
 /** What stands where the search and the filters were while tasks are picked. */
 export function MobileHistorySelectionHeader(props: {
-  readonly selection: ActiveHistorySelectionControls;
+  readonly selection: HistorySelectionBarProps;
 }): ReactNode {
   const { selection } = props;
+  const selectAll = historySelectAllAction(selection);
   return (
-    <div className="flex min-h-11 shrink-0 items-center gap-1">
-      <p role="status" className="min-w-0 flex-1 truncate font-medium">
-        {selection.selectedCount} selected
-      </p>
+    <div className="flex min-h-12 shrink-0 items-center gap-1">
+      <div role="status" className="min-w-0 flex-1">
+        <p className="flex items-center gap-2 font-medium tabular-nums">
+          {selection.selectedCount} selected
+          {selectAll.kind === "stop" ? (
+            <AgentSpinningDots
+              variant="dots"
+              className={undefined}
+              testId={undefined}
+              tone="muted"
+            />
+          ) : null}
+        </p>
+        {selectAll.kind === "retry" ? (
+          <p className="text-ui-xs text-muted-foreground">
+            Some tasks couldn&apos;t be loaded
+          </p>
+        ) : null}
+      </div>
+      {/* One button whatever it offers, so Select all leaves the focus on
+          Stop. */}
       <Button
         variant="ghost"
         size="default-touch"
-        disabled={!selection.canSelect || selection.isSelectAllPending}
-        onClick={
-          selection.allVisibleSelected
-            ? selection.onDeselectAll
-            : selection.onSelectAll
-        }
+        disabled={selectAll.disabled}
+        onClick={selectAll.onPress}
       >
-        {selection.isSelectAllPending ? (
-          <AgentSpinningDots
-            variant="dots"
-            className={undefined}
-            testId={undefined}
-            tone="muted"
-          />
-        ) : null}
-        {selection.allVisibleSelected ? "Deselect all" : "Select all"}
+        {selectAll.label}
       </Button>
       <Button variant="ghost" size="default-touch" onClick={selection.onCancel}>
         Cancel
@@ -47,7 +49,7 @@ export function MobileHistorySelectionHeader(props: {
 
 /** What the picked tasks can be put through, above the home indicator. */
 export function MobileHistorySelectionBar(props: {
-  readonly selection: ActiveHistorySelectionControls;
+  readonly selection: HistorySelectionBarProps;
 }): ReactNode {
   const { selection } = props;
   return (
@@ -69,6 +71,7 @@ export function MobileHistorySelectionBar(props: {
         variant="destructive"
         size="default-touch"
         className="flex-1"
+        aria-haspopup="dialog"
         disabled={
           selection.selectedCount === 0 ||
           selection.isDeletePending ||
