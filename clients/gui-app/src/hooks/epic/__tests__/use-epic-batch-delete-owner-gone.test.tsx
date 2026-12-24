@@ -247,7 +247,7 @@ describe("Task delete while the active host is down", () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
     expect(mocks.reportableWarningToast).toHaveBeenCalledTimes(1);
     expect(mocks.reportableWarningToast.mock.calls[0]?.[0]).toBe(
-      "Deleted 2 of 3; 1 failed.",
+      "Deleted 2 of 3 tasks",
     );
     expect(mocks.reportableWarningToast.mock.calls[0]?.[1]).toEqual({
       description: EPIC_DELETE_HOST_UNREACHABLE_MESSAGE,
@@ -291,7 +291,8 @@ describe("Task delete while the active host is down", () => {
       "Couldn't delete 2 tasks.",
     );
     expect(mocks.reportableErrorToast.mock.calls[0]?.[1]).toEqual({
-      description: EPIC_DELETE_HOST_UNREACHABLE_MESSAGE,
+      description:
+        "They were not deleted because Traycer can't reach the host they are on. Try again once that host is reachable.",
     });
     expect(mocks.toastFromHostError).not.toHaveBeenCalled();
     // The progress toast is taken down, never left spinning.
@@ -441,7 +442,7 @@ describe("Task delete while the active host is down", () => {
     });
 
     expect(mocks.reportableWarningToast.mock.calls[0]?.[0]).toBe(
-      "Deleted 1 of 2; 1 failed.",
+      "Deleted 1 of 2 tasks",
     );
     expect(mocks.reportableWarningToast.mock.calls[0]?.[1]).toEqual({
       description: EPIC_DELETE_HOST_UNREACHABLE_MESSAGE,
