@@ -62,6 +62,10 @@ function actionsFor(viewOnly: boolean): CanvasNodeActions {
     growNoteHeight: () => undefined,
     fitBoardHeight,
     fullscreen: () => undefined,
+    textHistory: {
+      recordText: () => undefined,
+      settleText: () => undefined,
+    },
   };
 }
 

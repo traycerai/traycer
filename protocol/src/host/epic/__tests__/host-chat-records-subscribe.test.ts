@@ -51,13 +51,13 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.14, whose rows state
-    // positive evidence of writing without a known time.
+    // The manifest names the newest installed minor: @1.15, whose chat row
+    // adds the parent kind to @1.14's; @1.6 to @1.14 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 14 });
+    ).toEqual({ major: 1, minor: 15 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -287,7 +287,7 @@ describe("host.chatRecords.subscribe@1.11 external thread metadata", () => {
       major: 1,
       minor: 11,
     });
-    expect(line.latestMinor).toBe(14);
+    expect(line.latestMinor).toBe(15);
     expect(line.versions[10]?.contract).toBe(hostChatRecordsSubscribeV110);
     expect(line.versions[11]?.contract).toBe(hostChatRecordsSubscribeV111);
     expect(chatRecordSummaryStreamV111Schema.parse(threadRow)).toEqual(

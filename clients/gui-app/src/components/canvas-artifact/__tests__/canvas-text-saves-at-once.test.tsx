@@ -1,13 +1,11 @@
 // A retyped text from the double-click to the board's file and back to its page:
 // the real selection provider, board frames, text field and edit hook, with only
 // the pages and the computer faked.
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import type { CreateCommentThreadResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
 import {
-  iframesIn,
   installServedPageHooks,
   onScreen,
   waitingFrameIn,
@@ -24,7 +22,10 @@ import {
 } from "@/lib/comments/__tests__/pending-comment-test-support";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { canvasSelectionAnnotationRecord } from "../canvas-annotation-send";
-import { useCanvasSelectionStore } from "../canvas-selection-store";
+import {
+  useCanvasSelectionStore,
+  type CanvasSelection,
+} from "../canvas-selection-store";
 import {
   BOARD,
   BOARD_HTML,
@@ -33,6 +34,17 @@ import {
   type LiveBoards,
 } from "./live-board-test-support";
 import { titleOf } from "./live-board-title";
+import {
+  BOARD_WITH_ID,
+  boardElement,
+  boardFrames,
+  fieldOf,
+  fields,
+  holdEdits,
+  pageTexts,
+  retype,
+  retypeSaved,
+} from "./live-board-retype";
 
 vi.mock("@/components/comments/anchored-draft-send-to-chat", () => ({
   AnchoredDraftSendToChatSlot: () => null,
@@ -70,68 +82,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** `BOARD_HTML` with an id on its first element. */
-const BOARD_WITH_ID = '<main><p data-tid="first">One</p><p>Two</p></main>';
-
 async function openBoard(html: string): Promise<LiveBoards> {
   const boards = await openLiveBoards(session, { [BOARD]: html });
   boards.setCommenting(false);
   return boards;
-}
-
-/** The field whose text is `value`, once the board's text has been read. */
-async function fieldOf(
-  boards: LiveBoards,
-  value: string,
-): Promise<HTMLElement> {
-  await boards.until(() =>
-    expect(screen.getByDisplayValue(value)).toBeDefined(),
-  );
-  return screen.getByDisplayValue(value);
-}
-
-/** Double-clicks an element, types `after` over `before` and presses Enter. */
-async function retype(
-  boards: LiveBoards,
-  index: number,
-  before: string,
-  after: string,
-): Promise<void> {
-  boards.page(BOARD).doubleClick(index);
-  const field = await fieldOf(boards, before);
-  fireEvent.change(field, { target: { value: after } });
-  fireEvent.keyDown(field, { code: "Enter" });
-}
-
-const fields = () =>
-  screen.queryAllByRole("textbox", { name: "Edit element text" });
-
-/** A retype the computer has answered, which closes its field. */
-async function retypeSaved(
-  boards: LiveBoards,
-  index: number,
-  before: string,
-  after: string,
-): Promise<void> {
-  await retype(boards, index, before, after);
-  await boards.until(() => expect(fields()).toEqual([]));
-}
-
-/** The computer saves and answers each edit only when the test lets it. */
-function holdEdits(boards: LiveBoards): Array<() => Promise<void>> {
-  const held: Array<() => Promise<void>> = [];
-  session.editAnswer = (request) => {
-    const answer = createDeferred<EpicEditArtboardResponse>();
-    held.push(async () => answer.resolve(await boards.files.edit(request)));
-    return answer.promise;
-  };
-  return held;
-}
-
-function boardElement(): Element {
-  const board = document.querySelector(`[data-board="${BOARD}"]`);
-  if (board === null) throw new Error("no board");
-  return board;
 }
 
 /** The computer reports the board as `text`. */
@@ -139,9 +93,6 @@ async function report(boards: LiveBoards, text: string): Promise<void> {
   boards.files.write(BOARD, text);
   await boards.show(BOARD);
 }
-
-const pageTexts = (boards: LiveBoards): string[] =>
-  boards.page(BOARD).elements.map(({ text }) => text);
 
 const sentToPage = (boards: LiveBoards, method: string) =>
   boards
@@ -184,12 +135,12 @@ describe("a retyped text", () => {
 
     await boards.show(BOARD);
 
-    expect(iframesIn(boardElement())).toEqual([frame]);
+    expect(boardFrames()).toEqual([frame]);
   });
 
   it("moves a second text, sent before the first is answered, to the first one's version", async () => {
     const boards = await openBoard(BOARD_HTML);
-    const held = holdEdits(boards);
+    const held = holdEdits(session, boards);
 
     await retype(boards, 0, "One", "Uno more");
     await retype(boards, 1, "Two", "Dos");
@@ -225,13 +176,13 @@ describe("a retyped text", () => {
     expect(pageTexts(boards)).toEqual(["One", "Dos"]);
     for (const version of [changed, BOARD_WITH_ID, last]) {
       await report(boards, version);
-      expect(iframesIn(boardElement())).toEqual([frame]);
+      expect(boardFrames()).toEqual([frame]);
     }
   });
 
   it("leaves a field just opened on another element open, with the keyboard", async () => {
     const boards = await openBoard(BOARD_HTML);
-    const held = holdEdits(boards);
+    const held = holdEdits(session, boards);
     await retype(boards, 0, "One", "Uno more");
     await boards.until(() => expect(held).toHaveLength(1));
     boards.page(BOARD).doubleClick(1);
@@ -259,7 +210,7 @@ describe("a retyped text", () => {
   it("lets a comment and another text follow it without the board loading again", async () => {
     const boards = await openBoard(BOARD_HTML);
     const frame = onScreen(titleOf(BOARD));
-    const heldEdits = holdEdits(boards);
+    const heldEdits = holdEdits(session, boards);
     const heldComments: Array<() => void> = [];
     session.answer = (request) => {
       const answer = createDeferred<CreateCommentThreadResponse>();
@@ -293,7 +244,7 @@ describe("a retyped text", () => {
     expect(session.edits[1].servedSha256).toBe(
       sha256(boards.files.text(BOARD)),
     );
-    expect(iframesIn(boardElement())).toEqual([frame]);
+    expect(boardFrames()).toEqual([frame]);
   });
 
   it("is what Send to attaches before its version is reported", async () => {
@@ -318,7 +269,7 @@ describe("a retyped text", () => {
         viewTabId: "tab-1",
       },
       selected(),
-      undefined,
+      { source: undefined, authority: null },
       "",
     );
 
@@ -462,5 +413,79 @@ describe("a page waiting to replace one that shows a retyped text", () => {
     await boards.serveReplacement(BOARD);
 
     await boards.until(() => expect(onScreen(titleOf(BOARD))).toBe(restored));
+  });
+});
+
+describe("what Send to attaches for a retyped text after the board's reader changed", () => {
+  const scope = {
+    epicId: EPIC_ID,
+    artifactId: ARTIFACT_ID,
+    artifactTitle: "Canvas",
+    artifactType: "canvas",
+    hostId: HOST_ID,
+    viewTabId: "tab-1",
+  } as const;
+
+  /**
+   * A retype under a new fenced reader, which the page takes in at once. The
+   * selection it leaves is returned: a page that replaces this one clears it.
+   */
+  async function retypedUnderFencedReader(
+    boards: LiveBoards,
+  ): Promise<CanvasSelection> {
+    boards.files.readThroughNewFencedReader();
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+    await retypeSaved(boards, 0, "One", "Uno more");
+    await boards.show(BOARD);
+    const { selection } = useCanvasSelectionStore.getState();
+    if (selection === null) throw new Error("nothing is selected");
+    return selection;
+  }
+
+  /** The record Send to builds with no text read, under the board's reader now. */
+  function recordWithoutRead(boards: LiveBoards, selection: CanvasSelection) {
+    return canvasSelectionAnnotationRecord(
+      scope,
+      selection,
+      { source: undefined, authority: boards.files.authorityOf(BOARD) },
+      "",
+    );
+  }
+
+  it("uses the text kept while the board is read through the same reader", async () => {
+    const boards = await openBoard(BOARD_HTML);
+    const selection = await retypedUnderFencedReader(boards);
+
+    const saved = boards.files.text(BOARD);
+    expect(recordWithoutRead(boards, selection).elements).toMatchObject([
+      { sourceRange: { start: saved.indexOf("<p") } },
+    ]);
+  });
+
+  it("does not use the text kept under a fenced reader once the board is read through an unfenced one", async () => {
+    const boards = await openBoard(BOARD_HTML);
+    const selection = await retypedUnderFencedReader(boards);
+
+    boards.files.readThroughUnfencedReader();
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+
+    expect(() => recordWithoutRead(boards, selection)).toThrow(
+      "The artboard source is still loading. Try again.",
+    );
+  });
+
+  it("does not use the text kept under one fenced reader once the board is read through another", async () => {
+    const boards = await openBoard(BOARD_HTML);
+    const selection = await retypedUnderFencedReader(boards);
+
+    boards.files.readThroughNewFencedReader();
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+
+    expect(() => recordWithoutRead(boards, selection)).toThrow(
+      "The artboard source is still loading. Try again.",
+    );
   });
 });

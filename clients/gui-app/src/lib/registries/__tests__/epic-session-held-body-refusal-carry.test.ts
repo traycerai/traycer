@@ -27,7 +27,7 @@ afterEach(() => {
 
 function reopenHeldEditor(source: OpenEpicStoreHandle, artifactId: string) {
   const release = source.store.getState().acquireArtifactBodyLease(artifactId);
-  const unmount = source.observeMountedBody?.(artifactId);
+  const unmount = source.observeMountedBody?.(artifactId, "spec");
   const editor = registerRecordingBodyEditorHandoff(
     source,
     artifactId,

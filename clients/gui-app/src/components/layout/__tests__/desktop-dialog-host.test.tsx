@@ -1,4 +1,5 @@
 import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
@@ -94,6 +95,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   }),
 }));
 
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
 import { ReportIssueDialogHost } from "@/components/layout/dialogs/report-issue-dialog-host";
 
@@ -360,6 +362,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
     readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     getTeamChatAutoArchive: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -562,7 +565,9 @@ function createDirtyEpicHandle(
     bindingVersion: 0,
     installedArm: null,
     poolTaskStatus: null,
+    artifactRecordMode: null,
     poolTaskUnserved: null,
+    indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,
     poolReplacementReparentFailures: [],
     chatSnapshotIncompleteSeq: 0,
@@ -671,6 +676,8 @@ function createDirtyEpicHandle(
     preparePoolReplacementWrites: () => new Map(),
     pendingPoolReplacementAdoptions: () => [],
     retainWriteCommandSend: () => undefined,
+    dispatchLaneWrite: () => null,
+    laneWriteApplied: () => null,
     writeCommandSend: () => null,
     followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,
@@ -759,6 +766,7 @@ function createDirtyEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => !store.getState().isDirty,
     hotArtifactRoomIdsForTests: () => [],
+    ...INERT_ARTIFACT_RECORDS,
   };
 }
 

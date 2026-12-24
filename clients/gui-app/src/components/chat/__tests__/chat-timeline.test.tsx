@@ -1521,7 +1521,9 @@ describe("ChatTimeline row shares", () => {
     await flushFrame();
     expect(renderedSince(messages, before)).toEqual([]);
 
-    lastRowProps.get("message-1")?.nextStepActions?.onSend(NEXT_STEP_OPTION);
+    void lastRowProps
+      .get("message-1")
+      ?.nextStepActions?.onSend(NEXT_STEP_OPTION);
     expect(nextSend).toHaveBeenCalledWith(NEXT_STEP_OPTION);
     expect(firstSend).not.toHaveBeenCalled();
   });

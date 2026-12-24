@@ -37,10 +37,10 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type {
-  ChatRecordSummaryV110,
+  ChatRecordSummaryV116,
   ChatRecordWatermark,
 } from "@traycer/protocol/host/epic/chat-records";
-import { listChatRecordsResponseV115Schema } from "@traycer/protocol/host/epic/chat-records";
+import { listChatRecordsResponseV116Schema } from "@traycer/protocol/host/epic/chat-records";
 import { threadWritten } from "@/components/task-bots/chat-authority";
 import type {
   DeleteChatRequest,
@@ -257,7 +257,7 @@ interface MutationCall {
   readonly params: unknown;
 }
 
-type TestChatRecord = ChatRecordSummaryV110 & {
+type TestChatRecord = ChatRecordSummaryV116 & {
   readonly ownerEpoch: ChatRecordWatermark;
 };
 
@@ -289,13 +289,15 @@ interface RoutingFixture {
 }
 
 function record(overrides: Partial<TestChatRecord>): TestChatRecord {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: LOCAL.hostId,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -1253,8 +1255,8 @@ describe("remote archive and unarchive", () => {
         firstMessageAt: null,
       };
       fixture.remoteRecords.push(ownerSeed);
-      const apply = (row: typeof cloudB & { firstMessageAt?: number }) => {
-        const parsed = listChatRecordsResponseV115Schema.parse({
+      const apply = (row: typeof cloudB) => {
+        const parsed = listChatRecordsResponseV116Schema.parse({
           kind: "snapshot",
           publicationRedirectRevision: null,
           listStamp: null,

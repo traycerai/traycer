@@ -19,6 +19,7 @@ import {
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationSlice,
@@ -39,7 +40,10 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import type {
+  AdoptedCommand,
+  CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactRoomsSlice,
   ChatRetractions,
@@ -60,9 +64,26 @@ import {
 } from "../types";
 
 export interface PoolReplacementWriteEvidence {
-  readonly commandId: string;
+  /** The write as the fence listed it. */
+  readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly dispatch: "not-sent" | "sent-or-possibly-sent";
   readonly baseline: EpicWriteAdoptionProof | null;
+  /**
+   * How the write has ended since the fence, `null` while it is pending. Kept
+   * here once it ends, so it still orders the writes behind it at the swap
+   * after the person dismisses it.
+   */
+  readonly ended: Exclude<
+    CommandRecord<EpicWriteCommandIntent>["state"],
+    "pending"
+  > | null;
+  /**
+   * For a lane write, the values its proof confirms earlier writes committed
+   * (`LaneAdoptionProof.confirmedTargets`), whether or not it can carry: if
+   * it commits after the fence, they pass to the writes behind it with its
+   * own target.
+   */
+  readonly confirmed: readonly (string | number | null)[];
 }
 
 export interface SnapshotFetchError {
@@ -517,6 +538,14 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
  */
 export type PoolTaskUnserved = "lanes" | "task";
 
+export interface ArtifactRecordMode {
+  readonly pair: EpicArtifactPair;
+  readonly authorityEpoch: string;
+  readonly replicaGeneration: number;
+  /** The matched subscription cycle within this runtime. */
+  readonly cycle: number;
+}
+
 /**
  * Everything the three planes publish, as one object.
  *
@@ -528,6 +557,7 @@ export type PoolTaskUnserved = "lanes" | "task";
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
+  readonly artifactRecordMode: ArtifactRecordMode | null;
   /** Lead snapshot publication only. Removed before applying the store patch. */
   readonly snapshotAppliedAt?: number;
   /** Viewer generation whose full chat-record answer reached this worker. */

@@ -5,9 +5,11 @@ import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { dirname, join } from "node:path";
+import { readLinuxBootId } from "@traycer/protocol/config/boot-id";
 import { windowsRenameRetryDelayMs } from "@traycer/protocol/config/credentials-fs";
 import {
   isProcessStartIdentity,
+  processStartIdentityBootId,
   type ProcessStartIdentity,
 } from "@traycer/protocol/host/lifecycle";
 import {
@@ -929,6 +931,7 @@ export function lockHolderLivenessGivenPublisher(
   holder: LockMetadata,
   publisher: ProcessIdentityVerdict,
 ): ProcessIdentityVerdict {
+  if (holderIsFromAnotherBoot(holder)) return "dead";
   if (publisher === "alive-same" || publisher === "indeterminate") {
     return publisher;
   }
@@ -939,6 +942,18 @@ export function lockHolderLivenessGivenPublisher(
     return publisher;
   }
   return holder.retainOnPublisherDeath === true ? "indeterminate" : publisher;
+}
+
+/**
+ * Linux only: whether the holder names another boot. Its process group went
+ * with that boot too, and an unrelated one may carry the number now.
+ */
+function holderIsFromAnotherBoot(holder: LockMetadata): boolean {
+  const identity = holder.processStartIdentity;
+  if (identity === null) return false;
+  const held = processStartIdentityBootId(identity);
+  const current = readLinuxBootId();
+  return held !== null && current !== null && held !== current;
 }
 
 function probeProcessGroupLiveness(

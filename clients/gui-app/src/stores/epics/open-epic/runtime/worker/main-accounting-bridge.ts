@@ -71,7 +71,11 @@ export interface MainAccountingBridge {
    * module knowing about the rest of the vocabulary.
    */
   handle(event: WorkerToMainEvent): boolean;
-  /** Deregister the books, for a worker that died without saying so. */
+  /**
+   * Retire the port, for a worker that died without saying so or is being
+   * torn down: deregister its books, and end what the main thread charges
+   * through it, whether or not the worker ever registered. Idempotent.
+   */
   dispose(): void;
 }
 
@@ -82,6 +86,12 @@ export function createMainAccountingBridge(options: {
 }): MainAccountingBridge {
   let cache: RuntimeAccountingSnapshot = NO_SNAPSHOT;
   let registered = false;
+  /**
+   * Whether the port is retired: by the worker's own deregistration or by
+   * `dispose`, and not since registered again. Retired once per registration,
+   * so neither teardown repeats the other.
+   */
+  let portRetired = false;
   /**
    * A demote was dispatched and this runtime has reported NOTHING since.
    *
@@ -124,6 +134,7 @@ export function createMainAccountingBridge(options: {
           if (event.registered) {
             cache = event.snapshot ?? NO_SNAPSHOT;
             registered = true;
+            portRetired = false;
             options.port.registerBooks({
               materializedRoomIds: () => cache.materializedRoomIds,
               measureRootBytes: () => cache.rootBytes,
@@ -184,6 +195,7 @@ export function createMainAccountingBridge(options: {
           cache = NO_SNAPSHOT;
           if (registered) {
             registered = false;
+            portRetired = true;
             options.port.unregisterBooks();
           }
           return true;
@@ -243,8 +255,13 @@ export function createMainAccountingBridge(options: {
 
     dispose(): void {
       cache = NO_SNAPSHOT;
-      if (!registered) return;
+      if (portRetired) return;
+      portRetired = true;
       registered = false;
+      // Even with no books registered: the main thread charges the task's
+      // artifact index store through this port from the moment the handle is
+      // published, before the worker has said anything, and a worker that
+      // dies first must still end that charge.
       options.port.unregisterBooks();
     },
   };

@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { SandboxSetupFix } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
+import type { UseSetupBuildInput } from "@/hooks/sandbox-setup/use-sandbox-setup-build-actions";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { formatRelativeTimestamp } from "@/lib/relative-time";
 import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
@@ -38,11 +39,6 @@ const shownAtOnce = 5;
  */
 const listColumns =
   "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-3 @min-[40rem]/setup:grid-cols-[auto_minmax(max-content,1fr)_minmax(0,5fr)_auto_auto_auto]";
-
-export interface UseSetupBuildInput {
-  readonly buildId: string;
-  readonly turnOnCount: number;
-}
 
 export interface SandboxSetupUseBuild {
   readonly start: (input: UseSetupBuildInput) => void;
@@ -176,6 +172,7 @@ const outcomes: Readonly<
   failed: { tone: "destructive", name: "Failed", tagged: true },
   replaced: { tone: "quiet", name: "Replaced", tagged: true },
   stopped: { tone: "quiet", name: "Stopped", tagged: false },
+  cancelled: { tone: "quiet", name: "Cancelled", tagged: true },
 };
 
 interface BuildRowProps {

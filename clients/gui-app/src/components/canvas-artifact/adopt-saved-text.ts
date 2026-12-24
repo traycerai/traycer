@@ -7,6 +7,7 @@ import {
   recordInsertedId,
   type BoardFile,
 } from "@/lib/comments/board-file-order";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import {
   boardTextAfter,
@@ -52,6 +53,9 @@ export async function adoptSavedText(
   // A page of the changed file can be there before the answer.
   if (servedSha256 === sha256After) return;
   const file = { artifactId, boardPath, servedSha256 };
+  // The text is read through the shown page's source, and stands only under
+  // that source's authority.
+  const authority = canvasSourceAuthority(shown.source);
   const textAfter = await readBoardText(queryClient, file, [shown]).then(
     (before) => boardTextAfter(before, saved),
     () => null,
@@ -81,8 +85,17 @@ export async function adoptSavedText(
     revisions.addUnshown(boardPath, saved);
     return;
   }
-  recordInsertedId(file, servedSha256, { shifts, sha256After, textAfter });
-  revisions.adopt(boardPath, { sha256: sha256After, text: textAfter });
+  recordInsertedId(file, servedSha256, {
+    shifts,
+    sha256After,
+    textAfter,
+    authority,
+  });
+  revisions.adopt(boardPath, {
+    sha256: sha256After,
+    text: textAfter,
+    authority,
+  });
   moveSelection(file, sha256After);
   void readSelectedAgain(page.bridge, file, tid);
 }

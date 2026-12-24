@@ -76,12 +76,13 @@ export function approvedSetupFailed(platform: PlatformSetupSettings): boolean {
   if (approved === null || approved.versionId === running?.versionId)
     return false;
   const build = approvedSetupBuild(platform);
-  return build?.state === "failed" && build.failureKind !== "replaced";
+  return build !== undefined && setupBuildOutcome(build) === "failed";
 }
 
 type SetupImageStatus =
   | { readonly kind: "not-set-up" }
   | { readonly kind: "failed" }
+  | { readonly kind: "cancelled" }
   | { readonly kind: "building"; readonly startedAt: number | null }
   | { readonly kind: "ready"; readonly builtAt: number | null };
 
@@ -92,15 +93,15 @@ export function setupImageStatus(
   const { approved, running } = platform.settings;
   if (approved === null) return { kind: "not-set-up" };
   const build = approvedSetupBuild(platform);
-  if (build?.state === "queued" || build?.state === "running")
-    return { kind: "building", startedAt: build.startedAt };
-  if (approvedSetupFailed(platform)) return { kind: "failed" };
-  const built =
-    approved.versionId === running?.versionId ||
-    build?.state === "built" ||
-    build?.state === "nothing-new";
-  // An approval is listed a moment before its build is.
-  if (!built) return { kind: "building", startedAt: null };
+  const outcome = build === undefined ? null : setupBuildOutcome(build);
+  if (outcome === "queued" || outcome === "building")
+    return { kind: "building", startedAt: build?.startedAt ?? null };
+  if (approved.versionId !== running?.versionId) {
+    if (outcome === "failed" || outcome === "cancelled")
+      return { kind: outcome };
+    // An approval is listed a moment before its build is.
+    if (outcome !== "built") return { kind: "building", startedAt: null };
+  }
   const image = platform.runningBuild ?? build;
   return { kind: "ready", builtAt: image?.imageCreatedAt ?? null };
 }
@@ -111,7 +112,8 @@ export type SetupBuildOutcome =
   | "built"
   | "failed"
   | "replaced"
-  | "stopped";
+  | "stopped"
+  | "cancelled";
 
 /** A failure of a kind this app does not know is an ordinary failure. */
 export function setupBuildOutcome(build: SandboxSetupBuild): SetupBuildOutcome {
@@ -129,6 +131,8 @@ export function setupBuildOutcome(build: SandboxSetupBuild): SetupBuildOutcome {
           return "replaced";
         case "stopped":
           return "stopped";
+        case "cancelled":
+          return "cancelled";
         case "script":
         case "platform":
         case null:

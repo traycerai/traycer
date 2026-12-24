@@ -5,6 +5,8 @@ import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { EnvironmentHostRead } from "@/hooks/environment/use-environment-host-read-query";
 import { createReferenceHostClient } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
@@ -739,6 +741,29 @@ vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
     _enabled: boolean,
   ) => ({ lastEvent: null }),
 }));
+/** What the chat answered the setup card's ask. */
+const setupAsk = vi.hoisted(() => ({
+  answer: undefined as boolean | Promise<boolean> | undefined,
+}));
+// The setup card's own cases cover the card; here it only asks its chat to send.
+vi.mock("@/components/sandbox-setup/stamped-sandbox-setup-proposal", () => ({
+  StampedSandboxSetupProposal: (props: {
+    readonly nextStepActions: NextStepActionHandler | null;
+  }) => (
+    <button
+      type="button"
+      onClick={() => {
+        setupAsk.answer = props.nextStepActions?.onSend({
+          id: "fix",
+          prompt: "Fix the setup.",
+          file: SETUP_BUILD_LOG,
+        });
+      }}
+    >
+      Ask with a file
+    </button>
+  ),
+}));
 vi.mock("@/hooks/epic/use-task-sandbox-end", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/epic/use-task-sandbox-end")>();
@@ -1453,7 +1478,6 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
-  taskArtifactIds,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import {
   __getChatSessionRegistryForTests,
@@ -2958,6 +2982,36 @@ function sendToPersonAssistantMessage(): Message {
     messageId: "send-to-person-msg",
     blocks,
     turnId: "turn-send-to-person",
+  };
+}
+
+const SETUP_BUILD_LOG = {
+  id: "setup-build-log",
+  hash: "a".repeat(64),
+  fileName: "build-log.txt",
+  mediaType: "text/plain",
+  size: 129,
+  uploadState: null,
+};
+
+/** A finished turn that proposed a sandbox setup. */
+function setupProposalAssistantMessage(): Message {
+  const base = nextStepsAssistantMessage();
+  if (base.role !== "assistant") throw new Error("expected an assistant row");
+  return {
+    ...base,
+    blocks: [
+      toolCallBlockSchema.parse({
+        type: "tool_call",
+        blockId: "propose-block",
+        status: "completed",
+        timestamp: 2,
+        startedAt: 1,
+        toolName: "Propose",
+        error: null,
+        sandboxSetupProposal: sandboxSetupProposalStamp,
+      }),
+    ],
   };
 }
 
@@ -13957,10 +14011,12 @@ describe("<ChatTile />", () => {
         chatId: BOT_ID,
         title: "The bot",
         chatKind: "bot",
+        parentKind: "none",
       };
       const child: KindedRecord = {
         ...chatStarterRecord(null),
         parentChatId: BOT_ID,
+        parentKind: "chat",
         revision,
         ...(chatKind === null ? {} : { chatKind }),
       };
@@ -13995,7 +14051,6 @@ describe("<ChatTile />", () => {
         classifiableChat(row),
         censusOf({
           chatIds: Object.keys(state.chats.byId),
-          artifactIds: taskArtifactIds(state),
           uncheckedChatIds: [],
         }),
       );
@@ -15044,6 +15099,42 @@ describe("<ChatTile />", () => {
             },
             { type: "text", text: " all" },
           ],
+        },
+      ],
+    });
+  });
+
+  it("sends the file a step carries after its prompt", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), setupProposalAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+
+    fireEvent.click(getButtonContainingText("Ask with a file"));
+
+    expect(setupAsk.answer).toBe(true);
+    expect(chatHarness.sent).toHaveLength(1);
+    const frame = chatHarness.sent[0];
+    if (frame.kind !== "send") throw new Error("expected send frame");
+    expect(frame.content).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Fix the setup." }],
+        },
+        {
+          type: "paragraph",
+          content: [{ type: "fileAttachment", attrs: SETUP_BUILD_LOG }],
         },
       ],
     });
@@ -20016,6 +20107,34 @@ describe("<ChatTile />", () => {
     fireEvent.click(implementButton);
     expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
     expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("answers a setup card's ask once the person has confirmed the send", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    stageChatWorktreeDraft("/wt/a");
+    renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), setupProposalAssistantMessage()],
+        activeTurn: null,
+        managedCommands: [runningShellOnProject()],
+      });
+    });
+
+    fireEvent.click(getButtonContainingText("Ask with a file"));
+
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(setupAsk.answer).toBeInstanceOf(Promise);
+
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+    await expect(setupAsk.answer).resolves.toBe(true);
+    expect(chatHarness.sent).toHaveLength(1);
   });
 
   it("re-discloses the next send while the draft stays staged after a deferral", async () => {

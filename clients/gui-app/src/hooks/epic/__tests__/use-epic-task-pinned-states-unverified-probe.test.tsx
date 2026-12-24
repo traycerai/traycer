@@ -104,7 +104,10 @@ const transport = vi.hoisted(() => {
   return state;
 });
 
-vi.mock("@/lib/registries/epic-session-registry", () => ({
+vi.mock("@/lib/registries/epic-session-registry", async () => ({
+  ...(
+    await import("@/lib/registries/test-support/session-controller-load-stubs")
+  ).EPIC_SESSION_REGISTRY_LOAD_STUBS,
   useLocalHomedOpenEpicIds: () => registryState.localHomedEpicIds,
   useLocalHomedOpenEpicHostIds: () => registryState.localHomedByHost,
 }));

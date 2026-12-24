@@ -2758,6 +2758,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       store: {
         read: async () => rowKey,
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: () => {
           pqReadStarted.resolve();
           return pqRead.promise;
@@ -2844,6 +2845,7 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
       store: {
         read: async () => rowKey,
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: () => {
           pqReadStarted.resolve();
           return pqRead.promise;
@@ -3038,6 +3040,7 @@ describe("DesktopHostFleetSource rechecks one scope after admitting the other", 
         store: {
           read: async (hostId) => staticKeyHex(hostId),
           pin: async (_hostId, publicKey) => publicKey,
+          readAllPq: () => Promise.reject(new Error("no shared reading")),
           readPq: (hostId) => {
             if (!holdTeamRead || hostId !== "team-host") {
               return Promise.resolve(null);
@@ -3405,6 +3408,7 @@ describe("a bearer read overtaken by a newer push", () => {
       store: {
         read: async (hostId) => staticKeyHex(hostId),
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: (hostId) => {
           if (!holdKeyedRead || hostId !== "keyed-host") {
             return Promise.resolve(null);
@@ -3511,6 +3515,7 @@ describe("a registry read that completes while a push is turned away or admitted
       store: {
         read: async (hostId) => staticKeyHex(hostId),
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: (hostId) => {
           if (hostId !== "keyed-host") return Promise.resolve(null);
           pinReadStarted.resolve();
@@ -4681,6 +4686,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
       store: {
         read: async () => staticKeyHex("original"),
         pin: async (_hostId, key) => key,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: async () => null,
         pinPq: async (_hostId, _publicKey, key) => key,
         describeLocation: () => "test host-key pins",

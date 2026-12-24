@@ -16,6 +16,7 @@ import type {
   StampFailure,
   StampInsertion,
 } from "@/lib/comments/element-stamp";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { NEEDS_NEW_PICK } from "./artboard-edit-refusals";
 import {
@@ -134,6 +135,10 @@ function stampOf(
 ): ElementStamp {
   const { picked, elementId, pressed, page, tried } = stamped;
   const { boardPath } = picked;
+  // Text this stamp derives stands only while the board is read under the
+  // authority it was pressed under; under another, its readers set it aside
+  // for the file.
+  const authority = canvasSourceAuthority(pressed.source);
   let disowned = false;
   let insertedOn: string | null = null;
   /**
@@ -170,6 +175,7 @@ function stampOf(
       shifts: [splice],
       sha256After: after.sha256,
       textAfter: after.text,
+      authority,
     });
     const frame = registry.get(boardPath);
     if (frame.sha256 !== before.servedSha256 || !isLive(page, frame)) return;
@@ -181,7 +187,7 @@ function stampOf(
       .then((shifted) => {
         if (!shifted) disown();
       });
-    revisions.adopt(boardPath, after);
+    revisions.adopt(boardPath, { ...after, authority });
     moveSelection(before, after.sha256);
   };
   const insertion = async (): Promise<StampInsertion | StampFailure> => {
@@ -193,7 +199,7 @@ function stampOf(
     let current = tried;
     if (current?.servedSha256 !== servedSha256) {
       const read =
-        insertedText(before, servedSha256) ??
+        insertedText(before, servedSha256, authority) ??
         (await readBoardText(queryClient, before, [
           registry.get(boardPath),
           pressed,

@@ -29,7 +29,10 @@ import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { cloudChatRoles } from "@/components/task-bots/task-panel/cloud-chat-roles";
+import {
+  cloudChatRoles,
+  heldParentKindIn,
+} from "@/components/task-bots/task-panel/cloud-chat-roles";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 import {
   publicationTargetMap,
@@ -51,7 +54,6 @@ import {
 import {
   classifiableChat,
   settledTaskChatRole,
-  taskArtifactIds,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
@@ -424,14 +426,12 @@ function classifyCloudChats(
   const localChatIds = projection?.chats.allIds ?? EMPTY_IDS;
   const classified: ClassifiedChat[] = [];
   // Classify cloud rows BEFORE unfolding folded viewer copies, using the full
-  // authorized cloud response and live + deleted artifact ids (null before snapshot).
-  const artifactIds =
-    projection === null || !projection.snapshotLoaded
-      ? null
-      : taskArtifactIds(projection);
+  // authorized cloud response and the parent kinds the task's own record list
+  // states.
   const cloudRoles = cloudChatRoles({
     rows: allCloudRows,
-    artifactIds,
+    heldParentKind:
+      projection === null ? () => null : heldParentKindIn(projection.chats),
     ownChatIds: localChatIds,
   });
   const unfoldedKeys = new Set(

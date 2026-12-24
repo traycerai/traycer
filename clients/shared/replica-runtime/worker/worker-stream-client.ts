@@ -14,6 +14,7 @@
  * predecessor's frames arriving at a live successor; a throw here would be an
  * unhandled error inside a `message` listener with no route back to anyone.
  */
+import type { EpicStateDeclarationSession } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -51,6 +52,7 @@ export type StreamProxyEmit = (
 
 export interface WorkerStreamClientHandle {
   readonly client: IStreamClient<HostStreamRpcRegistry>;
+  hasStatusSelectionProof(): boolean;
   /**
    * A frame from main, for one session. Validated before delivery and dropped
    * (with its reason) if the payload is not bytes or the session is gone.
@@ -60,6 +62,7 @@ export interface WorkerStreamClientHandle {
   deliverStatus(transition: StreamProxyStatus): void;
   /** The per-session negotiated version, pushed before its status. */
   deliverSessionVersion(streamId: number, version: SchemaVersion | null): void;
+  deliverStateDeclaration(streamId: number): void;
   /** Client-wide versions, support and the doc arm. */
   deliverManifest(manifest: StreamProxyManifest): void;
   /** The last manifest main pushed, or `null` before the first. */
@@ -79,6 +82,7 @@ interface ProxiedSession {
   readonly deliverFrame: ServerFrameHandler;
   deliverStatus(transition: StreamProxyStatus): void;
   setVersion(version: SchemaVersion | null): void;
+  noteStateDeclaration(): void;
   /** Re-reads a params provider, if this session has one, and returns it. */
   readParams(): { readonly has: boolean; readonly params: unknown };
   markClosed(): void;
@@ -94,11 +98,13 @@ export function createWorkerStreamClient(
   const manifestListeners = new Set<() => void>();
   let lastManifest: StreamProxyManifest | null = null;
   let nextStreamId = 1;
+  let currentStatus: { streamId: number; cycle: number } | null = null;
 
   function open<Method extends keyof HostStreamRpcRegistry & string>(
     method: Method,
     readParams: () => unknown,
     withParamsProvider: boolean,
+    requiredStateVersion: SchemaVersion | undefined,
   ): IStreamSession {
     const streamId = nextStreamId;
     nextStreamId += 1;
@@ -111,7 +117,12 @@ export function createWorkerStreamClient(
     let openRequestSent = false;
     let closed = false;
 
-    const session: IStreamSession = {
+    let stateDeclarations = 0;
+    let stateRedeclareHandler: (() => void) | null = null;
+    const session: EpicStateDeclarationSession = {
+      onStateRedeclare(handler): void {
+        stateRedeclareHandler = handler;
+      },
       sendClientFrame(envelope, binaryPayload): void {
         if (closed) return;
         const prepared =
@@ -157,6 +168,7 @@ export function createWorkerStreamClient(
         if (closed) return;
         closed = true;
         sessions.delete(streamId);
+        if (currentStatus?.streamId === streamId) currentStatus = null;
         emit({ kind: "stream/close", stream: { streamId } }, NO_TRANSFER);
       },
     };
@@ -175,6 +187,10 @@ export function createWorkerStreamClient(
       setVersion: (version) => {
         negotiated = version;
       },
+      noteStateDeclaration: () => {
+        stateDeclarations += 1;
+        if (stateDeclarations > 1) stateRedeclareHandler?.();
+      },
       readParams: () =>
         withParamsProvider
           ? { has: true, params: readParams() }
@@ -188,7 +204,16 @@ export function createWorkerStreamClient(
     emit(
       {
         kind: "stream/open",
-        open: { streamId, method, params: readParams(), withParamsProvider },
+        open: {
+          streamId,
+          method,
+          params: readParams(),
+          withParamsProvider,
+          requiredStateVersion,
+          ...(requiredStateVersion !== undefined && currentStatus !== null
+            ? { stateSelectionCycle: currentStatus.cycle }
+            : {}),
+        },
       },
       NO_TRANSFER,
     );
@@ -200,7 +225,7 @@ export function createWorkerStreamClient(
       method: Method,
       params: ParamsOf<HostStreamRpcRegistry, Method>,
     ): IStreamSession {
-      return open(method, () => params, false);
+      return open(method, () => params, false, undefined);
     },
     subscribeWithParamsProvider<
       Method extends keyof HostStreamRpcRegistry & string,
@@ -208,12 +233,37 @@ export function createWorkerStreamClient(
       method: Method,
       paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
     ): IStreamSession {
-      // `null`, and it has to be: the negotiation happens on MAIN, and this
-      // provider runs here in the worker so its value can be pushed across
-      // ahead of a re-declare (`StreamProxyOpen.withParamsProvider`). Every
-      // method this proxy carries is single-major, so no consumer of the
-      // argument is reachable through it - see `StreamParamsProvider`.
-      return open(method, () => paramsProvider(null), true);
+      if (method === "epic.state.subscribe") {
+        // The state open shape varies by major. Main picks the candidate for
+        // the actual wire version, including after re-declare.
+        return open(
+          method,
+          () => ({
+            state1: paramsProvider({ major: 1, minor: 0 }),
+            state2: paramsProvider({ major: 2, minor: 0 }),
+          }),
+          true,
+          undefined,
+        );
+      }
+      // Other proxied methods have a single supported major.
+      return open(method, () => paramsProvider(null), true, undefined);
+    },
+    subscribeWithParamsProviderAtVersion<
+      Method extends keyof HostStreamRpcRegistry & string,
+    >(
+      method: Method,
+      schemaVersion: SchemaVersion,
+      paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+    ): IStreamSession {
+      if (method !== "epic.state.subscribe")
+        throw new Error(`The worker cannot pin stream method '${method}'`);
+      return open(
+        method,
+        () => paramsProvider(schemaVersion),
+        true,
+        schemaVersion,
+      );
     },
     getMethodSchemaVersion<Method extends keyof HostStreamRpcRegistry & string>(
       method: Method,
@@ -227,20 +277,30 @@ export function createWorkerStreamClient(
 
   return {
     client,
+    hasStatusSelectionProof: () => currentStatus !== null,
     deliverFrame(frame): void {
       const parsed = parseStreamProxyFrame(frame);
       if (!parsed.ok) {
         onReject(`stream/frame rejected: ${parsed.reason}`);
         return;
       }
-      sessions
-        .get(parsed.frame.streamId)
-        ?.deliverFrame(parsed.frame.envelope, parsed.frame.binaryPayload);
-    },
-    deliverStatus(transition): void {
-      const { streamId } = transition;
+      const { streamId, envelope, binaryPayload } = parsed.frame;
       const entry = sessions.get(streamId);
       if (entry === undefined) return;
+      if (frame.selectionCycle !== undefined) {
+        if (currentStatus?.streamId === streamId) currentStatus = null;
+        if (frame.selectionCycle !== null)
+          currentStatus = { streamId, cycle: frame.selectionCycle };
+      }
+      entry.deliverFrame(envelope, binaryPayload);
+    },
+    deliverStatus(transition): void {
+      const { streamId, selectionCycle } = transition;
+      const entry = sessions.get(streamId);
+      if (entry === undefined) return;
+      if (currentStatus?.streamId === streamId) currentStatus = null;
+      if (selectionCycle !== undefined)
+        currentStatus = { streamId, cycle: selectionCycle };
       entry.deliverStatus(transition);
       // A status transition is when a re-declare becomes imminent, so it is
       // where a params provider is re-read. Pushed AFTER the handler runs: the
@@ -256,6 +316,9 @@ export function createWorkerStreamClient(
     deliverSessionVersion(streamId, version): void {
       sessions.get(streamId)?.setVersion(version);
     },
+    deliverStateDeclaration(streamId): void {
+      sessions.get(streamId)?.noteStateDeclaration();
+    },
     deliverManifest(manifest): void {
       lastManifest = manifest;
       for (const listener of [...manifestListeners]) listener();
@@ -268,6 +331,7 @@ export function createWorkerStreamClient(
       };
     },
     disposeAll(): void {
+      currentStatus = null;
       const outstanding = [...sessions.entries()];
       sessions.clear();
       for (const [streamId, entry] of outstanding) {

@@ -14,7 +14,6 @@ import {
   useChatArchiveVisibility,
   useChatFilter,
   useMainPanelCollapsed,
-  type ArtifactFilter,
   type ChatFilter,
 } from "../left-panel-store";
 import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
@@ -121,7 +120,6 @@ interface PersistedLeftPanelState {
     readonly panelSectionWeightsByPanelId: Readonly<Record<string, number>>;
     readonly chatFilterByEpicId: Readonly<Record<string, ChatFilter>>;
     readonly chatArchiveVisibilityByEpicId: Readonly<Record<string, string>>;
-    readonly artifactFilterByEpicId: Readonly<Record<string, ArtifactFilter>>;
   };
   readonly version: number;
 }
@@ -147,7 +145,6 @@ function resetStore(): void {
     acknowledgedRootCreatePendingByEpicPanel: {},
     chatFilterByEpicId: {},
     chatArchiveVisibilityByEpicId: {},
-    artifactFilterByEpicId: {},
   });
 }
 
@@ -262,7 +259,6 @@ describe("useLeftPanelStore", () => {
         panelSectionWeightsByPanelId: {},
         chatFilterByEpicId: {},
         chatArchiveVisibilityByEpicId: {},
-        artifactFilterByEpicId: {},
         chatSortByEpicId: {},
         artifactSortByEpicId: {},
       },
@@ -549,33 +545,21 @@ describe("useLeftPanelStore", () => {
     );
   });
 
-  it("persists active chat and artifact filters set through actions", () => {
+  it("persists an active chat ownership filter", () => {
     act(() => {
       useLeftPanelStore.getState().setChatOwnership("epic-a", "others");
-      useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 1);
-      useLeftPanelStore.getState().toggleArtifactKind("epic-a", "ticket");
-      useLeftPanelStore.getState().setArtifactRead("epic-a", "unread");
     });
 
-    const persisted = readPersistedLeftPanelState();
-    expect(persisted.state.chatFilterByEpicId).toEqual({
+    expect(readPersistedLeftPanelState().state.chatFilterByEpicId).toEqual({
       "epic-a": { ownership: "others" },
-    });
-    expect(persisted.state.artifactFilterByEpicId).toEqual({
-      "epic-a": { statuses: [1], kinds: ["ticket"], read: "unread" },
     });
   });
 
-  it("reads a persisted tui origin chat filter as inactive and restores artifact filters", async () => {
+  it("reads a persisted tui origin chat filter as inactive", async () => {
     window.localStorage.setItem(
       PERSIST_KEY,
       JSON.stringify({
-        state: {
-          chatFilterByEpicId: { "epic-a": { origin: "tui" } },
-          artifactFilterByEpicId: {
-            "epic-a": { statuses: [1], kinds: ["ticket"], read: "unread" },
-          },
-        },
+        state: { chatFilterByEpicId: { "epic-a": { origin: "tui" } } },
         version: 1,
       }),
     );
@@ -585,20 +569,37 @@ describe("useLeftPanelStore", () => {
     const { result } = renderHook(() => useChatFilter("epic-a"));
     expect(result.current).toEqual({ ownership: CHAT_OWNERSHIP.All });
     expect(isChatFilterActive(result.current)).toBe(false);
-    expect(
-      useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"],
-    ).toEqual({ statuses: [1], kinds: ["ticket"], read: "unread" });
   });
 
-  it("does not persist filters that toggle back to inactive", () => {
-    act(() => {
-      useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 1);
-      useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 1);
-    });
+  it("keeps the stored artifact sort and drops the retired filter on an ordinary save", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          artifactFilterByEpicId: {
+            "epic-a": { statuses: [1], kinds: ["ticket"] },
+          },
+          artifactSortByEpicId: {
+            "epic-a": { field: "name", direction: "asc" },
+          },
+        },
+        version: 1,
+      }),
+    );
 
-    const persisted = readPersistedLeftPanelState();
-    expect(persisted.state.chatFilterByEpicId).toEqual({});
-    expect(persisted.state.artifactFilterByEpicId).toEqual({});
+    await useLeftPanelStore.persist.rehydrate();
+    expect(useLeftPanelStore.getState().artifactSortByEpicId["epic-a"]).toEqual(
+      {
+        field: "name",
+        direction: "asc",
+      },
+    );
+
+    useLeftPanelStore.getState().setChatOwnership("epic-a", "others");
+
+    expect(readPersistedLeftPanelState().state).not.toHaveProperty(
+      "artifactFilterByEpicId",
+    );
   });
 
   it("matches viewer ownership for Mine and Others", () => {

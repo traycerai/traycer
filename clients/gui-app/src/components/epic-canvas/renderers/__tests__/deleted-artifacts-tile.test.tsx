@@ -132,6 +132,19 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/host/use-host-query")>();
   const cachedHostQuery = actual.useHostQuery;
+  // One answer per list, as the query cache keeps it: a new object on every
+  // render would read as a new answer each time.
+  let legacyPage: {
+    readonly source: "legacy";
+    readonly entries: readonly DeletedArtifactEntry[];
+    readonly nextCursor: null;
+  } | null = null;
+  const legacyPageOf = (entries: readonly DeletedArtifactEntry[]) => {
+    if (legacyPage === null || legacyPage.entries !== entries) {
+      legacyPage = { source: "legacy", entries, nextCursor: null };
+    }
+    return legacyPage;
+  };
   const fakeHostQuery = (args: {
     readonly method: string;
     readonly params: Record<string, unknown>;
@@ -167,11 +180,7 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     }
     if (args.method === "epic.deletedArtifacts.list") {
       return {
-        data: {
-          source: "legacy",
-          entries: state.entries,
-          nextCursor: null,
-        },
+        data: legacyPageOf(state.entries),
         isLoading: state.loading,
         isError: state.error,
         refetch: () => state.refetchCalls.push(args.method),
@@ -715,6 +724,7 @@ describe("<DeletedArtifactsTile />", () => {
       name: "Quarterly numbers",
       object: { ...FILE_OBJECT, status: "published" },
       readSpan: ANY_FUNCTION,
+      guard: null,
       toolbarControls: null,
     });
   });

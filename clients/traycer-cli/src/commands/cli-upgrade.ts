@@ -11,6 +11,7 @@ import {
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { flushFile, flushRename } from "../installer/flush-tree";
 import { hashFileSha256 } from "../installer/sha256";
 import { downloadToFile } from "../registry/fetch-resource";
 import {
@@ -797,7 +798,11 @@ async function replaceLiveBinary(
       environment: opts.environment,
       expectedSha256: expectedSha256 !== null,
     });
+    // This program starts everything else, so it never takes the live name
+    // before its bytes are on the disk.
+    await flushFile(opts.stagedBinaryPath);
     await rename(opts.stagedBinaryPath, opts.livePath);
+    await flushRename(dirname(opts.livePath));
     opts.logger.info("CLI upgrade live binary replacement succeeded", {
       environment: opts.environment,
       strategy: "rename",
@@ -916,6 +921,7 @@ async function publishVerifiedCopy(opts: {
         exitCode: 1,
       });
     }
+    await flushFile(publishPath);
   } catch (prepareErr) {
     if (prepareErr instanceof CliError) throw prepareErr;
     await safeUnlink(publishPath, opts.environment, opts.logger);
@@ -953,6 +959,7 @@ async function publishVerifiedCopy(opts: {
 
   try {
     await rename(publishPath, opts.livePath);
+    await flushRename(liveDir);
   } catch (publishErr) {
     const publishCode = errnoCodeOf(publishErr);
     await safeUnlink(publishPath, opts.environment, opts.logger);
