@@ -104,17 +104,22 @@ export type JiraAppState = z.infer<typeof jiraAppStateSchema>;
 export const jiraAppResponseSchema = lazySchema(() =>
   z.strictObject({ jiraApp: jiraAppStateSchema }),
 );
-/** Strip additive fields when reading the unversioned session response. */
+/**
+ * Strip additive fields when reading the unversioned session response. A bot
+ * whose state this build cannot read is `unavailable` to it, and that one alone.
+ */
 export const jiraAppResponseReaderSchema = lazySchema(() =>
   z.object({
-    jiraApp: z.discriminatedUnion("state", [
-      unavailableSchema.strip(),
-      noneSchema.strip(),
-      creatingSchema.strip(),
-      installSchema.strip(),
-      confirmSchema.strip(),
-      connectedSchema.strip(),
-    ]),
+    jiraApp: z
+      .discriminatedUnion("state", [
+        unavailableSchema.strip(),
+        noneSchema.strip(),
+        creatingSchema.strip(),
+        installSchema.strip(),
+        confirmSchema.strip(),
+        connectedSchema.strip(),
+      ])
+      .catch({ state: "unavailable" }),
   }),
 );
 export type JiraAppResponse = z.infer<typeof jiraAppResponseSchema>;
@@ -199,10 +204,18 @@ export const JIRA_APP_COPY = {
   adding: (bot: string) => `Add ${bot} to Jira`,
   creating: "Getting Atlassian's page ready",
   install: "Press Get app and Install on Atlassian's page",
-  /** To someone who can't change the bot. */
+  /** To someone who can't change the bot, and under its name in the picker. */
   waiting: "Waiting for a Jira admin",
   openPage: "Open Atlassian's page",
+  /** Once `openPage` was pressed. */
+  openPageAgain: "Open again",
   copyLink: "Copy link for a Jira admin",
+  /** Under a waiting bot's name, with `continueAdding` as its button. */
+  installed: (siteUrls: readonly string[]) =>
+    siteUrls.length === 1
+      ? `Installed in ${jiraSiteAddress(siteUrls[0])}`
+      : "Installed in several Jiras",
+  continueAdding: "Continue",
   confirm: (siteUrl: string) =>
     `Installed in ${jiraSiteAddress(siteUrl)}. Is this your Jira?`,
   confirmOne: "Installed in several Jiras. Which is yours?",
