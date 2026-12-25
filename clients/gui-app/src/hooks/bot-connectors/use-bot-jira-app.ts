@@ -17,6 +17,7 @@ import {
 } from "@traycer/protocol/environment/connector-jira-app";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   liveSignIn,
   type BotConnectorSignIn,
@@ -89,8 +90,8 @@ export interface BotJiraApp {
   readonly connect: () => void;
   /** Says which of the Jira sites it was installed in is the person's. */
   readonly confirm: (installKey: string, siteUrl: string) => void;
-  /** Ends it, or cancels. Answers whether it did. */
-  readonly disconnect: (installKey: string) => Promise<boolean>;
+  /** Ends it, or cancels. Null when another write already holds the row. */
+  readonly disconnect: (installKey: string) => Promise<void> | null;
   readonly openPage: (url: string) => void;
   /** Forgets the trouble in this app. The server keeps its own. */
   readonly dismiss: () => void;
@@ -251,8 +252,10 @@ function useBotJiraAppMutation(
       const queryKey = botConnectorQueryKeys.jiraApp(viewer, bot);
       try {
         // The new app starts with the bot's picture.
-        if (write.op === "connect")
-          await sendBotPicture({ viewer, bot, saved, wanted: () => true });
+        if (write.op === "connect") {
+          await sendBotPicture({ viewer, bot, saved, wanted: mayWrite });
+          if (!mayWrite()) throw refused();
+        }
         const origin = liveSignIn(viewer.client, signIn);
         if (origin === null) throw refused();
         const { jiraApp } = await sendBotConnectorCall(
@@ -301,21 +304,38 @@ function writeStateOf(mutation: Mutation | undefined): WriteState | null {
   return writeStateSchema.safeParse(mutation?.state).data ?? null;
 }
 
+/** A failed confirm or disconnect, anchored to the snapshot it failed on. */
+interface FailedJiraAppWrite {
+  readonly op: "confirm" | "disconnect";
+  readonly snapshot: string;
+}
+
+function writeSnapshot(
+  botKey: string,
+  state: JiraAppState["state"],
+  installKey: string,
+): string {
+  return `${botKey}:${state}:${installKey}`;
+}
+
 function troubleOf(
   state: JiraAppState | undefined,
   last: WriteState | null,
+  failed: FailedJiraAppWrite | null,
+  botKey: string,
 ): JiraAppTrouble | null {
   if (state === undefined || last?.status === "pending") return null;
-  const failedOp = last?.status === "error" ? last.variables.op : null;
   if ("installKey" in state) {
-    if (failedOp === "disconnect") return "not_removed";
-    return failedOp === "confirm" && state.state === "confirm"
-      ? "not_confirmed"
-      : null;
+    if (
+      failed?.snapshot !== writeSnapshot(botKey, state.state, state.installKey)
+    )
+      return null;
+    return failed.op === "disconnect" ? "not_removed" : "not_confirmed";
   }
   if (state.state === "unavailable") return null;
   if (state.refusal !== null) return state.refusal;
-  if (failedOp === "connect") return "not_added";
+  if (last?.status === "error" && last.variables.op === "connect")
+    return "not_added";
   // Only a Connect that made nothing answers with a refusal.
   return last?.data?.refusal ?? null;
 }
@@ -329,15 +349,6 @@ function useOpensAfterWait(): boolean {
   );
 }
 
-/** `value` as it is when asked, also for a press whose window has closed. */
-function useLatest(value: boolean): () => boolean {
-  const latest = useRef(value);
-  useLayoutEffect(() => {
-    latest.current = value;
-  }, [value]);
-  return () => latest.current;
-}
-
 /** A bot in Jira under its own name: where it stands, and every way on. */
 export function useBotJiraApp(args: {
   readonly bot: ConnectorBotKey;
@@ -346,16 +357,23 @@ export function useBotJiraApp(args: {
   readonly canEdit: boolean;
 }): BotJiraApp {
   const { bot } = args;
+  const botKey = `${bot.taskId}:${bot.botOwnerKey}:${bot.botChatId}`;
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   const query = useQuery(botJiraAppQueryOptions(viewer, bot));
-  const mayWrite = useLatest(args.canEdit);
+  const mounted = useLiveFlag(true);
+  const mayWrite = useLiveFlag(args.canEdit);
+  const liveBot = useRef(botKey);
+  useLayoutEffect(() => {
+    liveBot.current = botKey;
+  }, [botKey]);
   const { mutateAsync } = useBotJiraAppMutation(bot, args.saved, mayWrite);
   const mutationKey = botConnectorMutationKeys.writeJiraApp(viewer, bot);
   const last = useMutationStateOf({ mutationKey }, writeStateOf).at(-1) ?? null;
   const openLink = useOpenLink();
   const opensAfterWait = useOpensAfterWait();
   const [openedUrl, setOpenedUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState<FailedJiraAppWrite | null>(null);
   const openPage = (url: string): void => {
     setOpenedUrl(url);
     void openLink(url, "auth", null);
@@ -374,33 +392,56 @@ export function useBotJiraApp(args: {
     bot,
     query,
     writing: last?.status === "pending" ? last.variables.op : null,
-    trouble: troubleOf(data, last),
+    trouble: troubleOf(data, last, failed, botKey),
     pageNeedsPress:
       !opensAfterWait && data?.state === "install" && data.url !== openedUrl,
     connect: () => {
       if (!free("connect")) return;
+      setFailed(null);
+      const { client, signIn } = viewer;
       void mutateAsync({ op: "connect" })
         .then((jiraApp) => {
-          if (jiraApp?.state === "install" && opensAfterWait)
+          if (
+            jiraApp?.state === "install" &&
+            opensAfterWait &&
+            mounted() &&
+            mayWrite() &&
+            liveBot.current === botKey &&
+            liveSignIn(client, signIn) !== null
+          )
             openPage(jiraApp.url);
         })
         .catch(() => undefined);
     },
     confirm: (installKey, siteUrl) => {
       if (!free("confirm")) return;
-      void mutateAsync({ op: "confirm", installKey, siteUrl }).catch(
-        () => undefined,
-      );
+      setFailed(null);
+      void mutateAsync({ op: "confirm", installKey, siteUrl }).catch(() => {
+        if (mounted() && liveBot.current === botKey)
+          setFailed({
+            op: "confirm",
+            snapshot: writeSnapshot(botKey, "confirm", installKey),
+          });
+      });
     },
-    disconnect: async (installKey) => {
-      if (!free("disconnect")) return false;
+    disconnect: (installKey) => {
+      if (!free("disconnect")) return null;
+      const state = data?.state;
+      setFailed(null);
       return mutateAsync({ op: "disconnect", installKey }).then(
-        () => true,
-        () => false,
+        () => undefined,
+        () => {
+          if (mounted() && liveBot.current === botKey && state !== undefined)
+            setFailed({
+              op: "disconnect",
+              snapshot: writeSnapshot(botKey, state, installKey),
+            });
+        },
       );
     },
     openPage,
     dismiss: () => {
+      setFailed(null);
       const cache = queryClient.getMutationCache();
       for (const mutation of cache.findAll({ mutationKey }))
         if (mutation.state.status !== "pending") cache.remove(mutation);

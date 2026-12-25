@@ -40,6 +40,15 @@ const ROW_TONE: Readonly<
   Record<JiraAppStanding["tone"], ServiceRowStatus["tone"]>
 > = { busy: "waiting", waiting: "asked", plain: "plain", failed: "failed" };
 
+function canDismiss(jiraApp: BotJiraApp, may: JiraAppRights): boolean {
+  if (may.add && jiraAppRefused(jiraApp)) return true;
+  return (
+    may.remove &&
+    jiraApp.query.data?.state === "connected" &&
+    jiraApp.trouble === "not_removed"
+  );
+}
+
 /** Jira in the bot editor, for a bot that is there, or on its way, by its own name. */
 export function JiraAppChannel(props: {
   /** The bot's own computer. */
@@ -80,7 +89,7 @@ export function JiraAppChannel(props: {
             {next.pending ? <MutedAgentSpinner /> : null}
           </ServiceRowButton>
         )}
-        {may.add && jiraAppRefused(jiraApp) ? (
+        {canDismiss(jiraApp, may) ? (
           <ServiceRowButton quiet onClick={jiraApp.dismiss}>
             {COPY.dismiss}
           </ServiceRowButton>
@@ -142,7 +151,7 @@ function RemoveJiraAppDialog(props: {
       blockedReason={null}
       actionLabel={COPY.remove}
       isPending={jiraApp.writing === "disconnect"}
-      onConfirm={() => void jiraApp.disconnect(app.installKey).then(onClose)}
+      onConfirm={() => void jiraApp.disconnect(app.installKey)?.then(onClose)}
     />
   );
 }

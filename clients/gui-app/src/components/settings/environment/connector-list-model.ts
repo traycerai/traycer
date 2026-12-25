@@ -445,14 +445,16 @@ function standingWithBots(
   standing: ConnectorStanding,
   service: EnvironmentConnectorSummary | undefined,
 ): ConnectorStanding {
-  if (service === undefined || !hasBotsInJira(service)) return standing;
-  const broken = sharedJiraNeedsSignIn(service);
+  if (service === undefined || jiraBotsOf(service) === undefined)
+    return standing;
+  if (sharedJiraNeedsSignIn(service))
+    return standing === "absent" ? "unfinished" : standing;
+  if (!hasBotsInJira(service)) return standing;
   switch (standing) {
     case "absent":
-      return broken ? "unfinished" : "connected";
     case "unfinished":
     case "signed-out":
-      return broken ? standing : "connected";
+      return "connected";
     default:
       return standing;
   }

@@ -467,6 +467,51 @@ function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
   return !slackApp.own && channels.data?.length === 0;
 }
 
+function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
+  return query.data === undefined && query.isError && isOutage(query.error);
+}
+
+function jiraUnreadRow(
+  jiraApp: BotChannelsForm["jiraApp"],
+  service: MentionService | undefined,
+  fallback: () => ServiceRow | null,
+): ServiceRow | null {
+  const { query } = jiraApp;
+  if (query.isError) {
+    if (!isOutage(query.error)) return fallback();
+    return {
+      provider: "jira",
+      connected: true,
+      row: (
+        <ChannelRow provider="jira" menu={null}>
+          <div className="ml-auto flex items-center gap-2">
+            <LoadFailed
+              fetching={query.isFetching}
+              onRetry={() => void query.refetch()}
+            />
+          </div>
+        </ChannelRow>
+      ),
+    };
+  }
+  if (service === undefined) return null;
+  return {
+    provider: "jira",
+    connected: service.choice !== null,
+    row: (
+      <ChannelRow provider="jira" menu={null}>
+        <div className="ml-auto flex items-center gap-2">
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        </div>
+      </ChannelRow>
+    ),
+  };
+}
+
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { form, mentions } = props;
   const { channels } = form;
@@ -482,7 +527,8 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     mentions.unavailable ||
     mentions.failed ||
     mentions.pending ||
-    offersJiraApp(form.jiraApp);
+    offersJiraApp(form.jiraApp) ||
+    jiraAppOutage(form.jiraApp);
   if (!mentionPart && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
@@ -763,12 +809,16 @@ function ChannelList(
   function jiraRow(): ServiceRow | null {
     const { jiraApp } = form;
     const service = mentions.services.find((item) => item.provider === "jira");
-    if (!offersJiraApp(jiraApp))
-      return service === undefined ? null : mentionRow(service, null);
     const { data } = jiraApp.query;
+    if (data === undefined)
+      return jiraUnreadRow(jiraApp, service, () =>
+        service === undefined ? null : mentionRow(service, null),
+      );
+    if (data.state === "unavailable")
+      return service === undefined ? null : mentionRow(service, null);
     const answers = service?.answers === true;
     const stands = sandboxRemoved
-      ? data !== undefined && "installKey" in data
+      ? "installKey" in data
       : jiraAppStands(jiraApp) || !(form.canEdit || answers);
     if (!stands && !answers) return connectRow("jira", locked, jiraApp.connect);
     const offer =
