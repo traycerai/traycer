@@ -6,6 +6,7 @@ import {
 } from "./return-pause-lifecycle";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
+import { usePendingThreadChangeStore } from "@/stores/comments/pending-thread-change-store";
 import { clearCommentIds } from "@/lib/comments/board-file-order";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 /**
@@ -1744,6 +1745,7 @@ function createEpicSessionController(): EpicSessionController {
     useCommentThreadsStore.setState({ draftByEpicId: {} });
     useAnchoredDraftStore.getState().clearDrafts();
     usePendingCommentStore.getState().clear();
+    usePendingThreadChangeStore.getState().clear();
     clearCommentIds();
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);

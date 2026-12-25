@@ -6,7 +6,10 @@ import type { OpenLink } from "@/lib/links/open-link";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentTransportRequest } from "@traycer-clients/shared/environment/environment-cloud";
-import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import {
+  CONNECTOR_RETRY_LINK_CAPABILITY,
+  type GithubConnectorAccount,
+} from "@traycer/protocol/environment/connector-installs";
 import { authRecordRegistry } from "@traycer/protocol/auth/registry";
 import { loadRecord } from "@traycer/protocol/framework";
 import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
@@ -404,7 +407,7 @@ describe("Connect GitHub from an unreadable private repository", () => {
       );
       for (const request of [prepared, started]) {
         expect(headerOf(request, GITHUB_CAPABILITY_HEADER.name)).toBe(
-          "github-connect",
+          `github-connect,${CONNECTOR_RETRY_LINK_CAPABILITY}`,
         );
       }
       expect(prepared.body).toEqual({
@@ -412,7 +415,7 @@ describe("Connect GitHub from an unreadable private repository", () => {
         challenge: verifierShape,
         scheme: "traycer-dev",
         purpose: "install",
-        selection: githubSelection(row, "events"),
+        selection: githubSelection(row),
       });
       expect(started.body).toEqual({
         attemptId: page.attemptId(),
@@ -606,7 +609,7 @@ describe("Connect GitHub from an unreadable private repository", () => {
     }
   });
 
-  it("shows the failed line for an identity mismatch without a login, and never offers Link my account in the dialog", async () => {
+  it("shows the failed line for an identity mismatch without a login", async () => {
     const page = await openPrivateImport("team", "admin");
     page.setAccounts([]);
     const from = page.harness.cloudRequests.length;
@@ -619,9 +622,6 @@ describe("Connect GitHub from an unreadable private repository", () => {
     expect(
       await within(page.dialog).findByText("Couldn't connect"),
     ).toBeTruthy();
-    expect(
-      within(page.dialog).queryByRole("button", { name: "Link my account" }),
-    ).toBeNull();
     expect(
       page.steps(from).filter((step) => step.endsWith("github/prepare")),
     ).toHaveLength(1);

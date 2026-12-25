@@ -466,6 +466,11 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   }),
 }));
 
+// An embedded page's frame follows the real canvas store, which stands in here.
+vi.mock("@/components/sandbox/sandbox-frame", () => ({
+  SandboxFrame: () => null,
+}));
+
 // Deliberately omits raw `openTileInTab`: a regression back to calling it
 // directly instead of the `prepare*FocusTarget` boundary throws (`... is not
 // a function`) instead of silently passing. `closeCanvasTab` IS present here
