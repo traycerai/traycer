@@ -7268,22 +7268,26 @@ function useChatTileSessionViewModel(
           folders: STAGED_SEND_FOLDERS,
         }).accepted;
       if (file === undefined) return send(NO_FILES);
+      // The press has long returned when these end, so a refusal is told here.
+      const hold = (press: WritePress): boolean => {
+        if (writePressEnded(press)) return false;
+        const held = submitHeldMessage(submit);
+        if (!held) toast("Message not sent. Try again.");
+        return held;
+      };
       const supplyAndSend = async (press: WritePress): Promise<boolean> => {
         const outcome = await supplyChatFiles(content, press);
         const files = suppliedOrTold(outcome, "message");
         if (files === null) return false;
         const refusal = nextStepSendRefusal();
         const sent = refusal === null && send(files);
-        // The press has long returned, so a refusal is told here.
         if (sent === false) toast(refusal ?? "Message not sent. Try again.");
         return sent;
       };
       const press = takeWritePress();
       // The computer is given the file from this device, now or once it wakes.
       return withFileOnDevice(file.attrs.hash, file.bytes, () =>
-        sendsHeld
-          ? Promise.resolve(submitHeldMessage(submit))
-          : supplyAndSend(press),
+        sendsHeld ? Promise.resolve(hold(press)) : supplyAndSend(press),
       ).catch((error: unknown) => {
         appLogger.warn("[chat-tile] keeping a step's file failed", {
           error: describeLogError(error),

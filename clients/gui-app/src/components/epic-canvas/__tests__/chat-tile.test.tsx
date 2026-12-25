@@ -1017,11 +1017,14 @@ vi.mock("lucide-react", async (importOriginal) => {
   };
 });
 
+/** Whether a press takes the sign-in it was made under, as in the app. */
+const writePressTestState = vi.hoisted(() => ({ takesSignIn: false }));
 // A registered handoff goes out only on the account the window dials as, which
 // the binding's client names; the driver reads the binding from here.
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () =>
+    writePressTestState.takesSignIn ||
     Object.keys(useInitialChatHandoffStore.getState().handoffs).length > 0
       ? MOCK_HOST_BINDING
       : null,
@@ -12140,6 +12143,50 @@ describe("<ChatTile />", () => {
       );
       expect(askForFiles).not.toHaveBeenCalled();
       expect(chatHarness.sent).toHaveLength(0);
+    });
+
+    it("says so when it does not hold a setup card's ask, as the chat holds a message already", async () => {
+      installFreshIndexedDb();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await liveTile(
+        [hostUserMessage(), setupProposalAssistantMessage()],
+        true,
+      );
+      await tile.fallAsleep();
+      const ask = getButtonContainingText("Ask with a file");
+      fireEvent.click(ask);
+      const first = setupAsk.answer;
+      fireEvent.click(ask);
+      const toastsBefore = toastTexts().length;
+
+      await expect(first).resolves.toBe(true);
+      await expect(setupAsk.answer).resolves.toBe(false);
+      expect(CHAT_SENDS()).toHaveLength(1);
+      expect(toastTexts().slice(toastsBefore)).toEqual([
+        "Message not sent. Try again.",
+      ]);
+    });
+
+    it("holds no setup card's ask once the sign-in it was pressed under ended", async () => {
+      installFreshIndexedDb();
+      writePressTestState.takesSignIn = true;
+      const { signInCurrent } = poolComposerActionsTestState.auth;
+      signInCurrent.mockReturnValue(true);
+      onTestFinished(() => {
+        writePressTestState.takesSignIn = false;
+        signInCurrent.mockReset();
+      });
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await liveTile(
+        [hostUserMessage(), setupProposalAssistantMessage()],
+        true,
+      );
+      await tile.fallAsleep();
+      fireEvent.click(getButtonContainingText("Ask with a file"));
+      signInCurrent.mockReturnValue(false);
+
+      await expect(setupAsk.answer).resolves.toBe(false);
+      expect(CHAT_SENDS()).toHaveLength(0);
     });
 
     it("starts the sandbox for a Send with a folder change staged, and sends the text once from the next press", async () => {
