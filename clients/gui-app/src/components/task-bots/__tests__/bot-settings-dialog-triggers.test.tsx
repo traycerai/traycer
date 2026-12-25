@@ -188,8 +188,9 @@ it.each([
       // Only the picked service's options answer that its access ended.
       await user.click(region.getByRole("button", { name: service }));
     }
+    // A service on Channels is a tile to add; a trigger's is a Connect button.
     const setup = await region.findByRole("button", {
-      name: `Connect ${service}`,
+      name: section === "Channels" ? `Add to ${service}` : `Connect ${service}`,
     });
     await user.click(setup);
     const visit = await screen.findByTestId("connector-settings-visit");

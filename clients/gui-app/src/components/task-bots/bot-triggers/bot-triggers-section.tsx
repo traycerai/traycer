@@ -6,6 +6,7 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
 import { StandingList } from "@/components/task-bots/bot-triggers/standing-list";
 import { TriggerList } from "@/components/task-bots/bot-triggers/trigger-list";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
@@ -14,6 +15,10 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { eventBindings } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  useListeningTriggers,
+  type ListeningTriggersRead,
+} from "@/hooks/bot-triggers/use-listening-triggers";
 import {
   serviceDraftKey,
   type BotTriggersController,
@@ -72,6 +77,8 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
     bot,
     eventBindings(services, controller.bindings),
   );
+  const listening = useListeningTriggers(bot, "slack");
+  const empty = triggers.length === 0 && listening.none;
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -83,7 +90,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         buttonRef={addButton}
         onAsk={props.onAsk}
         controller={controller}
-        first={triggers.length === 0}
+        first={empty}
         wide={phone}
       />
     );
@@ -97,9 +104,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         <h2 className="text-ui-sm font-medium text-foreground">
           {headingOf(
             choosing,
-            props.onAsk !== undefined &&
-              controller.phase === "ready" &&
-              triggers.length === 0,
+            props.onAsk !== undefined && controller.phase === "ready" && empty,
           )}
         </h2>
         {choosing ? (
@@ -115,12 +120,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         {phone ? null : addButtons}
       </div>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {controller.loadFailed ? (
-        <LoadFailed
-          fetching={controller.loadFetching}
-          onRetry={controller.retryLoad}
-        />
-      ) : null}
+      <LoadFailed controller={controller} listening={listening} />
       {controller.phase === "loading" ? (
         <AgentSpinningDots
           className={undefined}
@@ -151,6 +151,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           onReconnect={props.onReconnect}
           onFocusLost={() => addButton.current?.focus()}
         />
+        <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
         {phone ? addButtons : null}
       </div>
       {services.map((service) => (
@@ -254,9 +255,12 @@ function UnavailableEdits(props: {
 }
 
 function LoadFailed(props: {
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
+  readonly controller: BotTriggersController;
+  readonly listening: ListeningTriggersRead;
 }) {
+  const { controller, listening } = props;
+  if (!controller.loadFailed && !listening.failed) return null;
+  const fetching = controller.loadFetching || listening.fetching;
   return (
     <div className="flex items-center gap-2">
       <span className="text-ui-xs text-destructive">
@@ -266,11 +270,14 @@ function LoadFailed(props: {
         type="button"
         variant="ghost"
         size="xs"
-        disabled={props.fetching}
-        onClick={props.onRetry}
+        disabled={fetching}
+        onClick={() => {
+          if (controller.loadFailed) controller.retryLoad();
+          if (listening.failed) listening.retry();
+        }}
       >
         Retry
-        {props.fetching ? (
+        {fetching ? (
           <AgentSpinningDots
             className="ml-1"
             testId={undefined}

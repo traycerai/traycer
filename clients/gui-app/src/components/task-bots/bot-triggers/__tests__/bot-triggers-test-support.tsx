@@ -43,6 +43,12 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorBindingStateWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  NO_PLACES,
+  answerPlaces,
+  isPlacesRequest,
+  type PlacesState,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
   BotConnectorSettingsClientContext,
@@ -267,7 +273,7 @@ export interface OptionsPage {
   readonly nextCursor: string | null;
 }
 
-export interface ServerState {
+export interface ServerState extends PlacesState {
   bindings: ConnectorBindingDetails[];
   descriptors: ConnectorTriggerDescriptors | null;
   supportsPause: boolean;
@@ -472,6 +478,7 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsHolds: [],
     webhook: null,
     intercept: null,
+    ...NO_PLACES,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -511,7 +518,9 @@ export function createServer(init: Partial<ServerState>): Server {
         );
         return { kind: "ok", answer: { op: "bindings.remove" } };
       default:
-        return webhookAnswer(state, request);
+        return isPlacesRequest(request)
+          ? answerPlaces(state, request)
+          : webhookAnswer(state, request);
     }
   };
   const respond = async (
@@ -712,6 +721,7 @@ export interface MountOptions {
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly onConnectors: (provider: ConnectorProviderId) => void;
   readonly onReconnect?: (provider: ConnectorProviderId) => void;
+  /** Given, the section offers "Ask in chat", as the editor does. */
   readonly onAsk?: (() => void) | null;
   readonly sandboxRemoved?: boolean;
   readonly projectOff?: (binding: ConnectorBindingDetails) => boolean;
@@ -856,6 +866,19 @@ export function signIn(userId: string): void {
 export function signOut(): void {
   moveIdentity(null);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
+}
+
+/** Radix's select: open with the keyboard, then commit the named option. */
+export function openCombobox(name: string): void {
+  fireEvent.keyDown(screen.getByRole("combobox", { name }), {
+    key: "ArrowDown",
+  });
+}
+
+export function chooseOption(name: string): void {
+  const item = screen.getByRole("option", { name });
+  fireEvent.focus(item);
+  fireEvent.keyDown(item, { key: "Enter" });
 }
 
 /**
