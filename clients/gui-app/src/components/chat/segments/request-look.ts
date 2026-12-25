@@ -6,7 +6,10 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import type { ChatRequestOutcome } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ChatRequestOutcome,
+  ChatRequestSettlement,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 
 /** The small icon's colour: the only colour a settled line carries. */
 export type OutcomeTone = "success" | "destructive" | "warning" | "muted";
@@ -40,6 +43,37 @@ const OUTCOME_LOOK: Record<ChatRequestOutcome, OutcomeLook> = {
 /** Every request kind's verdicts, one table: no two kinds share an outcome but `withdrawn`. */
 export function outcomeLook(outcome: ChatRequestOutcome): OutcomeLook {
   return OUTCOME_LOOK[outcome];
+}
+
+/** What a permission's verdict says before the name of who gave it. */
+const VERDICT_BY: Partial<Record<ChatRequestOutcome, string>> = {
+  allowedOnce: "Allowed by",
+  allowedInChat: "Allowed in this chat by",
+  allowedAlways: "Always allowed by",
+  denied: "Denied by",
+};
+
+/** How a settled permission reads, with who answered where the record names them. */
+export function permissionLook(
+  settlement: Pick<ChatRequestSettlement, "outcome" | "byName">,
+): OutcomeLook {
+  const look = outcomeLook(settlement.outcome);
+  const by = VERDICT_BY[settlement.outcome];
+  return by === undefined || settlement.byName === undefined
+    ? look
+    : { ...look, verdict: `${by} ${settlement.byName}` };
+}
+
+/** The same for a request to hear more in a place, which offers Allow and Not now. */
+export function listeningLook(
+  settlement: Pick<ChatRequestSettlement, "outcome" | "byName">,
+): OutcomeLook {
+  if (settlement.outcome === "denied")
+    return { ...SKIPPED, verdict: "Not now" };
+  const look = permissionLook(settlement);
+  return settlement.outcome === "allowedOnce" && settlement.byName === undefined
+    ? { ...look, verdict: "Allowed" }
+    : look;
 }
 
 /** A footer action: 44px tall on a narrow column, where it is tapped. */

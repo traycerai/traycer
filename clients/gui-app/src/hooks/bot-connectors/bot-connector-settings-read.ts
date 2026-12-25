@@ -1,5 +1,9 @@
-import { useCallback, useSyncExternalStore } from "react";
-import type { QueryClient, QueryFilters } from "@tanstack/react-query";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import type {
+  QueryClient,
+  QueryFilters,
+  UseQueryResult,
+} from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   BotConnectorSettingsAnswer,
@@ -12,6 +16,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   botConnectorQueryKeys,
@@ -45,6 +50,13 @@ export function isBotConnectorNotFound(error: unknown): boolean {
   return (
     error instanceof BotConnectorSettingsError &&
     error.failure.kind === "not_found"
+  );
+}
+
+/** The write named a version that is no longer the stored one. */
+export function isBotConnectorStale(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError && error.failure.kind === "stale"
   );
 }
 
@@ -153,6 +165,23 @@ export function sendBotConnectorRead<
     );
   }
   return sendBotConnectorCall(viewer.client, request, origin);
+}
+
+/** Reads again as the person comes back from where it may have changed. */
+export function useReadOnFocus(
+  query: Pick<UseQueryResult, "isFetching" | "refetch">,
+  watched: boolean,
+): void {
+  const fetching = useLiveFlag(query.isFetching);
+  const { refetch } = query;
+  useEffect(() => {
+    if (!watched) return;
+    const onFocus = (): void => {
+      if (!fetching()) void refetch({ cancelRefetch: false });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [watched, fetching, refetch]);
 }
 
 /** The bot's settings and any catalogue that may include it. */

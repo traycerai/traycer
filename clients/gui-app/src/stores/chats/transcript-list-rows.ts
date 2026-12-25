@@ -141,6 +141,23 @@ const NO_PART_CUTS: readonly string[] = [];
  * the skeleton and the host's own row projection - is untouched.
  */
 
+/** The divider a finished outside exchange folds into. */
+export interface OutsideFoldHead {
+  /** The outside messages it stands for, by id, oldest first. */
+  readonly events: ReadonlyArray<string>;
+  readonly label: string;
+  /** How many messages it stands for. */
+  readonly count: number;
+  readonly open: boolean;
+}
+
+export interface OutsideFoldEdges {
+  /** The divider above the item; closed, it is all the item draws. */
+  readonly head: OutsideFoldHead | null;
+  /** The item is the last of an open fold, which a rule closes under it. */
+  readonly end: boolean;
+}
+
 export type TranscriptListRow =
   | {
       readonly kind: "hydrated";
@@ -162,6 +179,8 @@ export type TranscriptListRow =
        * assistant turn with at most one text block.
        */
       readonly part: TranscriptRowPart | null;
+      /** What the fold of a finished outside exchange draws around this item. */
+      readonly outsideFold?: OutsideFoldEdges;
     }
   | {
       readonly kind: "placeholder";

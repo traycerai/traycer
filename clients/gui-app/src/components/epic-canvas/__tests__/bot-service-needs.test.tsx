@@ -1,0 +1,204 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import {
+  botConnectorSettingsViaHttp,
+  type BotConnectorSettingsRequest,
+  type BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { BotServiceNeeds } from "@/components/epic-canvas/bot-service-needs";
+import { SLACK_SERVICE } from "@/components/epic-canvas/__tests__/chat-service-fixture";
+import {
+  BOT,
+  signIn,
+  signOut,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { useEpicWaitingReasons } from "@/hooks/epic/use-epic-activity-status";
+import { createAppQueryClient } from "@/lib/query-client";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
+
+const TASKS = [BOT.taskId];
+
+/** The server's chat-services route, behind the app's own HTTP client. */
+class ServicesServer implements BotConnectorSettingsClient {
+  reads = 0;
+  status = 200;
+  service: ChatService = SLACK_SERVICE;
+  private readonly identity: BotConnectorSignIn = {
+    identity: "user-1",
+    session: 1,
+    credential: 1,
+  };
+
+  signIn(): BotConnectorSignIn {
+    return this.identity;
+  }
+
+  subscribe(): () => void {
+    return () => undefined;
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    return botConnectorSettingsViaHttp(
+      "https://server.traycer.test",
+      "token",
+      null,
+      () => {
+        this.reads += 1;
+        return Promise.resolve({
+          status: this.status,
+          text: JSON.stringify({
+            bots: [
+              {
+                botOwnerKey: BOT.botOwnerKey,
+                botChatId: BOT.botChatId,
+                services: [this.service],
+              },
+            ],
+          }),
+        });
+      },
+      request,
+    );
+  }
+}
+
+let queryClient: QueryClient;
+let server: ServicesServer;
+let runnerHost: MockRunnerHost;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  queryClient = createAppQueryClient();
+  server = new ServicesServer();
+  runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.traycer.test/sign-in",
+    authnBaseUrl: "https://auth.traycer.test",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: false,
+    traycerCli: null,
+  });
+  signIn("user-1");
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  signOut();
+  useBotServiceNeedsStore.setState({ byTask: new Map() });
+  vi.useRealTimers();
+});
+
+/** The open task, and what a list of tasks reads of it. */
+function openTask() {
+  const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostContext.Provider value={runnerHost}>
+        <BotConnectorSettingsClientContext value={server}>
+          <BotServiceNeeds epicId={BOT.taskId} />
+          {props.children}
+        </BotConnectorSettingsClientContext>
+      </RunnerHostContext.Provider>
+    </QueryClientProvider>
+  );
+  return renderHook(() => useEpicWaitingReasons(TASKS), { wrapper });
+}
+
+async function answered(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+function needs() {
+  return useBotServiceNeedsStore.getState().byTask.get(BOT.taskId);
+}
+
+describe("BotServiceNeeds", () => {
+  it.each<{
+    readonly when: string;
+    readonly answer: Pick<ChatService, "removed" | "permissions">;
+    readonly reason: "removed" | "permissions";
+  }>([
+    {
+      when: "the bot was removed there",
+      answer: { removed: true, permissions: null },
+      reason: "removed",
+    },
+    {
+      when: "the service refused its permissions",
+      answer: { removed: false, permissions: "refused" },
+      reason: "permissions",
+    },
+    {
+      when: "its permissions have to be asked for",
+      answer: { removed: false, permissions: "needs_request" },
+      reason: "permissions",
+    },
+  ])("has the task wait on a person when $when", async (row) => {
+    server.service = { ...SLACK_SERVICE, ...row.answer };
+    const { result } = openTask();
+    await answered();
+
+    expect(needs()).toEqual([
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        provider: "slack",
+        reason: row.reason,
+      },
+    ]);
+    expect(result.current.get(BOT.taskId)).toBe("approval");
+  });
+
+  it.each<{
+    readonly when: string;
+    readonly status: number;
+    readonly permissions: ChatService["permissions"];
+  }>([
+    {
+      when: "the new permissions are already asked for",
+      status: 200,
+      permissions: "requested",
+    },
+    { when: "the service wants nothing", status: 200, permissions: null },
+    // The body would name a need, were the status not read first.
+    { when: "the server has no route", status: 404, permissions: "refused" },
+  ])("leaves the task alone when $when", async (row) => {
+    server.status = row.status;
+    server.service = { ...SLACK_SERVICE, permissions: row.permissions };
+    const { result } = openTask();
+    await answered();
+
+    expect(server.reads).toBe(1);
+    expect(needs()).toBeUndefined();
+    expect(result.current.has(BOT.taskId)).toBe(false);
+  });
+
+  it("stops the task waiting once a later read finds nothing wanted", async () => {
+    server.service = { ...SLACK_SERVICE, removed: true };
+    const { result } = openTask();
+    await answered();
+    expect(result.current.get(BOT.taskId)).toBe("approval");
+
+    server.service = SLACK_SERVICE;
+    await act(() => queryClient.invalidateQueries());
+    await answered();
+
+    expect(result.current.has(BOT.taskId)).toBe(false);
+  });
+});

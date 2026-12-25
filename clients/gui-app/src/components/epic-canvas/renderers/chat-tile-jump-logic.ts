@@ -697,12 +697,14 @@ function replyQuoteRowsComplete(
 
 /**
  * Who wrote a person's row: `null` for the viewer's own, which names no
- * sender, else the sender's label, `""` where that label is only the member
- * id the chat could not put a name to.
+ * sender and came from no other service, else the sender's label, `""` where
+ * that label is only the member id the chat could not put a name to.
  */
 function personAuthorOf(message: ChatMessageModel): string | null {
   const userId = message.senderUserId;
-  if (userId === undefined) return null;
+  if (userId === undefined && message.externalMessage === undefined) {
+    return null;
+  }
   const label = message.senderLabel?.trim() ?? "";
   return label === userId ? "" : label;
 }

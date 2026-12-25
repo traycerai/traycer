@@ -60,15 +60,27 @@ export function CopyMessageButton(props: {
   );
 }
 
-function CancelButton({ view }: { readonly view: ReturnView }): ReactNode {
+function CancelAttempt({ view }: { readonly view: ReturnView }): ReactNode {
+  const phase = attemptPhase(view);
+  if (
+    phase === "failed" ||
+    phase === "connecting" ||
+    phase === "choosing" ||
+    phase === "cancel-failed" ||
+    (phase === "checking" && view.state.kind === "rereading")
+  )
+    return null;
+  const cancelling = phase === "cancelling";
   return (
     <Button
       type="button"
       variant="ghost"
       size="default-touch"
+      disabled={cancelling || (phase === "checking" && !canCancelReturn(view))}
       onClick={returnActions(view).cancel}
     >
       {COPY.cancel}
+      {cancelling ? <MutedAgentSpinner /> : null}
     </Button>
   );
 }
@@ -106,50 +118,50 @@ export function TroubleMenu(props: {
   );
 }
 
-/** What can be done about an open attempt now. */
-export function AttemptActions(props: {
+interface AttemptActionsProps {
   readonly view: ReturnView;
   readonly onEnterCode: () => void;
-}): ReactNode {
+}
+
+/** What can be done about an open attempt now. */
+export function AttemptActions(props: AttemptActionsProps): ReactNode {
+  const phase = attemptPhase(props.view);
+  // Opening has only Cancel; keeping it outside the fragment lets focus move
+  // onto the first way-on button once one mounts beside Cancel.
+  if (phase === "opening" || phase === "cancelling") {
+    return <CancelAttempt view={props.view} />;
+  }
+  return (
+    <>
+      <AttemptWaysOn {...props} />
+      <CancelAttempt view={props.view} />
+    </>
+  );
+}
+
+/** The same without Cancel, for a row that has its own. */
+export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
   const { view } = props;
   const actions = returnActions(view);
   switch (attemptPhase(view)) {
     case "failed":
     case "connecting":
     case "choosing":
-      return null;
     case "opening":
-      return <CancelButton view={view} />;
     case "cancelling":
-      return (
-        <Button type="button" variant="ghost" size="default-touch" disabled>
-          {COPY.cancel}
-          <MutedAgentSpinner />
-        </Button>
-      );
+      return null;
     case "checking":
       // A connection the server ended is only read again. It has no buttons.
       return view.state.kind === "rereading" ? null : (
-        <>
-          <Button
-            type="button"
-            variant="outline"
-            size="default-touch"
-            disabled={view.busy}
-            onClick={actions.refresh}
-          >
-            {COPY.refresh}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="default-touch"
-            disabled={!canCancelReturn(view)}
-            onClick={actions.cancel}
-          >
-            {COPY.cancel}
-          </Button>
-        </>
+        <Button
+          type="button"
+          variant="outline"
+          size="default-touch"
+          disabled={view.busy}
+          onClick={actions.refresh}
+        >
+          {COPY.refresh}
+        </Button>
       );
     case "cancel-failed":
       return (
@@ -164,12 +176,9 @@ export function AttemptActions(props: {
       );
     case "codes-spent":
       return (
-        <>
-          <Button type="button" size="default-touch" onClick={actions.restart}>
-            {COPY.startAgain}
-          </Button>
-          <CancelButton view={view} />
-        </>
+        <Button type="button" size="default-touch" onClick={actions.restart}>
+          {COPY.startAgain}
+        </Button>
       );
     case "browser-failed":
       return (
@@ -191,16 +200,10 @@ export function AttemptActions(props: {
           >
             {COPY.tryAgain}
           </Button>
-          <CancelButton view={view} />
         </>
       );
     case "waiting":
-      return (
-        <>
-          <TroubleMenu view={view} onEnterCode={props.onEnterCode} />
-          <CancelButton view={view} />
-        </>
-      );
+      return <TroubleMenu view={view} onEnterCode={props.onEnterCode} />;
   }
 }
 

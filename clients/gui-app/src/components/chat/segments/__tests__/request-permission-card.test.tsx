@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ChatRequestListening } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   accumulateTurnContent,
   createTurnContentState,
@@ -703,5 +704,154 @@ describe("RequestPermissionCard settled", () => {
     render(card(stampOf(request.id, null, request.settlement)));
 
     expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+  });
+});
+
+describe("RequestPermissionCard settled by a named person", () => {
+  it.each([
+    ["allowedOnce", "Allowed by Omar Farouk"],
+    ["denied", "Denied by Omar Farouk"],
+  ] as const)("says who answered an %s request", (outcome, verdict) => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "named",
+          null,
+          settlement({ outcome, by: "member", byName: "Omar Farouk" }),
+        ),
+      ),
+    );
+
+    expect(screen.getByText(verdict)).toBeDefined();
+  });
+});
+
+const LISTENING: ChatRequestListening = {
+  provider: "slack",
+  place: { id: "C-alerts", name: "#sentry-alerts", kind: "public" },
+  thread: null,
+  threadTitle: null,
+  level: "everything",
+  posts: { count: 214, more: false },
+  receiver: { chatId: "worker-1", name: "Sentry triage" },
+};
+
+function listeningCard(
+  listening: ChatRequestListening,
+  stamp: ChatRequestStamp,
+): ReactNode {
+  return (
+    <TooltipProvider>
+      <ChatAttachmentScopeContext.Provider value={SCOPE}>
+        <RequestPermissionCard
+          subject={{ kind: "listening", listening }}
+          stamp={stamp}
+          forChild={null}
+        />
+      </ChatAttachmentScopeContext.Provider>
+    </TooltipProvider>
+  );
+}
+
+describe("RequestPermissionCard asking to hear more in a place", () => {
+  function openListening(listening: ChatRequestListening): void {
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("listen", {})]);
+    render(listeningCard(listening, stampOf("listen", null, null)));
+  }
+
+  it("asks for the level with how much comes and to whom, and offers two answers", () => {
+    openListening(LISTENING);
+
+    expect(
+      screen.getByText(
+        markedLine(
+          "#sentry-alerts: Everything · 214 posts in 24 h, to Sentry triage",
+        ),
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Allow", "Not now"]);
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it.each([
+    ["Allow", "allowOnce"],
+    ["Not now", "deny"],
+  ])("sends %s as %s", (name, decision) => {
+    openListening(LISTENING);
+
+    fireEvent.click(press(name));
+
+    expect(decisions()).toEqual([
+      expect.objectContaining({ requestId: "listen", decision, note: null }),
+    ]);
+  });
+
+  it.each([
+    {
+      volume: "more posts than were counted",
+      posts: { count: 214, more: true },
+      receiver: null,
+      words: "#sentry-alerts: Everything · 214+ posts in 24 h",
+    },
+    {
+      volume: "a count in the thousands",
+      posts: { count: 1214, more: false },
+      receiver: null,
+      words: "#sentry-alerts: Everything · 1,214 posts in 24 h",
+    },
+    {
+      volume: "one post",
+      posts: { count: 1, more: false },
+      receiver: null,
+      words: "#sentry-alerts: Everything · 1 post in 24 h",
+    },
+    {
+      volume: "a receiver without a name",
+      posts: { count: 214, more: false },
+      receiver: { chatId: "worker-1", name: "" },
+      words:
+        "#sentry-alerts: Everything · 214 posts in 24 h, to Untitled worker",
+    },
+    {
+      volume: "no count and no receiver",
+      posts: null,
+      receiver: null,
+      words: "#sentry-alerts: Everything",
+    },
+  ])("says $volume", ({ posts, receiver, words }) => {
+    openListening({ ...LISTENING, posts, receiver });
+
+    expect(screen.getByText(markedLine(words))).toBeDefined();
+  });
+
+  it.each([
+    { outcome: "allowedOnce" as const, byName: undefined, verdict: "Allowed" },
+    { outcome: "denied" as const, byName: undefined, verdict: "Not now" },
+    {
+      outcome: "allowedOnce" as const,
+      byName: "Omar Farouk",
+      verdict: "Allowed by Omar Farouk",
+    },
+  ])("reads $verdict once settled", ({ outcome, byName, verdict }) => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      listeningCard(
+        LISTENING,
+        stampOf(
+          "listen",
+          null,
+          settlement({
+            outcome,
+            ...(byName === undefined ? {} : { byName }),
+          }),
+        ),
+      ),
+    );
+
+    const toggle = screen.getByRole("button", { expanded: false });
+    expect(within(toggle).getByText(verdict)).toBeDefined();
   });
 });

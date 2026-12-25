@@ -48,6 +48,7 @@ import { AgentMessageBody } from "./agent-message-body";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { ReplyExpectedIcon, ReplyExpectedNote } from "./reply-expected";
+import { ProposalRequestShell } from "./request-shell";
 import { SegmentCard } from "./segment-card";
 import { SegmentPanel } from "./segment-panel";
 import { SegmentRow } from "./segment-row";
@@ -77,6 +78,7 @@ import { McpAppRow } from "./mcp-app-row";
 import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { DashboardPreviewCard } from "./dashboard-preview-card";
 import { FeedbackDraftCard } from "./feedback-draft-card";
+import { ChannelRequest } from "./channel-request";
 import { ConnectorProposalLive } from "./connector-proposal-live";
 import { DeferredTriggerProposal } from "./deferred-trigger-proposal";
 import { TriggerProposalLive } from "./trigger-proposal-live";
@@ -332,21 +334,46 @@ function renderTriggerProposal(props: ToolSegmentProps) {
   return null;
 }
 
+function renderConnectorProposal(
+  props: ToolSegmentProps,
+  { catalogueId, channel, dismissed, repository }: ConnectorProposalStamp,
+) {
+  if (channel !== undefined) {
+    return (
+      <ChannelRequest
+        blockId={props.id}
+        catalogueId={catalogueId}
+        channel={channel}
+        dismissed={dismissed}
+        keepsDismissed={false}
+        renderRequest={(request) => (
+          <ProposalRequestShell
+            blockId={props.id}
+            request={request}
+            askedAt={props.startedAt}
+          />
+        )}
+      />
+    );
+  }
+  return (
+    <ConnectorProposalLive
+      blockId={props.id}
+      catalogueId={catalogueId}
+      dismissed={dismissed}
+      repository={repository}
+      environmentResolver={undefined}
+      connect={undefined}
+      dismiss={undefined}
+    />
+  );
+}
+
 export function ToolSegment(props: ToolSegmentProps) {
   const proposal = renderTriggerProposal(props);
   if (proposal !== null) return proposal;
   if (props.connectorProposal !== undefined) {
-    return (
-      <ConnectorProposalLive
-        blockId={props.id}
-        catalogueId={props.connectorProposal.catalogueId}
-        dismissed={props.connectorProposal.dismissed}
-        repository={props.connectorProposal.repository}
-        environmentResolver={undefined}
-        connect={undefined}
-        dismiss={undefined}
-      />
-    );
+    return renderConnectorProposal(props, props.connectorProposal);
   }
   if (props.toolName === "image_generation" && props.variant === "card") {
     return (

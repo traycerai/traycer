@@ -13,6 +13,7 @@ import {
   connectorUsageBots,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
+import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
 import {
   CONNECTOR_LIST_SERVICES,
   connectorAddress,
@@ -595,6 +596,29 @@ function accountWords(
   const account =
     standing === "connected" ? connectorShownAccount(service) : null;
   return account === null ? [] : [account];
+}
+
+export interface SlackStanding {
+  /** What to send the workspace's admins, who have yet to approve. */
+  readonly request: string | null;
+  /** The person who connected it has left: somebody else connects it. */
+  readonly connectAgain: boolean;
+  /** Bots that were removed here and that Slack has kept. */
+  readonly leftBehind: readonly string[];
+}
+
+/** What Slack's own row says beyond the connectors list. */
+export function slackStanding(
+  { catalogueId, standing }: ConnectorListing,
+  read: SlackServiceResponse | null,
+): SlackStanding {
+  const slack = catalogueId === "slack" ? read : null;
+  const connected = standing === "connected";
+  return {
+    request: connected ? null : (slack?.waiting?.requestText ?? null),
+    connectAgain: connected && slack?.connectAgain === true,
+    leftBehind: slack?.stillInSlack ?? [],
+  };
 }
 
 /** The services that stand as tiles whose press connects them. */

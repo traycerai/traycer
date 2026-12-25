@@ -30,6 +30,12 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorBindingStateWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  NO_PLACES,
+  answerPlaces,
+  isPlacesRequest,
+  type PlacesState,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
   BotConnectorSettingsClientContext,
@@ -265,7 +271,7 @@ export interface OptionsPage {
   readonly nextCursor: string | null;
 }
 
-export interface ServerState {
+export interface ServerState extends PlacesState {
   bindings: ConnectorBindingDetails[];
   descriptors: ConnectorTriggerDescriptors | null;
   supportsPause: boolean;
@@ -461,6 +467,7 @@ export function createServer(init: Partial<ServerState>): Server {
     listAnswerHold: null,
     optionsHolds: [],
     webhook: null,
+    ...NO_PLACES,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -500,7 +507,9 @@ export function createServer(init: Partial<ServerState>): Server {
         );
         return { kind: "ok", answer: { op: "bindings.remove" } };
       default:
-        return webhookAnswer(state, request);
+        return isPlacesRequest(request)
+          ? answerPlaces(state, request)
+          : webhookAnswer(state, request);
     }
   };
   const respond = async (
@@ -729,6 +738,8 @@ export interface MountOptions {
   readonly onConnectors: (provider: string) => void;
   readonly editStoredRows?: boolean;
   readonly canEdit?: boolean;
+  /** Given, the section offers "Ask in chat", as the editor does. */
+  readonly onAsk: (() => void) | undefined;
   /** When set, this client is the session instead of `server.client`. */
   readonly client?: FakeClient;
 }
@@ -740,6 +751,7 @@ export const BASE: MountOptions = {
   bot: BOT,
   services: [LINEAR],
   onConnectors: () => undefined,
+  onAsk: undefined,
 };
 
 function Harness(props: MountOptions) {
@@ -795,6 +807,7 @@ function Harness(props: MountOptions) {
       <BotTriggersSection
         controller={controller}
         bot={props.bot}
+        onAsk={props.onAsk}
         projectOff={() => false}
         onConnectors={props.onConnectors}
       />

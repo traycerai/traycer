@@ -83,7 +83,7 @@ export async function choose(user: UserEvent, item: string): Promise<void> {
 }
 
 export function addPress(): Promise<HTMLElement> {
-  return screen.findByRole("button", { name: "Connect GitHub" });
+  return screen.findByRole("button", { name: "Add to GitHub" });
 }
 
 /** The bot's name as one account knows it. */

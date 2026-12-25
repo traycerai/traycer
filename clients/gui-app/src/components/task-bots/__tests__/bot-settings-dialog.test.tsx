@@ -512,7 +512,7 @@ describe("a bot's settings dialog, with no Memory field", () => {
       name: "Channels",
     });
     expect(
-      within(channels).getByRole("button", { name: "Connect Slack" }),
+      await within(channels).findByRole("button", { name: "Add to Slack" }),
     ).toBeTruthy();
     expect(within(dialog).queryByText("Runs on")).toBeNull();
   });

@@ -83,7 +83,7 @@ vi.mock(
       typeof import("@/hooks/epic/use-epic-chat-visibility-mutations")
     >()),
     useEpicSetCloudChatVisibility: () => ({
-      mutate: privacy.setVisibility,
+      mutateAsync: privacy.setVisibility,
       isPending: false,
     }),
   }),
@@ -238,7 +238,7 @@ beforeEach(() => {
   startFreshThreadSpy.mockReset();
   resetNegotiatedManifests();
   recordNegotiatedHostManifest(HOST, FULL_MANIFEST);
-  privacy.setVisibility.mockReset();
+  privacy.setVisibility.mockReset().mockResolvedValue({});
   privacy.toast.mockReset();
   privacy.collaborators = 1;
   useAuthStore.setState({ status: "signed-in" });
@@ -752,11 +752,6 @@ describe("a bot row's privacy entry", () => {
 
   it("shares at once and says how many chats you made private stay private, counting a 1.x private worker", async () => {
     useHierarchyHost();
-    privacy.setVisibility.mockImplementation(
-      (_vars: unknown, options: { onSuccess?: () => void } | undefined) => {
-        options?.onSuccess?.();
-      },
-    );
     setHierarchyList([
       botCloud("private", {}),
       threadCloud("th-own-private", {
@@ -789,11 +784,6 @@ describe("a bot row's privacy entry", () => {
 
   it("shares with no toast when nothing under the bot stays private", async () => {
     useHierarchyHost();
-    privacy.setVisibility.mockImplementation(
-      (_vars: unknown, options: { onSuccess?: () => void } | undefined) => {
-        options?.onSuccess?.();
-      },
-    );
     setHierarchyList([
       botCloud("private", {}),
       threadCloud("th1", { visibility: "private", ownVisibility: "task" }),

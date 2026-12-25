@@ -1148,7 +1148,7 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       chatTitle: { type: "string" },
       taskTitle: { type: "string" },
       service: { type: "string", minLength: 1 },
-      cause: { type: "string", enum: ["credits", "sign_in"] },
+      cause: { type: "string", enum: ["credits", "sign_in", "post_failed"] },
       account: { anyOf: [{ type: "string" }, { type: "null" }] },
       providerId: { type: "string" },
       profileId: { type: "string" },

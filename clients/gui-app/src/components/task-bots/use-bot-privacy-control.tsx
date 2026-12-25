@@ -13,6 +13,8 @@ import {
   countsAreEmpty,
   makeBotPrivateDescription,
   shareBotKeepsPrivateNote,
+  type BotPrivacyCounts,
+  type ChatCounts,
 } from "@/lib/chats/chat-privacy-hierarchy";
 import { useChatSharingInFlight } from "@/lib/chats/chat-sharing-inflight";
 import { displayTitle } from "@/lib/display-title";
@@ -20,6 +22,11 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+
+const NO_CHATS: BotPrivacyCounts = {
+  becomingPrivate: { threads: 0, workers: 0 },
+  stayingPrivate: { threads: 0, workers: 0 },
+};
 
 /** Make private's confirm, for a bot whose shared chats go private with it. */
 interface MakePrivateConfirm {
@@ -47,9 +54,70 @@ export interface BotPrivacy {
   readonly confirm: ReactNode;
 }
 
+/** Whether collaborators see a bot, and the write that changes it. */
+export interface BotVisibility {
+  /** `null` where the bot offers no privacy control. */
+  readonly isPrivate: boolean | null;
+  readonly disabled: boolean;
+  readonly pending: boolean;
+  /** Its chats collaborators see now, which go private with it. */
+  readonly becomingPrivate: ChatCounts;
+  /** Answers whether it landed. Sharing says which chats stay private. */
+  readonly write: (isPrivate: boolean) => Promise<boolean>;
+}
+
 /**
- * A bot's privacy, for its owner on a task they can edit, where the host and
- * the server both keep privacy down a bot's chats.
+ * A bot's visibility, for its owner on a task they can edit, where the host
+ * and the server both keep privacy down a bot's chats.
+ */
+export function useBotVisibility(args: {
+  readonly epicId: string;
+  readonly sharing: SidebarChatSharingValue;
+  readonly botId: string;
+  readonly mayManage: boolean;
+}): BotVisibility {
+  const { epicId, sharing } = args;
+  const setVisibility = useEpicSetCloudChatVisibility();
+  const pending = useChatSharingInFlight(epicId);
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const bot = args.mayManage
+    ? hierarchyCloudChat(sharing, sharing.ownCloudChatByLocalId.get(args.botId))
+    : null;
+  const disabled = pending || !cloudAuthorized;
+  const counts =
+    bot === null
+      ? NO_CHATS
+      : botPrivacyCounts(bot.identity.chatId, sharing.ownCloudChatByCloudId);
+  return {
+    isPrivate: bot === null ? null : bot.visibility === "private",
+    disabled,
+    pending,
+    becomingPrivate: counts.becomingPrivate,
+    write: async (isPrivate) => {
+      if (bot === null || disabled) return false;
+      const note = isPrivate
+        ? null
+        : shareBotKeepsPrivateNote(counts.stayingPrivate);
+      const landed = await setVisibility
+        .mutateAsync({
+          taskId: bot.identity.taskId,
+          chatId: bot.identity.chatId,
+          visibility: isPrivate ? "private" : "task",
+        })
+        .then(
+          () => true,
+          () => false,
+        );
+      if (landed && note !== null) toast(note);
+      return landed;
+    },
+  };
+}
+
+/**
+ * A bot's privacy entry in its row menu, which writes at once.
  *
  * Make private asks first when chats collaborators see now go private with the
  * bot, and says how many. Share with task does not ask, and says afterwards
@@ -63,67 +131,31 @@ export function useBotPrivacy(args: {
   readonly botTitle: string;
   readonly mayManage: boolean;
   /** Called as the confirm is shown, and once focus is back on its opener. */
-  readonly onConfirmPresent: (() => void) | undefined;
-  readonly onConfirmFocusReturned: (() => void) | undefined;
+  readonly onConfirmPresent: () => void;
+  readonly onConfirmFocusReturned: () => void;
 }): BotPrivacy {
-  const { epicId, sharing } = args;
-  const setVisibility = useEpicSetCloudChatVisibility();
-  const pending = useChatSharingInFlight(epicId);
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
+  const visibility = useBotVisibility(args);
+  const { isPrivate, disabled, pending, becomingPrivate } = visibility;
   const [confirm, setConfirm] = useState<MakePrivateConfirm | null>(null);
-  const bot = args.mayManage
-    ? hierarchyCloudChat(sharing, sharing.ownCloudChatByLocalId.get(args.botId))
-    : null;
-  if (
-    confirm !== null &&
-    confirm.open &&
-    (bot === null || bot.visibility === "private")
-  ) {
+  if (confirm !== null && confirm.open && isPrivate !== false) {
     setConfirm({ ...confirm, open: false });
   }
-  const disabled = pending || !cloudAuthorized;
-  const flip = (
-    visibility: "private" | "task",
-    onSuccess: (() => void) | undefined,
-  ): void => {
-    if (bot === null || disabled) return;
-    setVisibility.mutate(
-      {
-        taskId: bot.identity.taskId,
-        chatId: bot.identity.chatId,
-        visibility,
-      },
-      { onSuccess },
-    );
-  };
   const close = (): void => {
     setConfirm((current) =>
       current === null ? null : { ...current, open: false },
     );
   };
-  const makePrivate = bot?.visibility === "task";
   const control: BotPrivacyControl | null =
-    bot === null
+    isPrivate === null
       ? null
       : {
-          action: makePrivate ? "make-private" : "share",
+          action: isPrivate ? "share" : "make-private",
           disabled,
           pending,
           select: (opener) => {
             if (disabled) return;
-            const counts = botPrivacyCounts(
-              bot.identity.chatId,
-              sharing.ownCloudChatByCloudId,
-            );
-            if (!makePrivate) {
-              const note = shareBotKeepsPrivateNote(counts.stayingPrivate);
-              flip("task", note === null ? undefined : () => toast(note));
-              return;
-            }
-            if (countsAreEmpty(counts.becomingPrivate)) {
-              flip("private", undefined);
+            if (isPrivate || countsAreEmpty(becomingPrivate)) {
+              void visibility.write(!isPrivate);
               return;
             }
             setConfirm({
@@ -147,25 +179,22 @@ export function useBotPrivacy(args: {
           onPresent={args.onConfirmPresent}
           onFocusReturnComplete={() => {
             setConfirm((current) => (current?.open === true ? current : null));
-            args.onConfirmFocusReturned?.();
+            args.onConfirmFocusReturned();
           }}
           title={`Make ${confirm.botName} private?`}
           description={
-            bot === null
+            isPrivate === null
               ? null
-              : makeBotPrivateDescription(
-                  botPrivacyCounts(
-                    bot.identity.chatId,
-                    sharing.ownCloudChatByCloudId,
-                  ).becomingPrivate,
-                )
+              : makeBotPrivateDescription(becomingPrivate)
           }
           cascadeSummary={null}
           actionLabel="Make private"
           isPending={pending}
           blockedReason={null}
           onConfirm={() => {
-            flip("private", close);
+            void visibility.write(true).then((landed) => {
+              if (landed) close();
+            });
           }}
         />
       ),
