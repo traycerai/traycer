@@ -180,41 +180,64 @@ export function standingOf(
     accepted: null,
     waited: change.waiting,
   };
-  const versions = history?.versions ?? [];
-  const at = versions.findIndex(({ version }) => version === change.version);
-  const entry = at === -1 ? undefined : versions[at];
+  const recorded = recordOf(change, history);
   if (change.waiting)
     return proposalStanding(
       applied,
       listTells(change, home, skills),
       { home, listed },
-      entry,
-      versions.slice(at + 1),
+      recorded,
     );
-  const settled = entry?.settled;
-  const waited = entry !== undefined && entry.decided !== null;
+  const settled = recorded?.entry.settled;
+  const waited = recorded !== null && recorded.entry.decided !== null;
   // A merge changed the skill itself, as any other update.
   if (!change.settles || settled === null) return { ...applied, waited };
+  return decisionStanding({ ...applied, onlyDecides: true }, home, {
+    settled,
+    reading,
+  });
+}
+
+/** Where a settling that merged nothing, as far as known, stands. */
+function decisionStanding(
+  applied: SkillChangeStanding,
+  home: SkillHome | null,
+  {
+    settled,
+    reading,
+  }: {
+    /** `undefined` where History has not told. */
+    readonly settled: NonNullable<SkillHistoryVersion["settled"]> | undefined;
+    readonly reading: boolean;
+  },
+): SkillChangeStanding {
   if (settled === undefined)
-    return {
-      ...applied,
-      outcome: reading ? "deciding" : "decided",
-      onlyDecides: true,
-    };
-  return settled.took === "nothing"
-    ? { ...applied, outcome: "declining", onlyDecides: true }
-    : {
-        ...applied,
-        onlyDecides: true,
-        // Another environment's list may never tell where the change stands.
-        accepted:
-          home?.madeIn === true
-            ? {
-                version: settled.request,
-                chatId: settled.by.agent?.chatId ?? null,
-              }
-            : null,
-      };
+    return { ...applied, outcome: reading ? "deciding" : "decided" };
+  if (settled.took === "nothing") return { ...applied, outcome: "declining" };
+  const accepted: AcceptedProposal = {
+    version: settled.request,
+    chatId: settled.by.agent?.chatId ?? null,
+  };
+  // Another environment's list may never tell where the change stands.
+  return { ...applied, accepted: home?.madeIn === true ? accepted : null };
+}
+
+/** What History has of a change. */
+interface SkillRecord {
+  readonly entry: SkillHistoryVersion;
+  /** The versions after it. */
+  readonly later: readonly SkillHistoryVersion[];
+}
+
+function recordOf(
+  change: AgentSkillChange,
+  history: SkillHistory | null,
+): SkillRecord | null {
+  const versions = history?.versions ?? [];
+  const at = versions.findIndex(({ version }) => version === change.version);
+  return at === -1
+    ? null
+    : { entry: versions[at], later: versions.slice(at + 1) };
 }
 
 /** Where a skill is read, and how that lists it. */
@@ -223,16 +246,12 @@ interface SkillRead {
   readonly listed: ListedSkill | undefined;
 }
 
-/**
- * Where a change that waited stands, `applied` being where it does once it took
- * effect. `entry` is its own in History, and `later` what History has after it.
- */
+/** Where a change that waited stands, `applied` being where it does once it took effect. */
 function proposalStanding(
   applied: SkillChangeStanding,
   told: WaitTold,
   read: SkillRead,
-  entry: SkillHistoryVersion | undefined,
-  later: readonly SkillHistoryVersion[],
+  recorded: SkillRecord | null,
 ): SkillChangeStanding {
   const { listed } = read;
   if (told === "waits")
@@ -247,8 +266,9 @@ function proposalStanding(
     listed === undefined || listed.inUse === null ? null : { kind: "skill" };
   if (told === null)
     return { ...applied, outcome: "proposed", opens: opensSkill };
-  if (entry === undefined)
+  if (recorded === null)
     return { ...applied, outcome: "proposed", opens: null };
+  const { entry, later } = recorded;
   if (entry.decided === "declined")
     return {
       ...applied,
