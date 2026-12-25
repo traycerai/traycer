@@ -3999,24 +3999,24 @@ export function useLandingComposerActions(
       const supply = async (
         content: JsonContent,
       ): Promise<SendableContent | null> => {
-        const files = suppliedOrTold(
-          await supplyMessageFiles({
-            content,
-            target:
-              submitClient === null
-                ? null
-                : {
-                    hostId,
-                    client: submitClient,
-                    epicId: row.epicId,
-                    chatId: row.chatId,
-                  },
-            press,
-            signal: null,
-            readKept: null,
-          }),
-          "message",
-        );
+        const outcome = await supplyMessageFiles({
+          content,
+          target:
+            submitClient === null
+              ? null
+              : {
+                  hostId,
+                  client: submitClient,
+                  epicId: row.epicId,
+                  chatId: row.chatId,
+                },
+          press,
+          signal: null,
+          readKept: null,
+        });
+        // Another window may have sent it since.
+        if (!current()) return null;
+        const files = suppliedOrTold(outcome, "message");
         return files === null ? null : sendableOrTold(content, files);
       };
       await openingReplay(row, opening, hostId, supply)
