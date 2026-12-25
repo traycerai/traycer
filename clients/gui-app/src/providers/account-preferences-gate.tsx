@@ -11,7 +11,8 @@ import {
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
-  accountPreferenceEdgePrepared,
+  accountPreferenceEdgeRuns,
+  subscribeAccountPreferenceEdge,
   takeAccountPreferenceEdge,
 } from "@/providers/account-preference-edge";
 
@@ -55,20 +56,21 @@ export function AccountPreferencesGate(
     };
   }, [launchAccount]);
 
-  // The records can be installed before the edge has put the stores on them.
-  const [storesFollow, setStoresFollow] = useState(
-    accountPreferenceEdgePrepared,
+  useEffect(
+    () =>
+      takeAccountPreferenceEdge({
+        onLaterEdge: () => {
+          setLaunchAccount(null);
+        },
+      }),
+    [],
   );
-  useEffect(() => {
-    const stop = takeAccountPreferenceEdge({
-      onLaterEdge: () => {
-        setLaunchAccount(null);
-      },
-    });
-    setStoresFollow(true);
-    return stop;
-  }, []);
 
+  // The records can be installed before the edge has put the stores on them.
+  const storesFollow = useSyncExternalStore(
+    subscribeAccountPreferenceEdge,
+    accountPreferenceEdgeRuns,
+  );
   const installed = useSyncExternalStore(
     subscribeAccountPreferences,
     installedAccountPreferences,

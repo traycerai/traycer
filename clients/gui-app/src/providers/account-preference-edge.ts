@@ -233,6 +233,28 @@ function followEarlyBinding(
   return true;
 }
 
+let runningEdges = 0;
+const edgeSubscribers = new Set<() => void>();
+
+function countRunningEdges(change: 1 | -1): void {
+  runningEdges += change;
+  for (const subscriber of edgeSubscribers) subscriber();
+}
+
+export function subscribeAccountPreferenceEdge(
+  listener: () => void,
+): () => void {
+  edgeSubscribers.add(listener);
+  return () => {
+    edgeSubscribers.delete(listener);
+  };
+}
+
+/** Whether an edge keeps the stores on the account the preferences hold. */
+export function accountPreferenceEdgeRuns(): boolean {
+  return runningEdges > 0;
+}
+
 /**
  * The one edge that binds the per-account stores to the account the auth
  * store holds. It runs inside each auth store update, so every projection is
@@ -292,11 +314,13 @@ export function startAccountPreferenceEdge(input: {
   const stopAuth = useAuthStore.subscribe(hear);
   hear(useAuthStore.getState());
   started = true;
+  countRunningEdges(1);
   return () => {
     stopAuth();
     stopReset();
     stopInstall();
     stopRecord();
+    countRunningEdges(-1);
   };
 }
 
@@ -307,10 +331,6 @@ interface PreparedEdge {
 
 /** The edge started before the first drawing, until the gate takes it. */
 let preparedEdge: PreparedEdge | null = null;
-
-export function accountPreferenceEdgePrepared(): boolean {
-  return preparedEdge !== null;
-}
 
 export function prepareAccountPreferenceEdge(): void {
   const edge = { onLaterEdge: (): void => undefined };
