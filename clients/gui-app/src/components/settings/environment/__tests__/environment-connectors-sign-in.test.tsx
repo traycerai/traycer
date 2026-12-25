@@ -1577,10 +1577,6 @@ describe("Connector sign-in", () => {
       status: 201,
       text: JSON.stringify({ server: authnMcpServer(created) }),
     }));
-    harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, () => ({
-      status: 200,
-      text: "{}",
-    }));
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await press(entry.name, "Connect");
@@ -1593,7 +1589,6 @@ describe("Connector sign-in", () => {
     const writes = authnWritesSince(harness, 0);
     expect(writes.map(({ method, path }) => ({ method, path }))).toEqual([
       { method: "POST", path: `${BASE}/mcp-servers` },
-      { method: "PUT", path: `${BASE}/items/mcp_server` },
     ]);
     expect(writes[0]?.body).toMatchObject({
       name: entry.id,
@@ -1601,15 +1596,14 @@ describe("Connector sign-in", () => {
       url: entry.url,
       catalogueId: entry.id,
       actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+      item: {
+        key: entry.id,
+        value: { toolToggles: {} },
+        revision: null,
+        retire: null,
+      },
     });
     expect(writes[0]?.body).not.toHaveProperty("serverId");
-    expect(writes[1]?.body).toEqual({
-      key: entry.id,
-      os: null,
-      value: { mcpServerId: createdId, toolToggles: {} },
-      revision: null,
-      upload: null,
-    });
     // This catalogue entry needs no sign-in: no return is read or started.
     expect(connectorReturnSteps(harness, 0)).toEqual([]);
   });
