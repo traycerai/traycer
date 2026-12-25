@@ -254,7 +254,10 @@ test.describe("a terminal", () => {
     }, TERMINAL_BLINK_MS);
     expect(await blinkTimersInAMinute(page)).toBeGreaterThan(0);
 
-    await page.clock.runFor(4 * 60_000 + TERMINAL_BLINK_MS);
+    // Played tick by tick, these minutes alone take longer than a test may. The
+    // output has to run on across the fifth, so only what lies before is a step.
+    await pass(page, 4 * 60_000 - 10_000);
+    await page.clock.runFor(10_000 + TERMINAL_BLINK_MS);
     expect(await blinkTimersInAMinute(page)).toBe(0);
     expect(await paintedOverTime(page)).toEqual(Array(HALF_BLINKS).fill(true));
   });
