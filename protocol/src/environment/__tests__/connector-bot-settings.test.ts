@@ -11,6 +11,7 @@ import {
   connectorBindingListQuerySchema,
   connectorBindingListResponseReaderSchema,
   connectorBindingOptionsResponseReaderSchema,
+  connectorBindingOptionsResponseSchema,
   connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   botTelegramClaimAnswerReaderSchema,
@@ -19,6 +20,16 @@ import {
   connectorBindingDetailsReaderSchema,
   connectorUnnamedBotResponseReaderSchema,
   connectorUnnamedBotResponseSchema,
+  CONNECTOR_COUNT_LIMIT,
+  CONNECTOR_COUNT_SCOPES,
+  connectorBotListResponseReaderSchema,
+  connectorCountsQuerySchema,
+  connectorCountsResponseReaderSchema,
+  connectorCountsResponseSchema,
+  connectorStandingAnswerReaderSchema,
+  connectorStandingListResponseReaderSchema,
+  readSentryRule,
+  sentryRuleById,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 
@@ -637,5 +648,265 @@ describe("the answer about Linear's unnamed bot", () => {
     expect(connectorUnnamedBotResponseReaderSchema.parse(older)).toStrictEqual(
       older,
     );
+  });
+});
+
+describe("a Sentry alert rule in a saved trigger", () => {
+  it("reads back the id and the name it was saved with", () => {
+    const name = "Errors: checkout: 5% up";
+
+    expect(readSentryRule(sentryRuleById("12", name))).toEqual({
+      id: "12",
+      name,
+    });
+  });
+
+  it.each([
+    ["id:5", { id: "5", name: null }],
+    ["id:12:", { id: "12", name: null }],
+    ["High error rate", { id: null, name: "High error rate" }],
+  ])("reads %j", (entry, rule) => {
+    expect(readSentryRule(entry)).toEqual(rule);
+  });
+});
+
+describe("connector counts, standing permissions and bots", () => {
+  const scopes = (count: number) =>
+    Array.from({ length: count }, (_, index) => `project:${index}`);
+
+  it("asks about one to twenty scopes", () => {
+    const asked = (scopeKeys: readonly string[]) =>
+      connectorCountsQuerySchema.safeParse({
+        ...BOT,
+        provider: "sentry",
+        installKey: "S1",
+        scopeKeys,
+        want: "week",
+      }).success;
+
+    expect(asked(scopes(CONNECTOR_COUNT_SCOPES))).toBe(true);
+    expect(asked(scopes(CONNECTOR_COUNT_SCOPES + 1))).toBe(false);
+    expect(asked([])).toBe(false);
+  });
+
+  it("narrows a count to one to ten levels, or to none named", () => {
+    const query = {
+      ...BOT,
+      provider: "sentry",
+      installKey: "S1",
+      scopeKeys: scopes(1),
+      want: "week",
+    };
+    const levels = (count: number) =>
+      Array.from({ length: count }, (_, index) => `level-${index}`);
+    const asked = (value: object) =>
+      connectorCountsQuerySchema.safeParse(value).success;
+
+    expect(connectorCountsQuerySchema.parse(query)).toEqual(query);
+    for (const count of [1, 10]) {
+      const narrowed = { ...query, levels: levels(count) };
+      expect(connectorCountsQuerySchema.parse(narrowed)).toEqual(narrowed);
+    }
+    expect(asked({ ...query, levels: [] })).toBe(false);
+    expect(asked({ ...query, levels: levels(11) })).toBe(false);
+  });
+
+  it("reads lists longer than a server writes today", () => {
+    const standing = Array.from({ length: 2_001 }, (_, index) => ({
+      provider: "sentry",
+      action: `tool:${index}`,
+      label: "Use a tool",
+      allowedBy: null,
+    }));
+    const bots = Array.from({ length: 2_001 }, (_, index) => ({
+      ...BOT,
+      botChatId: `chat-${index}`,
+      title: "Triage bot",
+      taskTitle: "Checkout",
+    }));
+
+    expect(
+      connectorStandingListResponseReaderSchema.parse({ standing }).standing,
+    ).toHaveLength(2_001);
+    expect(
+      connectorBotListResponseReaderSchema.parse({ bots }).bots,
+    ).toHaveLength(2_001);
+  });
+
+  it("reads a count above the limit, which the server never writes", () => {
+    const answer = {
+      counts: [
+        {
+          scopeKey: "project:web",
+          week: CONNECTOR_COUNT_LIMIT + 1,
+          byLevel: null,
+          open: null,
+        },
+      ],
+    };
+
+    expect(connectorCountsResponseReaderSchema.parse(answer)).toEqual(answer);
+    expect(connectorCountsResponseSchema.safeParse(answer).success).toBe(false);
+  });
+
+  it("drops fields a newer server adds", () => {
+    const counts = {
+      scopeKey: "project:web",
+      week: 3,
+      byLevel: { fatal: 1, error: null },
+      open: 0,
+    };
+    const row = {
+      provider: "sentry",
+      action: "resolve",
+      label: "Resolve issues in Sentry",
+      allowedBy: null,
+    };
+    const bot = {
+      ...BOT,
+      title: "Triage bot",
+      taskTitle: "Checkout",
+    };
+
+    expect(
+      connectorCountsResponseReaderSchema.parse({
+        counts: [{ ...counts, later: 1 }],
+        later: 1,
+      }),
+    ).toEqual({ counts: [counts] });
+    expect(
+      connectorStandingListResponseReaderSchema.parse({
+        standing: [{ ...row, later: 1 }],
+        later: 1,
+      }),
+    ).toEqual({ standing: [row] });
+    expect(
+      connectorStandingAnswerReaderSchema.parse({
+        row: { ...row, later: 1 },
+        later: 1,
+      }),
+    ).toEqual({ row });
+    expect(
+      connectorBotListResponseReaderSchema.parse({
+        bots: [{ ...bot, later: 1 }],
+        later: 1,
+      }),
+    ).toEqual({ bots: [bot] });
+  });
+});
+
+describe("what a later server sends", () => {
+  it("costs the standing list only the rows of a service the app doesn't know", () => {
+    const row = {
+      provider: "sentry",
+      action: "resolve",
+      label: "Resolve issues in Sentry",
+      allowedBy: "user-1",
+    };
+
+    expect(
+      connectorStandingListResponseReaderSchema.parse({
+        standing: [{ ...row, provider: "added-later" }, row],
+      }),
+    ).toEqual({ standing: [row] });
+  });
+
+  it("costs an alert rule only the projects the app can't read", () => {
+    const rule = { key: "12", label: "Errors", sendsToTraycer: true };
+    const project = { key: "project:web", name: "checkout-web" };
+    const page = (projects: unknown) => ({
+      options: [{ ...rule, projects }],
+      nextCursor: null,
+    });
+    const many = Array.from({ length: 101 }, () => project);
+
+    expect(
+      connectorBindingOptionsResponseReaderSchema.parse(
+        page([{ ...project, later: 1 }]),
+      ),
+    ).toEqual(page([project]));
+    expect(
+      connectorBindingOptionsResponseReaderSchema.parse(page("later")),
+    ).toEqual({ options: [rule], nextCursor: null });
+    expect(
+      connectorBindingOptionsResponseReaderSchema.parse(page(many)),
+    ).toEqual(page(many));
+    expect(
+      connectorBindingOptionsResponseSchema.safeParse(page([project])).success,
+    ).toBe(true);
+    expect(
+      connectorBindingOptionsResponseSchema.safeParse(page(many)).success,
+    ).toBe(false);
+  });
+});
+
+const SENTRY_BINDING = {
+  id: "binding-1",
+  provider: "sentry",
+  installKey: "S1",
+  ...BOT,
+  scopeKey: "project:web",
+  triggers: [{ kind: "issue.created", parameters: {} }],
+  createdByUserId: "user-1",
+  createdAt: "2026-12-12T08:30:00.000Z",
+  updatedAt: "2026-12-12T08:30:00.000Z",
+};
+
+describe("the saved name of a trigger's place", () => {
+  it.each([
+    ["checkout-web", "checkout-web"],
+    [null, null],
+    [undefined, undefined],
+    [7, undefined],
+    ["x".repeat(256), undefined],
+  ])("reads %j as %j and keeps the trigger", (scopeName, read) => {
+    const trigger = connectorBindingDetailsReaderSchema.parse({
+      ...SENTRY_BINDING,
+      scopeName,
+    });
+
+    expect(trigger.id).toBe(SENTRY_BINDING.id);
+    expect(trigger.scopeName).toBe(read);
+  });
+});
+
+describe("who receives a trigger's events", () => {
+  const request = {
+    ...BOT,
+    proposalRef: "proposal-block-1",
+    installKey: "install-1",
+    installSnapshot: { state: "connected", installKeys: ["install-1"] },
+    catalogueId: "sentry",
+    scopeKey: "project:checkout-web",
+    eventKind: "issue.created",
+    filters: {},
+  };
+
+  it("is named on Allow only for one of the bot's agents", () => {
+    for (const written of [
+      request,
+      { ...request, to: { chatId: "agent-1" } },
+    ]) {
+      expect(connectorBindingAllowRequestSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+    expect(
+      connectorBindingAllowRequestSchema.safeParse({
+        ...request,
+        to: { chatId: "agent-1", title: "Agent" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("is read from a trigger whether it is named, null or missing", () => {
+    const read = (value: object) =>
+      connectorBindingDetailsReaderSchema.parse(value).receiverChatId;
+
+    expect(read({ ...SENTRY_BINDING, receiverChatId: "agent-1" })).toBe(
+      "agent-1",
+    );
+    expect(read({ ...SENTRY_BINDING, receiverChatId: null })).toBeNull();
+    expect(read(SENTRY_BINDING)).toBeUndefined();
   });
 });

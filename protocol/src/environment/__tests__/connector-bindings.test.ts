@@ -4,6 +4,7 @@ import {
   connectorBindingSchema,
   connectorUsageResponseSchema,
 } from "@traycer/protocol/environment/connector-bindings";
+import { z } from "zod";
 
 const binding = {
   id: "binding-1",
@@ -271,5 +272,98 @@ describe("connector binding wire schemas", () => {
       connectorBindingSchema.safeParse({ ...binding, replyToVendor: true })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("what each bot listens to, on the usage answer", () => {
+  const bot = {
+    taskId: "task-1",
+    botOwnerKey: "owner-1",
+    botChatId: "bot-chat-1",
+    title: "Release bot",
+  };
+  const row = {
+    provider: "sentry",
+    installKey: "install-1",
+    complete: true,
+    total: 1,
+    bots: [bot],
+  };
+  const listening = {
+    ...bot,
+    triggers: [{ bindingId: "binding-1", line: "All projects" }],
+    lastEvent: {
+      at: "2026-12-12T08:30:00+02:00",
+      chatId: "chat-9",
+      deliveryId: "delivery-1",
+    },
+    canEdit: false,
+  };
+  const fullRow = {
+    ...row,
+    connectedBy: "user-1",
+    moreBots: true,
+    bots: [listening],
+  };
+  const answer = (usageRow: object) => ({
+    environmentId: "environment-1",
+    installs: [usageRow],
+  });
+
+  it("is read when sent and left out when not", () => {
+    for (const written of [answer(row), answer(fullRow)]) {
+      expect(connectorUsageResponseSchema.parse(written)).toEqual(written);
+    }
+    expect(
+      connectorUsageResponseSchema.safeParse(
+        answer({ ...fullRow, moreBots: false }),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("keeps a bot with no event yet apart from a bot that wasn't asked about", () => {
+    const [before, unasked] = [{ ...bot, lastEvent: null }, bot].map(
+      (listed) =>
+        connectorUsageResponseSchema.parse(answer({ ...row, bots: [listed] }))
+          .installs[0]?.bots[0],
+    );
+
+    expect(before).toHaveProperty("lastEvent", null);
+    expect(unasked).not.toHaveProperty("lastEvent");
+  });
+
+  // Why the server waits for the app to ask: the app's reader is strict.
+  it("is refused whole by an app from before these fields", () => {
+    const earlier = z.strictObject({
+      environmentId: z.string(),
+      installs: z.array(
+        z.strictObject({
+          provider: z.string(),
+          installKey: z.string(),
+          complete: z.literal(true),
+          total: z.number(),
+          bots: z.array(
+            z.strictObject({
+              taskId: z.string(),
+              botOwnerKey: z.string(),
+              botChatId: z.string(),
+              title: z.string(),
+            }),
+          ),
+        }),
+      ),
+    });
+
+    expect(earlier.safeParse(answer(row)).success).toBe(true);
+    for (const later of [
+      { ...row, connectedBy: "user-1" },
+      { ...row, moreBots: true },
+      { ...row, bots: [{ ...bot, canEdit: true }] },
+    ]) {
+      expect(
+        connectorUsageResponseSchema.safeParse(answer(later)).success,
+      ).toBe(true);
+      expect(earlier.safeParse(answer(later)).success).toBe(false);
+    }
   });
 });

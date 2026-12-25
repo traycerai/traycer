@@ -974,6 +974,27 @@ function reduceEvent(
       return next;
     }
 
+    case "connector_line.stamped": {
+      const at = blocks.findIndex(
+        (block) =>
+          block.type === event.blockType && block.blockId === event.blockId,
+      );
+      const block = blocks[at];
+      if (
+        event.connectorLine === undefined ||
+        block === undefined ||
+        (block.type !== "tool_call" && block.type !== "approval") ||
+        (block.type === "tool_call" &&
+          block.deferredTriggerProposal !== undefined) ||
+        block.connectorLine !== undefined
+      ) {
+        return blocks;
+      }
+      const next = [...blocks];
+      next[at] = { ...block, connectorLine: event.connectorLine };
+      return next;
+    }
+
     case "steer.submitted":
       return [
         ...blocks,

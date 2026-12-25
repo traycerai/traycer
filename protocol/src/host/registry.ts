@@ -13708,7 +13708,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV26ToV27,
           responseGrowthProjectionGated: true,
         },
-        // 2.8 adds `bot.service` under the same projection gate.
+        // 2.8 adds `bot.service` and `bot.told` under the same projection gate.
         8: {
           contract: hostNotificationsListV28,
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV27ToV28,
@@ -17008,7 +17008,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION: HostStreamNotifica
           10: { contract: hostNotificationsFeedSubscribeV110 },
           // @1.11 widens the entry union with `request.opened`.
           11: { contract: hostNotificationsFeedSubscribeV111 },
-          // @1.12 widens the entry union with `bot.service`.
+          // @1.12 widens the entry union with `bot.service` and `bot.told`.
           12: { contract: hostNotificationsFeedSubscribeV112 },
         },
       },
@@ -17084,7 +17084,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         13: { contract: hostNotificationsCloudFeedSubscribeV113 },
         // `@1.14`: `setup.image.failed` and `setup.proposal.sent`.
         14: { contract: hostNotificationsCloudFeedSubscribeV114 },
-        // `@1.15`: `bot.service`.
+        // `@1.15`: `bot.service`, `bot.told` and `connector.approved`.
         15: { contract: hostNotificationsCloudFeedSubscribeV115 },
       },
     },
@@ -18466,7 +18466,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_SECRET_SAVED_MINOR]: {
           contract: chatSubscribeV170,
         },
-        // @1.71: a tool call's `connectorPost`, `connectorLine` and `answersEvent` (stripped below).
+        // @1.71: a tool call's `connectorPost`, `connectorLine` and `answersEvent`, and an approval's line (stripped below).
         [CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR]: {
           contract: chatSubscribeV171,
         },
