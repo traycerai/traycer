@@ -490,6 +490,108 @@ test("what a board's script did to its styles stays, also while they load again"
     ]);
 });
 
+/**
+ * Answers the first request for each address "not there", and only when told:
+ * it stays on its way while the file comes.
+ */
+async function holdFirstRequests(page: Page, address: RegExp) {
+  const held = new Set<string>();
+  const gate: { answer: () => void } = { answer: () => undefined };
+  const answered = new Promise<void>((resolve) => {
+    gate.answer = resolve;
+  });
+  await page.route(address, async (route) => {
+    const url = route.request().url();
+    if (held.has(url)) {
+      await route.fallback();
+      return;
+    }
+    held.add(url);
+    await answered;
+    await route.fulfill({
+      status: 503,
+      headers: { "access-control-allow-origin": "*" },
+    });
+  });
+  return { held, answer: () => gate.answer() };
+}
+
+test("a style's picture comes also when an earlier request for it fails after the file has come", async ({
+  page,
+}) => {
+  await open(page, "away");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  const requests = await holdFirstRequests(
+    page,
+    /\/assets\/plan\.png\?(attribute|rule)$/,
+  );
+  await board(page)
+    .locator("html")
+    .evaluate((html) => {
+      // A board's script may have an `Image` of its own.
+      Object.assign(window, { Image: null });
+      // Without the board's other sheets, the app sets every style at once.
+      for (const node of html.querySelectorAll("link, style"))
+        if (!node.textContent.includes(".popup")) node.remove();
+      const pictures = html.querySelector("#pictures");
+      if (pictures === null) return;
+      const at = "display:block;width:20px;height:20px";
+      pictures.innerHTML = `<style>.ruled{background-image:url(../assets/plan.png?rule)}</style><i id="attribute" style="${at};background-image:url(../assets/plan.png?attribute)"></i><i id="ruled" class="ruled" style="${at}"></i>`;
+      const attribute = pictures.querySelector("#attribute");
+      if (attribute === null) return;
+      new MutationObserver((_records, observer) => {
+        observer.disconnect();
+        attribute.setAttribute("data-set-again", "");
+      }).observe(attribute, { attributeFilter: ["style"] });
+    });
+  await expect.poll(() => requests.held.size).toBe(2);
+  await setPicture(page, "there");
+  await expect(board(page).locator("#attribute")).toHaveAttribute(
+    "data-set-again",
+    "",
+  );
+  requests.answer();
+  await expect
+    .poll(() => paintedIn(page, ["attribute", "ruled"]))
+    .toEqual([GREEN, GREEN]);
+});
+
+test("an imported style's picture comes also when an earlier request for it fails after the file has come", async ({
+  page,
+}) => {
+  await open(page, "away");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  await board(page)
+    .locator("html")
+    .evaluate((html) => {
+      for (const node of html.querySelectorAll("link, style"))
+        if (!node.textContent.includes(".popup")) node.remove();
+      const pictures = html.querySelector("#pictures");
+      if (pictures !== null) pictures.innerHTML = "";
+    });
+  const requests = await holdFirstRequests(page, /\/assets\/plan\.png$/);
+  await board(page)
+    .locator("#pictures")
+    .evaluate((pictures) => {
+      pictures.innerHTML = `<style>@import url(../assets/imported.css);</style><i id="imported" class="imported" style="display:block;width:20px;height:20px"></i>`;
+      // The app takes a block out once it has loaded it anew.
+      new MutationObserver((records, observer) => {
+        if (!records.some((record) => record.removedNodes.length > 0)) return;
+        if (pictures.querySelectorAll("style").length !== 1) return;
+        observer.disconnect();
+        pictures.setAttribute("data-loaded-again", "");
+      }).observe(pictures, { childList: true });
+    });
+  await expect.poll(() => requests.held.size).toBe(1);
+  await setPicture(page, "there");
+  await expect(board(page).locator("#pictures")).toHaveAttribute(
+    "data-loaded-again",
+    "",
+  );
+  requests.answer();
+  await expect.poll(() => paintedIn(page, ["imported"])).toEqual([GREEN]);
+});
+
 test("a picture comes also when the browser reports its failure late", async ({
   page,
 }) => {
