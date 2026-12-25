@@ -48,7 +48,7 @@ async function openTallBoard(page: Page): Promise<void> {
 }
 
 async function find(page: Page, words: string): Promise<void> {
-  await page.keyboard.press("Control+f");
+  await page.keyboard.press("ControlOrMeta+f");
   await expect(findBox(page)).toBeFocused();
   await page.keyboard.type(words);
 }
@@ -56,7 +56,7 @@ async function find(page: Page, words: string): Promise<void> {
 test("Find does nothing on the canvas overview", async ({ page }) => {
   await openOverview(page);
   await page.locator("#outside").focus();
-  await page.keyboard.press("Control+f");
+  await page.keyboard.press("ControlOrMeta+f");
   await nextFrames(page, 2);
   await expect(findBar(page)).toHaveCount(0);
 
@@ -82,7 +82,7 @@ test("a board in full view is searched like a page, from inside it and expanded"
 
   await page.getByRole("button", { name: "Expand" }).click();
   await page.getByRole("button", { name: "Close", exact: true }).focus();
-  await page.keyboard.press("Control+f");
+  await page.keyboard.press("ControlOrMeta+f");
   await expect(findBox(page)).toBeFocused();
 });
 
@@ -133,13 +133,13 @@ test("a late answer does not move the canvas, after new words or after Escape", 
   await page.keyboard.press("Enter");
   await expect(bottom).not.toBeInViewport();
   await holdAStepToTheBottom();
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Tall board");
   await expect(reading(page)).toHaveText("1 of 1");
   await deliver();
   await expect(bottom).not.toBeInViewport();
 
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("harbour");
   await expect(reading(page)).toHaveText("1 of 3");
   await holdAStepToTheBottom();
@@ -178,7 +178,7 @@ test("Escape in the bar closes only the bar: the full view stays, expanded or no
   await expect(fullView).toBeVisible();
 
   await page.getByRole("button", { name: "Expand" }).click();
-  await page.keyboard.press("Control+f");
+  await page.keyboard.press("ControlOrMeta+f");
   await expect(findBox(page)).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(findBar(page)).toHaveCount(0);
