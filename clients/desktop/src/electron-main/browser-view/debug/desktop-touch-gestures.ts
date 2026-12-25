@@ -381,10 +381,9 @@ function desktopTouchGestureSource(): string {
   const AS_BESIDE = /[\u0609\u060A\u060C\u066A\xBC-\xBE\u2150-\u215F\u2189\u2460-\u2487\u24EA-\u24FF\u2776-\u2793\u3220-\u33FF\u{1F10B}-\u{1F10F}]|(?=[\p{P}\p{S}\p{Zs}])[ -\xF7\u2000-\u214D\u2190-\u2BFF\u2E00-\u33FF\uFE10-\uFFEE\u{1F000}-\u{1FAFF}]/u;
   const wayOf = (sign) => LEFTWARD.test(sign) ? "left" : NUMBER.test(sign) || RIGHTWARD.test(sign) ? "right" : AS_BESIDE.test(sign) ? "beside" : null;
   const PARAGRAPH_SIDE = new RegExp("(?!" + NUMBER.source + ")(?:" + LEFTWARD.source + "|" + RIGHTWARD.source + "|[\\n\\u061C\\u200E\\u200F]|(?!" + AS_BESIDE.source + "|[\\p{Z}\\p{C}\\p{Mn}\\p{Me}])[^])", "u");
-  // One end of a selection in a text box with right-to-left text, as drawn: at
-  // the outer edge of the first or last letter selected that shows. Null when
-  // the browser cannot say.
-  const drawnCaret = (control, start, end, atStart) => {
+  // One end of a selection in a text box, as drawn: at the outer edge of the
+  // first or last letter selected that shows. Null when the browser cannot say.
+  const drawnCaret = (control, start, end, atStart, isMixed) => {
     const style = getComputedStyle(control), bounds = control.getBoundingClientRect(), value = control.value;
     const scale = bounds.height / control.offsetHeight;
     const line = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.2;
@@ -404,6 +403,7 @@ function desktopTouchGestureSource(): string {
     // signs run as the letters beside them show: first one that the sign
     // touches, then one further along its row.
     const runsLeft = (at, letter) => {
+      if (!isMixed) return false;
       // A mark drawn over its sign, and the second half of a pair, run as the sign they belong to.
       let of = at;
       while (of > 0 && at - of < 100 && /[\uDC00-\uDFFF]|(?![\u0CBF\u0CC6])[\p{Mn}\p{Me}]/u.test(value[of])) of -= 1;
@@ -483,11 +483,14 @@ function desktopTouchGestureSource(): string {
     ].join("|");
     if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
       const { value } = control;
-      // A box or a text that sets its direction in part, and one that shows dots, keep the places above.
-      const drawn = !!control.createValueRange && control.type !== "password" && (style.direction === "rtl" || RIGHT_TO_LEFT.test(value))
-        && !/override/.test(style.unicodeBidi) && !/[\x1C-\x1E\x85\u2029\u202A-\u202E\u2066-\u2069]/.test(value) && style.webkitTextSecurity === "none";
+      const isMixed = style.direction === "rtl" || RIGHT_TO_LEFT.test(value);
+      // A one-line field can hold its text at either side or in the middle, and spaced out. Of mixed text, a box or
+      // a text that sets its direction in part, and one that shows dots, keep the places above.
+      const drawn = !!control.createValueRange && control.type !== "password" && (isMixed
+        ? !/override/.test(style.unicodeBidi) && !/[\x1C-\x1E\x85\u2029\u202A-\u202E\u2066-\u2069]/.test(value) && style.webkitTextSecurity === "none"
+        : control.localName === "input");
       controlSelection = {
-        control, key, value,
+        control, key, value, isMixed,
         first: controlCaret(control, start, true), last: controlCaret(control, end, false),
         isFirstDrawn: drawn, isLastDrawn: drawn,
       };
@@ -498,7 +501,8 @@ function desktopTouchGestureSource(): string {
     if (!answer.first || !answer.last) return answer;
     // The drawn letters can move without any of that changing too. An end the
     // browser can't tell isn't asked for again in every frame.
-    const first = answer.isFirstDrawn ? drawnCaret(control, start, end, true) : null, last = answer.isLastDrawn ? drawnCaret(control, start, end, false) : null;
+    const { isMixed } = answer;
+    const first = answer.isFirstDrawn ? drawnCaret(control, start, end, true, isMixed) : null, last = answer.isLastDrawn ? drawnCaret(control, start, end, false, isMixed) : null;
     answer.isFirstDrawn = !!first;
     answer.isLastDrawn = !!last;
     return { first: first || answer.first, last: last || answer.last };

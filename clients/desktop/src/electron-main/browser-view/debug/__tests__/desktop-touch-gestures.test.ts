@@ -3204,6 +3204,37 @@ describe("DesktopTouchGestures", () => {
     });
   });
 
+  it.each([
+    {
+      name: "around a word in the middle of a centred one",
+      value: "hello",
+      expected: handles(60, 100, 100, 100),
+    },
+    {
+      name: "around signs that no table gives a direction",
+      value: "\u17db\u17db",
+      expected: handles(60, 100, 76, 100),
+    },
+  ])(
+    "puts the selection handles of a one-line field $name",
+    async ({ value, expected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, { rows: [value], width: 120, height: 20 });
+      harness.input.localName = "input";
+      const letters = Array.from(value, (_, offset) => offset);
+      drawLetters(harness.input, [[null, null, null, null, null, ...letters]]);
+
+      const release = await pressSelection(harness, [0, value.length], {
+        x: 24,
+        y: 110,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(expected);
+      release();
+    },
+  );
+
   describe("selection handles in a text box with right-to-left text, by its letters", () => {
     /** The harness's text box, and a point on the first unit selected. */
     function textBox(
