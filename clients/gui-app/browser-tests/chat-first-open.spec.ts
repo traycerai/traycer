@@ -1,0 +1,324 @@
+import { expect, test, type Page } from "@playwright/test";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  wheelsDelivered,
+} from "./support/fixtures";
+
+/**
+ * A chat's text is seen in the first frame its rows are there, and it stands
+ * in that frame where it stays. The list builds the rows, finds the place to
+ * show and only then uncovers them, so a chat can be blank although its rows
+ * are built, or show them at one place and move them in the next frame.
+ *
+ * `courier-old-chat-eye.tsx` is the real chat tile, with a message box that is
+ * measured as the app measures it. `kept-thread-switch.tsx` opens a chat by a
+ * press on a tab and takes a running reply.
+ */
+
+/** What one painted frame showed of the chat's rows. */
+interface OpeningFrame {
+  /** The rows can be seen: no transparent or hidden element around them. */
+  readonly seen: boolean;
+  /** The top of every built row in the view's own coordinates, by the row's key. */
+  readonly tops: Readonly<Record<string, number>>;
+  /** The keys of the rows in view, from the first one down. */
+  readonly inView: readonly string[];
+  /** How far the view is from the end of the transcript. */
+  readonly fromEnd: number;
+}
+
+declare global {
+  interface Window {
+    __firstOpen?: {
+      readonly frames: OpeningFrame[];
+      running: boolean;
+    };
+  }
+}
+
+/** Frames in which the text must stay where it was first seen. */
+const WATCHED_FRAMES = 20;
+/** Rounding of a scaled screen; a row that is moved is moved by more. */
+const SAME_PLACE_PX = 2;
+
+const TILE = '[data-testid="chat-tile"] [data-testid="chat-messages-scroll"]';
+const LONG_THREAD = '[data-thread="long"] [data-testid="chat-messages-scroll"]';
+
+const DEVICES = [
+  { device: "desktop", query: "", size: { width: 1280, height: 800 } },
+  { device: "phone", query: "&phone", size: { width: 412, height: 860 } },
+] as const;
+
+/**
+ * Reads the chat in a task posted from every animation frame: that runs after
+ * the frame was painted, with the layout it was painted from. Runs in the page.
+ */
+function watchOpening(selector: string): void {
+  const opening = {
+    frames: [] as OpeningFrame[],
+    running: true,
+  };
+  window.__firstOpen = opening;
+  const read = (): void => {
+    const scroller = document.querySelector<HTMLElement>(selector);
+    if (scroller === null) return;
+    const view = scroller.getBoundingClientRect();
+    const built = Array.from(
+      scroller.querySelectorAll<HTMLElement>("[data-row-key]"),
+      (row) => ({
+        row,
+        key: row.dataset.rowKey ?? "",
+        box: row.getBoundingClientRect(),
+      }),
+    );
+    const rows = built
+      .filter(({ box }) => box.bottom > view.top && box.top < view.bottom)
+      .sort((a, b) => a.box.top - b.box.top);
+    if (rows.length === 0) return;
+    const seen = rows.every(({ row }) =>
+      row.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+    );
+    opening.frames.push({
+      seen,
+      tops: Object.fromEntries(
+        built.map(({ key, box }) => [key, box.top - view.top]),
+      ),
+      inView: rows.map(({ key }) => key),
+      fromEnd:
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+    });
+  };
+  const channel = new MessageChannel();
+  channel.port1.onmessage = read;
+  const tick = (): void => {
+    channel.port2.postMessage(null);
+    if (opening.running) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/** Every frame with rows from `open` on, until the text was seen long enough. */
+async function framesOfOpening(
+  page: Page,
+  selector: string,
+  open: () => Promise<void>,
+): Promise<readonly OpeningFrame[]> {
+  await page.evaluate(watchOpening, selector);
+  await open();
+  await page.waitForFunction(
+    (count) =>
+      (window.__firstOpen?.frames.filter((frame) => frame.seen).length ?? 0) >
+      count,
+    WATCHED_FRAMES,
+    { polling: "raf" },
+  );
+  return page.evaluate(() => {
+    if (window.__firstOpen === undefined)
+      throw new Error("nothing was watched");
+    window.__firstOpen.running = false;
+    return window.__firstOpen.frames;
+  });
+}
+
+/** No frame has the rows but not the text. */
+function expectNoBlankFrame(frames: readonly OpeningFrame[]): void {
+  expect(
+    frames.flatMap((frame, index) => (frame.seen ? [] : [index])),
+    "frames in which the rows were there and could not be seen",
+  ).toEqual([]);
+}
+
+/** Every row of the first picture stays where that picture showed it. */
+function expectTextStays(frames: readonly OpeningFrame[]): void {
+  const seen = frames.filter((frame) => frame.seen);
+  const moved = seen.flatMap((frame, index) =>
+    seen[0].inView
+      .map((key) => ({
+        frame: index,
+        key,
+        top: seen[0].tops[key],
+        now: frame.tops[key],
+      }))
+      .filter(({ top, now }) => !(Math.abs(now - top) < SAME_PLACE_PX)),
+  );
+  expect(moved, "rows that moved after they were first seen").toEqual([]);
+}
+
+/**
+ * The first picture shows the end of the chat. Where the view comes to rest
+ * says what the end looks like: the list may lay out room below the last row
+ * for one frame, so the first frame's own distance from the end is not asked.
+ */
+function expectShowsTheEnd(frames: readonly OpeningFrame[]): void {
+  const first = frames.find((frame) => frame.seen);
+  const last = frames.at(-1);
+  expect(last?.fromEnd, "the view rests at the end").toBeLessThan(1);
+  expect(first?.inView.at(-1), "the last row shown").toBe(last?.inView.at(-1));
+}
+
+/** The app has its fonts before a chat is opened; a font that arrives later moves text. */
+async function fontsLoaded(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    Promise.all(Array.from(document.fonts, (font) => font.load())),
+  );
+  await nextFrames(page, 3);
+}
+
+/**
+ * The real tile of a long, uneven chat whose host has not answered yet, in the
+ * Detailed view: its list ends in a footer, which the bots view leaves out.
+ */
+async function openTile(page: Page, query: string): Promise<void> {
+  await page.goto(
+    `${fixture("courier-old-chat-eye")}?history=unfolded&uneven=60&held${query}`,
+  );
+  await page.waitForFunction(() => window.__eyeProbe?.ready === true);
+  await page.evaluate(() => window.__eyeProbe?.chooseView(true));
+  await expect(page.getByTestId("chat-tile")).toBeVisible();
+  await fontsLoaded(page);
+}
+
+/** The page with the short thread shown and the long one's task never shown. */
+async function openThreads(page: Page, query: string): Promise<void> {
+  await page.goto(
+    `${fixture("kept-thread-switch")}?steps=40&opensLong${query}`,
+  );
+  await page.waitForFunction(() => window.__switchProbe.ready());
+  await fontsLoaded(page);
+}
+
+async function press(page: Page, name: "short" | "long"): Promise<void> {
+  const { x, y } = await centreOf(page.getByTestId(`strip-${name}`));
+  await page.mouse.click(x, y);
+}
+
+async function show(page: Page, name: "short" | "long"): Promise<void> {
+  const before = await page.evaluate(() =>
+    window.__switchProbe.paintedSwitches(),
+  );
+  await press(page, name);
+  await page.waitForFunction(
+    (count) => window.__switchProbe.paintedSwitches() > count,
+    before,
+    { polling: "raf" },
+  );
+}
+
+for (const { device, size } of DEVICES) {
+  test.describe(device, () => {
+    test.use({ viewport: size });
+
+    const openedTile = async (
+      page: Page,
+      query: string,
+    ): Promise<readonly OpeningFrame[]> => {
+      await openTile(page, query);
+      return framesOfOpening(page, TILE, () =>
+        page.evaluate(() => window.__eyeProbe?.answer()),
+      );
+    };
+
+    test("a long chat has no blank frame when its rows arrive", async ({
+      page,
+    }) => {
+      expectNoBlankFrame(await openedTile(page, ""));
+    });
+
+    test("a long chat's first picture shows its end, and the text stays there", async ({
+      page,
+    }) => {
+      const frames = await openedTile(page, "");
+      expectShowsTheEnd(frames);
+      expectTextStays(frames);
+    });
+
+    // What stands over the end of the chat has its height before the text is
+    // seen. If it grew after that, it would push the text up.
+    test("a long chat's text stays above a long draft and waiting messages", async ({
+      page,
+    }) => {
+      const frames = await openedTile(page, "&draft=8");
+      await expect(page.getByText("Draft line 8")).toBeVisible();
+      await expect(page.getByTestId("queued-message-header")).toBeVisible();
+      expectNoBlankFrame(frames);
+      expectShowsTheEnd(frames);
+      expectTextStays(frames);
+    });
+  });
+}
+
+// The working row changes the list while its first scroll is under way, at some
+// heights of the window and not at others.
+for (const height of [620, 800, 980]) {
+  test.describe(`a chat with a reply running, in a window ${String(height)}px tall`, () => {
+    test.use({ viewport: { width: 1280, height } });
+
+    test("has no blank frame, and its text stays where it was first seen", async ({
+      page,
+    }) => {
+      await openThreads(page, "");
+      await page.evaluate(() => window.__switchProbe.setTurn("long", true));
+      const frames = await framesOfOpening(page, LONG_THREAD, () =>
+        press(page, "long"),
+      );
+      expectNoBlankFrame(frames);
+      expectShowsTheEnd(frames);
+      expectTextStays(frames);
+    });
+  });
+}
+
+for (const { device, query, size } of DEVICES) {
+  test.describe(`${device}: a chat that was not kept, opened again`, () => {
+    test.use({ viewport: size });
+
+    /** The person switches away, and the app lets the long chat go. */
+    const letGo = async (page: Page): Promise<void> => {
+      await show(page, "short");
+      await page.evaluate(() => window.__switchProbe.drop("long"));
+      await expect(page.locator(LONG_THREAD)).toHaveCount(0);
+      await nextFrames(page, 3);
+    };
+
+    test("shows its end at once", async ({ page }) => {
+      await openThreads(page, query);
+      await show(page, "long");
+      await nextFrames(page, WATCHED_FRAMES);
+      await letGo(page);
+      const frames = await framesOfOpening(page, LONG_THREAD, () =>
+        press(page, "long"),
+      );
+      expectNoBlankFrame(frames);
+      expectShowsTheEnd(frames);
+      expectTextStays(frames);
+    });
+
+    test("shows the place the person had scrolled up to at once", async ({
+      page,
+    }) => {
+      await openThreads(page, query);
+      await show(page, "long");
+      await nextFrames(page, WATCHED_FRAMES);
+      const { x, y } = await centreOf(page.locator(LONG_THREAD));
+      await page.mouse.move(x, y);
+      await wheelsDelivered(page, [{ deltaX: 0, deltaY: -1500 }], 0);
+      await nextFrames(page, WATCHED_FRAMES);
+      const read = await page.evaluate(() => window.__switchProbe.view());
+      if (read?.reading === null || read?.reading === undefined)
+        throw new Error("no row is read");
+      const { rowKey, offset } = read.reading;
+      await letGo(page);
+      const frames = await framesOfOpening(page, LONG_THREAD, () =>
+        press(page, "long"),
+      );
+      expectNoBlankFrame(frames);
+      expect(
+        Math.abs((frames[0].tops[rowKey] ?? Infinity) - offset),
+        `${rowKey} stands ${offset.toFixed(1)}px down, as it was left`,
+      ).toBeLessThan(SAME_PLACE_PX);
+      expectTextStays(frames);
+    });
+  });
+}

@@ -1525,6 +1525,7 @@ function loadScrollRuntime(source: string): {
       ctx.state.scroll = offset;
     };
     const doScrollTo = (ctx, { offset }) => { recordWrite(offset); };
+    const finishArrivedInitialScroll = () => {};
     const recordEdgeAnchor = () => {};
     const checkFinishedScroll = () => {};
     const resumeReaderAnchor = () => {};

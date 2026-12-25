@@ -45,6 +45,7 @@ declare global {
       readonly rowCount: (name: ThreadName) => number;
       readonly hasText: (name: ThreadName, text: string) => boolean;
       readonly setTurn: (name: ThreadName, streaming: boolean) => void;
+      readonly drop: (name: ThreadName) => void;
       readonly putLateContent: (
         name: ThreadName,
         rowKey: string,

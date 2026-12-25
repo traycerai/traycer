@@ -112,6 +112,8 @@ const SAME_PANE = options.has("samePane");
  * that was not shown yet. It stands on that side of the other in the strip.
  */
 const OPENS_SHORT = options.get("opensShort");
+/** `?opensLong`: the short thread is shown first, and the long one's task mounts at its first showing. */
+const OPENS_LONG = options.has("opensLong");
 /** `?phone`: the installed phone app, as its entry point says it. */
 if (options.has("phone")) {
   setMobileApp(true);
@@ -635,6 +637,17 @@ function threadsOf(epicId: string): ThreadSpec[] {
   return Object.values(THREADS).filter((spec) => spec.epicId === epicId);
 }
 
+/** The strip with these tasks' tabs. */
+function stripOf(epicIds: ReadonlyArray<string>) {
+  const stripOrder = epicIds.map((id): TabRef => ({ kind: "epic", id }));
+  const items = stripOrder.map((ref): StripItem => ({
+    kind: "tab",
+    id: tabItemId(ref),
+    ref,
+  }));
+  return { items, stripOrder };
+}
+
 function seedStores(): void {
   for (const spec of Object.values(THREADS)) {
     useEpicCanvasStore
@@ -664,19 +677,12 @@ function seedStores(): void {
     }
     return { canvasByTabId };
   });
-  const refs = EPIC_IDS.map((id): TabRef => ({ kind: "epic", id }));
-  const items: StripItem[] = refs.map((ref) => ({
-    kind: "tab",
-    id: tabItemId(ref),
-    ref,
-  }));
   useTabsStore.setState({
     version: 2,
-    items,
+    ...stripOf(EPIC_IDS),
     activeItemId: tabItemId(
       epicRef(THREADS[OPENS_SHORT === null ? "short" : "long"]),
     ),
-    stripOrder: refs,
     systemTabs: { history: null, settings: null },
   });
 }
@@ -687,18 +693,33 @@ const activeThread = createStore<{
   readonly name: ThreadName;
   /** The tasks shown so far, which stay mounted. */
   readonly opened: ReadonlyArray<string>;
-}>(() =>
-  OPENS_SHORT === null
-    ? { name: "short", opened: EPIC_IDS }
-    : { name: "long", opened: [THREADS.long.epicId] },
-);
+}>(() => {
+  if (OPENS_SHORT !== null)
+    return { name: "long", opened: [THREADS.long.epicId] };
+  return {
+    name: "short",
+    opened: OPENS_LONG ? [THREADS.short.epicId] : EPIC_IDS,
+  };
+});
 
 function activateThread(name: ThreadName): void {
   activeThread.setState(({ opened }) => ({
     name,
     opened: [...new Set([...opened, THREADS[name].epicId])],
   }));
-  useTabsStore.setState({ activeItemId: tabItemId(epicRef(THREADS[name])) });
+  useTabsStore.setState({
+    ...stripOf(EPIC_IDS),
+    activeItemId: tabItemId(epicRef(THREADS[name])),
+  });
+}
+
+/** A hidden task is not kept any more, chat and all: its next showing mounts it anew. */
+function dropThread(name: ThreadName): void {
+  const { epicId } = THREADS[name];
+  activeThread.setState(({ opened }) => ({
+    opened: opened.filter((id) => id !== epicId),
+  }));
+  useTabsStore.setState(stripOf(EPIC_IDS.filter((id) => id !== epicId)));
 }
 
 /** The session fields a hidden thread draws from its snapshot, as the chat tile does. */
@@ -1193,6 +1214,8 @@ declare global {
       readonly hasText: (name: ThreadName, text: string) => boolean;
       /** A turn the host is streaming: the thread's transcript is then not at rest. */
       readonly setTurn: (name: ThreadName, streaming: boolean) => void;
+      /** The thread's hidden task is unmounted; its next showing mounts it anew. */
+      readonly drop: (name: ThreadName) => void;
       /** Puts content that has not arrived yet at the end of a row. */
       readonly putLateContent: (
         name: ThreadName,
@@ -1271,6 +1294,7 @@ window.__switchProbe = {
       turnInProgress: streaming,
     });
   },
+  drop: dropThread,
   putLateContent: (name, rowKey, kind) => {
     deliverLateContent = putLateContent(name, rowKey, kind);
   },
