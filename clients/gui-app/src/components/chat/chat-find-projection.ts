@@ -7,9 +7,7 @@ import {
 } from "@/stores/chats/hidden-transcript-notices";
 import {
   buildChatActivityTimeline,
-  hidesSoleReasoningHeader,
   isMcpAppToolCall,
-  reasoningBlockLabel,
 } from "@/components/chat/chat-activity-groups";
 import {
   deriveA2AReceivedCollapsibleKey,
@@ -26,7 +24,6 @@ import {
   subagentHasChildText,
   subagentProgressItems,
 } from "@/components/chat/segments/subagent-display";
-import { importedChatMarkerLabel } from "@/components/chat/segments/imported-chat-marker-display";
 import { autoJudgeUnattendedDenialText } from "@/components/chat/segments/auto-judge-unattended-denial-display";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import {
@@ -357,10 +354,6 @@ export function chatFindBackgroundCommandUnitId(segmentId: string): string {
 
 export function chatFindToolImageGalleryUnitId(segmentId: string): string {
   return `tool:${segmentId}:image-gallery`;
-}
-
-export function chatFindActivityGroupSummaryUnitId(groupId: string): string {
-  return `activity-group:${groupId}:summary`;
 }
 
 export function chatFindActivityGroupChildHeaderUnitId(
@@ -1012,31 +1005,15 @@ function activityGroupSearchUnits(
     reading.tileInstanceId,
     group.id,
   );
-  // Hoisted: a group property, not a per-child one, and computing it inside the
-  // flatMap would walk the segment list once per segment.
-  const headerlessReasoning = hidesSoleReasoningHeader(group.segments);
-  return compactUnits([
-    chatFindUnit({
-      unitId: chatFindActivityGroupSummaryUnitId(group.id),
-      text: group.label,
-      owningChain: parentChain,
+  // A match opens the group, and each of these rows is then drawn.
+  return group.segments.flatMap((segment) =>
+    activityGroupChildSearchUnits({
+      segment,
+      groupId: group.id,
+      groupChain: [...parentChain, groupKey],
+      reading,
     }),
-    // A reveal force-opens the group, and every child that renders a header
-    // renders it in both the live window and the expanded body, so each of
-    // these units has somewhere to paint. The ONE child that renders no header
-    // is a group's sole reasoning block, and it is skipped below - its label is
-    // already the group summary's own leading clause, so nothing leaves the
-    // index with it.
-    ...group.segments.flatMap((segment) =>
-      activityGroupChildSearchUnits({
-        segment,
-        groupId: group.id,
-        groupChain: [...parentChain, groupKey],
-        reading,
-        headerlessReasoning,
-      }),
-    ),
-  ]);
+  );
 }
 
 interface ActivityGroupChildSearchUnitsArgs {
@@ -1044,16 +1021,12 @@ interface ActivityGroupChildSearchUnitsArgs {
   readonly groupId: string;
   readonly groupChain: ReadonlyArray<ChatCollapsibleKey>;
   readonly reading: ChatFindUnitReading;
-  /** The group's sole reasoning block renders unheaded, so it has no anchor. */
-  readonly headerlessReasoning: boolean;
 }
 
 function activityGroupChildSearchUnits(
   args: ActivityGroupChildSearchUnitsArgs,
 ): ReadonlyArray<ChatFindUnit> {
   const { segment, groupId, groupChain, reading } = args;
-  if (segment.kind === "autonomous_resume") return [];
-  if (segment.kind === "reasoning" && args.headerlessReasoning) return [];
   if (segment.kind === "subagent") {
     const renderId = segment.id;
     return subagentSegmentSearchUnits({
@@ -1286,14 +1259,10 @@ function segmentSearchText(
   switch (segment.kind) {
     case "text":
       return textSegmentSearchText(segment, reading);
-    case "reasoning":
-      return reasoningSegmentSearchText(segment);
     case "tool":
       return toolSegmentSearchText(segment);
     case "file_change":
       return fileChangeSegmentSearchText(segment);
-    case "file_change_group":
-      return [fileChangeGroupSearchText(segment)];
     case "command":
       return commandSegmentSearchText(segment);
     case "subagent":
@@ -1317,19 +1286,6 @@ function segmentSearchText(
       return [
         normalizeSearchableText(`Forked from ${segment.sourceChatTitle}`),
       ];
-    case "imported-chat-marker":
-      // The marker's own label, and nothing else it does not paint. The raw
-      // `sourceProvider` id is never on screen (the row shows "Claude Code"),
-      // and `sourceCwd` lives in a tooltip portal outside the find anchor -
-      // indexing either counts matches the highlighter has no text to paint.
-      return [
-        normalizeSearchableText(
-          importedChatMarkerLabel({
-            sourceProvider: segment.sourceProvider,
-            importedAt: segment.importedAt,
-          }),
-        ),
-      ];
     case "auto-judge-unattended-denial":
       // The one line the row paints, through the row's own formatter - the
       // rule and reason are IN that string, so indexing them separately would
@@ -1343,28 +1299,12 @@ function segmentSearchText(
         ),
       ];
     case "auto-judge-notice":
-      // Never drawn (`rowPaintsNothing`: the tile withholds the row), so it
-      // has no text a find hit could be painted onto.
-      return [];
-    case "setup-card":
-      return [
-        normalizeSearchableText(
-          [
-            "Folder setup",
-            segment.model.aggregate.state,
-            ...segment.model.workspaces.flatMap((workspace) => [
-              workspace.label,
-              workspace.workspacePath,
-              workspace.worktreePath ?? "",
-              workspace.branch ?? "",
-              workspace.state,
-            ]),
-          ].join(" "),
-        ),
-      ];
     case "autonomous_resume":
-      // Not find-indexed: the autonomous-resume card carries no find-unit
-      // anchor, so indexing it would count matches that cannot be highlighted.
+    case "file_change_group":
+    case "imported-chat-marker":
+    case "reasoning":
+    case "setup-card":
+      // The app's own words, or text that is not drawn where find can light it.
       return [];
     default: {
       const _exhaustive: never = segment;
@@ -1378,8 +1318,6 @@ function activityGroupChildHeaderSearchText(
   segment: ActivityGroupModel["segments"][number],
 ): ReadonlyArray<string> {
   switch (segment.kind) {
-    case "autonomous_resume":
-      return [];
     case "tool":
       return toolSegmentSearchText(segment);
     case "command":
@@ -1390,8 +1328,9 @@ function activityGroupChildHeaderSearchText(
     case "subagent":
       // Each has units of its own.
       return [];
+    case "autonomous_resume":
     case "reasoning":
-      return reasoningSegmentSearchText(segment);
+      return [];
     default: {
       const _exhaustive: never = segment;
       void _exhaustive;
@@ -1466,27 +1405,6 @@ function fileChangeSegmentSearchText(
       ].join(" "),
     ),
   ];
-}
-
-function fileChangeGroupSearchText(
-  segment: Extract<MessageSegment, { kind: "file_change_group" }>,
-): string {
-  const additions = segment.files.reduce(
-    (total, file) => total + file.additions,
-    0,
-  );
-  const deletions = segment.files.reduce(
-    (total, file) => total + file.deletions,
-    0,
-  );
-  return normalizeSearchableText(
-    [
-      "Changes",
-      changeCountLabel(segment.files.length, segment.artifacts.length),
-      additions > 0 ? `+${additions}` : "",
-      deletions > 0 ? `-${deletions}` : "",
-    ].join(" "),
-  );
 }
 
 function commandSegmentSearchText(
@@ -1645,18 +1563,6 @@ function subagentBodySearchText(
   ];
 }
 
-// Reasoning is intentionally summary-only: the find unit is the header BUTTON,
-// whose only text is this label ("Thinking" while streaming, "Thought for Xs"
-// once done). The streaming tail and the expanded full trace render in a SIBLING
-// element OUTSIDE the find-unit anchor, so they are neither paintable nor
-// counted - indexing them would be a phantom match. Keep this in lockstep with
-// the button label in `reasoning-segment.tsx`.
-function reasoningSegmentSearchText(
-  segment: Extract<MessageSegment, { kind: "reasoning" }>,
-): ReadonlyArray<string> {
-  return [reasoningBlockLabel(segment.isStreaming, segment.durationMs)];
-}
-
 // Index ONLY what the inline plan card renders: the headline, the status badge
 // label (suppressed for awaiting_approval), the optional subtitle, and the first
 // N step labels. The full markdown preview and the remaining steps live behind
@@ -1705,15 +1611,4 @@ function fileChangeVerb(operation: string): string {
     default:
       return "Edit";
   }
-}
-
-function changeCountLabel(fileCount: number, artifactCount: number): string {
-  const parts: string[] = [];
-  if (fileCount > 0) {
-    parts.push(`${fileCount} file${fileCount > 1 ? "s" : ""}`);
-  }
-  if (artifactCount > 0) {
-    parts.push(`${artifactCount} artifact${artifactCount > 1 ? "s" : ""}`);
-  }
-  return parts.join(" ");
 }

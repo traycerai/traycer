@@ -21,7 +21,6 @@ export {
   chatFindSegmentUnitId,
   chatFindBackgroundCommandUnitId,
   chatFindToolImageGalleryUnitId,
-  chatFindActivityGroupSummaryUnitId,
   chatFindActivityGroupChildHeaderUnitId,
   chatFindSubagentHeaderUnitId,
   chatFindSubagentBodyUnitId,

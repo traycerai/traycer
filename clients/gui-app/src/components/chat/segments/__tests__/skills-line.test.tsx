@@ -771,7 +771,7 @@ describe("the menu of a skills line that counts several", () => {
 });
 
 describe("find on a skills line", () => {
-  it("counts what the line says once the store has answered, and the skills it only counts, and lands on each", async () => {
+  it("counts the skills the line names or counts, not its own words, and lands on each", async () => {
     // jsdom has no CSS Custom Highlight API, without which nothing is painted.
     vi.stubGlobal("CSS", { highlights: new Map() });
     vi.stubGlobal("Highlight", class {});
@@ -805,10 +805,16 @@ describe("find on a skills line", () => {
         activeMatchIndex,
         scrollActiveIntoView: false,
       });
-    for (const query of ["updated", "waiting for approval", "notes", "waits"]) {
+    for (const [query, matches] of [
+      ["notes", 1],
+      ["waits", 1],
+      ["updated", 0],
+      ["1 skill", 0],
+      ["waiting for approval", 0],
+    ] as const) {
       const counted = findTextMatches(units[0].text, query, false).length;
-      expect([query, counted]).toEqual([query, 1]);
-      expect([query, landsOn(query, 0)]).toEqual([query, true]);
+      expect([query, counted]).toEqual([query, matches]);
+      expect([query, landsOn(query, 0)]).toEqual([query, matches > 0]);
     }
   });
 });

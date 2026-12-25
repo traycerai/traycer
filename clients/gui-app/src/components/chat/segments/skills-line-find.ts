@@ -1,17 +1,13 @@
 import { useEffect } from "react";
-import {
-  changedSkills,
-  skillsSentence,
-  type ChangedSkill,
-} from "./changed-skills";
+import { changedSkills, type ChangedSkill } from "./changed-skills";
 import {
   stampedStanding,
   type AgentSkillChange,
 } from "./skill-change-standing";
 
 /**
- * What each line drew last. A line's words follow the store, and find counts
- * lines that are not on screen.
+ * The names each line drew last. A skill's name follows the store, and find
+ * counts lines that are not on screen.
  */
 const drawn = new WeakMap<readonly AgentSkillChange[], string>();
 
@@ -26,7 +22,7 @@ export function useKeepDrawnText(
   }, [changes, text]);
 }
 
-/** What find counts on the line of `changes`: what it draws, or will draw first. */
+/** What find counts on the line of `changes`: the names it draws, or will draw first. */
 export function skillsLineFindText(
   changes: readonly AgentSkillChange[],
 ): string {
@@ -35,13 +31,12 @@ export function skillsLineFindText(
   );
 }
 
-/** A line's words as its elements hold them, then the names it only counts. */
+/** The skills' names. "Updated" and "2 skills" are the app's own words, which find skips. */
 function findText(skills: readonly ChangedSkill[]): string {
-  const { verb, skills: named, rest } = skillsSentence(skills);
-  return [verb, named, rest, countedSkillNames(skills)].join("\n");
+  return skills.map(({ name }) => name).join("\n");
 }
 
 /** The skills a line counts instead of naming, which its menu lists; empty when it names one. */
 export function countedSkillNames(skills: readonly ChangedSkill[]): string {
-  return skills.length === 1 ? "" : skills.map(({ name }) => name).join("\n");
+  return skills.length === 1 ? "" : findText(skills);
 }

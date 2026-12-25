@@ -152,6 +152,7 @@ function SkillsLineWords(props: {
 }): ReactNode {
   const { skills, onOpen } = props;
   const { verb, skills: named, rest } = skillsSentence(skills);
+  const namesOne = skills.length === 1;
   return (
     <p
       className={cn(
@@ -161,13 +162,16 @@ function SkillsLineWords(props: {
         onOpen !== null && "pointer-events-none",
       )}
     >
-      <span className="shrink-0">{verb}</span>
+      <span data-find-skip="" className="shrink-0">
+        {verb}
+      </span>
       <Sparkles className="size-3.5 shrink-0" aria-hidden />
       <span className="flex min-w-0">
         <span
+          data-find-skip={namesOne ? undefined : ""}
           className={cn(
             "text-foreground/75",
-            skills.length === 1
+            namesOne
               ? // A long name gives way before the words after it do.
                 "max-w-80 min-w-8 shrink-99 truncate"
               : "shrink-0 underline decoration-foreground/30 underline-offset-2",
@@ -175,7 +179,10 @@ function SkillsLineWords(props: {
         >
           {named}
         </span>
-        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+        <span
+          data-find-skip=""
+          className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+        >
           {rest}
         </span>
       </span>
