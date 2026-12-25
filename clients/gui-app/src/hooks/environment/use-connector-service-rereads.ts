@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { connectorServiceConnection } from "@traycer/protocol/environment/connector-installs";
 import { linearNeed } from "@traycer/protocol/environment/linear-standing";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
-import type { ConnectorServicesResult } from "@/hooks/environment/use-connector-services";
+import {
+  connectorPressRuns,
+  type ConnectorServicesResult,
+} from "@/hooks/environment/use-connector-services";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import { useAppReturn } from "@/hooks/use-app-return";
 
@@ -45,8 +54,27 @@ export function useConnectorServiceRereads(
     ]);
     await invalidateBotConnectorSettings(queries);
   };
-  useAppReturn(!visiting || addingToTeam, () => void reread());
-  const pollNow = useEffectEvent(reread);
+  const rereadNow = useEffectEvent(reread);
+  const watched = !visiting || addingToTeam;
+  // An open sign-in asks for its own state on each return, which counts as a
+  // press and may read no services. The return's read waits for its end.
+  const owed = useRef(false);
+  useAppReturn(watched, () => {
+    if (connectorPressRuns(queries)) owed.current = true;
+    else void reread();
+  });
+  useEffect(() => {
+    if (!watched) return;
+    const stop = queries.getMutationCache().subscribe(() => {
+      if (!owed.current || connectorPressRuns(queries)) return;
+      owed.current = false;
+      void rereadNow();
+    });
+    return () => {
+      owed.current = false;
+      stop();
+    };
+  }, [watched, queries]);
 
   const waits =
     !visiting &&
@@ -54,7 +82,7 @@ export function useConnectorServiceRereads(
   useEffect(() => {
     if (!waits) return;
     const poll = window.setInterval(() => {
-      if (document.visibilityState === "visible") void pollNow();
+      if (document.visibilityState === "visible") void rereadNow();
     }, WAITING_POLL_MS);
     return () => window.clearInterval(poll);
   }, [waits]);

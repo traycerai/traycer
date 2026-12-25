@@ -121,7 +121,7 @@ function useAwaitedRead(
 }
 
 /** Whether a press on a connector is still at work. It reads again itself. */
-function connectorPressRuns(client: QueryClient): boolean {
+export function connectorPressRuns(client: QueryClient): boolean {
   return [
     environmentMutationKeys.connectorServiceWrite(),
     environmentMutationKeys.connectorReturn(),

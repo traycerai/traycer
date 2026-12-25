@@ -27,6 +27,7 @@ import {
   type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
@@ -629,6 +630,92 @@ describe("Sentry's row while the person is away", () => {
 
       const row = await sentryRow(APPROVED);
       await waitForOffer(() => expect(offeredBy(row)).toContain("Connect"));
+    },
+  );
+
+  it("offers Connect once approved though two other sign-ins are open", async () => {
+    // The app checks its open sign-ins on a return before the page hears of it.
+    window.addEventListener("focus", refreshConnectorReturns);
+    try {
+      const { harness, change } = mountSentry(
+        "editor",
+        waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+        [
+          slackServiceRow(null, false),
+          {
+            ...slackServiceRow(null, false),
+            catalogueId: "linear",
+            tools: null,
+          },
+        ],
+      );
+      const { runtime, wire } = await mountConnectorReturns(harness, {});
+      renderPage(harness);
+      await sentryRow(WAITING);
+      await press("Slack", "Connect");
+      await waitFor(() => expect(runtime.opened).toHaveLength(1));
+      await press("Linear", "Connect");
+      await waitFor(() => expect(runtime.opened).toHaveLength(2));
+      await settled(harness);
+      const held = holdNext(
+        harness,
+        `POST ${BASE}/connector-returns/${wire.starts()[1]?.attemptId}/status`,
+      );
+      change(
+        waiting("sentry_admin_approved", {
+          url: null,
+          endsAt: null,
+          yours: true,
+        }),
+      );
+
+      fireEvent.focus(window);
+      await held.asked();
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(1));
+      held.release(null);
+
+      const row = await sentryRow(APPROVED);
+      await waitForOffer(() => expect(offeredBy(row)).toContain("Connect"));
+    } finally {
+      window.removeEventListener("focus", refreshConnectorReturns);
+    }
+  });
+
+  it.each([
+    { action: "Copy message", route: RENEW_ROUTE },
+    { action: "Cancel", route: CANCEL_ROUTE },
+  ])(
+    "reads the list only once a press on $action is over",
+    async ({ action, route }) => {
+      const start = Date.now();
+      vi.useFakeTimers({ now: start, toFake: ["Date"] });
+      const { harness, change } = mountSentry(
+        "editor",
+        waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+        [],
+      );
+      harness.cloudResponses.set(route, () => jsonAnswer(409, {}));
+      renderPage(harness);
+      const row = await sentryRow(WAITING);
+      await settled(harness);
+      const held = holdNext(harness, route);
+      // The old link has ended, so its message asks for a new one.
+      vi.setSystemTime(start + 120_000);
+      choose(row, action);
+      await held.asked();
+
+      fireEvent.focus(window);
+
+      expect(harness.queryClient.isFetching()).toBe(0);
+      change(
+        waiting("sentry_admin_approved", {
+          url: null,
+          endsAt: null,
+          yours: true,
+        }),
+      );
+      held.release(null);
+      await sentryRow(APPROVED);
     },
   );
 

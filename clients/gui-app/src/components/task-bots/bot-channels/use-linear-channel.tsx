@@ -7,6 +7,7 @@ import {
   LinearRequestRow,
   type LinearChannelArgs,
 } from "./linear-row";
+import { whomToAsk } from "./slack-row-model";
 
 type LinearChannel =
   | { readonly provider: "linear"; readonly row: ReactNode }
@@ -40,24 +41,27 @@ export function useLinearChannel(
       row: <LinearChannelRow {...args} linear={linear} service={service} />,
     };
   if (args.sandboxRemoved) return null;
-  const whoCanConnect =
-    choice === null && service !== null ? service.whoCanConnect : null;
-  if (asked && whoCanConnect !== null)
+  const toAsk = service === null ? null : whomToAsk(service, "Linear");
+  if (asked && toAsk !== null)
     return {
       provider: "linear",
       row: (
         <LinearRequestRow
-          whoCanConnect={whoCanConnect}
+          line={toAsk}
           text={service?.requestText ?? null}
+          onDismiss={() => setAsked(false)}
         />
       ),
     };
   return {
     provider: "linear",
-    disabled: args.locked || mentions.pending || mentions.names.opening,
+    disabled:
+      (choice === null || toAsk !== null ? args.addLocked : args.locked) ||
+      mentions.pending ||
+      mentions.names.opening,
     onPress: () => {
-      if (choice !== null) mentions.toggle(linear, true);
-      else if (whoCanConnect !== null) setAsked(true);
+      if (toAsk !== null) setAsked(true);
+      else if (choice !== null) mentions.toggle(linear, true);
       else args.onConnect();
     },
   };
