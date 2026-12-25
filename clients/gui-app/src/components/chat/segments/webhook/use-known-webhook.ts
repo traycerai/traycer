@@ -21,7 +21,10 @@ export function useKnownWebhook(
   },
 ): WebhookKnown {
   const { bindingId, state } = card;
-  const { data, dataUpdatedAt, refetch } = useBotWebhooksQuery(bot, true);
+  const { data, dataUpdatedAt, isError, refetch } = useBotWebhooksQuery(
+    bot,
+    true,
+  );
   const [seen, setSeen] = useState(() => ({
     state,
     readAt: dataUpdatedAt - card.startedAt > SETTLED_MS ? 0 : dataUpdatedAt,
@@ -34,10 +37,11 @@ export function useKnownWebhook(
     void refetch();
   }, [state, refetch]);
 
-  if (data === undefined) return UNKNOWN;
+  if (data === undefined) return isError ? UNREAD : UNKNOWN;
   const webhook = data.find((row) => row.bindingId === bindingId);
   if (webhook !== undefined) return { kind: "found", webhook };
   return dataUpdatedAt > seen.readAt ? { kind: "gone" } : UNKNOWN;
 }
 
 const UNKNOWN = { kind: "unknown" } as const satisfies WebhookKnown;
+const UNREAD = { kind: "unread" } as const satisfies WebhookKnown;

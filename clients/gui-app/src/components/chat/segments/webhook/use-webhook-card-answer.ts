@@ -34,7 +34,8 @@ export interface WebhookCardAnswer {
   readonly failure: string | null;
   /**
    * Whether this card's computer takes an answer at all: an older one has no
-   * way to be told, so nothing is offered that only it could write down.
+   * way to be told, and one behind a published copy can't be reached, so
+   * nothing is offered that only it could write down.
    */
   readonly settles: boolean;
   /** Whether an answer given here is with the computer or on its way to it. */
@@ -53,6 +54,7 @@ export interface WebhookCardAnswer {
 export function useWebhookCardAnswer(input: {
   readonly bot: ConnectorBotKey;
   readonly hostId: string;
+  readonly publishedCopy: boolean;
   readonly blockId: string;
   readonly stamp: WebhookStamp;
 }): WebhookCardAnswer {
@@ -60,7 +62,9 @@ export function useWebhookCardAnswer(input: {
   const { bindingId } = stamp;
   const viewer = useBotConnectorViewer();
   // Only a computer that has the call can write a card's answer down.
-  const settles = useHostSupportsMethod(input.hostId, "chat.triggerProposal");
+  const settles =
+    useHostSupportsMethod(input.hostId, "chat.triggerProposal") &&
+    !input.publishedCopy;
   const slot = useWriteSlot<Answer>();
   const [given, setGiven] = useState<Given | null>(null);
   const [telling, setTelling] = useState(false);

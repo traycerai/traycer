@@ -6,10 +6,12 @@ import type { WebhookCardHeading } from "./webhook-card";
 
 /**
  * What the bot's own list says about the card's webhook. `unknown` is no
- * answer to go by: not read yet, offline, or a card copied from another bot.
+ * answer to go by: not read yet, or a card copied from another bot. `unread` is
+ * a list that could not be read, so the webhook may be gone by now.
  */
 export type WebhookKnown =
   | { readonly kind: "unknown" }
+  | { readonly kind: "unread" }
   | { readonly kind: "gone" }
   | { readonly kind: "found"; readonly webhook: ConnectorWebhook };
 
@@ -49,7 +51,7 @@ export function webhookCardView(input: {
   const body = cardBody(input);
   const named = known.kind === "found" ? known.webhook : stamp;
   return {
-    heading: cardHeading(stamp, body),
+    heading: cardHeading(stamp, body, known),
     name: named.name,
     instruction: named.instruction === "" ? null : named.instruction,
     receiverChatId: body.kind === "removed" ? null : named.receiverChatId,
@@ -97,9 +99,12 @@ function resumeBody(stamp: WebhookStamp, known: WebhookKnown): WebhookCardBody {
 function cardHeading(
   stamp: WebhookStamp,
   body: WebhookCardBody,
+  known: WebhookKnown,
 ): WebhookCardHeading {
   if (body.kind === "removed") return "Webhook removed";
   if (stamp.kind === "resume") return "Resume webhook";
   if (body.kind !== "live" && body.kind !== "kept") return "Add webhook";
-  return stamp.kind === "shown" ? "Webhook" : "Webhook added";
+  return stamp.kind === "shown" || known.kind === "unread"
+    ? "Webhook"
+    : "Webhook added";
 }
