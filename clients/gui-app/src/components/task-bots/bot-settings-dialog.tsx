@@ -667,6 +667,12 @@ function ConnectorSections(props: {
               undefined,
             )
           }
+          onReconnect={(provider) =>
+            connect(provider, () => undefined, {
+              reconnect: true,
+              onCancel: () => undefined,
+            })
+          }
         />
       </TabsContent>
       {visit !== null && visitAllowed ? (
