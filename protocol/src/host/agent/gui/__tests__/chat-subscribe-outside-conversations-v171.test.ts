@@ -301,6 +301,7 @@ describe("the cards and answers 1.71 adds keys to", () => {
     reason: "To post the release note.",
     dismissed: false,
     channel: { state: "added", name: "#eng", url: null },
+    place: { name: "Launch team", state: "asked" },
   };
   const triggerProposal = {
     catalogueId: "sentry",
@@ -354,6 +355,12 @@ describe("the cards and answers 1.71 adds keys to", () => {
       stamp: connectorProposal,
       key: "channel",
       value: { state: "pending", name: null, url: null },
+    },
+    {
+      card: "connectorProposal",
+      stamp: connectorProposal,
+      key: "place",
+      value: { name: "", state: "asked" },
     },
     {
       card: "triggerProposal",

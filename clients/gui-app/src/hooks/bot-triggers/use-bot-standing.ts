@@ -243,13 +243,17 @@ function withStanding(
   action: ConnectorStandingAction,
   row: ConnectorStandingRow | null,
 ): readonly ConnectorStandingRow[] {
-  const key = actionKey(action);
-  if (row === null) return rows.filter((held) => actionKey(held) !== key);
-  return rows.some((held) => actionKey(held) === key)
-    ? rows.map((held) => (actionKey(held) === key ? row : held))
+  const key = standingKey(action);
+  if (row === null) return rows.filter((held) => standingKey(held) !== key);
+  return rows.some((held) => standingKey(held) === key)
+    ? rows.map((held) => (standingKey(held) === key ? row : held))
     : [...rows, row];
 }
 
-function actionKey({ provider, action }: ConnectorStandingAction): string {
+/** Names an action, such as a row of the list or its last failure. */
+export function standingKey({
+  provider,
+  action,
+}: ConnectorStandingAction): string {
   return hashKey([provider, action]);
 }
