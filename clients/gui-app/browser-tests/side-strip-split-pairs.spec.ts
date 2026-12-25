@@ -182,7 +182,7 @@ test("lines a half's caption up with the agents under it: its icon on their mark
   const icon = await boxOf(caption.locator("svg"));
   // An open task's chat mark leads its row, then the name.
   const mark = await boxOf(agent.locator("> *").first());
-  const name = await boxOf(agent.locator(".header-tab-title-text"));
+  const name = await boxOf(agent.locator("span.truncate"));
   const title = await boxOf(caption.locator(".header-tab-title-text"));
   expect(icon.x + icon.width / 2).toBeCloseTo(mark.x + mark.width / 2, 0);
   expect(title.x).toBeCloseTo(name.x, 0);

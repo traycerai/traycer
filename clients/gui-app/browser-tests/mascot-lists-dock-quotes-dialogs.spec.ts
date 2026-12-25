@@ -88,7 +88,7 @@ const CASES: ReadonlyArray<MarkCase> = [
       itemOf(page, "n21-strip-rows", kind).getByTestId(
         `strip-agent-${IDS[kind]}`,
       ),
-    label: (row) => row.locator(".header-tab-title-text"),
+    label: (row) => row.locator("span.truncate"),
     container: selfContainer,
   })),
   {
@@ -99,7 +99,7 @@ const CASES: ReadonlyArray<MarkCase> = [
       itemOf(page, "n21-strip-rows", "prompt").getByTestId(
         "strip-agent-host:approval-thread-a",
       ),
-    label: (row) => row.locator(".header-tab-title-text"),
+    label: (row) => row.locator("span.truncate"),
     container: selfContainer,
   },
   ...(["Search", "Hit"] as const).flatMap((prefix) =>

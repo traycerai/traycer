@@ -396,7 +396,7 @@ function stripAgent(id: string, title: string): StripAgent {
     title,
     titleKind: "agent",
     status: "turn",
-    kind: "running",
+    marks: { activity: "working", needsYou: null, failed: false },
     since: 0,
     unread: false,
   };
@@ -419,6 +419,7 @@ function stripGroup(
     showAll: () => undefined,
     disclosure: null,
     undrawnNeedsYou: null,
+    says: { needsYou: 0, failed: 0, working: false },
   };
 }
 
@@ -475,7 +476,11 @@ function StripRows(): ReactNode {
                   title: "Needs approval",
                   titleKind: "agent",
                   status: "waiting",
-                  kind: "approval",
+                  marks: {
+                    activity: "idle",
+                    needsYou: "approval",
+                    failed: false,
+                  },
                   since: 0,
                   unread: false,
                 },

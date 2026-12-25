@@ -226,9 +226,15 @@ async function keepsFocusedRowAfterSessionArrives(
   await seedSessionAndFailure(page);
   if (phone) {
     const stagingRow = page.getByTestId("tab-epic-fixture-staging");
+    // The drawn agent says it waits, so the task's row does not count it.
     await expect(
-      stagingRow.getByTestId("side-tab-needs-you-ping"),
+      page
+        .getByTestId("strip-agent-fixture-staging-chat")
+        .getByTestId("bot-needs-you-label"),
     ).toBeVisible();
+    await expect(stagingRow.getByTestId("side-tab-needs-you-ping")).toHaveCount(
+      0,
+    );
     await expect(stagingRow.getByTestId("side-tab-failed-ping")).toBeVisible();
     await expect(
       page.getByTestId("strip-agent-fixture-staging-chat"),

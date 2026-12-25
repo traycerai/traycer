@@ -47,12 +47,17 @@ import { joinedAttribute, useSideTabJoin } from "./side-tab-join";
 import { TaskHoverCard } from "./task-hover-card";
 import { TaskListRow, type TaskListRowPin } from "./task-list-row";
 import type { TaskListTabRow } from "./task-list-tab-rows";
-import { useSideTabLiveAgents } from "./side-tab-live-agents";
 import { TaskCountWords } from "./count-ping";
 import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
 import { TaskFailedRead, TaskSummaryIdleLine } from "./task-summary-bots";
 import { StripAgentGroup } from "./strip-agent-group";
-import { stripTaskRowId, useStripTaskGroup } from "./strip-task-group";
+import {
+  readingLeft,
+  stripGroupSays,
+  stripTaskRowId,
+  useStripTaskGroup,
+} from "./strip-task-group";
+import { NO_LIVE_AGENTS, useSideTabLiveAgents } from "./side-tab-live-agents";
 
 /**
  * A lone tab's row in the task list: its reorder frame, displaced along y,
@@ -262,6 +267,9 @@ function TaskListTabItemRow(
   const agents = useSideTabLiveAgents(tab.kind === "epic" ? tab.epicId : null);
   const tabFailed = hasUnreadNonTerminalFailure(item.indicatorState);
   const group = useStripTaskGroup(tab, props.isActive, null, "never");
+  // Marks show on the bot rows alone: the task's row leaves out what they say.
+  const says = stripGroupSays(group);
+  const withFailed = failedReadFor(tab, tabFailed);
   const title = row.draft ? row.title : item.displayName;
   const close = rowCloseOf(tab, title, item);
   const presentation = rowPresentationOf(
@@ -300,9 +308,11 @@ function TaskListTabItemRow(
             draft={row.draft}
             unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
             peopleMark={props.peopleMark}
-            needsYouCount={props.needsYouCount}
-            agents={agents}
-            withFailed={failedReadFor(tab, tabFailed)}
+            needsYouCount={Math.max(0, props.needsYouCount - says.needsYou)}
+            agents={says.working ? NO_LIVE_AGENTS : agents}
+            withFailed={(draw) =>
+              withFailed((failed) => draw(readingLeft(failed, says.failed)))
+            }
             panelExpanded={props.panelExpanded}
             onTogglePanel={props.onTogglePanel}
             idleLine={selectedIdleLineOf(tab, props.isActive, row.recentAt)}

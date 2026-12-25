@@ -279,7 +279,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
 
     const row = screen.getByTestId("task-panel-bot-row");
     expect(row.getAttribute("data-chat-id")).toBe(BOT_ID);
-    expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
+    expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(1);
   });
 
   it("the task panel does not read another host's failed turn of a chat with the same id", () => {
@@ -294,7 +294,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
     expect(
       drawnByTestId(
         screen.getByTestId("task-panel-bot-row"),
-        "side-tab-failed-chip",
+        "bot-failed-ping",
       ),
     ).toHaveLength(0);
   });
@@ -314,9 +314,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       { wrapper: Providers },
     );
 
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(1);
+    expect(drawnByTestId(await openMenu(), "bot-failed-ping")).toHaveLength(1);
   });
 
   it("the phone's open-tabs menu does not show host A's failure on a tile of the same chat id served by host B", async () => {
@@ -347,9 +345,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       />,
       { wrapper: Providers },
     );
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(1);
+    expect(drawnByTestId(await openMenu(), "bot-failed-ping")).toHaveLength(1);
     cleanup();
     act(() => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -365,9 +361,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       />,
       { wrapper: Providers },
     );
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
+    expect(drawnByTestId(await openMenu(), "bot-failed-ping")).toHaveLength(0);
   });
 
   it("the phone's open-tabs menu keeps a failed thread on its thread tile (scoped by host), never on its parent bot tile", async () => {
@@ -392,9 +386,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
 
     // Bot tile on host A does not show Failed.
     renderMenu(openTaskWithTile(HOST_A, BOT_ID, "Deploy checker"));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
+    expect(drawnByTestId(await openMenu(), "bot-failed-ping")).toHaveLength(0);
     cleanup();
     act(() => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -500,7 +492,7 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
     ["Working", [BOT_ID], []],
     ["Waiting", [], [BOT_ID]],
   ] as const)(
-    "does not show a failed thread's Failed chip on its parent bot tile while %s",
+    "does not show a failed thread's Failed ping on its parent bot tile while %s",
     async (word, turn, background) => {
       const threadId = "c-thread";
       warmEpic(EPIC_ID, [
@@ -525,7 +517,7 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
       renderMenu(openTaskWithChatTile(HOST_A));
       const onA = await openMenu();
       expect(wordsIn(onA)).toEqual([word]);
-      expect(drawnByTestId(onA, "side-tab-failed-chip")).toHaveLength(0);
+      expect(drawnByTestId(onA, "bot-failed-ping")).toHaveLength(0);
     },
   );
 
@@ -537,7 +529,7 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
 
     const menu = await openMenu();
     expect(wordsIn(menu)).toEqual(["Working"]);
-    expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(1);
+    expect(drawnByTestId(menu, "bot-failed-ping")).toHaveLength(1);
   });
 
   it("shows Needs you beside the activity for a bot that waits on the person", async () => {
@@ -615,14 +607,14 @@ describe("the phone's open-tabs menu and panel keep an untitled failed thread on
         wrapper: Providers,
       });
       const row = screen.getByTestId("task-panel-bot-row");
-      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
+      expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
       cleanup();
 
       renderMenu(openTaskWithChatTile(HOST_A));
       const menu = await openMenu();
-      expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(0);
+      expect(drawnByTestId(menu, "bot-failed-ping")).toHaveLength(0);
     },
   );
 });
@@ -652,18 +644,14 @@ describe("the phone's open-tabs menu reads a worker's failure under its own host
     hostReportsFailure(HOST_A, "c-worker");
 
     renderMenu(openTaskWithChatTile(HOST_B));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
+    expect(drawnByTestId(await openMenu(), "bot-failed-ping")).toHaveLength(0);
     cleanup();
     act(() => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
     renderMenu(openTaskWithChatTile(HOST_A));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(1);
+    expect(drawnByTestId(await openMenu(), "bot-failed-ping")).toHaveLength(1);
   });
 
   it.each([
@@ -694,7 +682,7 @@ describe("the phone's open-tabs menu reads a worker's failure under its own host
       renderMenu(openTaskWithChatTile(HOST_A));
       const menu = await openMenu();
       expect(wordsIn(menu)).toEqual([word]);
-      expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(1);
+      expect(drawnByTestId(menu, "bot-failed-ping")).toHaveLength(1);
     },
   );
 });

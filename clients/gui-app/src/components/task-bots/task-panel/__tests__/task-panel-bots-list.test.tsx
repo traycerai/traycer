@@ -253,9 +253,9 @@ function noWorkerIsDrawn(): void {
   // A failed worker marks its bot's row, never a row of its own.
   expect(
     screen
-      .queryAllByTestId("side-tab-failed-chip")
+      .queryAllByTestId("bot-failed-ping")
       .filter(
-        (chip) => chip.closest('[data-testid="task-panel-bot-row"]') === null,
+        (ping) => ping.closest('[data-testid="task-panel-bot-row"]') === null,
       ),
   ).toEqual([]);
   expect(screen.queryByRole("tree", { hidden: true })).toBeNull();
@@ -263,8 +263,8 @@ function noWorkerIsDrawn(): void {
   expect(screen.queryByText(/^Worker w/)).toBeNull();
 }
 
-function failedChipsOn(row: HTMLElement): number {
-  return drawnByTestId(row, "side-tab-failed-chip").length;
+function failedPingsOn(row: HTMLElement): number {
+  return drawnByTestId(row, "bot-failed-ping").length;
 }
 
 /**
@@ -1647,7 +1647,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
         "Working",
       );
-      expect(failedChipsOn(row)).toBe(0);
+      expect(failedPingsOn(row)).toBe(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
@@ -1675,8 +1675,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         botsListState.unreadFailures = new Set([id]);
         mountBotsList(SEED);
 
-        expect(failedChipsOn(botRow("botA"))).toBe(1);
-        expect(failedChipsOn(botRow("botB"))).toBe(0);
+        expect(failedPingsOn(botRow("botA"))).toBe(1);
+        expect(failedPingsOn(botRow("botB"))).toBe(0);
       },
     );
 
@@ -1684,8 +1684,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       botsListState.unreadFailures = new Set(["w3"]);
       mountBotsList(SEED);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(0);
-      expect(failedChipsOn(botRow("botB"))).toBe(0);
+      expect(failedPingsOn(botRow("botA"))).toBe(0);
+      expect(failedPingsOn(botRow("botB"))).toBe(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
@@ -1694,7 +1694,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       botsListState.unreadFailures = new Set(["aw"]);
       mountBotsList([...SEED, archived(worker("aw", "botA", 100))]);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(0);
+      expect(failedPingsOn(botRow("botA"))).toBe(0);
       noWorkerIsDrawn();
     });
   });
@@ -1702,12 +1702,12 @@ describe("a bot's row reads what happens under it, with Show archived off and on
   it("says no Failed on a bot's row once the worker's failure is read", () => {
     botsListState.unreadFailures = new Set(["w1"]);
     mountBotsList(SEED);
-    expect(failedChipsOn(botRow("botA"))).toBe(1);
+    expect(failedPingsOn(botRow("botA"))).toBe(1);
     cleanup();
 
     botsListState.unreadFailures = new Set();
     mountBotsList(SEED);
-    expect(failedChipsOn(botRow("botA"))).toBe(0);
+    expect(failedPingsOn(botRow("botA"))).toBe(0);
   });
 
   it("gives an archived bot's row its threads and no worker count", () => {

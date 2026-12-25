@@ -393,7 +393,9 @@ test.describe("the phone strip's open tabs", () => {
     await nextFrames(page, 4);
     const staging = page.getByTestId("tab-epic-fixture-staging");
     const agent = page.getByTestId("strip-agent-fixture-staging-chat");
-    await expect(staging.getByTestId("side-tab-needs-you-ping")).toBeVisible();
+    // The drawn agent says it waits, so the task's row does not count it.
+    await expect(agent.getByTestId("bot-needs-you-label")).toBeVisible();
+    await expect(staging.getByTestId("side-tab-needs-you-ping")).toHaveCount(0);
     const rowBox = await staging.boundingBox();
     const agentBox = await agent.boundingBox();
     expect(rowBox).not.toBeNull();

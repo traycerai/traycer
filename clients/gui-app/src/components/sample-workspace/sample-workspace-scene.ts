@@ -492,9 +492,21 @@ export const SAMPLE_SIDEBAR_AGENTS: ReadonlyArray<{
  * every picture of it draw these.
  */
 export const SAMPLE_LIVE_AGENTS: ReadonlyArray<StripAgent> = [
-  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[0], "waiting", "interview"),
-  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[2], "failed", "failure"),
-  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[1], "turn", "running"),
+  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[0], "waiting", {
+    activity: "idle",
+    needsYou: "reply",
+    failed: false,
+  }),
+  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[2], "failed", {
+    activity: "idle",
+    needsYou: null,
+    failed: true,
+  }),
+  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[1], "turn", {
+    activity: "working",
+    needsYou: null,
+    failed: false,
+  }),
 ];
 
 /**
@@ -514,7 +526,7 @@ export const SAMPLE_NEEDS_YOU_ROW: NeedsYouRow = {
 function sampleLiveAgent(
   agent: (typeof SAMPLE_SIDEBAR_AGENTS)[number],
   status: StripAgentStatus,
-  kind: StripAgent["kind"],
+  marks: StripAgent["marks"],
 ): StripAgent {
   return {
     id: agent.id,
@@ -522,7 +534,7 @@ function sampleLiveAgent(
     // Sample rows are titled; the kind only names an untitled one.
     titleKind: "agent",
     status,
-    kind,
+    marks,
     since: SAMPLE_EPOCH - agent.idleMinutes * MINUTE_MS,
     unread: false,
   };

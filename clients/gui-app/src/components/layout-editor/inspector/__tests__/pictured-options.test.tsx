@@ -11,7 +11,7 @@ const AGENT: StripAgent = {
   title: "Runs",
   titleKind: "agent",
   status: "turn",
-  kind: "running",
+  marks: { activity: "working", needsYou: null, failed: false },
   since: 0,
   unread: false,
 };

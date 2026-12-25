@@ -227,10 +227,13 @@ describe("a bot's marks on the hover card of an open task", () => {
     expect(within(row).getByTestId("bot-needs-you-label").textContent).toBe(
       "Needs you: approve an action",
     );
-    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
-    expect(within(row).getByTestId("bot-state-marks").textContent).not.toMatch(
-      /\d/,
-    );
+    const ping = onlyDrawn(row, "bot-failed-ping");
+    expect(ping.querySelector(".sr-only")?.textContent).toBe("Failed");
+    // The ping's one is the only number: no count of bots, threads or workers.
+    expect(ping.getAttribute("data-ping-count")).toBe("1");
+    for (const testId of ["bot-activity-word", "bot-needs-you-label"]) {
+      expect(onlyDrawn(row, testId).textContent).not.toMatch(/\d/);
+    }
   });
 
   it("says Waiting for a bot that works only in the background, with Failed beside it", () => {
@@ -242,7 +245,7 @@ describe("a bot's marks on the hover card of an open task", () => {
     const [row] = cardRows();
     expect(onlyDrawn(row, "bot-activity-word").textContent).toBe("Waiting");
     expect(drawn(row, ".working-dots")).toHaveLength(0);
-    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
+    expect(onlyDrawn(row, "bot-failed-ping")).toBeTruthy();
     expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
   });
 
@@ -290,14 +293,14 @@ describe("a worker's failure on the hover card", () => {
       renderCard(OPEN_TASK);
 
       const [row] = cardRows();
-      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
+      expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(1);
 
       act(() => {
         useAppLocalNotificationsStore
           .getState()
           .markAsRead(`failed-${workerId}`, 20);
       });
-      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
+      expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(0);
     },
   );
 
@@ -306,9 +309,7 @@ describe("a worker's failure on the hover card", () => {
     failChats(["w-thread"]);
     renderCard(OPEN_TASK);
 
-    expect(drawnByTestId(cardRows()[0], "side-tab-failed-chip")).toHaveLength(
-      0,
-    );
+    expect(drawnByTestId(cardRows()[0], "bot-failed-ping")).toHaveLength(0);
   });
 
   it("says no Failed for an archived worker's failure", () => {
@@ -316,9 +317,7 @@ describe("a worker's failure on the hover card", () => {
     failChats(["w-gone"]);
     renderCard(OPEN_TASK);
 
-    expect(drawnByTestId(cardRows()[0], "side-tab-failed-chip")).toHaveLength(
-      0,
-    );
+    expect(drawnByTestId(cardRows()[0], "bot-failed-ping")).toHaveLength(0);
   });
 });
 

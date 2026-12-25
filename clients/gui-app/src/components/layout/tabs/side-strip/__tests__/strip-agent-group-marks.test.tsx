@@ -41,7 +41,7 @@ function agent(id: string, title: string): StripAgent {
     title,
     titleKind: "agent",
     status: "turn",
-    kind: "running",
+    marks: { activity: "working", needsYou: null, failed: false },
     since: 0,
     unread: false,
   };
@@ -60,6 +60,7 @@ function groupOf(
     showAll: () => undefined,
     disclosure: null,
     undrawnNeedsYou: null,
+    says: { needsYou: 0, failed: 0, working: false },
   };
 }
 
@@ -84,7 +85,7 @@ function warmKinds(): void {
 }
 
 function expectMarkLeadsName(row: HTMLElement, mark: HTMLElement): void {
-  const name = row.querySelector(".header-tab-title-text");
+  const name = row.querySelector("span.truncate");
   expect(row.firstElementChild?.contains(mark)).toBe(true);
   expect(
     name === null
@@ -168,7 +169,7 @@ function promptRow(notification: MergedNotificationRow): StripGroupRow {
       title: "Needs approval",
       titleKind: "agent",
       status: "waiting",
-      kind: "approval",
+      marks: { activity: "idle", needsYou: "approval", failed: false },
       since: 0,
       unread: false,
     },
@@ -233,7 +234,7 @@ describe("StripAgentRow's lead mark", () => {
       />,
     );
     const row = screen.getByTestId("strip-agent-plain");
-    expect(row.firstElementChild?.className).toContain("header-tab-title-text");
+    expect(row.firstElementChild?.className).toContain("truncate");
   });
 
   it("draws the given mark ahead of the name", () => {

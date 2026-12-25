@@ -14,7 +14,7 @@ function agentOf(
     title,
     titleKind,
     status: "turn",
-    kind: "running",
+    marks: { activity: "working", needsYou: null, failed: false },
     since: 0,
     unread: false,
   };
@@ -34,7 +34,7 @@ function rowText(agent: StripAgent): {
   );
   const row = screen.getByTestId("strip-agent-a1");
   return {
-    name: row.querySelector(".header-tab-title-text")?.textContent,
+    name: row.querySelector("span.truncate")?.textContent,
     label: row.getAttribute("aria-label"),
   };
 }

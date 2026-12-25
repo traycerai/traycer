@@ -13,7 +13,7 @@ import { TabLeadingIcon } from "../tab-leading-icon";
 import type { StripTabItem, StripTabItemInput } from "../use-strip-tab-item";
 import { useBotsUnderTasks, useLiveAgentsInStrip } from "./strip-agents-mode";
 import type { SideTabLiveAgents } from "./agent-meter";
-import { useSideTabLiveAgents } from "./side-tab-live-agents";
+import { NO_LIVE_AGENTS, useSideTabLiveAgents } from "./side-tab-live-agents";
 import { railBadgeOf, type RailBadgeKind } from "./rail-badge-kind";
 import { sideTabSessionOf, type DropIndicator } from "./side-strip-item-input";
 import { SIDE_TAB_TITLE_INPUT_CLASS } from "./side-strip-tokens";
@@ -25,7 +25,9 @@ import {
 } from "./strip-section-row";
 import type { StripTaskRow } from "./strip-sections";
 import {
+  readingLeft,
   stripAgentGroupId,
+  stripGroupSays,
   stripTaskRowId,
   type StripTaskGroup,
 } from "./strip-task-group";
@@ -72,8 +74,14 @@ export function SideStripTabRow(props: {
   const activityStatus = useEpicActivityStatus(epicId);
   const titleGenerating = useRegisteredEpicTitleGenerating(epicId);
   const pairPreview = useTopLevelStripPairPreview(tab.kind, tab.id);
-  const agents = useSideTabLiveAgents(epicId);
-  const needsYou = useTaskNeedsYouReading(epicId, item.indicatorState);
+  // Marks show on the bot rows alone: the task's row leaves out what they say.
+  const says = stripGroupSays(props.group);
+  const liveAgents = useSideTabLiveAgents(epicId);
+  const agents = says.working ? NO_LIVE_AGENTS : liveAgents;
+  const needsYou = readingLeft(
+    useTaskNeedsYouReading(epicId, item.indicatorState),
+    says.needsYou,
+  );
   // The phone's rows draw the amber flag; the desktop list draws only a
   // counted number, so the desktop rail's tile does too.
   const phone = useMobileStripForm() !== null;
@@ -116,121 +124,124 @@ export function SideStripTabRow(props: {
     variant: props.variant,
     row,
     badge,
-    agents,
+    agents: liveAgents,
   });
-  const rowFor = (failed: TaskFailures | null): ReactNode => (
-    <StripTabContextMenu item={item} input={input}>
-      <div className="contents">
-        <TileCountsCapture
-          publish={item.publishTileCounts}
-          needsYou={tileNeedsYou}
-          failed={failed}
-        />
-        <SideTabRow
-          frame={{
-            ...item.dragListeners,
-            ...item.rootProps,
-            ...joinedAttribute(props.joined),
-            id: stripTaskRowId(tab.id),
-            ...(groupDisclosure === null
-              ? {}
-              : {
-                  "aria-expanded": groupDisclosure.expanded,
-                  "aria-controls": stripAgentGroupId(tab.id),
-                }),
-            ref: rootRef,
-            className: "cursor-pointer [-webkit-app-region:no-drag]",
-          }}
-          variant={props.variant}
-          shape={props.shape}
-          active={isActive}
-          session={sideTabSessionOf(tab, isActive)}
-          colors={item.appearance?.colors ?? NO_TAB_COLORS}
-          titleIcon={sideTabTitleIconOf(tab.icon)}
-          tile={
-            // The session tab is a mode with its own icon, never a monogram.
-            tab.kind === "sample-workspace"
-              ? { kind: "icon", icon: leading }
-              : sideTabTileOf({
-                  title: item.displayTab.name,
-                  titleGenerating,
-                  fallback: leading,
-                })
-          }
-          badge={badge}
-          counts={{ needsYou: tileNeedsYou, failed }}
-          agents={agents}
-          status={statusFor(failed)}
-          section={section}
-          unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
-          disclosure={
-            groupDisclosure === null
-              ? null
-              : {
-                  expanded: groupDisclosure.expanded,
-                  animate: groupDisclosure.animate,
-                  controlsId: stripAgentGroupId(tab.id),
-                  label: `${groupDisclosure.expanded ? "Hide" : "Show"} agents in ${item.displayName}`,
-                  onToggle: groupDisclosure.toggle,
-                }
-          }
-          title={
-            item.rename.isEditing ? (
-              <StripTabTitleInput
-                item={item}
-                tab={tab}
-                className={SIDE_TAB_TITLE_INPUT_CLASS}
-              />
-            ) : (
-              item.displayName
-            )
-          }
-          hoverCardBody={
-            titleOnlyCard ? (
-              <div
-                data-testid="side-tab-hover-card-body"
-                className="text-ui-sm font-medium break-words text-foreground"
-              >
-                {item.displayName}
-              </div>
-            ) : (
-              fullCard
-            )
-          }
-          hoverCardOnOverflow={titleOnlyCard}
-          leaderBadge={
-            item.leaderBadge === null ? null : (
-              <LeaderDigitBadge
-                digit={leaderDigitFor(item.leaderBadge.index)}
-                modifier={item.leaderBadge.modifier}
-                ariaLabel={item.leaderBadge.hint}
-                testId={`tab-digit-${leaderDigitFor(item.leaderBadge.index)}`}
-                className={undefined}
-              />
-            )
-          }
-          close={{
-            label: `Close ${item.displayName}`,
-            testId: `tab-close-${tab.kind}-${tab.id}`,
-            disabled: !item.canClose,
-            onClose: item.close,
-          }}
-          dropIndicator={props.dropIndicator}
-          pairPreview={
-            pairPreview === null ? null : (
-              <SplitPairPreview
-                placement="side"
-                side={pairPreview}
-                title={item.displayName}
-                testId="side-tab-pair-preview"
-              />
-            )
-          }
-          dragSource={item.isDragging}
-        />
-      </div>
-    </StripTabContextMenu>
-  );
+  const rowFor = (read: TaskFailures | null): ReactNode => {
+    const failed = readingLeft(read, says.failed);
+    return (
+      <StripTabContextMenu item={item} input={input}>
+        <div className="contents">
+          <TileCountsCapture
+            publish={item.publishTileCounts}
+            needsYou={tileNeedsYou}
+            failed={failed}
+          />
+          <SideTabRow
+            frame={{
+              ...item.dragListeners,
+              ...item.rootProps,
+              ...joinedAttribute(props.joined),
+              id: stripTaskRowId(tab.id),
+              ...(groupDisclosure === null
+                ? {}
+                : {
+                    "aria-expanded": groupDisclosure.expanded,
+                    "aria-controls": stripAgentGroupId(tab.id),
+                  }),
+              ref: rootRef,
+              className: "cursor-pointer [-webkit-app-region:no-drag]",
+            }}
+            variant={props.variant}
+            shape={props.shape}
+            active={isActive}
+            session={sideTabSessionOf(tab, isActive)}
+            colors={item.appearance?.colors ?? NO_TAB_COLORS}
+            titleIcon={sideTabTitleIconOf(tab.icon)}
+            tile={
+              // The session tab is a mode with its own icon, never a monogram.
+              tab.kind === "sample-workspace"
+                ? { kind: "icon", icon: leading }
+                : sideTabTileOf({
+                    title: item.displayTab.name,
+                    titleGenerating,
+                    fallback: leading,
+                  })
+            }
+            badge={badge}
+            counts={{ needsYou: tileNeedsYou, failed }}
+            agents={agents}
+            status={statusFor(failed)}
+            section={section}
+            unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
+            disclosure={
+              groupDisclosure === null
+                ? null
+                : {
+                    expanded: groupDisclosure.expanded,
+                    animate: groupDisclosure.animate,
+                    controlsId: stripAgentGroupId(tab.id),
+                    label: `${groupDisclosure.expanded ? "Hide" : "Show"} agents in ${item.displayName}`,
+                    onToggle: groupDisclosure.toggle,
+                  }
+            }
+            title={
+              item.rename.isEditing ? (
+                <StripTabTitleInput
+                  item={item}
+                  tab={tab}
+                  className={SIDE_TAB_TITLE_INPUT_CLASS}
+                />
+              ) : (
+                item.displayName
+              )
+            }
+            hoverCardBody={
+              titleOnlyCard ? (
+                <div
+                  data-testid="side-tab-hover-card-body"
+                  className="text-ui-sm font-medium break-words text-foreground"
+                >
+                  {item.displayName}
+                </div>
+              ) : (
+                fullCard
+              )
+            }
+            hoverCardOnOverflow={titleOnlyCard}
+            leaderBadge={
+              item.leaderBadge === null ? null : (
+                <LeaderDigitBadge
+                  digit={leaderDigitFor(item.leaderBadge.index)}
+                  modifier={item.leaderBadge.modifier}
+                  ariaLabel={item.leaderBadge.hint}
+                  testId={`tab-digit-${leaderDigitFor(item.leaderBadge.index)}`}
+                  className={undefined}
+                />
+              )
+            }
+            close={{
+              label: `Close ${item.displayName}`,
+              testId: `tab-close-${tab.kind}-${tab.id}`,
+              disabled: !item.canClose,
+              onClose: item.close,
+            }}
+            dropIndicator={props.dropIndicator}
+            pairPreview={
+              pairPreview === null ? null : (
+                <SplitPairPreview
+                  placement="side"
+                  side={pairPreview}
+                  title={item.displayName}
+                  testId="side-tab-pair-preview"
+                />
+              )
+            }
+            dragSource={item.isDragging}
+          />
+        </div>
+      </StripTabContextMenu>
+    );
+  };
   const flagged = hasUnreadNonTerminalFailure(item.indicatorState);
   // One failure reading for the row or tile, as the desktop task row reads
   // it: an open task counts its failed bots, any other row has the tab's flag.

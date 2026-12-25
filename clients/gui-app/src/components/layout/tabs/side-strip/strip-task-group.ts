@@ -12,11 +12,7 @@ import { useBotsUnderTasks, useLiveAgentsInStrip } from "./strip-agents-mode";
 import { useStripTaskExpanded } from "./strip-disclosure";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
 import type { StripTaskRow } from "./strip-sections";
-import {
-  needsYouAgentKind,
-  useStripTaskAgents,
-  type StripAgent,
-} from "./strip-task-agents";
+import { useStripTaskAgents, type StripAgent } from "./strip-task-agents";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import {
   chatTitleKindForTask,
@@ -43,6 +39,38 @@ export interface StripTaskDisclosure {
   readonly toggle: (viaPointer: boolean) => void;
 }
 
+/**
+ * What the rows drawn under a task already say, which its own row then leaves
+ * out: marks show on the bot rows alone.
+ */
+export interface StripGroupSays {
+  /** The conversations waiting on the person that a drawn row stands for. */
+  readonly needsYou: number;
+  /** The drawn rows that show a failure. */
+  readonly failed: number;
+  /** Every live bot and thread of the task is drawn, so each says what it is doing. */
+  readonly working: boolean;
+}
+
+const SAYS_NOTHING: StripGroupSays = { needsYou: 0, failed: 0, working: false };
+
+/** What a task's row still says once the rows under it have spoken; `null` group says nothing. */
+export function stripGroupSays(group: StripTaskGroup | null): StripGroupSays {
+  return group?.says ?? SAYS_NOTHING;
+}
+
+/**
+ * A task row's count less what the rows under it say. A flag, which counts
+ * nothing, goes once any row says it.
+ */
+export function readingLeft<
+  Reading extends { readonly count: number; readonly counted: boolean },
+>(reading: Reading | null, said: number): Reading | null {
+  if (reading === null || said === 0) return reading;
+  const count = reading.counted ? reading.count - said : 0;
+  return count > 0 ? { ...reading, count } : null;
+}
+
 /** What the strip draws under one task's row. */
 export interface StripTaskGroup {
   readonly tabId: string;
@@ -62,6 +90,7 @@ export interface StripTaskGroup {
    * `null` when the line names them all: collapsed, or no waiting agent drawn.
    */
   readonly undrawnNeedsYou: ReadonlyArray<NeedsYouItem> | null;
+  readonly says: StripGroupSays;
 }
 
 /**
@@ -141,7 +170,7 @@ export function useStripTaskGroup(
         title: item.agentTitle,
         titleKind: promptTitleKind(item),
         status: "waiting",
-        kind: needsYouAgentKind(item.reason),
+        marks: { activity: "idle", needsYou: item.reason, failed: false },
         since: item.createdAt,
         // Named from its prompt alone: no chat flag is read for a cold task.
         unread: false,
@@ -206,6 +235,31 @@ export function useStripTaskGroup(
       return chatId === null || !drawn.has(chatId);
     });
   }, [namedOnRow, shown, needsYou, epicId]);
+  const says = useMemo((): StripGroupSays => {
+    // Each drawn row stands for the conversations whose prompts are filed
+    // under it, and for its own when it says Needs you with none loaded.
+    const held = new Map<string, number>(shown.map((r) => [r.agent.id, 0]));
+    const waiting = new Set<string>();
+    for (const item of needsYou) {
+      // A prompt's own row is keyed by its feed id, a chat's by the chat.
+      const chatRow = promptRowId(epicId, item);
+      const rowId = held.has(item.row.feedId) ? item.row.feedId : chatRow;
+      const count = rowId === null ? undefined : held.get(rowId);
+      if (rowId === null || count === undefined) continue;
+      held.set(rowId, count + 1);
+      waiting.add(needsYouItemChatId(item) ?? item.row.feedId);
+    }
+    for (const r of shown) {
+      if (r.agent.marks.needsYou !== null && held.get(r.agent.id) === 0) {
+        waiting.add(r.agent.id);
+      }
+    }
+    return {
+      needsYou: waiting.size,
+      failed: shown.filter((r) => r.agent.marks.failed).length,
+      working: expanded && shown.length === rows.length,
+    };
+  }, [shown, rows, needsYou, epicId, expanded]);
   return useMemo((): StripTaskGroup | null => {
     if (tab === null || epicId === null || sample) return null;
     const showAllRows = (): void => {
@@ -220,6 +274,7 @@ export function useStripTaskGroup(
       more: rows.length - shown.length,
       showAll: showAllRows,
       undrawnNeedsYou,
+      says,
       disclosure:
         expandable && folds
           ? {
@@ -240,6 +295,7 @@ export function useStripTaskGroup(
     rows,
     shown,
     undrawnNeedsYou,
+    says,
     expandable,
     folds,
     expanded,

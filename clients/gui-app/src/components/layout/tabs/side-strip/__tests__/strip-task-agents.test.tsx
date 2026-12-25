@@ -163,6 +163,56 @@ describe("useStripTaskAgents", () => {
     ).toEqual([{ id: "bot", title: "Builder", status: "turn", since: 30 }]);
   });
 
+  it("reads a waiting bot's marks across its worker in a turn", () => {
+    warmEpic("epic-bot-marks", [
+      chatProjection("bot", { title: "Builder" }),
+      chatProjection("worker", { parentId: "bot" }),
+    ]);
+    __setAgentActivityStateForTests(
+      { "epic-bot-marks": { working: ["worker"], turn: ["worker"] } },
+      "local",
+      "connected",
+    );
+
+    const { result } = renderHook(() => useStripTaskAgents("epic-bot-marks"), {
+      wrapper: wrapperOf({ bot: { ...NO_FLAGS, pendingInterview: true } }),
+    });
+
+    expect(
+      result.current.agents.map(({ id, marks }) => ({ id, marks })),
+    ).toEqual([
+      {
+        id: "bot",
+        marks: { activity: "working", needsYou: "reply", failed: false },
+      },
+    ]);
+  });
+
+  it("marks a row failed when only its worker failed", () => {
+    warmEpic("epic-worker-failed", [
+      chatProjection("bot", { title: "Builder" }),
+      chatProjection("worker", { parentId: "bot" }),
+    ]);
+
+    const { result } = renderHook(
+      () => useStripTaskAgents("epic-worker-failed"),
+      {
+        wrapper: wrapperOf({
+          bot: { ...NO_FLAGS, pendingInterview: true },
+          worker: { ...NO_FLAGS, unreadFailure: true },
+        }),
+      },
+    );
+
+    expect(
+      result.current.agents.map(({ id, status, marks }) => ({
+        id,
+        status,
+        failed: marks.failed,
+      })),
+    ).toEqual([{ id: "bot", status: "waiting", failed: true }]);
+  });
+
   it("leaves a worker its own row while the chat above it is not settled", () => {
     warmEpic("epic-unsettled", [
       chatProjection("parent", {
@@ -276,45 +326,48 @@ describe("useStripTaskAgents", () => {
   });
 });
 
+/** The bots-view strip's group for a warm task, with these approvals loaded. */
+function renderGroup(
+  epicId: string,
+  approvals: ReadonlyArray<MergedNotificationRow>,
+) {
+  useLayoutStore.setState({
+    arrangement: {
+      ...DEFAULT_ARRANGEMENT,
+      tabStripPlacement: "left",
+      sideTabView: "bots",
+    },
+  });
+  const needsYou = selectNeedsYouItems(approvals, () => null);
+  const source = {
+    subscribe: () => () => undefined,
+    get: () => needsYou,
+  };
+  const Indicators = wrapperOf({});
+  const tab = epicTab(epicId);
+
+  return renderHook(() => useStripTaskGroup(tab, true, null, "chevron"), {
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <Indicators>
+        <StripTaskNeedsYouContext value={source}>
+          {props.children}
+        </StripTaskNeedsYouContext>
+      </Indicators>
+    ),
+  });
+}
+
 describe("useStripTaskGroup", () => {
   it("gives a waiting bot's row its own prompt, not its worker's listed first", () => {
-    useLayoutStore.setState({
-      arrangement: {
-        ...DEFAULT_ARRANGEMENT,
-        tabStripPlacement: "left",
-        sideTabView: "bots",
-      },
-    });
     warmEpic("epic-two-prompts", [
       chatProjection("bot", { title: "Builder" }),
       chatProjection("worker", { parentId: "bot" }),
     ]);
-    const needsYou = selectNeedsYouItems(
-      [
-        approvalRow("epic-two-prompts", "worker", 2_000),
-        approvalRow("epic-two-prompts", "bot", 1_000),
-      ],
-      () => null,
-    );
-    const source = {
-      subscribe: () => () => undefined,
-      get: () => needsYou,
-    };
-    const Indicators = wrapperOf({});
-    const tab = epicTab("epic-two-prompts");
 
-    const { result } = renderHook(
-      () => useStripTaskGroup(tab, true, null, "chevron"),
-      {
-        wrapper: (props: { readonly children: ReactNode }) => (
-          <Indicators>
-            <StripTaskNeedsYouContext value={source}>
-              {props.children}
-            </StripTaskNeedsYouContext>
-          </Indicators>
-        ),
-      },
-    );
+    const { result } = renderGroup("epic-two-prompts", [
+      approvalRow("epic-two-prompts", "worker", 2_000),
+      approvalRow("epic-two-prompts", "bot", 1_000),
+    ]);
 
     expect(
       result.current?.rows.map(({ agent, prompt }) => ({
@@ -322,5 +375,24 @@ describe("useStripTaskGroup", () => {
         prompt: prompt?.feedId,
       })),
     ).toEqual([{ id: "bot", prompt: "host:approval-bot" }]);
+  });
+
+  it("counts a row that says Needs you for its worker's prompt once", () => {
+    warmEpic("epic-worker-prompt", [
+      chatProjection("bot", { title: "Builder" }),
+      chatProjection("worker", { parentId: "bot" }),
+    ]);
+
+    const { result } = renderGroup("epic-worker-prompt", [
+      approvalRow("epic-worker-prompt", "worker", 2_000),
+    ]);
+
+    expect(
+      result.current?.rows.map(({ agent }) => ({
+        id: agent.id,
+        needsYou: agent.marks.needsYou,
+      })),
+    ).toEqual([{ id: "bot", needsYou: "approval" }]);
+    expect(result.current?.says.needsYou).toBe(1);
   });
 });
