@@ -422,7 +422,11 @@ const motion = vi.hoisted((): { enabled: boolean } => ({ enabled: false }));
 vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/animation/use-motion-enabled")>();
-  return { ...actual, useMotionEnabled: () => motion.enabled };
+  return {
+    ...actual,
+    useMotionEnabled: () => motion.enabled,
+    useMotionPreference: () => motion.enabled,
+  };
 });
 
 /**
@@ -646,6 +650,7 @@ const NO_FLAGS = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 let queryClient: QueryClient;

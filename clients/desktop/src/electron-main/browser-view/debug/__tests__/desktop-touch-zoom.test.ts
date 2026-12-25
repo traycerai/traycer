@@ -20,6 +20,7 @@ import {
   type FakeDebugger,
   type RecordedCommand,
 } from "./browser-debug-session-test-support";
+import { plainJudgement } from "./zoomed-drag-answers";
 
 const ROOT_TARGET: BrowserCdpTarget = { kind: "root" };
 
@@ -562,6 +563,7 @@ const SECOND_FINGER_PLAN: DesktopTouchPlan = {
   recipient: { kind: "top" },
   sessionId: undefined,
   localPoints: null,
+  under: null,
   rootFrameId: null,
   outerFrames: [],
   numbers: new Map([
@@ -3354,14 +3356,7 @@ describe("one finger dragging a zoomed page a phone holds", () => {
       result: { value: refusesTheMove },
     });
     debug.responses.set("DOM.resolveNode", { object: { objectId: "under" } });
-    // One answer for both scripts: the list of hosts, and whose the drag is.
-    debug.responses.set("Runtime.callFunctionOn", {
-      result: {
-        value: { verdict: "top", isOnSlider: false, locked: null },
-        objectId: "hosts",
-      },
-    });
-    debug.responses.set("Runtime.getProperties", { result: [] });
+    debug.responses.set("Runtime.callFunctionOn", plainJudgement("top"));
     const lease = harness.session.acquire();
     await lease.ready();
     await harness.session.setTouchEmulation(true);
@@ -3391,6 +3386,26 @@ describe("one finger dragging a zoomed page a phone holds", () => {
       );
     return { harness, debug, step, sent, wheels };
   }
+
+  it("puts the script that hears its fingers in again after a lost connection that no renewal brought back", async () => {
+    const tab = await zoomedTab(false, 0.5);
+    const added = () =>
+      tab.debug.commands.filter(
+        ({ method, params }) =>
+          method === "Page.addScriptToEvaluateOnNewDocument" &&
+          params["worldName"] === "traycerDesktopZoomedDrag",
+      ).length;
+    await tab.step("touchStart", 300);
+    await tab.step("touchEnd", 300);
+    expect(added()).toBe(1);
+
+    tab.debug.emitDetach("external detach");
+    await tab.harness.session.acquire().ready();
+    await tab.harness.session.setTouchEmulation(true);
+    await tab.step("touchStart", 300);
+
+    expect(added()).toBe(2);
+  });
 
   it.each([{ zoom: 0.8 }, { zoom: 1.25 }])(
     "sends the page just past Chromium's slop as the window draws it, at window zoom $zoom",
@@ -4017,7 +4032,8 @@ describe("DesktopTouchZoom.tabPinch", () => {
     // Calling tabPinch twice must not mutate FingerPair state.
     expect(zoom.tabPinch(driftStep, pairedMove, 0.5)).toBe("waits");
 
-    // Once the fingers spread apart cleanly, tabPinch says "takes".
+    // Once the fingers spread apart cleanly, the tab takes them, but not
+    // before its page has answered.
     const spreadStep: DesktopTouchInput = {
       type: "touchMove",
       touchPoints: [
@@ -4025,6 +4041,8 @@ describe("DesktopTouchZoom.tabPinch", () => {
         { id: 2, x: 270, y: 360 },
       ],
     };
+    expect(zoom.tabPinch(spreadStep, pairedMove, 0.5)).toBe("asks");
+    await flushPolicy();
     expect(zoom.tabPinch(spreadStep, pairedMove, 0.5)).toBe("takes");
     zoom.dispose();
   });

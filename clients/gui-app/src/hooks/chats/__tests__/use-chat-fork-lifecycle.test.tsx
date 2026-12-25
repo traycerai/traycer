@@ -107,6 +107,7 @@ const INDICATOR_RESPONSE: HostNotificationsIndicatorStateResponse = {
       unreadFailure: false,
       unreadDone: false,
       unreadCount: 0,
+      unreadWorthReading: false,
     },
   },
   complete: true,

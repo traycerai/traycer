@@ -2568,9 +2568,10 @@ function createEpicSessionController(): EpicSessionController {
       }
     } else {
       const verdict = readOwnerIdentityVerdict(entry.session, inputs);
-      if (verdict.kind === "completed") {
-        entry.session = verdict.session;
-      }
+      // Filled in on the same object: a move that is running knows the session
+      // it leaves by reference, and would throw its successor away.
+      if (verdict.kind === "completed" && entry.session !== null)
+        Object.assign(entry.session, verdict.session);
     }
     settleDemand(entry);
     restampHostClient(entry);

@@ -30,6 +30,9 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
     <iframe title={props.title} ref={props.ref} />
   ),
 }));
+vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
+  useImageWaitsForComputer: () => null,
+}));
 vi.mock("@xyflow/react", () => ({
   NodeResizer: () => null,
   NodeToolbar: () => null,

@@ -446,6 +446,27 @@ export class EmbedScroll {
     this.begin(this.sessionId, null);
   }
 
+  /** A second finger lands while Chromium scrolls the page with the first. */
+  join(): void {
+    this.isPairTaken = false;
+    this.landed = 1;
+  }
+
+  /**
+   * Whether Chromium scrolls with a finger its page was not asked about, and the
+   * page has told of that finger: with it comes whether its style keeps a pinch.
+   */
+  hasJoined(): boolean {
+    return (
+      this.hasTaken() && this.landed > 1 && !this.isPairTaken && !this.isKept
+    );
+  }
+
+  /** The true places of the fingers that are down. */
+  places(): readonly DesktopTouchPoint[] {
+    return [...this.fingers.values()].map(({ at }) => at);
+  }
+
   /** Whether Chromium took the gesture's fingers from their page. */
   hasTaken(): boolean {
     return this.told === "taken" || this.told === "scrolling";

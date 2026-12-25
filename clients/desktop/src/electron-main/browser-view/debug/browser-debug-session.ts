@@ -813,7 +813,7 @@ export class BrowserDebugSession {
     }
     this.touchZoom.resetAttachment();
     this.touchGestures.resetAttachment();
-    this.zoomedDrag.reset();
+    this.zoomedDrag.resetAttachment();
     const renew = (): void => {
       if (this.renewalWait !== wait) return;
       this.renewalWait = null;
@@ -1498,7 +1498,10 @@ export class BrowserDebugSession {
       }
     }
     // Not before `stepAhead`: it has to hear of this finger's lift too.
-    if (this.touchGestures.hasTakenFinger(command)) return {};
+    if (this.touchGestures.hasTakenFinger(command)) {
+      this.touchGestures.takenFingerMoved(command);
+      return {};
+    }
     const caughtUp = await this.touchZoom.catchUpBefore(
       rawTouchInput.type,
       ensureSendable,
@@ -1521,6 +1524,7 @@ export class BrowserDebugSession {
     const gesturePre = await this.touchGestures.beforeTouchDispatch(
       rawTouchInput,
       initialPlan,
+      command.timestamp,
     );
     const dragStep = await this.zoomedDrag.beforeTouchDispatch(
       gesturePre.effectiveInput,
@@ -1575,30 +1579,29 @@ export class BrowserDebugSession {
           );
         return this.touchFrames
           .whileUnanswered(plan.sessionId, () => {
-            const answers = this.touchFrames
-              .takeStep(
-                touchInput.type,
-                mappedPoints,
-                plan.numbers,
-                command.timestamp,
-                this.viewportDensityOverride?.scale ?? 1,
-                // Until the app takes their pinch, two fingers scroll an
-                // embedded page, and by their true places farther.
-                plan.sessionId === undefined ? guestScale : 1,
-                this.touchZoom.tabPinch(
-                  touchInput,
-                  plan,
-                  guestScale * appliedDensityScale,
-                ),
-                plan.isPaired,
-              )
-              .map((step) =>
+            const steps = this.touchFrames.takeStep(
+              touchInput.type,
+              mappedPoints,
+              plan.numbers,
+              command.timestamp,
+              this.viewportDensityOverride?.scale ?? 1,
+              // Until the app takes their pinch, two fingers scroll an
+              // embedded page, and by their true places farther.
+              plan.sessionId === undefined ? guestScale : 1,
+              this.touchZoom.tabPinch(
+                touchInput,
+                plan,
+                guestScale * appliedDensityScale,
+              ),
+              plan.isPaired,
+            );
+            const sent = Promise.all(
+              steps.map((step) =>
                 this.sendToTab(method, { ...params, ...step }, plan.sessionId),
-              );
-            const sent = Promise.all(answers);
+              ),
+            );
             this.touchFrames.noteWent(rawTouchInput);
-            if (touchInput.type === "touchStart")
-              this.balanceFingerCount(plan, mappedPoints[0]);
+            this.balanceFingerCount(plan, steps, mappedPoints[0]);
             return this.untilDocumentEnds(sent, plan.sessionId);
           })
           .then((answers) => {
@@ -1675,11 +1678,15 @@ export class BrowserDebugSession {
    */
   private balanceFingerCount(
     plan: DesktopTouchPlan,
+    steps: readonly DesktopTouchInput[],
     at: DesktopTouchPoint | undefined,
   ): void {
     if (at === undefined) return;
+    // Fingers that land anew after a cancel come one after the other.
+    const isAnew = steps.some(({ type }) => type === "touchCancel");
     const countedTwice =
-      plan.nextContactCount - Math.max(1, plan.previousContactCount);
+      plan.nextContactCount -
+      (isAnew ? 1 : Math.max(1, plan.previousContactCount));
     for (let i = 0; i < countedTwice; i += 1) {
       void this.webContents.debugger
         .sendCommand(
@@ -2922,6 +2929,7 @@ export class BrowserDebugSession {
     this.touchFrames.reset();
     this.touchZoom.resetAttachment();
     this.touchGestures.resetAttachment();
+    this.zoomedDrag.resetAttachment();
     // The attachment took every child session with it.
     this.claimedSessionIds.clear();
     // Only once the debugger has left, or is back.
