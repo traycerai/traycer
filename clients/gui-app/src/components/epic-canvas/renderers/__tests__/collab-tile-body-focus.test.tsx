@@ -117,6 +117,10 @@ vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
 vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
   EpicUsageRequestDialog: () => null,
 }));
+vi.mock(
+  "@/components/factory-dashboard/changes/dashboard-drafted-requests",
+  () => ({ DashboardDraftedRequests: () => null }),
+);
 vi.mock("@/providers/resources-stream-mount", () => ({
   EpicResourcesFallbackMount: () => null,
 }));

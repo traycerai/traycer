@@ -666,6 +666,8 @@ export interface DashboardTileRef {
   readonly name: string;
   readonly hostId: string;
   readonly epicId: string;
+  /** The dashboard's own tab on show; `null` is its first. */
+  readonly dashboardTabId: string | null;
 }
 
 /**

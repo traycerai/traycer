@@ -1,5 +1,6 @@
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
+import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
 import { CourierLine } from "@/components/courier/courier-line";
 import {
   isLinesOnly,
@@ -1480,7 +1481,10 @@ function CourierTimelineRow({
         <CourierLine key={segment.id} item={segment} />
       ))}
       {received === null ? null : (
-        <CourierBotExchangeLine exchange={received} />
+        <CourierBotExchangeLine
+          exchange={received}
+          findUnitId={courierLineFindUnitId(message.id)}
+        />
       )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       {linesOnly ? null : (

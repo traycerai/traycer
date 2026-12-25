@@ -1254,7 +1254,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(seedCounts.codexRetryLifecycle).toBeGreaterThanOrEqual(10);
   });
 
-  it("keeps stamped proposals and created sandboxes in the full and reduced Focused view", () => {
+  it("keeps stamped proposals, dashboard previews and created sandboxes in the full and reduced Focused view", () => {
     const triggerProposal = (dismissed: boolean) => ({
       catalogueId: "sentry",
       scopeKey: "project:checkout-web",
@@ -1290,6 +1290,10 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         { owner: "traycerai", repo: "PRIVATE-MIXED-SETUP-DETAIL" },
       ],
     };
+    const dashboardChange = (more: readonly RawBlock[]) => ({
+      kind: "fields",
+      entries: [{ key: "action", label: "Action", value: "change" }, ...more],
+    });
     const secretRequest = {
       requestId: "req-secret-setup",
       input: null,
@@ -1345,6 +1349,15 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         call("raw-sandbox", "CreateSandbox", { sandbox: null }),
         call("image", "image_generation", { sandbox }),
         call("raw-connector", "traycer_propose_connector", {}),
+        call("dashboard", "mcp__traycer_a2a__traycer_dashboard", {
+          inputDetail: dashboardChange([
+            { key: "requestId", label: "Request", value: "request-1" },
+            { key: "edits", label: "Edits", value: "PRIVATE-EDITS" },
+          ]),
+        }),
+        call("raw-dashboard", "mcp__traycer_a2a__traycer_dashboard", {
+          inputDetail: dashboardChange([]),
+        }),
       ];
     }
     const assistant = messageSchema.parse({
@@ -1423,11 +1436,13 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       "setup-top",
       "mixed-top",
       "sandbox-top",
+      "dashboard-top",
       "trigger-nested",
       "deferred-nested",
       "connector-nested",
       "setup-nested",
       "sandbox-nested",
+      "dashboard-nested",
     ];
     const view = renderHook(
       (props: RenderedMessagesInput) =>
@@ -1475,7 +1490,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       chatId: "chat-1",
     });
     const { classes, checked } = focusedRowClasses(descriptors, messages, []);
-    expect(BOTS_VIEW_RULE_VERSION).toBe(11);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(12);
     expect(
       classes[
         descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
@@ -1502,11 +1517,13 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         51,
         null,
         51,
+        51,
         57,
         57,
         57,
         null,
         null,
+        57,
       ]);
       for (const parentId of [null, "proposal-child"]) {
         const where = parentId === null ? "top" : "nested";

@@ -87,7 +87,11 @@ describe("agent conversation tile icon", () => {
         hostId: "host-a",
       }),
       "comm-graph": makeCommGraphTileRef(EPIC_ID),
-      dashboard: makeDashboardTileRef(EPIC_ID, "host-a"),
+      dashboard: makeDashboardTileRef({
+        epicId: EPIC_ID,
+        hostId: "host-a",
+        dashboardTabId: null,
+      }),
       "deleted-artifacts": makeDeletedArtifactsTileRef(EPIC_ID, "host-a"),
       "published-chat": makePublishedChatTileRef({
         taskId: EPIC_ID,
