@@ -21,6 +21,7 @@ import { useMessageTime } from "@/lib/relative-time";
 import type { AddedTrigger } from "./connector-added-bot";
 import { ConnectorLine } from "./connector-list-row";
 import { ReceivedList } from "./received-list";
+import type { PausedBot } from "./use-paused-bot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 const TRY_AN_INCIDENT = "Show me a recent incident you could work on.";
@@ -49,7 +50,7 @@ export function BotActions(props: { readonly children: ReactNode }): ReactNode {
  * Whether incidents reach a bot: its computer is off, the last one, or, before
  * the first, what became of PagerDuty's own test.
  */
-export function PagerDutyActivity(props: {
+function PagerDutyActivity(props: {
   readonly bot: ConnectorUsageBot;
   readonly environmentId: string;
   readonly installKey: string | null;
@@ -72,6 +73,54 @@ export function PagerDutyActivity(props: {
   return bot.lastEvent === null ? (
     <PagerDutyTestLine environmentId={environmentId} canEdit={props.canEdit} />
   ) : null;
+}
+
+/** How a bot stands: paused, or whether incidents reach it. */
+export function PagerDutyStanding(
+  props: ComponentProps<typeof PagerDutyActivity> & {
+    readonly pausing: Pick<PausedBot, "paused" | "failed" | "left">;
+    /** Whether this person is offered to go on. */
+    readonly mayResume: boolean;
+  },
+): ReactNode {
+  const { pausing, mayResume, ...activity } = props;
+  const { paused, failed, left } = pausing;
+  if (paused)
+    return failed && mayResume ? (
+      <ConnectorLine tone="failed">Couldn't resume. Try again.</ConnectorLine>
+    ) : (
+      <ConnectorLine tone="plain">Paused</ConnectorLine>
+    );
+  if (left > 0)
+    return (
+      <ConnectorLine tone="failed">
+        {`Couldn't resume ${left} ${left === 1 ? "trigger" : "triggers"}`}
+      </ConnectorLine>
+    );
+  return <PagerDutyActivity {...activity} />;
+}
+
+export function ResumeBotButton(props: {
+  readonly title: string;
+  readonly resuming: boolean;
+  readonly onPress: (button: HTMLButtonElement) => void;
+}): ReactNode {
+  const { title, resuming, onPress } = props;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      aria-label={`Resume ${title}`}
+      // Not `disabled`, which would drop the focus until the answer.
+      aria-disabled={resuming || undefined}
+      aria-busy={resuming}
+      className="aria-disabled:opacity-50"
+      onClick={(event) => onPress(event.currentTarget)}
+    >
+      Resume
+      {resuming ? <MutedAgentSpinner /> : null}
+    </Button>
+  );
 }
 
 /** When the last incident came, on the list of what the connection sent. */

@@ -28,7 +28,10 @@ import type {
   ConnectorReceivedEvent,
   ConnectorScopeCounts,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import {
+  CONNECTOR_ACCESS_ENDED,
+  type EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
@@ -125,17 +128,20 @@ function clock(at: string): string {
   return formatMessageTime(Date.parse(at), Date.now());
 }
 
-function service(
-  provider: "pagerduty" | "sentry",
-): EnvironmentConnectorSummary {
+function service({
+  provider,
+  accessEnded,
+}: Pick<Cloud, "provider" | "accessEnded">): EnvironmentConnectorSummary {
   const connected = connectedEvents("pagerduty");
+  const status = accessEnded ? "disconnected" : "connected";
   return {
     catalogueId: provider,
     tools: null,
     events: {
-      status: "connected",
+      status,
       installs: (connected.events?.installs ?? []).map((install) => ({
         ...install,
+        ...(accessEnded && { status, statusReason: CONNECTOR_ACCESS_ENDED }),
         provider,
         vendorAccountLabel: "acme",
       })),
@@ -157,6 +163,9 @@ interface Cloud {
   >;
   readonly week: Pick<ConnectorScopeCounts, "byLevel" | "orMore">;
   readonly refuseCreate: boolean;
+  /** The triggers that a Resume is refused for. */
+  refuseResume: readonly string[];
+  readonly accessEnded: boolean;
   readonly computer: ConnectorUsageBot["computer"] | null;
   /** What a read of the bots waits for. */
   held: Promise<void>;
@@ -171,6 +180,8 @@ const CLOUD: Cloud = {
   pages: {},
   week: { byLevel: { high: 4, low: 27 } },
   refuseCreate: false,
+  refuseResume: [],
+  accessEnded: false,
   computer: null,
   held: Promise.resolve(),
   addHeld: Promise.resolve(),
@@ -180,6 +191,27 @@ function botClient(cloud: Cloud) {
   const requests: BotConnectorSettingsRequest[] = [];
   const signIn = { identity: TEAM_TEST_VIEWER, session: 1, credential: 1 };
   let added: ConnectorBindingDetails | null = null;
+  const paused = new Map(
+    cloud.bots
+      .filter((bot) => bot.paused)
+      .flatMap((bot) => bot.triggers ?? [])
+      .map(({ bindingId }): [string, ConnectorBindingDetails] => [
+        bindingId,
+        {
+          ...BOT_KEY,
+          id: bindingId,
+          provider: "pagerduty",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKey: "all",
+          triggers: [{ kind: "incident.triggered", parameters: {} }],
+          createdByUserId: "user-a",
+          createdAt: AT,
+          updatedAt: AT,
+          paused: true,
+          origin: "manual",
+        },
+      ]),
+  );
   const ok = (
     answer: Extract<BotConnectorSettingsResult, { kind: "ok" }>["answer"],
   ): Promise<BotConnectorSettingsResult> =>
@@ -232,9 +264,27 @@ function botClient(cloud: Cloud) {
         case "bindings.list":
           return ok({
             op: "bindings.list",
-            bindings: added === null ? [] : [added],
+            bindings: [...(added === null ? [] : [added]), ...paused.values()],
             supportsPause: true,
           });
+        case "bindings.state": {
+          const { bindingId } = request.write;
+          const binding = paused.get(bindingId);
+          if (cloud.refuseResume.includes(bindingId) || binding === undefined)
+            return { kind: "forbidden" };
+          paused.delete(bindingId);
+          // As the server has it: beside one that runs, no paused one is named.
+          cloud.bots = cloud.bots.map(({ paused: _paused, ...bot }) => ({
+            ...bot,
+            triggers: bot.triggers?.filter(
+              (line) => !paused.has(line.bindingId),
+            ),
+          }));
+          return ok({
+            op: "bindings.state",
+            binding: { ...binding, paused: request.write.paused },
+          });
+        }
         case "bindings.remove":
           added = null;
           cloud.bots = cloud.bots.filter(({ title }) => title !== BOT.title);
@@ -267,7 +317,7 @@ async function draw(
 ) {
   const cloud: Cloud = { ...CLOUD, ...given };
   const server = botClient(cloud);
-  const harness = mountServiceRows(cloud.role, () => [service(cloud.provider)]);
+  const harness = mountServiceRows(cloud.role, () => [service(cloud)]);
   if (webhook !== null)
     harness.cloudResponses.set(`GET ${WEBHOOK}`, () => answered(webhook()));
   const router = createRouter({
@@ -627,6 +677,195 @@ describe("a PagerDuty bot whose computer is off", () => {
     await waitFor(() =>
       expect(standingOf(connectorNamed("PagerDuty"))).toBe("Connected · acme"),
     );
+  });
+});
+
+describe("a paused PagerDuty bot", () => {
+  const lines = ["binding-a", "binding-b"].map((bindingId) => ({
+    bindingId,
+    line: LINE,
+    answers: null,
+  }));
+  const PAUSED = listening({
+    paused: true,
+    canEdit: true,
+    triggers: lines,
+    lastEvent: LAST_EVENT,
+    computer: { name: "Sam's Mac", offSince: AT },
+  });
+  const buttons = (bot: HTMLElement): (string | null)[] =>
+    within(bot)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label"));
+
+  it("stays in the list, and says that it is paused in place of how incidents reach it", async () => {
+    await draw({ bots: [PAUSED] }, null);
+
+    const bot = await openBot("PagerDuty");
+
+    expect(within(bot).getByText("Paused")).toBeTruthy();
+    expect(within(bot).getAllByText(LINE)).toHaveLength(2);
+    expect(buttons(bot)).toEqual(["Resume Build bot", "Edit Build bot"]);
+    expect(
+      within(bot).queryByText(/Last incident|is off since|^Answers:/u),
+    ).toBeNull();
+    // Nor does the row say of a paused bot that its computer keeps it silent.
+    expect(standingOf(connectorNamed("PagerDuty"))).toBe("Connected · acme");
+  });
+
+  it("goes on where it stands, with all its triggers, before the list is read again", async () => {
+    const { cloud, server } = await draw(
+      { bots: [{ ...PAUSED, computer: undefined }] },
+      null,
+    );
+    const bot = await openBot("PagerDuty");
+    const read = Promise.withResolvers<void>();
+    cloud.held = read.promise;
+
+    await userEvent.click(
+      within(bot).getByRole("button", { name: "Resume Build bot" }),
+    );
+
+    expect(
+      await within(bot).findByRole("button", {
+        name: `Last incident ${clock(AT)}`,
+      }),
+    ).toBeTruthy();
+    expect(within(bot).queryByText("Paused")).toBeNull();
+    expect(within(bot).queryByRole("button", { name: /Resume/u })).toBeNull();
+    expect(document.activeElement).toBe(
+      within(bot).getByRole("button", { name: "Edit Build bot" }),
+    );
+    expect(
+      server
+        .sent("bindings.state")
+        .map((request) => "write" in request && request.write),
+    ).toMatchObject(
+      lines.map(({ bindingId }) => ({ ...BOT_KEY, bindingId, paused: false })),
+    );
+
+    read.resolve();
+    await waitFor(() =>
+      expect(server.sent("usage.list").length).toBeGreaterThan(1),
+    );
+    expect(within(bot).queryByText("Paused")).toBeNull();
+  });
+
+  it("says a refused Resume failed, and takes the next press", async () => {
+    const { cloud } = await draw(
+      { bots: [PAUSED], refuseResume: ["binding-a", "binding-b"] },
+      null,
+    );
+    const bot = await openBot("PagerDuty");
+    const resume = within(bot).getByRole("button", {
+      name: "Resume Build bot",
+    });
+
+    await userEvent.click(resume);
+
+    expect(
+      await within(bot).findByText("Couldn't resume. Try again."),
+    ).toBeTruthy();
+    expect(within(bot).queryByText("Paused")).toBeNull();
+
+    cloud.refuseResume = [];
+    await userEvent.click(
+      within(bot).getByRole("button", { name: "Resume Build bot" }),
+    );
+
+    await waitFor(() =>
+      expect(within(bot).queryByRole("button", { name: /Resume/u })).toBeNull(),
+    );
+    expect(within(bot).queryByText("Couldn't resume. Try again.")).toBeNull();
+  });
+
+  it("says that one of its triggers stayed paused, for as long as it does", async () => {
+    const { cloud, harness, server } = await draw(
+      {
+        bots: [{ ...PAUSED, computer: undefined }],
+        refuseResume: ["binding-b"],
+      },
+      null,
+    );
+    const bot = await openBot("PagerDuty");
+    const reads = server.sent("usage.list").length;
+
+    await userEvent.click(
+      within(bot).getByRole("button", { name: "Resume Build bot" }),
+    );
+
+    expect(
+      await within(bot).findByText("Couldn't resume 1 trigger"),
+    ).toBeTruthy();
+    // The next read names the running trigger alone.
+    await waitFor(() => expect(within(bot).getAllByText(LINE)).toHaveLength(1));
+    expect(server.sent("usage.list").length).toBeGreaterThan(reads);
+    expect(within(bot).getByText("Couldn't resume 1 trigger")).toBeTruthy();
+    expect(buttons(bot)).toEqual(["Edit Build bot"]);
+    expect(document.activeElement).toBe(
+      within(bot).getByRole("button", { name: "Edit Build bot" }),
+    );
+
+    // It went on elsewhere, such as in the bot's own list of triggers.
+    cloud.bots = [{ ...PAUSED, paused: undefined, computer: undefined }];
+    await act(() => harness.queryClient.invalidateQueries());
+
+    expect(
+      await within(bot).findByRole("button", {
+        name: `Last incident ${clock(AT)}`,
+      }),
+    ).toBeTruthy();
+    expect(within(bot).queryByText(/Couldn't resume/u)).toBeNull();
+  });
+
+  it.each([
+    {
+      who: "a person who may not change it",
+      given: { bots: [{ ...PAUSED, canEdit: false }] },
+      left: [],
+    },
+    {
+      who: "anyone while PagerDuty isn't connected",
+      given: { bots: [PAUSED], accessEnded: true },
+      left: ["Edit Build bot"],
+    },
+  ])("offers no Resume to $who", async ({ given, left }) => {
+    await draw(given, null);
+
+    const bot = await openBot("PagerDuty");
+
+    expect(within(bot).getByText("Paused")).toBeTruthy();
+    expect(
+      within(bot)
+        .queryAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(left);
+  });
+
+  it("has its tick in Add to a bot", async () => {
+    await draw({ bots: [PAUSED] }, null);
+    await openBot("PagerDuty");
+
+    const bot = await botToPick("option");
+
+    expect(within(bot).getByRole("img", { name: "Added" })).toBeTruthy();
+    expect(bot.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("is named among the bots a Disconnect stops", async () => {
+    await draw({ bots: [PAUSED] }, null);
+    await screen.findByRole("button", { name: "1 bot" });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "More for PagerDuty" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Disconnect" }),
+    );
+
+    expect(
+      within(await screen.findByRole("dialog")).getByText(BOT.title),
+    ).toBeTruthy();
   });
 });
 

@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type ReactNode } from "react";
+import { Fragment, useMemo, useRef, type ReactNode, type Ref } from "react";
 import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
@@ -33,10 +33,12 @@ import {
   AddedBotActions,
   BotActions,
   BotStanding,
-  PagerDutyActivity,
+  PagerDutyStanding,
   PagerDutyWeek,
+  ResumeBotButton,
 } from "./pagerduty-bot";
 import { UsageBotMascot } from "./usage-bot-mascot";
+import { usePausedBot } from "./use-paused-bot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /**
@@ -281,8 +283,23 @@ function UsingBot(props: UsingBotProps): ReactNode {
 function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
   const { bot, usedBy, adding } = props;
   const { installKey } = usedBy;
+  const pausing = usePausedBot(bot);
+  const { paused, resuming, resume } = pausing;
+  const editButton = useRef<HTMLButtonElement>(null);
+  // Without the right to change the bot there is no Edit either.
+  const mayResume = paused && usedBy.connected && bot.canEdit !== false;
+  const onResume = async (button: HTMLButtonElement): Promise<void> => {
+    const goesOn = await resume();
+    const { activeElement } = document;
+    // The pressed button is about to go, or went with a read that came first.
+    if (goesOn && (activeElement === button || activeElement === document.body))
+      editButton.current?.focus();
+  };
   const added =
-    adding !== null && installKey !== null && isAddedTo(bot, adding.added)
+    !paused &&
+    adding !== null &&
+    installKey !== null &&
+    isAddedTo(bot, adding.added)
       ? { trigger: adding.added, installKey, done: () => adding.setAdded(null) }
       : null;
   return (
@@ -297,7 +314,7 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
             </TriggerLine>
           ) : null}
           {/* An older server doesn't say where the answers go. */}
-          {added !== null || answers === undefined ? null : (
+          {paused || added !== null || answers === undefined ? null : (
             <TriggerLine>Answers: {answers ?? "in its chat"}</TriggerLine>
           )}
         </Fragment>
@@ -306,7 +323,9 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
       {added === null ? (
         <>
           <BotStanding>
-            <PagerDutyActivity
+            <PagerDutyStanding
+              pausing={pausing}
+              mayResume={mayResume}
               bot={bot}
               environmentId={usedBy.environmentId}
               installKey={installKey}
@@ -314,7 +333,15 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
             />
           </BotStanding>
           <BotActions>
+            {mayResume ? (
+              <ResumeBotButton
+                title={bot.title}
+                resuming={resuming}
+                onPress={(button) => void onResume(button)}
+              />
+            ) : null}
             <EditBotButton
+              buttonRef={editButton}
               bot={bot}
               catalogueId={props.catalogueId}
               label="Edit bot"
@@ -356,15 +383,17 @@ function TriggerLine(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function EditBotButton(props: {
+  readonly buttonRef?: Ref<HTMLButtonElement>;
   readonly bot: ConnectorUsageBot;
   readonly catalogueId: string | null;
   readonly label: string;
 }): ReactNode {
-  const { bot, catalogueId } = props;
+  const { bot, catalogueId, label, buttonRef } = props;
   const { editing, opened, edit } = useUsageBotLinks();
   // An older server doesn't say who may change it; the editor does then.
   return bot.canEdit === false ? null : (
     <Button
+      ref={buttonRef}
       type="button"
       size="sm"
       variant="outline"
@@ -381,7 +410,7 @@ function EditBotButton(props: {
         )
       }
     >
-      {props.label}
+      {label}
       {opened?.taskId === bot.taskId && opened.botChatId === bot.botChatId ? (
         <MutedAgentSpinner />
       ) : null}

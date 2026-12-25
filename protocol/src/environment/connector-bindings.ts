@@ -199,6 +199,13 @@ export const CONNECTOR_USAGE_COMPUTER_CAPABILITY = "connector-usage-computer";
  */
 export const CONNECTOR_TRIGGER_ANSWERS_CAPABILITY = "connector-trigger-answers";
 
+/**
+ * Sent on the usage read, with the one for `triggers`, by a caller that reads a
+ * bot's `paused`. Any other caller would take a paused bot for one that
+ * listens, so the server leaves such a bot out for it.
+ */
+export const CONNECTOR_USAGE_PAUSED_CAPABILITY = "connector-usage-paused";
+
 /** The computer a bot runs on. */
 export const connectorBotComputerSchema = lazySchema(() =>
   z.strictObject({
@@ -253,6 +260,12 @@ const usageBot = lazySchema(() =>
         )
         .max(1_000)
         .optional(),
+      /**
+       * All its triggers for this service are paused: no event reaches it until
+       * one is resumed. A bot with one that runs isn't paused, and `triggers`
+       * leaves out its paused ones.
+       */
+      paused: z.literal(true).optional(),
       /** The last event that reached the bot. Null before the first one. */
       lastEvent: z
         .strictObject({

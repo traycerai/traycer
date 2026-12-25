@@ -8,6 +8,7 @@ import {
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   knownChoice,
+  placesEmptied,
   sharedParameters,
   storedList,
   triggerServiceForm,
@@ -44,6 +45,20 @@ export function sharedValues(
   );
 }
 
+/**
+ * {@link sharedValues} of a draft, where an empty list of places is one the
+ * person emptied: it stays empty until they pick again.
+ */
+export function draftValues(
+  shared: SharedTriggerFilters,
+  triggers: readonly TriggerDraft[],
+): SharedFilterValues {
+  const values = sharedValues(shared, triggers);
+  return placesEmptied(shared, triggers)
+    ? { ...values, [shared.places.parameter]: [] }
+    : values;
+}
+
 /** Each event once, all with the same shared filters. */
 export function withSharedValues(
   triggers: readonly TriggerDraft[],
@@ -73,7 +88,7 @@ export function withFiltersShared(
   const { shared } = triggerServiceForm(provider);
   if (shared === undefined || filtersAreShared(shared, triggers))
     return triggers;
-  return withSharedValues(triggers, sharedValues(shared, triggers));
+  return withSharedValues(triggers, draftValues(shared, triggers));
 }
 
 export function filtersAreShared(

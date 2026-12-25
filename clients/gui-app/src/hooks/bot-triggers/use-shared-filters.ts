@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  sharedValues,
+  draftValues,
   withSharedValues,
 } from "@/hooks/bot-triggers/shared-trigger-filters";
 import { chosenPlaces } from "@/hooks/bot-triggers/shared-trigger-places";
@@ -12,7 +12,7 @@ import type { TriggerDraft } from "@/hooks/bot-triggers/bot-trigger-model";
 
 export type SharedFiltersForm = {
   readonly values: SharedFilterValues;
-  /** The IDs of the chosen places; null for all of them. */
+  /** The IDs of the chosen places, none once all are unticked; null for all. */
   readonly places: readonly string[] | null;
   /** The ticked events, which take the filters as they are. */
   readonly setEvents: (triggers: readonly TriggerDraft[]) => void;
@@ -39,7 +39,7 @@ export function useSharedFilters(
   const values =
     triggers.length === 0 && kept !== null
       ? kept
-      : sharedValues(shared, triggers);
+      : draftValues(shared, triggers);
   return {
     values,
     places: chosenPlaces(shared, scopeKey, values),

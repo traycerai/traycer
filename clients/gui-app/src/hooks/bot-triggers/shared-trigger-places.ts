@@ -62,7 +62,10 @@ export function namedPlaces(
   return named.every((place) => place !== null) ? named : null;
 }
 
-/** "checkout-api, payments", or how many while a name isn't known. */
+/**
+ * "checkout-api, payments", or how many while a name isn't known. Asks for a
+ * pick once every place is unticked.
+ */
 export function placesText(
   kind: string,
   places: readonly string[] | null,
@@ -70,6 +73,7 @@ export function placesText(
 ): string {
   const { name, plural } = scopeLabels(kind);
   if (places === null) return `All ${plural}`;
+  if (places.length === 0) return `Choose ${plural}`;
   if (named !== null) return named.map(({ label }) => label).join(", ");
   return places.length === 1
     ? `1 ${name.toLowerCase()}`

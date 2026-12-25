@@ -214,6 +214,7 @@ function usedBy(
   return {
     environmentId: "env-a",
     installKey: EVENTS_INSTALL_KEY,
+    connected: true,
     connectedBy,
     bots,
     more: 0,

@@ -571,6 +571,7 @@ function webhookEntry(
                   environmentId: page.environmentId,
                   installKey: null,
                   connectedBy: null,
+                  connected: true,
                   bots,
                   more: 0,
                 }}

@@ -1544,6 +1544,41 @@ for (const { surface, width, row } of [
   });
 }
 
+for (const [width, height] of [
+  [1152, 844],
+  [390, 844],
+  [320, 800],
+] as const) {
+  test(`at ${width}, a paused bot stays in PagerDuty's list and goes on from there`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height });
+    await open(page, "pagerDutyPaused");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    const row = connector(page, "pagerduty");
+    const resume = buttonIn(page, "pagerduty", "Resume Incident triage");
+    const edit = buttonIn(page, "pagerduty", "Edit Incident triage");
+
+    await expect(row.getByText("Paused", { exact: true })).toBeVisible();
+    await expect(row.getByText(/Last incident/u)).toHaveCount(0);
+    expect((await box(resume)).top).toBe((await box(edit)).top);
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    for (const colorScheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.screenshot({
+        path: info.outputPath(`paused-${width}-${colorScheme}.png`),
+        animations: "disabled",
+      });
+    }
+
+    await resume.press("Enter");
+
+    await expect(row.getByText(/Last incident/u)).toBeVisible();
+    await expect(resume).toHaveCount(0);
+    await expect(edit).toBeFocused();
+  });
+}
+
 /** Ends the open PagerDuty attempt with a refusal. */
 async function refusePagerDuty(
   page: Page,

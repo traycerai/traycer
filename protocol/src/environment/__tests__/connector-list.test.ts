@@ -647,6 +647,14 @@ describe("connectorComputersOff", () => {
       ],
       "2 computers are off, 2 bots can't answer",
     ],
+    [
+      "a computer that is off with a paused bot, which has nothing to answer",
+      [
+        { ...bot("a"), computer: off("Mac"), paused: true },
+        { ...bot("b"), computer: off("Box") },
+      ],
+      "Box is off, 1 bot can't answer",
+    ],
   ])("reads %s", (_label, bots, expected) => {
     expect(connectorComputersOff(bots)).toBe(expected);
   });

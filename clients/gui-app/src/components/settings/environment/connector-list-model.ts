@@ -768,6 +768,8 @@ export interface ConnectorUse {
   readonly installKey: string | null;
   /** The account ID of who connected it, where that is known. */
   readonly connectedBy: string | null;
+  /** Whether it is connected now. A paused trigger can't go on before. */
+  readonly connected: boolean;
   readonly bots: readonly ConnectorUsageBot[];
   /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
   readonly more: number;
@@ -831,6 +833,7 @@ function connectorUse(
     environmentId: usage.environmentId,
     installKey: only?.installKey ?? null,
     connectedBy: only?.connectedBy ?? null,
+    connected: service.events?.status === "connected",
     bots,
     more: 0,
   };

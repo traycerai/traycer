@@ -323,6 +323,7 @@ describe("what each bot listens to, on the usage answer", () => {
     },
     canEdit: false,
   };
+  const paused = { ...listening, paused: true };
   const fullRow = {
     ...row,
     connectedBy: "user-1",
@@ -335,7 +336,11 @@ describe("what each bot listens to, on the usage answer", () => {
   });
 
   it("is read when sent and left out when not", () => {
-    for (const written of [answer(row), answer(fullRow)]) {
+    for (const written of [
+      answer(row),
+      answer(fullRow),
+      answer({ ...fullRow, bots: [paused] }),
+    ]) {
       expect(connectorUsageResponseSchema.parse(written)).toEqual(written);
     }
     expect(
@@ -383,6 +388,7 @@ describe("what each bot listens to, on the usage answer", () => {
       { ...row, connectedBy: "user-1" },
       { ...row, moreBots: true },
       { ...row, bots: [{ ...bot, canEdit: true }] },
+      { ...row, bots: [{ ...bot, paused: true }] },
     ]) {
       expect(
         connectorUsageResponseSchema.safeParse(answer(later)).success,

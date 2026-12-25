@@ -199,7 +199,11 @@ describe("useTriggerChanges", () => {
       await press;
     });
 
-    expect(await press).toEqual({ saved: true, restorable: null });
+    expect(await press).toEqual({
+      saved: true,
+      refused: [],
+      restorable: null,
+    });
     expect(page.fake.sent("bindings.state").map(({ write }) => write)).toEqual([
       { ...BOT, bindingId: "b1", paused: true, updatedAt: STAMP },
     ]);
@@ -220,7 +224,11 @@ describe("useTriggerChanges", () => {
     const answer = await page.apply({ op: "pause", bindingIds: ["b1", "b2"] });
     await page.settled();
 
-    expect(answer).toEqual({ saved: false, restorable: null });
+    expect(answer).toEqual({
+      saved: false,
+      refused: ["b1"],
+      restorable: null,
+    });
     expect(
       page.fake.sent("bindings.state").map(({ write }) => write.bindingId),
     ).toEqual(["b1", "b2"]);
@@ -265,7 +273,11 @@ describe("useTriggerChanges", () => {
     });
 
     expect(await same).toBeNull();
-    expect(await elsewhere).toEqual({ saved: true, restorable: null });
+    expect(await elsewhere).toEqual({
+      saved: true,
+      refused: [],
+      restorable: null,
+    });
     expect(
       page.fake.sent("bindings.state").map(({ write }) => write.bindingId),
     ).toEqual(["b1", "b2"]);
@@ -287,7 +299,11 @@ describe("useTriggerChanges", () => {
         keep: null,
       });
 
-      expect(answer).toEqual({ saved: true, restorable: answered });
+      expect(answer).toEqual({
+        saved: true,
+        refused: [],
+        restorable: answered,
+      });
       await waitFor(() => expect(page.rows()).toEqual([SECOND]));
     },
   );
@@ -311,7 +327,11 @@ describe("useTriggerChanges", () => {
     });
     await page.settled();
 
-    expect(answer).toEqual({ saved: true, restorable: null });
+    expect(answer).toEqual({
+      saved: true,
+      refused: [],
+      restorable: null,
+    });
     expect(
       page.fake.sent("bindings.update").map(({ binding }) => binding.triggers),
     ).toEqual([[mention]]);
@@ -325,7 +345,11 @@ describe("useTriggerChanges", () => {
 
     const answer = await page.apply({ op: "undo", bindingIds: ["b1"] });
 
-    expect(answer).toEqual({ saved: true, restorable: null });
+    expect(answer).toEqual({
+      saved: true,
+      refused: [],
+      restorable: null,
+    });
     expect(
       page.fake.sent("bindings.restore").map(({ write }) => write),
     ).toEqual([{ ...BOT, bindingId: "b1" }]);
@@ -367,7 +391,11 @@ describe("useTriggerChanges", () => {
       answer = await applyTriggerChange({ op: "pause", bindingIds: ["b1"] });
     });
 
-    expect(answer).toEqual({ saved: false, restorable: null });
+    expect(answer).toEqual({
+      saved: false,
+      refused: ["b1"],
+      restorable: null,
+    });
     expect(page.fake.all).toHaveLength(before);
   });
 
@@ -434,10 +462,18 @@ describe("useTriggerChanges", () => {
       return answer;
     };
 
-    expect(await pause()).toEqual({ saved: true, restorable: null });
+    expect(await pause()).toEqual({
+      saved: true,
+      refused: [],
+      restorable: null,
+    });
     const moved = "2026-12-12T11:00:00.000Z";
     page.server.state.bindings = [{ ...MAIN_ONLY, updatedAt: moved }];
-    expect(await pause()).toEqual({ saved: true, restorable: null });
+    expect(await pause()).toEqual({
+      saved: true,
+      refused: [],
+      restorable: null,
+    });
 
     expect(
       page.fake.sent("bindings.state").map(({ write }) => write.updatedAt),

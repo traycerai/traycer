@@ -169,14 +169,18 @@ interface BotOnComputer {
     /** Null while the computer is on. */
     readonly offSince: string | null;
   };
+  /** Its triggers are paused, so there is nothing for it to answer. */
+  readonly paused?: boolean;
 }
 
 /** Which computers keep a connector's bots from answering. Null when none do. */
 export function connectorComputersOff(
   bots: readonly BotOnComputer[],
 ): string | null {
-  const off = bots.flatMap(({ computer }) =>
-    computer === undefined || computer.offSince === null ? [] : [computer.name],
+  const off = bots.flatMap(({ computer, paused }) =>
+    computer === undefined || computer.offSince === null || paused === true
+      ? []
+      : [computer.name],
   );
   if (off.length === 0) return null;
   const names = new Set(off);

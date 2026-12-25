@@ -59,6 +59,7 @@ function renderPage(): void {
               environmentId: "env-a",
               installKey: "S1",
               connectedBy: null,
+              connected: true,
               bots: [OWN_BOT],
               more: 0,
             }}

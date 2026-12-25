@@ -164,6 +164,7 @@ function usedBy(
     environmentId,
     installKey: "install-sentry",
     connectedBy: null,
+    connected: true,
     bots,
     more: 0,
   };

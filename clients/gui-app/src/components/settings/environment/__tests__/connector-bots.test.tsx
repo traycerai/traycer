@@ -63,6 +63,7 @@ function ConnectorBots(props: {
     environmentId: "env-a",
     installKey: "install-a",
     connectedBy: null,
+    connected: true,
     bots,
     more,
   };

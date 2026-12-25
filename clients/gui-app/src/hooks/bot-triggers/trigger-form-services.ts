@@ -342,6 +342,29 @@ export function storedList(
   return stored.length === 0 ? null : stored;
 }
 
+/** Whether a draft holds a list of places the person emptied. */
+export function placesEmptied(
+  { places }: SharedTriggerFilters,
+  triggers: readonly TriggerDraft[],
+): boolean {
+  return triggers.some(({ parameters }) => {
+    const chosen = parameters[places.parameter];
+    return Array.isArray(chosen) && chosen.length === 0;
+  });
+}
+
+/**
+ * False while a list the person emptied waits for a pick: the service reads
+ * an empty list as no filter at all.
+ */
+export function everyListPicked(
+  provider: ConnectorProviderId,
+  triggers: readonly TriggerDraft[],
+): boolean {
+  const { shared } = triggerServiceForm(provider);
+  return shared === undefined || !placesEmptied(shared, triggers);
+}
+
 /** The parameters the form writes the same on every event. */
 export function sharedParameters(
   shared: SharedTriggerFilters,

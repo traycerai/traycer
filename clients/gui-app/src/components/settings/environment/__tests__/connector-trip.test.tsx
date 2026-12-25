@@ -381,6 +381,7 @@ async function openBot(
                 usedBy={{
                   environmentId: "env-a",
                   installKey: "S1",
+                  connected: true,
                   connectedBy: null,
                   bots: [RELEASE_BOT],
                   more: 0,

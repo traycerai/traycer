@@ -10,7 +10,10 @@ import {
 } from "@/hooks/bot-connectors/use-connector-counts-query";
 import type { TriggerDraft } from "@/hooks/bot-triggers/bot-trigger-model";
 import { sharedValues } from "@/hooks/bot-triggers/shared-trigger-filters";
-import { triggerServiceForm } from "@/hooks/bot-triggers/trigger-form-services";
+import {
+  placesEmptied,
+  triggerServiceForm,
+} from "@/hooks/bot-triggers/trigger-form-services";
 import type { TriggerCountSource } from "@/hooks/bot-triggers/use-trigger-counts";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 
@@ -31,7 +34,10 @@ export function useSharedWeekText(input: {
   const viewer = useBotConnectorViewer();
   const { shared } = triggerServiceForm(of.provider);
   const values =
-    shared === undefined || scopeKey === null || triggers.length === 0
+    shared === undefined ||
+    scopeKey === null ||
+    triggers.length === 0 ||
+    placesEmptied(shared, triggers)
       ? null
       : sharedValues(shared, triggers);
   const serviceIds = values?.serviceIds ?? null;

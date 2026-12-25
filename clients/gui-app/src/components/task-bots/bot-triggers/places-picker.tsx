@@ -39,7 +39,7 @@ export function PlacesPicker(props: {
   readonly kind: string;
   /** How many a trigger can hold. */
   readonly most: number;
-  /** The IDs of the chosen places; null for all of them. */
+  /** The IDs of the chosen places, none once all are unticked; null for all. */
   readonly places: readonly string[] | null;
   /** The same by name; null while a name isn't known. */
   readonly named: readonly NamedPlace[] | null;
@@ -96,7 +96,7 @@ export function PlacesPicker(props: {
         )}
         disabled={props.disabled || scope.status !== "ready"}
         aria-label={`${labels.name}: ${text}`}
-        data-placeholder={loading ? "" : undefined}
+        data-placeholder={isPlaceholder(loading, places) ? "" : undefined}
         data-testid={`bot-trigger-scope-${provider}`}
       >
         <PlacesText text={text} loading={loading} />
@@ -139,6 +139,14 @@ function PlacesText(props: {
   );
 }
 
+/** Whether the control says something else than where the trigger listens. */
+function isPlaceholder(
+  loading: boolean,
+  places: readonly string[] | null,
+): boolean {
+  return loading || places?.length === 0;
+}
+
 /** Whether the list, or the name of a chosen place in it, is still being read. */
 function placesLoading(
   { status, hasMore, moreFailed }: BotTriggerScopeOptions,
@@ -176,12 +184,13 @@ function TickList(props: {
   ].filter(({ label }) => matches(label));
   const all = `All ${plural}`;
   const waiting = scope.hasMore && !scope.moreFailed;
-  const toggle = (id: string): void => {
-    const next = chosen.includes(id)
-      ? chosen.filter((item) => item !== id)
-      : [...chosen, id];
-    props.onPlaces(next.length === 0 ? null : next);
-  };
+  // Only the row for all places opens the trigger up to all of them.
+  const toggle = (id: string): void =>
+    props.onPlaces(
+      chosen.includes(id)
+        ? chosen.filter((item) => item !== id)
+        : [...chosen, id],
+    );
   return (
     <Command
       label={`Search ${plural}`}
