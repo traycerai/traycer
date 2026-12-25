@@ -4424,6 +4424,11 @@ export function createScreencastController(options: {
     if (reason !== "reconnect" && !keepLegacyFocus && isCoarsePointer())
       closeTextKeyboard(null);
     const legacyReady = !textFieldSupported || textField?.mode === "keys";
+    const input = keyInput();
+    // The field is forgotten here. Left in the input, its text would still be
+    // read out by a screen reader.
+    if (input !== null && textField?.mode === "mirrored" && isCoarsePointer())
+      input.value = KEY_INPUT_SENTINEL;
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
     heldFieldActions = [];
