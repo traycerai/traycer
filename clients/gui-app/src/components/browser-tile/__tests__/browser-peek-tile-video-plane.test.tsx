@@ -350,11 +350,25 @@ async function sendOffer(negotiationId: number): Promise<void> {
   });
 }
 
+/**
+ * The page's input surface. Found by its label: a role query works out the
+ * name and style of every node on the screen, and this is asked for in most of
+ * the input cases.
+ */
+function screencastControls(): HTMLElement {
+  const surface = screen.getByLabelText("Browser screencast controls");
+  if (
+    !(surface instanceof HTMLButtonElement) ||
+    surface.closest('[hidden], [aria-hidden="true"]') !== null
+  ) {
+    throw new Error("expected the screencast controls to be a shown button");
+  }
+  return surface;
+}
+
 /** Armed, with the overlay button given a real box to normalize against. */
 function armTile(): HTMLElement {
-  const button = screen.getByRole("button", {
-    name: "Browser screencast controls",
-  });
+  const button = screencastControls();
   act(() => {
     fireEvent.focus(button);
     liveStream().emit(
@@ -1721,9 +1735,7 @@ describe("BrowserPeekTile video plane", () => {
     decodeFrame(video);
     expect(video.className).not.toContain("opacity-0");
 
-    const button = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const button = screencastControls();
     giveSurfaceABox(button);
     fireEvent.pointerDown(button, {
       pointerId: 7,
@@ -2171,9 +2183,7 @@ describe("BrowserPeekTile video plane", () => {
     renderTile();
     emitStarted();
     await offer(1, "video");
-    const button = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const button = screencastControls();
     giveSurfaceABox(button);
     const video = attachTrack(0);
     giveSurfaceABox(video);
@@ -3049,9 +3059,7 @@ describe("BrowserPeekTile video plane", () => {
       renderTile();
       await offer(1, "video");
       openInputChannels(0);
-      const button = screen.getByRole("button", {
-        name: "Browser screencast controls",
-      });
+      const button = screencastControls();
       if (armed) armTile();
 
       scroll(button);
@@ -3208,9 +3216,7 @@ describe("BrowserPeekTile video plane", () => {
         giveSurfaceABox(cover);
       }
       emitNav("http://localhost:3000/a", false);
-      const button = screen.getByRole("button", {
-        name: "Browser screencast controls",
-      });
+      const button = screencastControls();
       giveSurfaceABox(button);
       return button;
     }
@@ -4281,9 +4287,7 @@ describe("BrowserPeekTile input ack", () => {
     });
 
     // Armed, and typing while the channels are still down.
-    fireEvent.focus(
-      screen.getByRole("button", { name: "Browser screencast controls" }),
-    );
+    fireEvent.focus(screencastControls());
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
@@ -4391,9 +4395,7 @@ describe("BrowserPeekTile input ack", () => {
     if (image === null) throw new Error("expected the initial picture");
     markImageComplete(image);
     fireEvent.load(image);
-    const controls = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const controls = screencastControls();
     fireEvent.focus(controls);
     act(() => {
       original.emit(
@@ -4511,9 +4513,7 @@ describe("BrowserPeekTile input ack", () => {
     giveSurfaceABox(image);
     markImageComplete(image);
     fireEvent.load(image);
-    const controls = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const controls = screencastControls();
     fireEvent.focus(controls);
     clickTile(controls);
     const initialArm = stream.sentFrames.findLast(
@@ -4637,9 +4637,7 @@ describe("BrowserPeekTile input ack", () => {
     giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
-    const controls = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const controls = screencastControls();
     fireEvent.focus(controls);
     clickTile(controls);
     act(() => {
@@ -4793,9 +4791,7 @@ describe("BrowserPeekTile input ack", () => {
     giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
-    const controls = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const controls = screencastControls();
     fireEvent.focus(controls);
     clickTile(controls);
     act(() => {
@@ -4914,9 +4910,7 @@ describe("BrowserPeekTile input ack", () => {
     giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
-    const controls = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const controls = screencastControls();
     fireEvent.focus(controls);
     clickTile(controls);
     act(() => {
@@ -5053,9 +5047,7 @@ describe("BrowserPeekTile input ack", () => {
     giveSurfaceABox(image);
     markImageComplete(image);
     fireEvent.load(image);
-    const controls = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const controls = screencastControls();
     fireEvent.focus(controls);
     act(() => {
       original.emit(
@@ -5184,9 +5176,7 @@ describe("BrowserPeekTile input ack", () => {
     if (image === null) throw new Error("expected the initial picture");
     markImageComplete(image);
     fireEvent.load(image);
-    fireEvent.focus(
-      screen.getByRole("button", { name: "Browser screencast controls" }),
-    );
+    fireEvent.focus(screencastControls());
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
@@ -5237,9 +5227,7 @@ describe("BrowserPeekTile input ack", () => {
       );
     });
     expect(stream.sentFrames.slice(framesBeforeRevocation)).toEqual([]);
-    clickTile(
-      screen.getByRole("button", { name: "Browser screencast controls" }),
-    );
+    clickTile(screencastControls());
     const resumedArm = stream.sentFrames.findLast(
       (frame) => frame.kind === "arm",
     );
@@ -5294,9 +5282,7 @@ describe("BrowserPeekTile input ack", () => {
     if (initialImage === null) throw new Error("expected the initial picture");
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
-    fireEvent.focus(
-      screen.getByRole("button", { name: "Browser screencast controls" }),
-    );
+    fireEvent.focus(screencastControls());
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
@@ -5466,9 +5452,7 @@ describe("BrowserPeekTile input ack", () => {
       if (image === null) throw new Error("expected the initial picture");
       markImageComplete(image);
       fireEvent.load(image);
-      fireEvent.focus(
-        screen.getByRole("button", { name: "Browser screencast controls" }),
-      );
+      fireEvent.focus(screencastControls());
       act(() => {
         stream.emit(
           { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
@@ -5585,9 +5569,7 @@ describe("BrowserPeekTile input ack", () => {
     if (image === null) throw new Error("expected the initial picture");
     markImageComplete(image);
     fireEvent.load(image);
-    fireEvent.focus(
-      screen.getByRole("button", { name: "Browser screencast controls" }),
-    );
+    fireEvent.focus(screencastControls());
     act(() => {
       stream.emit(
         { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 1 },
@@ -5663,9 +5645,7 @@ describe("BrowserPeekTile input ack", () => {
     if (image === null) throw new Error("expected the initial picture");
     markImageComplete(image);
     fireEvent.load(image);
-    fireEvent.focus(
-      screen.getByRole("button", { name: "Browser screencast controls" }),
-    );
+    fireEvent.focus(screencastControls());
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
@@ -5730,9 +5710,7 @@ describe("BrowserPeekTile input ack", () => {
       if (image === null) throw new Error("expected the initial picture");
       markImageComplete(image);
       fireEvent.load(image);
-      fireEvent.focus(
-        screen.getByRole("button", { name: "Browser screencast controls" }),
-      );
+      fireEvent.focus(screencastControls());
       act(() => {
         stream.emit(
           { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
@@ -5869,9 +5847,7 @@ describe("BrowserPeekTile input ack", () => {
     if (image === null) throw new Error("expected the initial picture");
     markImageComplete(image);
     fireEvent.load(image);
-    const controls = screen.getByRole("button", {
-      name: "Browser screencast controls",
-    });
+    const controls = screencastControls();
     giveSurfaceABox(image);
     giveSurfaceABox(controls);
     fireEvent.focus(controls);
