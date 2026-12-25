@@ -49,7 +49,24 @@ function pastEdge(column: Locator): Promise<number> {
     const reaches = Array.from(element.querySelectorAll("*"), (child) => {
       return child.getBoundingClientRect().right - edge;
     });
-    return Math.max(element.scrollWidth - element.clientWidth, ...reaches);
+    // A cell keeps its text's own box in, so the painted words are measured
+    // too. Ones a surface clips on purpose are its to cut, and not measured.
+    const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const words: number[] = [];
+    for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+      const held = node.parentElement;
+      if (held === null || getComputedStyle(held).overflowX !== "visible")
+        continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const box = range.getBoundingClientRect();
+      if (box.width > 0) words.push(box.right - edge);
+    }
+    return Math.max(
+      element.scrollWidth - element.clientWidth,
+      ...reaches,
+      ...words,
+    );
   });
 }
 
