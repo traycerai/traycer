@@ -477,8 +477,8 @@ useAuthStore.setState({
   status: "signed-in",
   contextMetadata: { userId: PERSON_ID, username: PERSON_ID },
 });
-if (sceneName === "l-recard") {
-  useWebhookPressStore.getState().setToCopy(ALERTS.bindingId, ["key"]);
+if (sceneName === "l-recard" && scene.webhook !== null) {
+  useWebhookPressStore.getState().offerReplaced("key", scene.webhook);
 }
 
 // Exported, though nothing imports it: `react(only-export-components)` reads a

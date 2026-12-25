@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
@@ -8,6 +8,7 @@ import {
   ALERTS_ID,
   WEBHOOK_KEY_VALUE,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import { maskedKeyName } from "@/components/task-bots/bot-triggers/webhook/webhook-mask";
 import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import {
   ADDED,
@@ -212,15 +213,128 @@ describe("WebhookCardLive, the webhook itself", () => {
     "offers $offered to copy when a request has arrived $when",
     async ({ delivered, offered }) => {
       const changedAt = Date.now() - HOUR_MS;
-      useWebhookPressStore.getState().setToCopy(ALERTS_ID, ["key"]);
-      await mountAdded({
+      const changes: Partial<ConnectorWebhook> = {
         changed: { what: "key", at: new Date(changedAt).toISOString() },
         lastDelivered: new Date(changedAt + delivered * 60_000).toISOString(),
-      });
+      };
+      useWebhookPressStore
+        .getState()
+        .offerReplaced("key", { ...ALERTS, ...changes });
+      await mountAdded(changes);
 
       expect(toPress()).toEqual(offered);
     },
   );
+
+  const hourAgo = (): string => new Date(Date.now() - HOUR_MS).toISOString();
+
+  it.each([
+    {
+      replaced: "key",
+      presses: [
+        ["button", "Replace"],
+        ["button", "Replace"],
+      ],
+      drawn: "Key ending in 8qz2",
+      offered: ["key"],
+    },
+    {
+      replaced: "address",
+      presses: [
+        ["radio", "No key"],
+        ["button", "Turn off key"],
+      ],
+      drawn: "Address ending in qx4t",
+      offered: ["address"],
+    },
+  ] as const)(
+    "offers the new $replaced of a webhook that already had a request",
+    async ({ presses, drawn, offered }) => {
+      const user = userEvent.setup();
+      await mountAdded({ lastDelivered: hourAgo() });
+      expect(toPress()).toEqual([]);
+
+      await user.click(button("More for Alerts"));
+      await user.click(screen.getByRole("menuitem", { name: "Key" }));
+      for (const [role, name] of presses) {
+        await user.click(await screen.findByRole(role, { name }));
+      }
+
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await screen.findByRole("textbox", { name: drawn });
+      await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(toPress()).toEqual(offered);
+    },
+  );
+
+  /** A webhook with a request, then what Replace key makes of it. */
+  function keyReplacement() {
+    const before: ConnectorWebhook = { ...ALERTS, lastDelivered: hourAgo() };
+    const changedAt = Date.now() - 60_000;
+    const after: ConnectorWebhook = {
+      ...before,
+      keyHint: "8qz2",
+      changed: { what: "key", at: new Date(changedAt).toISOString() },
+    };
+    return { before, after, changedAt };
+  }
+
+  /** Has the card read its webhook as this, and waits until it is drawn. */
+  async function read(webhook: ConnectorWebhook): Promise<void> {
+    server.webhooks = [webhook];
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByRole("textbox", { name: maskedKeyName(webhook) });
+  }
+
+  function offerKey(webhook: ConnectorWebhook): void {
+    act(() => {
+      useWebhookPressStore.getState().offerReplaced("key", webhook);
+    });
+  }
+
+  it.each([
+    { first: "answer", listFirst: false },
+    { first: "list", listFirst: true },
+  ])(
+    "offers a new key when the $first arrives first, through an older read",
+    async ({ listFirst }) => {
+      const { before, after } = keyReplacement();
+      await mountAdded(before);
+
+      if (listFirst) await read(after);
+      offerKey(after);
+      if (!listFirst) await read(after);
+      expect(toPress()).toEqual(["key"]);
+
+      await read(before);
+      expect(toPress()).toEqual(["key"]);
+      await read(after);
+      expect(toPress()).toEqual(["key"]);
+    },
+  );
+
+  it("stops offering a new key once a request came with it, for good", async () => {
+    const { before, after, changedAt } = keyReplacement();
+    await mountAdded(before);
+    offerKey(after);
+    expect(toPress()).toEqual(["key"]);
+
+    // The request clears `changed`, so no read here ever had it set.
+    const delivered: ConnectorWebhook = {
+      ...after,
+      changed: null,
+      lastDelivered: new Date(changedAt + 1_000).toISOString(),
+    };
+    await read(delivered);
+    expect(toPress()).toEqual([]);
+
+    await read({
+      ...delivered,
+      keyHint: "m4t7",
+      changed: { what: "key", at: new Date().toISOString() },
+    });
+    expect(toPress()).toEqual([]);
+  });
 });
 
 describe("WebhookCardLive, without the list", () => {

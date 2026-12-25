@@ -483,29 +483,22 @@ function Sending(): ReactNode {
 }
 
 /**
- * Offers a new webhook's values to copy, the address first. Nothing has
- * reached it yet, so its tool may still need them; a request that comes shows
- * that it has them.
+ * Offers a new webhook's values to copy. Nothing has reached it yet, so its
+ * tool may still need them.
  */
 function useValuesToCopy(webhook: ConnectorWebhook, isNew: boolean): void {
-  const { bindingId, changed, lastDelivered } = webhook;
-  const asked = useWebhookPressStore((state) => state.toCopy[bindingId]);
-  const setToCopy = useWebhookPressStore((state) => state.setToCopy);
-  const untouched =
+  const { bindingId } = webhook;
+  const offerNew = useWebhookPressStore((state) => state.offerNew);
+  const offer =
+    useWebhookPressStore((state) => state.toCopy[bindingId] === undefined) &&
     isNew &&
-    changed === null &&
-    lastDelivered === null &&
+    webhook.changed === null &&
+    webhook.lastDelivered === null &&
     webhook.lastTest === null &&
     webhook.lastRefused === null;
-  const inUse =
-    lastDelivered !== null &&
-    (changed === null || Date.parse(lastDelivered) > Date.parse(changed.at));
-  const offer = untouched && asked === undefined;
-  const withdraw = inUse && asked !== undefined && asked.length > 0;
   useLayoutEffect(() => {
-    if (offer) setToCopy(bindingId, ["address", "key"]);
-    else if (withdraw) setToCopy(bindingId, []);
-  }, [offer, withdraw, bindingId, setToCopy]);
+    if (offer) offerNew(bindingId);
+  }, [offer, bindingId, offerNew]);
 }
 
 /**

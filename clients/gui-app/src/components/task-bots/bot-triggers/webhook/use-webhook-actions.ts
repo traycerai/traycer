@@ -11,6 +11,7 @@ import {
   useWebhookPressStore,
   webhookRequestMark,
   type WebhookPressResult,
+  type WebhookReplaced,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import {
   BotConnectorSettingsError,
@@ -34,6 +35,12 @@ export function webhookOutcomeOf(
     : "refused";
 }
 
+/** What a write replaces, or null for one that makes no new key or address. */
+function replacedBy(request: BotWebhookWrite): WebhookReplaced | null {
+  if (request.op === "webhooks.address.replace") return "address";
+  return request.op === "webhooks.key.change" ? request.write.keyKind : null;
+}
+
 /**
  * What a person may do to one webhook, one write at a time, and a Test beside
  * them. A row in Triggers and a card in the chat each hold their own.
@@ -50,6 +57,7 @@ export function useWebhookActions(
   const lastPress = useRef<symbol | null>(null);
   const mayWrite = useLiveFlag(canEdit);
   const recordPress = useWebhookPressStore((state) => state.recordPress);
+  const offerReplaced = useWebhookPressStore((state) => state.offerReplaced);
   const { mutateAsync } = useBotWebhookWriteMutation(bot);
   const { mutateAsync: sendTest } = useBotWebhookWriteMutation(bot);
   const reveal = useRevealBotWebhookKey(bot);
@@ -67,7 +75,11 @@ export function useWebhookActions(
   ): Promise<WebhookOutcome> => {
     if (!mayWrite()) return Promise.resolve("refused");
     return by(request).then(
-      () => "done",
+      (after) => {
+        const what = replacedBy(request);
+        if (what !== null && after !== null) offerReplaced(what, after);
+        return "done";
+      },
       (error: unknown) =>
         // Someone else removed it first.
         request.op === "webhooks.remove" && isBotConnectorNotFound(error)

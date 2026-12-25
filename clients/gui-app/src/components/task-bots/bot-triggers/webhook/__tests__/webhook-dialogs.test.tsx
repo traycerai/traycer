@@ -323,7 +323,10 @@ describe.each(REPLACEMENTS)("replacing the $what", (replacement) => {
   });
 
   it("closes when a lost answer turns out to have been made", async () => {
-    await replaced("unavailable", made);
+    await replaced("unavailable", {
+      ...made,
+      lastDelivered: "2026-12-19T09:00:00.000Z",
+    });
 
     await waitFor(() =>
       expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull(),

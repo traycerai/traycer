@@ -71,8 +71,8 @@ export function WebhookKeyDialog(props: {
   /** Whether it is back from "Replace key?", which its Replace button opened. */
   readonly focusReplace: boolean;
   readonly onClose: () => void;
-  /** The webhook takes a key of this kind now. */
-  readonly onChanged: (keyKind: ConnectorWebhookKeyKind) => void;
+  /** The webhook takes the new key now. */
+  readonly onChanged: () => void;
   readonly onReplace: () => void;
   readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
 }) {
@@ -121,7 +121,7 @@ function KeyForm(props: {
   readonly webhook: ConnectorWebhook;
   readonly actions: WebhookActions;
   readonly onClose: () => void;
-  readonly onChanged: (keyKind: ConnectorWebhookKeyKind) => void;
+  readonly onChanged: () => void;
   readonly onReplace: () => void;
 }) {
   const { webhook, actions, onChanged } = props;
@@ -130,7 +130,7 @@ function KeyForm(props: {
   const [secret, setSecret] = useState("");
   const [failure, setFailure] = useState<{
     readonly text: string;
-    readonly lost: LostReplacement<ConnectorWebhookKeyKind> | null;
+    readonly lost: LostReplacement | null;
   } | null>(null);
   useLostReplacement(failure?.lost ?? null, webhook, onChanged);
   const markCopied = useWebhookPressStore((state) => state.markCopied);
@@ -145,7 +145,7 @@ function KeyForm(props: {
     setFailure(null);
     void actions.changeKey(change).then((outcome) => {
       if (outcome === "done") {
-        onChanged(change.keyKind);
+        onChanged();
         return;
       }
       if (outcome === "held") return;

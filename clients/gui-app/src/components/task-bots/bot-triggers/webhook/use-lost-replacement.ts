@@ -1,36 +1,39 @@
 import { useEffect, useEffectEvent } from "react";
-import type {
-  ConnectorWebhook,
-  ConnectorWebhookKeyKind,
-} from "@traycer/protocol/environment/connector-webhooks";
-
-/** What was replaced: the key, by one of this kind, or the address. */
-export type WebhookReplaced = ConnectorWebhookKeyKind | "address";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import {
+  useWebhookPressStore,
+  type WebhookReplaced,
+} from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 
 /** A replacement nothing answered, and the webhook as it was at the press. */
-export interface LostReplacement<What extends WebhookReplaced> {
-  readonly what: What;
+export interface LostReplacement {
+  readonly what: WebhookReplaced;
   readonly before: ConnectorWebhook;
 }
 
 /**
  * A replacement whose answer was lost may still have been made. The webhook as
- * it is read next tells, and `onMade` then ends it as its answer would have.
+ * it is read next tells. Its new values are then offered to copy, and `onMade`
+ * ends it, as its answer would have.
  */
-export function useLostReplacement<What extends WebhookReplaced>(
-  lost: LostReplacement<What> | null,
+export function useLostReplacement(
+  lost: LostReplacement | null,
   webhook: ConnectorWebhook,
-  onMade: (what: What) => void,
+  onMade: () => void,
 ): void {
+  const offerReplaced = useWebhookPressStore((state) => state.offerReplaced);
   const made = lost !== null && wasMade(lost, webhook) ? lost.what : null;
-  const end = useEffectEvent(onMade);
+  const end = useEffectEvent((what: WebhookReplaced) => {
+    offerReplaced(what, webhook);
+    onMade();
+  });
   useEffect(() => {
     if (made !== null) end(made);
   }, [made]);
 }
 
 function wasMade(
-  { what, before }: LostReplacement<WebhookReplaced>,
+  { what, before }: LostReplacement,
   now: ConnectorWebhook,
 ): boolean {
   if (what === "address") return now.address !== before.address;

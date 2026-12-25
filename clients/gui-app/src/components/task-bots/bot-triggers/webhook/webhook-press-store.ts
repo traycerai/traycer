@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import type {
+  ConnectorWebhook,
+  ConnectorWebhookKeyKind,
+} from "@traycer/protocol/environment/connector-webhooks";
 
 /** What became of the last press that a webhook's status line tells about. */
 export type WebhookPressResult =
@@ -21,16 +24,40 @@ export interface WebhookPress {
 /** A value to copy into the other tool. */
 export type WebhookCopyPart = "address" | "key";
 
+/** What was replaced: the key, by one of this kind, or the address. */
+export type WebhookReplaced = ConnectorWebhookKeyKind | "address";
+
+/** New values not copied yet. */
+export interface WebhookToCopy {
+  /** In the order to copy them. */
+  readonly parts: ReadonlyArray<WebhookCopyPart>;
+  /**
+   * When the server made them, or null for those a webhook began with. A
+   * request delivered later came with them, so its tool has them.
+   */
+  readonly since: string | null;
+}
+
+const NEW_WEBHOOK: WebhookToCopy = { parts: ["address", "key"], since: null };
+
+/** What there is to copy after it was replaced; no key makes a new address. */
+const NEW_PARTS = {
+  key: ["key"],
+  tool: [],
+  none: ["address"],
+  address: ["address"],
+} as const satisfies Record<WebhookReplaced, ReadonlyArray<WebhookCopyPart>>;
+
 interface WebhookPressState {
   readonly presses: Readonly<Record<string, WebhookPress | undefined>>;
-  /** New values not copied yet, in the order to copy them. */
-  readonly toCopy: Readonly<
-    Record<string, ReadonlyArray<WebhookCopyPart> | undefined>
-  >;
+  readonly toCopy: Readonly<Record<string, WebhookToCopy | undefined>>;
   readonly recordPress: (bindingId: string, press: WebhookPress | null) => void;
-  readonly setToCopy: (
-    bindingId: string,
-    parts: ReadonlyArray<WebhookCopyPart>,
+  /** Offers a new webhook's values to copy. */
+  readonly offerNew: (bindingId: string) => void;
+  /** Offers what a Replace made; `webhook` is as read after it. */
+  readonly offerReplaced: (
+    what: WebhookReplaced,
+    webhook: ConnectorWebhook,
   ) => void;
   /** A copy that worked, which also ends what the line says of one that failed. */
   readonly markCopied: (bindingId: string, part: WebhookCopyPart) => void;
@@ -47,19 +74,35 @@ export const useWebhookPressStore = create<WebhookPressState>()((set) => ({
     set((state) => ({
       presses: { ...state.presses, [bindingId]: press ?? undefined },
     })),
-  setToCopy: (bindingId, parts) =>
-    set((state) => ({ toCopy: { ...state.toCopy, [bindingId]: parts } })),
-  markCopied: (bindingId, part) =>
-    set(({ presses, toCopy }) => ({
-      presses:
-        presses[bindingId]?.result === "copy-failed"
-          ? { ...presses, [bindingId]: undefined }
-          : presses,
+  offerNew: (bindingId) =>
+    set((state) => ({ toCopy: { ...state.toCopy, [bindingId]: NEW_WEBHOOK } })),
+  offerReplaced: (what, { bindingId, changed }) =>
+    set((state) => ({
       toCopy: {
-        ...toCopy,
-        [bindingId]: toCopy[bindingId]?.filter((entry) => entry !== part),
+        ...state.toCopy,
+        [bindingId]: { parts: NEW_PARTS[what], since: changed?.at ?? null },
       },
     })),
+  markCopied: (bindingId, part) =>
+    set(({ presses, toCopy }) => {
+      const offered = toCopy[bindingId];
+      return {
+        presses:
+          presses[bindingId]?.result === "copy-failed"
+            ? { ...presses, [bindingId]: undefined }
+            : presses,
+        toCopy:
+          offered === undefined
+            ? toCopy
+            : {
+                ...toCopy,
+                [bindingId]: {
+                  ...offered,
+                  parts: offered.parts.filter((entry) => entry !== part),
+                },
+              },
+      };
+    }),
 }));
 
 /** Moves whenever a request comes in or what became of one changes. */

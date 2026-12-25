@@ -156,7 +156,7 @@ function useAddWebhook(
     /** The one that may have been added, or null when the server refused it. */
     readonly lostId: string | null;
   } | null>(null);
-  const setToCopy = useWebhookPressStore((state) => state.setToCopy);
+  const offerNew = useWebhookPressStore((state) => state.offerNew);
   if (webhooks.some((webhook) => webhook.bindingId === failed?.lostId)) {
     setFailed(null);
   }
@@ -181,7 +181,7 @@ function useAddWebhook(
       })
         .then(
           () => {
-            setToCopy(bindingId, ["address", "key"]);
+            offerNew(bindingId);
             onAdded(bindingId);
             added();
           },

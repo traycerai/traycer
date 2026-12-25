@@ -7,13 +7,9 @@ import type {
 import {
   useLostReplacement,
   type LostReplacement,
-  type WebhookReplaced,
 } from "@/components/task-bots/bot-triggers/webhook/use-lost-replacement";
 import { WebhookKeyDialog } from "@/components/task-bots/bot-triggers/webhook/webhook-key-dialog";
-import {
-  useWebhookPressStore,
-  type WebhookCopyPart,
-} from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
+import type { WebhookReplaced } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { webhookFailure } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
 import { WebhookWords } from "@/components/task-bots/bot-triggers/webhook/webhook-status-line";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -53,7 +49,6 @@ interface KeySwap {
  */
 export function WebhookDialogs(props: WebhookDialogsProps) {
   const { webhook, actions, dialog, opener, onClose, onCloseAutoFocus } = props;
-  const setToCopy = useWebhookPressStore((state) => state.setToCopy);
   const [swap, setSwap] = useState<KeySwap>({
     asking: false,
     back: false,
@@ -64,8 +59,7 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
     setSwap((last) => ({ ...last, asking: false, back: false }));
     onClose();
   };
-  const replaced = (what: WebhookReplaced): void => {
-    setToCopy(webhook.bindingId, NEW_PARTS[what]);
+  const replaced = (): void => {
     closeKey();
     props.onReplaced();
   };
@@ -117,7 +111,7 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
             questions: last.questions,
           }))
         }
-        onDone={() => replaced("key")}
+        onDone={replaced}
       />
       <WebhookQuestion
         {...shared}
@@ -130,7 +124,7 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
         replaces="address"
         ask={actions.replaceAddress}
         onCancel={onClose}
-        onDone={() => replaced("address")}
+        onDone={replaced}
       />
       <WebhookQuestion
         {...shared}
@@ -151,14 +145,6 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
     </>
   );
 }
-
-/** What there is to copy after it was replaced; no key makes a new address. */
-const NEW_PARTS = {
-  key: ["key"],
-  tool: [],
-  none: ["address"],
-  address: ["address"],
-} as const satisfies Record<WebhookReplaced, ReadonlyArray<WebhookCopyPart>>;
 
 function WebhookQuestion(props: {
   readonly webhook: ConnectorWebhook;
@@ -181,7 +167,7 @@ function WebhookQuestion(props: {
   const { webhook, replaces } = props;
   const [failure, setFailure] = useState<{
     readonly text: string;
-    readonly lost: LostReplacement<WebhookReplaced> | null;
+    readonly lost: LostReplacement | null;
   } | null>(null);
   const close = (then: () => void): void => {
     setFailure(null);
