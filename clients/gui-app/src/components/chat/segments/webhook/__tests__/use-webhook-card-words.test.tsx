@@ -2,11 +2,15 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
-import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import {
+  secondWebhookBindingId,
+  type ConnectorWebhook,
+} from "@traycer/protocol/environment/connector-webhooks";
 import { proposalFindText } from "@/components/chat/segments/proposal-card-text";
 import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
 import {
   ALERTS,
+  ALERTS_ID,
   answerWebhookRequest,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import {
@@ -73,6 +77,18 @@ async function foundIn(webhooks: ReadonlyArray<ConnectorWebhook>) {
 describe("find in a webhook's card", () => {
   it("reads the name the bot's list has now", async () => {
     const found = await foundIn([{ ...ALERTS, name: "Renamed" }]);
+
+    expect(found).toBe(`Renamed\n${ALERTS.instruction}`);
+  });
+
+  it("reads the name of a webhook added under the card's second id", async () => {
+    const found = await foundIn([
+      {
+        ...ALERTS,
+        bindingId: secondWebhookBindingId(ALERTS_ID),
+        name: "Renamed",
+      },
+    ]);
 
     expect(found).toBe(`Renamed\n${ALERTS.instruction}`);
   });

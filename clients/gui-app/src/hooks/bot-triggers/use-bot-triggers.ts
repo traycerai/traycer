@@ -130,6 +130,8 @@ export type BotTriggersController = {
   /** Whether the drawn sign-in may edit the current read. */
   readonly canEdit: boolean;
   readonly supportsPause: boolean;
+  /** The server refused this person the list itself. */
+  readonly refused: boolean;
   readonly adding: AddingTrigger;
   /** Closes the open form, dropping what it holds. */
   readonly setAdding: (adding: AddingTrigger) => void;
@@ -205,6 +207,13 @@ type TriggerRead = {
   readonly visible: readonly BotTriggerServiceAdvertisement[];
   readonly owned: readonly ConnectorBindingDetails[];
 };
+
+function isRefused(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "forbidden"
+  );
+}
 
 function stopOf(error: unknown): "stale" | "refused" | "unavailable" {
   if (!(error instanceof BotConnectorSettingsError)) return "unavailable";
@@ -373,6 +382,7 @@ export function useBotTriggers(input: {
     canEdit:
       allowed && (read.phase === "ready" || discardUnavailableEdits !== null),
     supportsPause: bindingsQuery.data?.supportsPause === true,
+    refused: isRefused(bindingsQuery.error),
     adding: openedOn(draft.adding, read.visible),
     setAdding: (adding) => reopen((closed) => ({ ...closed, adding })),
     setEditing: (editing) => reopen((closed) => ({ ...closed, editing })),

@@ -38,9 +38,9 @@ function workspaceLabel(
   provider: MentionService["provider"],
   workspace: MentionWorkspace,
 ) {
-  const { workspaceLabel: label, scopeKey, installKey } = workspace;
+  const { workspaceLabel: label, scopeKey } = workspace;
   if (label) return label;
-  return scopeKey ? unnamedPlace(provider, scopeKey) : installKey;
+  return scopeKey ? unnamedPlace(provider, scopeKey) : "1 workspace";
 }
 
 function useMentionFocus(
@@ -362,7 +362,7 @@ function AccountPlaces(
         className="justify-start"
         onClick={() => setOpen(!open)}
       >
-        {install.accountDisplayName ?? install.installKey}
+        {install.accountDisplayName ?? "1 account"}
       </Button>
       {open ? (
         <InstallPlaces {...props} installKey={install.installKey} />

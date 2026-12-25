@@ -47,6 +47,7 @@ describe("Channels section visibility", () => {
       "channels.list",
       "slack-app.get",
       "discord.servers",
+      "mentions.list",
     ]);
   });
 
