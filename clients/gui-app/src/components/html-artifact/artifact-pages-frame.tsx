@@ -1,12 +1,16 @@
 import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { TileFindBarPlace } from "@/components/epic-canvas/tile-find/tile-find-bar-place";
+import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import {
+  use,
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -168,6 +172,30 @@ function useHtmlScrollRestore(options: {
         scrollRef.current = { path: provenPage.path, scroll };
     },
   };
+}
+
+/** Hands the page on show to the tile's find bar. */
+function useSearchedPage(options: {
+  readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
+  readonly provenPage: ProvenPage | null;
+  readonly ready: boolean;
+}): void {
+  const { bridgeRef, provenPage, ready } = options;
+  const finder = use(TilePageFindContext)?.adapter;
+  // `useHtmlScrollRestore` puts the reader back on a page that reloads in this
+  // frame, and only there.
+  const frameId = useId();
+  useEffect(() => {
+    const bridge = bridgeRef.current;
+    if (
+      finder === undefined ||
+      !ready ||
+      provenPage === null ||
+      bridge === null
+    )
+      return;
+    return finder.showPage(bridge, `${frameId}${provenPage.path}`, null);
+  }, [bridgeRef, finder, frameId, provenPage, ready]);
 }
 
 /** Back and Home's state, or `null` where there is no other page to be on. */
@@ -598,6 +626,9 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   }, [provenPage, commentingHere, fills]);
   // After the view above: the offsets were taken at the reader's zoom.
   const scrollRestore = useHtmlScrollRestore({ bridgeRef, provenPage, ready });
+  // After the restore: a hit to bring into view has the last word on where
+  // the page stands.
+  useSearchedPage({ bridgeRef, provenPage, ready });
   const pageNavigation: SandboxPageNavigation = {
     path: currentPath,
     visit: current.visit,
@@ -696,6 +727,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
           ref={attachFrame}
         />
         {overlay}
+        <TileFindBarPlace top={pageInsetTop} />
         {standIn ??
           (commenting && uncommentable ? (
             <PageStandIn
