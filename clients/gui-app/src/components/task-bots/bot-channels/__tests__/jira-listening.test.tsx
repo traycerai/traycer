@@ -18,6 +18,7 @@ import {
   BOT,
   DAN,
   EDITABLE,
+  type HarnessOptions,
   LATER,
   LEE,
   STAMP,
@@ -88,6 +89,7 @@ function ownAppServer(choice: Choice): Server {
 async function openPanel(
   server: Server,
   user: UserEvent,
+  options: HarnessOptions,
 ): Promise<HTMLElement> {
   const task = warmTask(BOT.taskId, [
     chatProjection(BOT.botChatId, { title: NAME, chatKind: "bot" }),
@@ -102,7 +104,7 @@ async function openPanel(
       parentId: BOT.botChatId,
     }),
   ]);
-  mountInTask(server, EDITABLE, task);
+  mountInTask(server, options, task);
   await sectionLoaded();
   await user.click(
     await screen.findByRole("button", { name: "Jira settings" }),
@@ -157,7 +159,7 @@ describe("the Jira row", () => {
     const server = ownAppServer(EVERYWHERE);
     server.state.places = places;
     const user = userEvent.setup();
-    const panel = await openPanel(server, user);
+    const panel = await openPanel(server, user, EDITABLE);
 
     await waitFor(() =>
       expect(opsOf(server, "places.list")).not.toHaveLength(0),
@@ -172,7 +174,7 @@ describe("the Jira row", () => {
 describe("who can message", () => {
   it("is a list that saves the choice picked", async () => {
     const server = ownAppServer(EVERYWHERE);
-    const panel = await openPanel(server, userEvent.setup());
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
     const select = await within(panel).findByRole("combobox", {
       name: "Who can message",
     });
@@ -200,7 +202,7 @@ describe("who can message", () => {
   ])("calls a list of $people.length “$heading”", async (row) => {
     const server = ownAppServer(EVERYWHERE);
     server.state.people = row.people;
-    const panel = await openPanel(server, userEvent.setup());
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
 
     const section = await within(panel).findByRole("region", {
       name: /^People you/u,
@@ -229,7 +231,7 @@ describe("the bot's triggers", () => {
 
   it("lists its own app's, and turns one off and on at the version it read", async () => {
     const server = triggerServer();
-    const panel = await openPanel(server, userEvent.setup());
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
     const state = await within(panel).findByRole("combobox", { name: SUPPORT });
     expect(heard(panel)).toEqual([
       `${SUPPORT}${NAME}On`,
@@ -259,7 +261,7 @@ describe("the bot's triggers", () => {
   it("says On with nothing to press where the server can't turn one off", async () => {
     const server = triggerServer();
     server.state.supportsPause = false;
-    const panel = await openPanel(server, userEvent.setup());
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
     await within(panel).findByText(SUPPORT);
 
     expect(heard(panel)[0]).toBe(`${SUPPORT}${NAME}On`);
@@ -297,7 +299,7 @@ describe("the issues with somewhere of their own to go", () => {
         }),
       ],
     });
-    const panel = await openPanel(server, userEvent.setup());
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
     await within(panel).findByText("SUP-7 Slow search");
 
     const [placeLine, threadLine, ...rest] = heard(panel);
@@ -345,7 +347,7 @@ describe("where it answers", () => {
   it("is every project until some are ticked", async () => {
     const server = ownAppServer(EVERYWHERE);
     const user = userEvent.setup();
-    const panel = await openPanel(server, user);
+    const panel = await openPanel(server, user, EDITABLE);
 
     const menu = await openWhere(panel, user, "All projects");
     await within(menu).findByRole("menuitemcheckbox", { name: "Support" });
@@ -376,7 +378,7 @@ describe("where it answers", () => {
   ])("is every project again when $how", async ({ item }) => {
     const server = ownAppServer(ONLY_SUPPORT);
     const user = userEvent.setup();
-    const panel = await openPanel(server, user);
+    const panel = await openPanel(server, user, EDITABLE);
 
     await press(await openWhere(panel, user, "Support"), user, item);
 
@@ -395,7 +397,7 @@ describe("where it answers", () => {
     server.state.options = [{ key: "project:1", label: "Support" }];
     server.state.moreOptions = [{ key: "project:2", label: "Sales" }];
     const user = userEvent.setup();
-    const panel = await openPanel(server, user);
+    const panel = await openPanel(server, user, EDITABLE);
 
     const menu = await openWhere(panel, user, "All projects");
     await user.click(
@@ -409,12 +411,38 @@ describe("where it answers", () => {
     const server = ownAppServer(ONLY_SUPPORT);
     server.state.optionsClosed = [JIRA_APP_KEY];
     const user = userEvent.setup();
-    const panel = await openPanel(server, user);
+    const panel = await openPanel(server, user, EDITABLE);
 
     const menu = await openWhere(panel, user, "A project");
 
     expect((await within(menu).findByRole("alert")).textContent).toBe(
       "Couldn’t load projects.",
     );
+  });
+});
+
+describe("somebody who may not edit the bot", () => {
+  it("reads what it hears with nothing to press that would be refused", async () => {
+    const server = ownAppServer(ONLY_SUPPORT);
+    server.state.bindings = [
+      jiraTrigger("b1", "project:1", ["issue.created"], {}),
+    ];
+    // The server answers who may message to nobody who can't edit the bot.
+    server.state.audienceFailure = { kind: "not_found" };
+    server.state.peopleFailure = { kind: "not_found" };
+    const panel = await openPanel(server, userEvent.setup(), {
+      ...EDITABLE,
+      canEdit: false,
+    });
+
+    await within(panel).findByText("New issues in Support");
+    await within(panel).findByText("On");
+    await within(panel).findByText("Support");
+    expect(within(panel).queryByRole("combobox")).toBeNull();
+    expect(
+      within(panel)
+        .queryAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Close Jira"]);
   });
 });

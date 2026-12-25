@@ -103,12 +103,11 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
       />
     </>
   );
-  const body = jira ? <JiraListening bot={bot} locked={locked} /> : places;
   if (phone)
     return (
       <BotEditorOverlay leading={back} title={title} onClose={onClose}>
         <div className="-mx-4 flex min-h-0 min-w-0 flex-col overflow-y-auto px-4">
-          {body}
+          {jira ? <JiraListening bot={bot} locked={locked} /> : places}
         </div>
       </BotEditorOverlay>
     );
@@ -124,10 +123,15 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
         </span>
       }
       footer={null}
-      tall
+      tall={jira ? "window" : true}
       onClose={onClose}
     >
-      <div className="-my-2 flex min-w-0 flex-col">{body}</div>
+      {jira ? (
+        // Its lines reach the edges, so it takes the panel's own padding.
+        <JiraListening bot={bot} locked={locked} />
+      ) : (
+        <div className="-my-2 flex min-w-0 flex-col">{places}</div>
+      )}
     </ChannelSubmenu>
   );
 }

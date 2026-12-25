@@ -29,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useJiraAppInstallKey } from "@/hooks/bot-connectors/use-bot-jira-app";
 import { useBotSetPlacesQuery } from "@/hooks/bot-connectors/use-bot-places";
 import {
@@ -46,6 +47,7 @@ import {
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { displayTitle } from "@/lib/display-title";
+import { cn } from "@/lib/utils";
 import { useMentionReads } from "./use-bot-mentions";
 
 const WORDS: ListeningWords = {
@@ -110,15 +112,15 @@ function TriggerLine(props: {
   const paused = save.isPending ? save.variables : binding.paused;
   const title = triggerTitle(binding);
   return (
-    <li className={`${LINE} flex-wrap`}>
+    <li className={cn(LINE, "flex-wrap")}>
       <div className="min-w-0 flex-1">
         <div className="truncate text-ui-sm text-foreground">{title}</div>
         <BotReceiver bot={bot} after="" />
       </div>
-      {props.pausable ? (
+      {props.pausable && !props.locked ? (
         <Select
           value={paused ? "off" : "on"}
-          disabled={props.locked || save.isPending}
+          disabled={save.isPending}
           onValueChange={(value) => save.mutate(value === "off")}
         >
           <SelectTrigger size="sm" aria-label={title}>
@@ -193,8 +195,8 @@ function Hears(props: {
           {null}
         </ListeningRow>
       ))}
-      {read.isError && read.data === undefined ? (
-        <li className={`${LINE} flex-wrap`}>
+      {read.data === undefined && isBotConnectorOutage(read.error) ? (
+        <li className={cn(LINE, "flex-wrap")}>
           <span role="alert" className="text-ui-xs text-destructive">
             Couldn’t load what it hears.
           </span>
@@ -306,40 +308,46 @@ function Where(props: {
     <div className="flex min-w-0 flex-col gap-1.5 px-3.5 py-3">
       <div className="flex min-w-0 items-center justify-between gap-2">
         <span className="text-ui-sm text-foreground">Where</span>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              aria-label={`Where: ${label}`}
-              aria-busy={save.isPending}
-              disabled={props.locked || save.isPending}
-              className="min-w-0"
-            >
-              <span className="truncate">{label}</span>
-              <ChevronDown aria-hidden />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-max max-w-72">
-            <DropdownMenuCheckboxItem
-              checked={everywhere}
-              onCheckedChange={() => save.mutate(["all"])}
-            >
-              {ALL_PROJECTS}
-            </DropdownMenuCheckboxItem>
-            {projects.map((project) => (
-              <DropdownMenuCheckboxItem
-                key={project.key}
-                checked={picked.includes(project.key)}
-                onCheckedChange={() => toggle(project.key)}
+        {props.locked ? (
+          <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+            {label}
+          </span>
+        ) : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-label={`Where: ${label}`}
+                aria-busy={save.isPending}
+                disabled={save.isPending}
+                className="min-w-0"
               >
-                {project.label}
+                <span className="truncate">{label}</span>
+                <ChevronDown aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-max max-w-72">
+              <DropdownMenuCheckboxItem
+                checked={everywhere}
+                onCheckedChange={() => save.mutate(["all"])}
+              >
+                {ALL_PROJECTS}
               </DropdownMenuCheckboxItem>
-            ))}
-            <ProjectsStatus places={places} />
-          </DropdownMenuContent>
-        </DropdownMenu>
+              {projects.map((project) => (
+                <DropdownMenuCheckboxItem
+                  key={project.key}
+                  checked={picked.includes(project.key)}
+                  onCheckedChange={() => toggle(project.key)}
+                >
+                  {project.label}
+                </DropdownMenuCheckboxItem>
+              ))}
+              <ProjectsStatus places={places} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
       {save.isError ? (
         <p role="alert" className="text-ui-xs text-destructive">
