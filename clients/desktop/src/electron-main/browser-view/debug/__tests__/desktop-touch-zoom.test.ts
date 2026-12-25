@@ -38,6 +38,7 @@ interface MockElement {
   readonly isContentEditable: boolean;
   readonly shadowRoot: null;
   parentElement: MockElement | null;
+  assignedSlot: MockElement | null;
   clientWidth: number;
   scrollWidth: number;
   getAttribute(name: string): string | null;
@@ -77,12 +78,27 @@ function makeElement(input: {
     isContentEditable: false,
     shadowRoot: null,
     parentElement: input.parentElement ?? null,
+    assignedSlot: null,
     clientWidth: input.clientWidth ?? rect.width,
     scrollWidth: input.scrollWidth ?? rect.width,
     getAttribute: (name: string) => attrs[name] ?? null,
     hasAttribute: (name: string) => name in attrs,
     getBoundingClientRect: () => rect,
   };
+}
+
+/** Draws `element` in a slot, inside a box that takes no touch gesture. */
+function slotIntoTouchNoneBox(element: MockElement): MockElement {
+  const box = makeElement({
+    localName: "div",
+    touchAction: "none",
+    parentElement: element.parentElement,
+  });
+  element.assignedSlot = makeElement({
+    localName: "slot",
+    parentElement: box,
+  });
+  return element;
 }
 
 interface GuestPageConfig {
@@ -1541,6 +1557,9 @@ describe("DesktopTouchZoom", () => {
       touchAction: "auto",
       parentElement: html,
     });
+    const slotted = slotIntoTouchNoneBox(
+      makeElement({ localName: "div", parentElement: html }),
+    );
 
     const cases: ReadonlyArray<{
       readonly name: string;
@@ -1552,6 +1571,12 @@ describe("DesktopTouchZoom", () => {
         name: "touch-action: none",
         viewportMeta: "width=device-width, initial-scale=1",
         element: touchNone,
+        preventMulti: false,
+      },
+      {
+        name: "touch-action: none around the element's slot",
+        viewportMeta: "width=device-width, initial-scale=1",
+        element: slotted,
         preventMulti: false,
       },
       {
@@ -1838,6 +1863,44 @@ describe("DesktopTouchZoom", () => {
 
     release();
   });
+
+  it.each([
+    { where: "in the page itself", isSlotted: false, zooms: 1 },
+    {
+      where: "in a slot of a box with touch-action: none",
+      isSlotted: true,
+      zooms: 0,
+    },
+  ])(
+    "double tap on an element $where sends $zooms zoom",
+    async ({ isSlotted, zooms }) => {
+      const html = makeElement({ localName: "html" });
+      const card = makeElement({
+        localName: "div",
+        rect: { left: 20, top: 100, width: 460, height: 200 },
+        parentElement: html,
+      });
+      if (isSlotted) slotIntoTouchNoneBox(card);
+      const harness = new TouchZoomVmHarness({
+        guestWidth: 980,
+        guestHeight: 1600,
+        contentWidth: 980,
+        contentHeight: 2400,
+        viewportMeta: null,
+        elementAt: () => card,
+      });
+      const release = await harness.ready();
+      const finger = [{ id: 1, x: 105, y: 155 }];
+
+      await dispatchTouch(harness.session, "touchStart", finger, 10, 1);
+      await dispatchTouch(harness.session, "touchEnd", [], 10.05, 1);
+      await dispatchTouch(harness.session, "touchStart", finger, 10.15, 1);
+      await dispatchTouch(harness.session, "touchEnd", [], 10.2, 1);
+
+      expect(harness.scaleCommandsSent()).toHaveLength(zooms);
+      release();
+    },
+  );
 
   it("says when a slow tap has settled, and does not count it towards a double tap", async () => {
     const card = makeElement({
