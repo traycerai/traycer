@@ -391,11 +391,13 @@ describe("what a row of workers' skill changes says", () => {
       new SkillStoreShell(),
       detailed(turnWith([], [updated("long", 1, "notes")])),
     );
-    const name = screen.getByRole("button", {
-      name: "Split the release notes by product area…",
-    });
+    await screen.findByRole("button", { name: "Open notes" });
 
-    await user.hover(name);
+    await user.hover(
+      screen.getByRole("button", {
+        name: "Split the release notes by product area…",
+      }),
+    );
 
     expect((await screen.findByRole("tooltip")).textContent).toBe(WORKERS.long);
   });
@@ -440,6 +442,7 @@ describe("a press on the start of the row, which is who", () => {
       new SkillStoreShell(),
       detailed(turnWith([], [updated("reword", 1, "notes")])),
     );
+    await screen.findByRole("button", { name: "Open notes" });
 
     await user.click(screen.getByRole("button", { name: "Reword steps" }));
 
@@ -595,7 +598,7 @@ describe("a press on the rest of the row, which is what", () => {
 });
 
 describe("the row with the keyboard", () => {
-  it("reaches who and what in that order, opens each list, and has the focus back when one closes", async () => {
+  it("opens each of its two lists, and has the focus back when one closes", async () => {
     const user = userEvent.setup();
     mountInChat(
       new SkillStoreShell(),
@@ -608,11 +611,8 @@ describe("the row with the keyboard", () => {
     );
     await screen.findByRole("button", { name: "Show these 2 skills" });
 
-    const reached = new Set<Element | null>();
     for (const name of ["2 workers", "Show these 2 skills"]) {
       const button = screen.getByRole("button", { name });
-      await user.tab();
-      reached.add(document.activeElement);
       act(() => button.focus());
       await user.keyboard("{Enter}");
       const [first, second] = await screen.findAllByRole("menuitem");
@@ -623,12 +623,29 @@ describe("the row with the keyboard", () => {
       await waitFor(() => expect(document.activeElement).toBe(button));
       expect(screen.queryByRole("menu")).toBeNull();
     }
-    expect(reached).toEqual(
+  });
+
+  it("stops at who and at what, and nowhere else", async () => {
+    const user = userEvent.setup();
+    mountInChat(
+      new SkillStoreShell(),
+      detailed(turnWith([], [updated("reword", 1, "notes")])),
+    );
+    await screen.findByRole("button", { name: "Open notes" });
+
+    await user.tab();
+    const stops = [document.activeElement];
+    await user.tab();
+    stops.push(document.activeElement);
+    await user.tab();
+
+    expect(new Set(stops)).toEqual(
       new Set([
-        screen.getByRole("button", { name: "2 workers" }),
-        screen.getByRole("button", { name: "Show these 2 skills" }),
+        screen.getByRole("button", { name: "Reword steps" }),
+        screen.getByRole("button", { name: "Open notes" }),
       ]),
     );
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("opens the worker's chat and the skill", async () => {
