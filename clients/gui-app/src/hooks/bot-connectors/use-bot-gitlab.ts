@@ -188,9 +188,17 @@ async function readGitlabAnew({
   return client.fetchQuery({ ...read, staleTime: 0 }).catch(() => null);
 }
 
-/** Whether `read` shows done what a write that failed was for. */
-function isDoneAnyway(write: GitlabWrite, read: GitlabBotResponse): boolean {
-  if (write.op === "add") return read.bot !== null;
+/**
+ * Whether `read` shows done what a write that failed was for. An add for a bot
+ * that `wasOn` GitLab tries again the places it misses, so finding the bot
+ * there says nothing of it.
+ */
+function isDoneAnyway(
+  write: GitlabWrite,
+  wasOn: boolean,
+  read: GitlabBotResponse,
+): boolean {
+  if (write.op === "add") return !wasOn && read.bot !== null;
   return write.op === "remove" && read.bot === null;
 }
 
@@ -201,6 +209,8 @@ async function runGitlabWrite(
   const { viewer, client, bot } = pressed;
   const queryKey = botConnectorQueryKeys.gitlab(viewer, bot);
   const bindings = { queryKey: botConnectorQueryKeys.bindings(viewer, bot) };
+  const known = client.getQueryData<GitlabBotResponse>(queryKey);
+  const wasOn = known !== undefined && known.bot !== null;
   try {
     const answer = await sendGitlabWrite(pressed, write);
     if (answer !== null) {
@@ -219,7 +229,7 @@ async function runGitlabWrite(
       readGitlabAnew(pressed),
       refreshBotConnectorReads(client, bindings),
     ]);
-    if (read !== null && isDoneAnyway(write, read)) return read;
+    if (read !== null && isDoneAnyway(write, wasOn, read)) return read;
     throw error;
   }
 }

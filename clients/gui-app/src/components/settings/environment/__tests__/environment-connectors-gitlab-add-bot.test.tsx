@@ -1,12 +1,13 @@
 import {
   act,
+  configure,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-bridge";
@@ -351,6 +352,16 @@ describe("the link to GitLab's connector", () => {
     },
   );
 
+  it("opens the picker in strict mode, which cleans up a page as it opens", async () => {
+    configure({ reactStrictMode: true });
+    onTestFinished(() => configure({ reactStrictMode: false }));
+    arrive("env-a");
+
+    await openRow(botsClient(0), "editor", CONNECTED);
+
+    expect(await screen.findByRole("menu", { name: PICKER })).toBeTruthy();
+  });
+
   it("opens only the page with a bot, also once that bot is gone", async () => {
     const client = botsClient(1);
     arrive(null);
@@ -473,12 +484,13 @@ describe("the link to GitLab's connector", () => {
   );
 
   it("outlives the page of another environment than it names", async () => {
-    const { page } = await openRow(botsClient(0), "editor", CONNECTED);
+    const { harness, page } = await openRow(botsClient(0), "editor", CONNECTED);
     arrive("env-b");
     const { link } = useConnectorLinkStore.getState();
 
     expect(picker()).toBeNull();
     page.unmount();
+    await settled(harness);
 
     expect(link).not.toBeNull();
     expect(useConnectorLinkStore.getState().link).toBe(link);

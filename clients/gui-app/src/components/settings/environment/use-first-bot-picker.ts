@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
@@ -22,10 +22,20 @@ function isLinkFor(link: ConnectorLink, environmentId: string): boolean {
 export function useDropLinkOnClose(environmentId: string | null): void {
   const link = useConnectorLinkStore((state) => state.link);
   const drop = useConnectorLinkStore((state) => state.drop);
+  /** The environment whose page is open on a link for it. */
+  const openOn = useRef<string | null>(null);
   useEffect(() => {
     if (link === null || environmentId === null) return undefined;
     if (!isLinkFor(link, environmentId)) return undefined;
-    return () => drop(link);
+    openOn.current = environmentId;
+    return () => {
+      openOn.current = null;
+      // Strict mode cleans up a page that stays open, and runs this effect
+      // again before the microtask.
+      queueMicrotask(() => {
+        if (openOn.current !== environmentId) drop(link);
+      });
+    };
   }, [link, environmentId, drop]);
 }
 
