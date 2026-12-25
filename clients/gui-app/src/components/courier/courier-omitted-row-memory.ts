@@ -2,7 +2,10 @@ import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { freshSpanNamesRow } from "@/components/chat/chat-follow-window-proof";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
-import { exchangeChatIdsOf } from "@/components/courier/courier-transcript-projection";
+import {
+  courierRowPlaces,
+  exchangeChatIdsOf,
+} from "@/components/courier/courier-transcript-projection";
 import {
   courierGreetingEndRowId,
   isBotGreetingRow,
@@ -304,16 +307,14 @@ export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
     transcript.rowCount,
     Math.max(omittedEnd, sandboxLineEnd),
   );
+  const { rowIdAt } = courierRowPlaces(transcript);
   let extendedTo = range.toOrdinal;
   for (let ordinal = range.toOrdinal; ordinal < end; ordinal += 1) {
-    const entry = transcript.skeleton[ordinal];
-    if (
-      entry === undefined ||
-      !freshSpanNamesRow(transcript, ordinal, entry.rowId)
-    ) {
+    const rowId = rowIdAt(ordinal);
+    if (rowId === undefined || !freshSpanNamesRow(transcript, ordinal, rowId)) {
       break;
     }
-    if (ordinal < sandboxLineEnd || dependentOmittedRowIds.has(entry.rowId)) {
+    if (ordinal < sandboxLineEnd || dependentOmittedRowIds.has(rowId)) {
       extendedTo = ordinal + 1;
     }
   }

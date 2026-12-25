@@ -423,6 +423,17 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
         dependentOmittedRowIds: new Set(),
       }),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+
+    // Loaded rows the index does not name yet are kept as well.
+    expect(
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
+        range: { fromOrdinal: 0, toOrdinal: 1 },
+        nextDrawnOrdinal: 1,
+        sandboxLineEnd: 5,
+        transcript: { ...transcript, skeleton: [], skeletonComplete: false },
+        dependentOmittedRowIds: new Set(),
+      }),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
   });
 });
 

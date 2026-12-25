@@ -304,6 +304,7 @@ import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
   courierHidesUnloadedRow,
+  courierRowPlaces,
   courierRowsAdjacent,
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
@@ -3515,7 +3516,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ? NO_SANDBOX_LINE_ENDS
         : sandboxLineEnds(
             movedSandboxes,
-            skeletonOrdinalByRowId(transcriptWindow.skeleton),
+            courierRowPlaces(transcriptWindow).ordinalOf,
           ),
     [movedSandboxes, transcriptWindow],
   );

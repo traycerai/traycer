@@ -9,6 +9,7 @@ import {
   sandboxLineEnds,
 } from "@/components/courier/courier-sandbox-lines";
 import {
+  courierRowPlaces,
   courierRowsAdjacent,
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
@@ -268,11 +269,19 @@ describe("sandboxes a bot creates over several turns", () => {
     expect(
       sandboxLineEnds(
         moved,
-        new Map([
-          ["message-1", 4],
-          ["message-2", 5],
-          ["message-3", 8],
-        ]),
+        // Loaded, and not named by the index yet.
+        courierRowPlaces(
+          windowOf({
+            rowCount: 9,
+            spans: [
+              span(4, ["message-1", "message-2"]),
+              span(8, ["message-3"]),
+            ],
+            skeleton: [],
+            skeletonComplete: false,
+            invalidated: false,
+          }),
+        ).ordinalOf,
       ),
     ).toEqual(new Map([["message-1", 9]]));
   });

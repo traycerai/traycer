@@ -117,15 +117,15 @@ export function rowDrawing(
 
 /**
  * Where the last row each line took a sandbox from ends in the transcript, by
- * the row that draws the line. A row the index does not name yet has no place.
+ * the row that draws the line.
  */
 export function sandboxLineEnds(
   moved: ReadonlyMap<string, MovedSandbox>,
-  ordinalByRowId: ReadonlyMap<string, number>,
+  ordinalOf: (rowId: string) => number | undefined,
 ): ReadonlyMap<string, number> {
   const ends = new Map<string, number>();
   for (const { fromRowId, toRowId } of moved.values()) {
-    const ordinal = ordinalByRowId.get(fromRowId);
+    const ordinal = ordinalOf(fromRowId);
     if (ordinal === undefined) continue;
     ends.set(toRowId, Math.max(ends.get(toRowId) ?? 0, ordinal + 1));
   }
