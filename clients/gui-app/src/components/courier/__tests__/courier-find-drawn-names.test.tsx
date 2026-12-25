@@ -531,6 +531,7 @@ describe("the top of a thread", () => {
         chatId={THREAD}
         sessionHostId={HOST}
         hasMessages
+        outsideStarter={null}
       />,
     );
     if (threadOpening === null) throw new Error("no thread opening");

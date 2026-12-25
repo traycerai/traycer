@@ -5,6 +5,7 @@ import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   sameUsedReplyNextSteps,
   usedReplyNextSteps,
+  UnsentPersonMessagesContext,
   UsedReplyNextStepsContext,
 } from "@/components/chat/segments/used-reply-next-steps";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
@@ -303,6 +304,7 @@ import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-ass
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
 import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
+import { joinIncidentsAcrossRows } from "@/components/courier/courier-incidents";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
@@ -2303,8 +2305,12 @@ export function ChatMessages(props: ChatMessagesProps) {
   const [a2aOpenStore] = useState(() => getOrCreateA2AOpenStore(identity));
   // Once per transcript render, and kept by identity while no step's state
   // moves, so a streamed flush re-renders no step.
+  const unsent = use(UnsentPersonMessagesContext);
   const usedNextSteps = useStableValue(
-    useMemo(() => usedReplyNextSteps(props.messages), [props.messages]),
+    useMemo(
+      () => usedReplyNextSteps(props.messages, unsent),
+      [props.messages, unsent],
+    ),
     sameUsedReplyNextSteps,
   );
   return (
@@ -3529,17 +3535,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       outsideEvents.get(earlier.id)?.at(-1) ===
         outsideEvents.get(later.id)?.at(-1) &&
       loadedNextToEachOther(earlier, later);
-    const sandboxesJoined = joinSandboxesAcrossRows(
-      shown,
-      (earlier, later) =>
-        (oldHistoryCutNow === null ||
-          !isOldHistoryRow(oldHistoryCutNow, earlier)) &&
-        adjacent(earlier, later),
-    );
+    const adjacentNow = (earlier: ChatMessageModel, later: ChatMessageModel) =>
+      (oldHistoryCutNow === null ||
+        !isOldHistoryRow(oldHistoryCutNow, earlier)) &&
+      adjacent(earlier, later);
+    const sandboxesJoined = joinSandboxesAcrossRows(shown, adjacentNow);
     return {
-      renderedMessages: joinCourierLinesAcrossRows(
-        sandboxesJoined.rows,
-        adjacent,
+      renderedMessages: joinIncidentsAcrossRows(
+        joinCourierLinesAcrossRows(sandboxesJoined.rows, adjacent),
+        adjacentNow,
       ),
       movedSandboxes: sandboxesJoined.moved,
     };
@@ -9164,6 +9168,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   // When a newly hydrated row collapses into the last drawn row before it
   // (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
+  // `joinIncidentsAcrossRows` /
   // `withoutHiddenRequestAnswers`), `listRows` keeps the same keys so
   // LegendList fires no viewability callback. Re-publish the extended visible
   // range from the committed list's current buffered bounds (or remapped
