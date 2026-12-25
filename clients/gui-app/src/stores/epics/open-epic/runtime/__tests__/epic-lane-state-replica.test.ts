@@ -990,7 +990,7 @@ describe("epic.state.subscribe read model - html, canvas and file artifacts", ()
     return { kind: "spec", ...baseWire(id, revision), title };
   }
 
-  function ticketWire(id: string, revision: number) {
+  function olderTicketWire(id: string, revision: number) {
     return {
       kind: "ticket",
       ...baseWire(id, revision),
@@ -1139,7 +1139,7 @@ describe("epic.state.subscribe read model - html, canvas and file artifacts", ()
         artifactRecords: [
           specWire("spec-1", 1, "Spec"),
           ...newKindWires(1),
-          ticketWire("ticket-1", 1),
+          olderTicketWire("ticket-1", 1),
         ],
         deletedArtifacts: [],
         position: 1,
@@ -1218,7 +1218,7 @@ describe("epic.state.subscribe read model - html, canvas and file artifacts", ()
         artifactUpserts: [
           ...newKindWires(1),
           specWire("spec-1", 2, "Renamed spec"),
-          ticketWire("ticket-1", 1),
+          olderTicketWire("ticket-1", 1),
         ],
         artifactTombstones: [],
         position: 2,

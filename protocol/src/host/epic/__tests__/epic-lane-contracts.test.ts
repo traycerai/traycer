@@ -1593,7 +1593,7 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
   // What the live session builds after #1215: a tombstone that remembers
   // enough of the artifact to revive it. `@1.0` shipped in 1.3.0 without any
   // of it, and a released `@1.0` peer strict-decodes the whole frame.
-  const richTicketTombstone = {
+  const olderRichTicketTombstone = {
     kind: "ticket" as const,
     id: "ticket-1",
     title: "A ticket",
@@ -1606,7 +1606,7 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
     assignee: "user-1",
     status: 1,
   };
-  const richSpecTombstone = {
+  const olderRichSpecTombstone = {
     kind: "spec" as const,
     id: "spec-1",
     title: "A spec",
@@ -1624,7 +1624,7 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
     authorityEpoch: "epoch-1",
     seq: 7,
     artifactUpserts: [],
-    artifactTombstones: [richTicketTombstone, richSpecTombstone],
+    artifactTombstones: [olderRichTicketTombstone, olderRichSpecTombstone],
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
@@ -1664,7 +1664,8 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
   });
 
   it("@1.0 still refuses a ticket tombstone without a status - the released peer would too", () => {
-    const { status: _dropped, ...ticketWithoutStatus } = richTicketTombstone;
+    const { status: _dropped, ...ticketWithoutStatus } =
+      olderRichTicketTombstone;
     const result = epicStateSubscribeServerFrameSchemaV10.safeParse({
       ...delta,
       artifactTombstones: [ticketWithoutStatus],
@@ -1719,7 +1720,7 @@ describe("epic.state.subscribe@1.3: html, canvas and file artifact records and t
     id: "spec-1",
     layout: "folder" as const,
   };
-  const tombstoneBase = {
+  const olderTombstoneBase = {
     title: "Gone",
     deletedAt: "2026-01-01T00:00:00.000Z",
     revision: 6,
@@ -1731,7 +1732,7 @@ describe("epic.state.subscribe@1.3: html, canvas and file artifact records and t
     status: null,
   };
   const tombstones = (["html", "canvas", "file"] as const).map((kind) => ({
-    ...tombstoneBase,
+    ...olderTombstoneBase,
     kind,
     id: `${kind}-gone`,
   }));
@@ -1985,7 +1986,7 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
     { minor: "1.6", schema: epicStateSubscribeServerFrameSchemaV16 },
   ];
 
-  function row(kind: string, status: number) {
+  function olderRow(kind: string, status: number) {
     return {
       ...specArtifactFixture,
       kind,
@@ -1994,7 +1995,7 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
     };
   }
 
-  function tombstone(kind: string, status: number) {
+  function olderTombstone(kind: string, status: number) {
     return {
       ...deletedSpecArtifactFixture,
       kind,
@@ -2041,10 +2042,10 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
   /** One frame for each place a row or a tombstone of `kind` travels. */
   function framesNaming(kind: string, status: number) {
     return {
-      snapshotRow: snapshot([row(kind, status)], []),
-      snapshotTombstone: snapshot([], [tombstone(kind, status)]),
-      deltaRow: delta([row(kind, status)], []),
-      deltaTombstone: delta([], [tombstone(kind, status)]),
+      snapshotRow: snapshot([olderRow(kind, status)], []),
+      snapshotTombstone: snapshot([], [olderTombstone(kind, status)]),
+      deltaRow: delta([olderRow(kind, status)], []),
+      deltaTombstone: delta([], [olderTombstone(kind, status)]),
     };
   }
 
@@ -2102,7 +2103,8 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
     "@$minor refuses a cancelled status on the tombstone of a kind that is not a ticket or story",
     ({ schema, kinds }) => {
       for (const kind of kinds) {
-        const frame = (status: number) => delta([], [tombstone(kind, status)]);
+        const frame = (status: number) =>
+          delta([], [olderTombstone(kind, status)]);
         expect({ kind, success: schema.safeParse(frame(2)).success }).toEqual({
           kind,
           success: true,
@@ -2121,8 +2123,8 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
   it.each(["spec", "ticket", "story", "review"])(
     "@1.6 refuses a cancelled status in the head scalars of a %s row",
     (kind) => {
-      const headed = (status: number) => ({
-        ...row(kind, 2),
+      const olderHeaded = (status: number) => ({
+        ...olderRow(kind, 2),
         head: {
           files: {
             "revision.json": {
@@ -2143,8 +2145,8 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
         },
       });
       const frames = (status: number) => ({
-        snapshotRow: snapshot([headed(status)], []),
-        deltaRow: delta([headed(status)], []),
+        snapshotRow: snapshot([olderHeaded(status)], []),
+        deltaRow: delta([olderHeaded(status)], []),
       });
 
       expect(
