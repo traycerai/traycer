@@ -20,13 +20,13 @@ interface ReportIssueActionProps {
    * Either the finished context, or a builder invoked at CLICK time.
    *
    * Prefer the builder whenever the draft's private diagnostics depend on
-   * support-registry state (`getSupportContextSnapshot`): that registry is
-   * written from effects (`SupportContextRegistryBridge`), so it trails the
-   * render that mounted this button - a durable transcript row would
-   * otherwise freeze the chat/harness that was active one or more commits
-   * BEFORE the bridge published the one the row belongs to, and the harness
-   * id is also the fingerprint's `causalProvider`, so a stale snapshot
-   * misclusters the report as well as mislabelling it.
+   * support-registry state (`getSupportContextSnapshot`): that registry
+   * describes the focused chat as it is now. A durable transcript row can be
+   * drawn while another pane has the focus, and stays mounted while its chat's
+   * model or account changes, so a context built with the row could name
+   * another chat or an old harness. The harness id is also the fingerprint's
+   * `causalProvider`, so a stale snapshot misclusters the report as well as
+   * mislabelling it.
    *
    * The eager forms stay right for surfaces that render in direct response to
    * the failure they report (the error boundaries), where render time IS
@@ -70,8 +70,8 @@ export function ReportIssueAction(props: ReportIssueActionProps): ReactNode {
   const handleClick = () => {
     // Resolved BEFORE the track call so the event can name the surface. Both
     // still happen inside this one click, so the builder's whole reason for
-    // being lazy - reading a support-registry snapshot that trails render -
-    // is unaffected.
+    // being lazy - reading the support registry as it is at the press - is
+    // unaffected.
     const context =
       typeof props.context === "function" ? props.context() : props.context;
     Analytics.getInstance().track(AnalyticsEvent.ReportIssueOpened, {
