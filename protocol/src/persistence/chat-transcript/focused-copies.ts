@@ -996,10 +996,11 @@ function permissionSubject(block: ApprovalBlock): ApprovalSubject {
     detail,
   );
   // The card draws a call named by its whole input as that name alone
-  // (`nameIsWholeInput`), and otherwise heads with the description only when
-  // `approvalCardText` makes it the headline.
+  // (`nameIsWholeInput`), and otherwise heads with the description for an
+  // asked post or when `approvalCardText` makes it the headline.
   const descriptionDrawn =
-    !nameIsWholeInput(block.toolName, detail) && text.headline !== null;
+    askedPost(block.toolName, block.description) !== null ||
+    (!nameIsWholeInput(block.toolName, detail) && text.headline !== null);
   return {
     toolName: block.toolName,
     description: descriptionDrawn ? block.description : null,
