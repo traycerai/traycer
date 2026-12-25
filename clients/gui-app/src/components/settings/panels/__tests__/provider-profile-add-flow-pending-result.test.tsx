@@ -6,8 +6,6 @@ import {
   methodCount,
   SIGNED_IN,
   nothingChanged,
-  PICKED_COLOR,
-  pickColor,
   type AddFlowHarness,
   type AwaitResponse,
 } from "./provider-profile-add-flow-sign-in-outcomes-test-support";
@@ -66,8 +64,6 @@ async function pressSignIn(): Promise<void> {
   await advanceUntil(
     () => screen.queryByRole("button", { name: "Sign in" }) !== null,
   );
-  // Its save holds the named row's decision until `releaseRecolor`.
-  pickColor(PICKED_COLOR);
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 }
 

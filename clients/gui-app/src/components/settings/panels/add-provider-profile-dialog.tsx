@@ -398,7 +398,7 @@ function ProviderProfileSignInDialog({
   const finalizeProfile = (profile: ProviderProfile): void => {
     // The environment gave the profile a free color as it saved it, knowing the
     // profiles added since this dialog opened. Only a picked one replaces it.
-    const color = offersSignIns ? pickedColor : accentColor;
+    const color = profileUsesRecord(profile) ? pickedColor : accentColor;
     if (color === null || color === profile.accentColor) {
       complete(profile);
       return;

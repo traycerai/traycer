@@ -4,8 +4,7 @@ import {
   renderAddFlow,
   SIGNED_IN,
   workProfile,
-  PICKED_COLOR,
-  pickColorAndPressAccount,
+  heldByEnvironment,
 } from "./provider-profile-add-flow-sign-in-outcomes-test-support";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -60,13 +59,15 @@ describe("Add a profile whose named sign-in the list records as removed", () => 
       offers: true,
       profilesBefore: [],
       profilesAfter: [
-        { ...workProfile(), profileId: CANONICAL_ID, aliases: [PROFILE_ID] },
+        heldByEnvironment({
+          ...workProfile(),
+          profileId: CANONICAL_ID,
+          aliases: [PROFILE_ID],
+        }),
       ],
       outcome: { kind: "signed-in", profileId: PROFILE_ID },
     });
-    await pickColorAndPressAccount(PICKED_COLOR);
-    expect(await screen.findByText(SIGNED_IN)).toBeTruthy();
-    harness.releaseRecolor();
+    await pressSignIn();
     await waitFor(() => {
       expect(harness.created).toHaveBeenCalledWith(CANONICAL_ID);
     });

@@ -22,8 +22,6 @@ import {
   mintedSignedInRow,
   ADD_MISFITS,
   nothingChanged,
-  PICKED_COLOR,
-  pickColorAndPressAccount,
 } from "./provider-profile-add-flow-sign-in-outcomes-test-support";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -82,7 +80,7 @@ describe("Add a profile around one sign-in", () => {
         echoedProfiles: [row],
         echoedExistingProfileId: PROFILE_ID,
       });
-      await pickColorAndPressAccount(PICKED_COLOR);
+      await pressAccount();
       if (offers === true) {
         expect(await screen.findByText(ALREADY_SIGNED_IN)).toBeTruthy();
         expect(harness.listsAfterAwait()).toBe(1);
@@ -240,7 +238,7 @@ describe("Add a profile around one sign-in", () => {
       outcome: { kind: "signed-in", profileId: PROFILE_ID },
       echoedProfiles: [workProfile()],
     });
-    await pickColorAndPressAccount(PICKED_COLOR);
+    await pressAccount();
     const decisionReads = await expectSignedInDecision(harness);
     expect(decisionReads).toBe(1);
     expect(harness.queryClient.getQueryData(LIST_KEY)).toEqual(
@@ -330,7 +328,7 @@ describe("Add a profile around one sign-in", () => {
       outcome: { kind: "signed-in", profileId: PROFILE_ID },
       listFailuresAfterAwait: 1,
     });
-    await pickColorAndPressAccount(PICKED_COLOR);
+    await pressAccount();
     expect(await screen.findByText(UNREADABLE)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
@@ -481,7 +479,7 @@ describe("Add a profile around one sign-in", () => {
       outcome: { kind: "signed-in", profileId: PROFILE_ID },
       echoedProfiles: [row],
     });
-    await pickColorAndPressAccount(PICKED_COLOR);
+    await pressAccount();
     const decisionReads = await expectSignedInDecision(harness);
     expect(decisionReads).toBe(1);
     expect(harness.queryClient.getQueryData(LIST_KEY)).toEqual(

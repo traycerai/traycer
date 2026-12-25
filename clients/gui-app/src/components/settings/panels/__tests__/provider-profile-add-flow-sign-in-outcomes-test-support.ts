@@ -319,13 +319,22 @@ export async function createAddProfileNameAuthFixture(reply: ProfileNameReply) {
   });
 }
 
-export function projectedWorkProfile(): ProviderProfile {
+/** `profile` as a record-backed row: the environment lists it under its own id. */
+export function heldByEnvironment(profile: ProviderProfile): ProviderProfile {
   return {
+    ...profile,
+    aliases: profile.aliases ?? [],
+    environmentProfileId: profile.profileId,
+  };
+}
+
+export function projectedWorkProfile(): ProviderProfile {
+  return heldByEnvironment({
     ...workProfile(),
     aliases: ["legacy-work"],
     otherNames: ["Claude account"],
     personNotice: "waiting",
-  };
+  });
 }
 
 export function listBody(
@@ -787,17 +796,9 @@ export async function pressAccount(): Promise<void> {
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 }
 
-export function pickColor(color: string): void {
-  fireEvent.click(screen.getByRole("button", { name: `Use color ${color}` }));
-}
-
-/**
- * In an environment only a picked color is saved after sign-in. That save holds
- * the signed-in result on screen until `releaseRecolor`.
- */
 export async function pickColorAndPressAccount(color: string): Promise<void> {
   const signIn = await screen.findByRole("button", { name: "Sign in" });
-  pickColor(color);
+  fireEvent.click(screen.getByRole("button", { name: `Use color ${color}` }));
   fireEvent.click(signIn);
 }
 
