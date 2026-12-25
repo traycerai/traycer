@@ -1355,6 +1355,9 @@ export class AuthService
   // or expiry that resolves during this window must be treated as authoritative
   // over the persisted-token rehydration that runs after the load resolves.
   private starting: boolean = false;
+  // Set when startup painted before its validation answered: the rehydration
+  // then outlives `start()` and owns clearing `starting` itself.
+  private startSettlesInBackground: boolean = false;
   // Set when a device-flow outcome (sign-in success or terminal failure) or the
   // expiry timeout has deterministically decided the auth state during
   // `start()`. When true, `start()` skips its "rehydrate persisted token" branch
@@ -1464,7 +1467,7 @@ export class AuthService
    * a host also answers UNAUTHORIZED to requests that need the cloud verdict
    * this session no longer has, while it keeps serving the local plane on the
    * same bearer until then. A token whose expiry cannot be read is not treated
-   * as expired, as in `applyProvisionalSession`.
+   * as expired, as in `start()`.
    *
    * Called wherever that can change: on a host refusal (unary and stream), when
    * the latch is set, and on every `unverified` projection.
@@ -2093,9 +2096,6 @@ export class AuthService
     const startGeneration = this.identityGeneration;
     this.starting = true;
     this.authResolvedDuringStart = false;
-    // Set only on the provisional path, where the rehydration outlives this
-    // method and owns clearing `starting` itself.
-    let settlesInBackground = false;
     // Subscribe to the browser-return signal BEFORE awaiting the token load so a
     // shell-delivered nudge that arrives during the `tokenStore.load()` microtask
     // is not missed. The signal is payload-free - it only pokes an in-flight
@@ -2154,38 +2154,23 @@ export class AuthService
       // app shell renders `HostRuntimeBootFallback` until this method resolves
       // - 616 ms of the 968 ms to first paint on a LAN, and 8.0 s on a cold
       // launch whose authn answered late.
-      const provisional = await this.applyProvisionalSession(
-        stored,
-        startGeneration,
-      );
-      if (provisional !== null) {
-        // `starting` deliberately stays TRUE until this settles. It exists to
-        // make an interactive sign-in that resolves mid-rehydration set
-        // `authResolvedDuringStart`, and on this path the rehydration really
-        // is still in flight after `start()` returns - clearing it here would
-        // silently narrow that guard to the part of the flow that no longer
-        // contains the validation.
-        settlesInBackground = true;
-        void this.settleProvisionalSession(
+      //
+      // Not with an access token this client can already see is expired: it
+      // opens nothing, and painting with it would move the wait from one round
+      // trip to a cascade of host 401s. Authn could only refuse it too, so it
+      // goes straight to the rotate, which paints with the token it brings
+      // back. The read is unverified and advisory: an undecodable token is not
+      // treated as expired, and a clock running fast costs one rotation.
+      if (hasExpired(stored.token)) {
+        await this.rotateStoredSession(
           stored,
-          provisional.user.id,
+          () => !this.shouldStopStartFlow(startGeneration),
+          "startup",
           startGeneration,
-          true,
-        )
-          // `validateToken` is unguarded on the awaited path too, where a
-          // rejection escapes into `start()`'s caller. Nothing awaits this
-          // one, so the same rejection would surface as a process-level
-          // unhandled rejection and - worse - strand `starting` at true, which
-          // would silently disarm the `authResolvedDuringStart` guard for the
-          // rest of the session.
-          .catch((error: unknown) => {
-            appLogger.warn("[auth] provisional session validation threw", {
-              error: describeLogError(error),
-            });
-          })
-          .finally(() => {
-            this.starting = false;
-          });
+        );
+        return;
+      }
+      if (await this.paintStartupSession(stored, startGeneration, false)) {
         return;
       }
 
@@ -2228,12 +2213,66 @@ export class AuthService
         stored,
         () => !this.shouldStopStartFlow(startGeneration),
         "startup",
+        startGeneration,
       );
     } finally {
-      if (!settlesInBackground) {
+      if (!this.startSettlesInBackground) {
         this.starting = false;
       }
     }
+  }
+
+  /**
+   * Startup's paint: applies `session` from the saved snapshot and finishes its
+   * validation in the background. `false` means nothing was painted and the
+   * caller must await the verdict. `postRotate` marks a pair authn has just
+   * issued, rather than the one read off disk.
+   */
+  private async paintStartupSession(
+    session: StoredCredentials,
+    startGeneration: number | null,
+    postRotate: boolean,
+  ): Promise<boolean> {
+    if (startGeneration === null) return false;
+    const provisional = await this.applyProvisionalSession(
+      session,
+      startGeneration,
+      postRotate,
+    );
+    if (provisional === null) {
+      return false;
+    }
+    // `starting` deliberately stays TRUE until this settles. It exists to
+    // make an interactive sign-in that resolves mid-rehydration set
+    // `authResolvedDuringStart`, and on this path the rehydration really
+    // is still in flight after `start()` returns - clearing it there would
+    // silently narrow that guard to the part of the flow that no longer
+    // contains the validation.
+    this.startSettlesInBackground = true;
+    void this.settleProvisionalSession(
+      {
+        stored: session,
+        provisionalUserId: provisional.user.id,
+        startGeneration,
+        postRotate,
+      },
+      true,
+    )
+      // `validateToken` is unguarded on the awaited path too, where a
+      // rejection escapes into `start()`'s caller. Nothing awaits this
+      // one, so the same rejection would surface as a process-level
+      // unhandled rejection and - worse - strand `starting` at true, which
+      // would silently disarm the `authResolvedDuringStart` guard for the
+      // rest of the session.
+      .catch((error: unknown) => {
+        appLogger.warn("[auth] provisional session validation threw", {
+          error: describeLogError(error),
+        });
+      })
+      .finally(() => {
+        this.starting = false;
+      });
+    return true;
   }
 
   /**
@@ -2256,21 +2295,25 @@ export class AuthService
   private async applyProvisionalSession(
     stored: StoredCredentials,
     startGeneration: number,
+    postRotate: boolean,
   ): Promise<AuthenticatedUser | null> {
-    // An access token this client can already see is expired cannot open
-    // anything: painting with it would move the wait from one round trip to a
-    // cascade of host 401s. Fall through to the rotate path instead. The read
-    // is unverified and advisory - an undecodable token is simply not refused
-    // here - and a machine with a badly wrong clock only loses the fast path.
-    const expiresAtMs = readAccessTokenExpiryMs(stored.token);
-    if (expiresAtMs !== null && expiresAtMs <= Date.now()) {
-      return null;
-    }
     const snapshot = await readProvisionalSessionSnapshot(
       this.runnerHost.secureStorage,
       stored.user.id,
     );
-    if (snapshot === null || this.shouldStopStartFlow(startGeneration)) {
+    if (snapshot === null) return null;
+    // The rotation was a round trip: a sign-out in another window can have
+    // deleted the pair it committed. Last await before the paint, so nothing
+    // can land between this answer and the projection.
+    if (postRotate && !(await this.storedSessionStillOnDisk(stored.token))) {
+      return null;
+    }
+    // A competing path (the watcher adopting the rotated file) can have
+    // established a verified session during those reads.
+    if (
+      this.shouldStopStartFlow(startGeneration) ||
+      this.hasVerifiedSession()
+    ) {
       return null;
     }
     // The file's account is painted only when main has already answered and
@@ -2284,7 +2327,7 @@ export class AuthService
       cleanContinuation: null,
     });
     if (this.currentProfile?.displayCachedAvatar === true) {
-      this.provisionalStoredCredentials = { stored, postRotate: false };
+      this.provisionalStoredCredentials = { stored, postRotate };
     }
     return snapshot;
   }
@@ -2306,19 +2349,12 @@ export class AuthService
    * clears the session first precisely so it can.
    */
   private async settleProvisionalSession(
-    stored: StoredCredentials,
-    provisionalUserId: string,
-    startGeneration: number,
+    painted: Omit<ProvisionalValidationPending, "credentialGeneration">,
     isInitialStartFlow: boolean,
   ): Promise<void> {
+    const { stored, provisionalUserId, startGeneration, postRotate } = painted;
     const credentialGeneration = this.getCredentialGeneration();
-    const pending = {
-      stored,
-      provisionalUserId,
-      startGeneration,
-      credentialGeneration,
-      postRotate: false,
-    };
+    const pending = { ...painted, credentialGeneration };
     if (this.isInteractiveAttemptInFlight()) {
       if (this.isProvisionalRetryStillRelevant(pending)) {
         this.deferProvisionalValidation(pending);
@@ -2384,6 +2420,17 @@ export class AuthService
         return;
       }
 
+      // A freshly-rotated pair the server rejects outright is terminal, as in
+      // `rotateStoredSession`: rotating again would spend a second refresh.
+      if (postRotate) {
+        this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
+        this.demoteLiveSessionOnTerminalVerdict(
+          stored.token,
+          "session-rejected",
+        );
+        return;
+      }
+
       // Rejected. The session on screen is not real, so take it back BEFORE
       // rotating rather than after.
       //
@@ -2404,6 +2451,7 @@ export class AuthService
         () =>
           this.isProvisionalFlowCurrent(startGeneration, isInitialStartFlow),
         "startup:provisional",
+        null,
       );
     } finally {
       this.finishProvisionalValidationRun(runId);
@@ -2468,7 +2516,7 @@ export class AuthService
     revalidated: ValidationOutcome,
     pending: ProvisionalValidationPending,
   ): void {
-    if (this.currentProfile?.displayCachedAvatar !== true) {
+    if (!this.holdsUnconfirmedSession()) {
       return;
     }
     if (this.isInteractiveAttemptInFlight()) {
@@ -2578,11 +2626,16 @@ export class AuthService
    * session - one that may belong to a DIFFERENT user and does not bump the
    * identity generation the `stillWanted` fences watch. Applying or clearing
    * anything past that point would clobber it, so every gate checks both.
+   *
+   * `startGeneration` is set by startup alone, whose caller holds the boot
+   * screen until this resolves: it paints as soon as the rotation answers, and
+   * the user is re-checked in the background.
    */
   private async rotateStoredSession(
     stored: StoredCredentials,
     stillWanted: () => boolean,
     trigger: string,
+    startGeneration: number | null,
   ): Promise<void> {
     const capturedFact = this.credentialFactFor(stored.user.id, stored.token);
     let rotated: TokenRotateResult;
@@ -2616,6 +2669,9 @@ export class AuthService
     // *different* user (one main-process store shared across windows). Never
     // adopt a foreign pair into this session.
     if (pair !== null && pair.user.id === stored.user.id) {
+      if (await this.paintStartupSession(pair, startGeneration, true)) {
+        return;
+      }
       // The rotated pair carries only the cached identity; re-validate it
       // (access-only) to mint the full `AuthenticatedUser` the context needs.
       const revalidated = await this.validateToken(pair.token);
@@ -2661,7 +2717,49 @@ export class AuthService
       this.settleSessionRecovery("rotated-pair-rejected");
       return;
     }
-    await this.applyUnadoptedStoredRotateOutcome(rotated, trigger, stored);
+    await this.applyUnadoptedStoredRotateOutcome(
+      rotated,
+      trigger,
+      stored,
+      startGeneration,
+    );
+  }
+
+  /**
+   * Startup on a shell with no local plane, when the rotation came back
+   * without a verdict. That says nothing about the person, and such a shell has no
+   * `unverified` state to show, only the sign-in page. So it shows the saved
+   * session, which is where a phone resumed offline after its token expired
+   * already stands: the refresh scheduler and the wake listeners retry the
+   * rotation, and a definitive refusal ends the session.
+   */
+  private async holdUnrenewedStartupSession(
+    stored: StoredCredentials,
+    startGeneration: number | null,
+  ): Promise<boolean> {
+    if (
+      startGeneration === null ||
+      this.shellServesLocalPlane() ||
+      (await this.applyProvisionalSession(stored, startGeneration, false)) ===
+        null
+    ) {
+      return false;
+    }
+    // The user behind this session is still unconfirmed, so the rotation that
+    // lands re-checks it (`holdsUnconfirmedSession`).
+    this.provisionalStoredCredentials = { stored, postRotate: false };
+    return true;
+  }
+
+  /**
+   * Whether the live session was painted from the saved snapshot and
+   * `/api/v3/user` has not confirmed it yet.
+   */
+  private holdsUnconfirmedSession(): boolean {
+    return (
+      this.currentProfile?.displayCachedAvatar === true ||
+      this.provisionalStoredCredentials !== null
+    );
   }
 
   /**
@@ -2673,6 +2771,7 @@ export class AuthService
     rotated: TokenRotateResult,
     trigger: string,
     stored: StoredCredentials,
+    startGeneration: number | null,
   ): Promise<void> {
     const outcome = rotated.outcome;
     const rejection = rotated.rejection;
@@ -2758,6 +2857,9 @@ export class AuthService
       case "applied":
       case "superseded":
       case "commit-failed":
+        if (await this.holdUnrenewedStartupSession(stored, startGeneration)) {
+          return;
+        }
         // Transient. (`applied`/`superseded`/`commit-failed` land here only
         // when the adopt guard declined a null or foreign-user pair from the
         // shared main-process store.)
@@ -3003,7 +3105,7 @@ export class AuthService
       this.isIdentityCurrent(pending.startGeneration) &&
       this.currentBearerIs(pending.stored.token) &&
       this.getCredentialGeneration() === pending.credentialGeneration &&
-      this.currentProfile?.displayCachedAvatar === true
+      this.holdsUnconfirmedSession()
     );
   }
 
@@ -3117,16 +3219,13 @@ export class AuthService
       this.ensureProvisionalRetryAfterActiveRevalidation(active, pending);
       return;
     }
-    void this.settleProvisionalSession(
-      pending.stored,
-      pending.provisionalUserId,
-      pending.startGeneration,
-      false,
-    ).catch((error: unknown) => {
-      appLogger.warn(logMessage, {
-        error: describeLogError(error),
-      });
-    });
+    void this.settleProvisionalSession(pending, false).catch(
+      (error: unknown) => {
+        appLogger.warn(logMessage, {
+          error: describeLogError(error),
+        });
+      },
+    );
   }
 
   private ensureProvisionalRetryAfterActiveRevalidation(
@@ -3390,6 +3489,7 @@ export class AuthService
       stored,
       () => this.isIdentityCurrent(generation),
       "recovery",
+      null,
     );
   }
 
@@ -6124,7 +6224,7 @@ export class AuthService
             generation,
             credentialGeneration: postRotateCredentialGeneration,
           };
-        } else if (this.currentProfile?.displayCachedAvatar === true) {
+        } else if (this.holdsUnconfirmedSession()) {
           this.deferProvisionalValidation(pending);
         }
         return null;
@@ -6205,7 +6305,7 @@ export class AuthService
       return { status: "transient" };
     }
     this.rotateLiveBearer(userId, pair.token);
-    if (this.currentProfile?.displayCachedAvatar === true) {
+    if (this.holdsUnconfirmedSession()) {
       // A same-user rotation replaced the cached provisional bearer before
       // `/api/v3/user` confirmed it, so any retry armed for the old bearer is
       // now superseded. On proactive refresh (no caller validation), validate
