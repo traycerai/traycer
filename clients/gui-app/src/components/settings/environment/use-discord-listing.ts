@@ -114,6 +114,16 @@ function useBotPicker(args: {
   } | null>(null);
   const target =
     servers?.find(({ serverId }) => serverId === asked?.serverId) ?? null;
+  // The server it was asked about is gone, and no bot picked now may go to a
+  // new one in its place.
+  if (
+    open &&
+    servers !== null &&
+    asked !== null &&
+    asked.serverId !== null &&
+    target === null
+  )
+    setOpen(false);
   const readAgain = (): void => void bots.refetch();
   return {
     addBot: (serverId, opener) => {
