@@ -291,9 +291,9 @@ function ConfigurationProfileEligibility(props: {
   );
   return (
     <ProfileEligibilityEditor
-      profile={configurationProfile(item)}
+      profile={enablement.profileOf(item)}
       available
-      pending={enablement.pending}
+      pending={false}
       disabledReason={enablement.disabledReason}
       onSetEnabled={(enabled) => enablement.setEnabled(item.key, enabled)}
     />

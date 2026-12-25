@@ -8,6 +8,7 @@ import {
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -19,6 +20,7 @@ export {
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -117,6 +119,25 @@ function requireDeferredTriggers(
   }
 }
 
+/** Whether the negotiated line answers a secret request with `requestSecretSaved`. */
+export function chatSubscribeSupportsSecretSaved(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SECRET_SAVED_MINOR
+  );
+}
+
+function requireSecretSaved(negotiated: SchemaVersion | null): void {
+  if (!chatSubscribeSupportsSecretSaved(negotiated)) {
+    throw new Error(
+      `requestSecretSaved requires chat.subscribe@1.${CHAT_SUBSCRIBE_SECRET_SAVED_MINOR} or newer`,
+    );
+  }
+}
+
 export function projectChatActionAckForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -124,6 +145,7 @@ export function projectChatActionAckForVersion(
   if (frame.kind !== "actionAck") return frame;
   if (frame.action === "dismissWaitingTrigger")
     requireDeferredTriggers(frame.action, negotiated);
+  if (frame.action === "requestSecretSaved") requireSecretSaved(negotiated);
   const minor =
     negotiated !== null && negotiated.major === 1 ? negotiated.minor : null;
   let projected = frame;
@@ -2169,6 +2191,7 @@ export function projectChatClientFrameForVersion(
   ) {
     requireDeferredTriggers(frame.kind, negotiated);
   }
+  if (frame.kind === "requestSecretSaved") requireSecretSaved(negotiated);
   if (
     frame.kind === "retryHistoryBackfill" &&
     !chatSubscribeSupportsHistoryFact(negotiated)
@@ -2515,6 +2538,21 @@ function projectCodexGoalFrame(
   return frame;
 }
 
+function projectEnvironmentSecretsFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    chatSubscribeSupportsSecretSaved(negotiated) ||
+    frame.kind !== "snapshot" ||
+    !isRecord(frame.snapshot) ||
+    !("environmentSecretsUsable" in frame.snapshot)
+  )
+    return frame;
+  const { environmentSecretsUsable: _usable, ...snapshot } = frame.snapshot;
+  return { ...frame, snapshot };
+}
+
 function projectHistoryFactFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2547,7 +2585,10 @@ export function projectChatServerFrameForVersion(
                     projectHostCardFrame(
                       projectHeldRecordsFrame(
                         projectHistoryFactFrame(
-                          projectCodexGoalFrame(frame, negotiated),
+                          projectCodexGoalFrame(
+                            projectEnvironmentSecretsFrame(frame, negotiated),
+                            negotiated,
+                          ),
                           negotiated,
                         ),
                         negotiated,

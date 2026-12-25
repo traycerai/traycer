@@ -664,6 +664,7 @@ function Med4Harness(props: { readonly focused: boolean }) {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={() => undefined}
             />
           </NewConversationTransientContext.Provider>
@@ -727,6 +728,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -769,6 +771,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -805,6 +808,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -837,6 +841,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -862,6 +867,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -878,6 +884,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -895,6 +902,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -917,6 +925,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -937,6 +946,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -959,6 +969,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -1209,6 +1220,7 @@ describe("NewConversationModalBody mirror line", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },

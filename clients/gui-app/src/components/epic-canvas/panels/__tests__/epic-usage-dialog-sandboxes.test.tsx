@@ -1074,6 +1074,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(second.page).toEqual({
       limit: 10,
       cursor: answer(firstArgAt(handler.mock.calls, 0)).nextCursor,
+      sortBy: "charge",
     });
     expect(more.hasAttribute("disabled")).toBe(true);
     expect(listedNames()).toEqual(first);
@@ -1127,6 +1128,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         totals: { settledAmountMc: 63_000, sandboxCount: 3 },
+        sortedBy: "charge",
         ...(request.page?.cursor === null
           ? { nextCursor: "after-20", sandboxes: [usage(30), usage(20)] }
           : {
@@ -1321,7 +1323,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(handler.mock.calls.map(([request]) => request)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          page: { limit: 10, cursor: null },
+          page: { limit: 10, cursor: null, sortBy: "charge" },
           sandboxId: null,
         }),
         expect.objectContaining({ page: null, sandboxId: "sandbox-7" }),

@@ -5160,6 +5160,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
         ownerId: DRAFT_ID,
         claimsSend: true,
         chooseAnotherHostLabel: "Use This computer",
+        onChooseModel: undefined,
       });
       return createElement(
         "div",

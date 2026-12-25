@@ -517,6 +517,7 @@ function Harness() {
                   parentId={null}
                   hostId={null}
                   dismissPickerRef={dismissPickerRef}
+                  inTile={false}
                   onSubmitted={() => setOpen(false)}
                 />
               </NewConversationTransientContext.Provider>

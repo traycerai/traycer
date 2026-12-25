@@ -1,0 +1,5 @@
+{
+  "name": "electron-page-fixture",
+  "private": true,
+  "main": "main.cjs"
+}

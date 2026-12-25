@@ -1,5 +1,4 @@
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
-import { drawnMarkdownText } from "@/markdown/drawn-markdown-text";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -495,8 +494,8 @@ function viewCaptions(): ReadonlyArray<string> {
 
 function galleryUnits(card: SubagentSegment, caption: string) {
   return buildSubagentChatFindRows(card, {
+    ...PLAIN_FIND_RENDERING,
     tileInstanceId: TILE_INSTANCE_ID,
-    markdownText: drawnMarkdownText,
   })[0].units.filter((unit) => unit.text.includes(caption));
 }
 

@@ -969,16 +969,20 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     await importOriginal<typeof import("@/stores/epics/canvas/store")>();
   return {
     ...actual,
-    useEpicCanvasStore: {
-      ...actual.useEpicCanvasStore,
-      getState: () => ({
-        ...actual.useEpicCanvasStore.getState(),
-        openTabOrder: ["tab-1"],
-        tabsById: { "tab-1": { epicId: "epic-1" } },
-        markChatTitlePending: vi.fn(),
-        clearChatTitlePending: vi.fn(),
-      }),
-    },
+    useEpicCanvasStore: Object.assign(
+      (selector: Parameters<typeof actual.useEpicCanvasStore>[0]) =>
+        actual.useEpicCanvasStore(selector),
+      actual.useEpicCanvasStore,
+      {
+        getState: () => ({
+          ...actual.useEpicCanvasStore.getState(),
+          openTabOrder: ["tab-1"],
+          tabsById: { "tab-1": { epicId: "epic-1" } },
+          markChatTitlePending: vi.fn(),
+          clearChatTitlePending: vi.fn(),
+        }),
+      },
+    ),
   };
 });
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
@@ -1010,6 +1014,7 @@ function Harness() {
               parentId={null}
               hostId={testState.overrideHostId}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={testState.onSubmitted}
             />
           </NewConversationTransientContext.Provider>

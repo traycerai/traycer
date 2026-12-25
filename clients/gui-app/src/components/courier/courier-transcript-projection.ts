@@ -7,6 +7,7 @@ import {
   isSendToPerson,
   personMessageOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -20,6 +21,7 @@ import type {
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
+import { isSkillSettlingToolName } from "@/lib/chat/skill-change-tools";
 import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
   courierExchangeOf,
@@ -37,7 +39,11 @@ import {
   withDocumentChanges,
 } from "@/components/courier/courier-documents";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
-import { markCourierSkillChange } from "@/components/courier/courier-skills";
+import {
+  courierSkillChangesOf,
+  joinedSkillChanges,
+  markCourierSkillChanges,
+} from "@/components/courier/courier-skills";
 import type {
   ApprovalSegment,
   ArtifactOperationSegment,
@@ -93,8 +99,12 @@ export interface CourierTranscriptInput {
  *   {@link joinCourierLinesAcrossRows});
  * - tool calls stamped with an artifact, including the stamped calls a
  *   subagent made, lifted out of its dropped card in order under their own
- *   ids, and the cards the host wrote for changed skills, each as a copy
- *   marked to draw as a line (`courierSkillChangeOf`);
+ *   ids;
+ * - the cards the host wrote for changed skills, one after another with
+ *   nothing kept between them in one turn, as one line on the first change's
+ *   segment (a copy, timed by that change, marked with every change:
+ *   `courierSkillChangesOf`); across turns, and what draws nothing, as the
+ *   documents line;
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -112,6 +122,8 @@ export interface CourierTranscriptInput {
  *   lifted from subagents, with the live cards' original identities;
  * - connector and trigger proposals, including settled ones and those under
  *   a subagent, as requests at their original position;
+ * - a call that answered a dashboard request with a preview, for the card with
+ *   its Keep and Discard, those under a subagent too;
  * - a tool call stamped with a request (a question raised for the person),
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
@@ -164,8 +176,9 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
  * between them, joined into one line. Lines naming other chats join as
  * {@link joinedExchange} says, on the run's newest row (see
  * {@link exchangesJoined}), so a back and forth with one chat is one line
- * counting its messages; a documents line joins the one before it, naming
- * each document once (see {@link documentsJoined}). A row a join leaves with
+ * counting its messages; a documents line joins the documents line before it,
+ * and a skills line the skills line before it, naming each thing once (see
+ * {@link changesJoined}). A row a join leaves with
  * nothing is not drawn, and what a join leaves is joined in turn with what
  * is drawn next to it. Only rows `adjacent` says nothing unloaded stands between
  * are joined, and lines naming chats never across a day line.
@@ -197,7 +210,7 @@ export function joinCourierLinesAcrossRows(
       if (previous === undefined) break;
       const join: RowJoin | null =
         exchangesJoined(previous, next, adjacent) ??
-        documentsJoined(previous, next, adjacent);
+        changesJoined(previous, next, adjacent);
       if (join === null) break;
       joinedAny = true;
       joined.pop();
@@ -274,13 +287,9 @@ export function courierRowsAdjacent(
   transcriptWindow: TranscriptWindow | null,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
-  const { skeleton, spans, rowCount } = transcriptWindow;
+  const { rowCount } = transcriptWindow;
   let loaded: ReadonlySet<string> | null = null;
-  let blocks: LoadedBlockRows | null = null;
-  const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
-  const ordinalOf = (rowId: string): number | undefined =>
-    skeletonOrdinalByRowId(skeleton).get(rowId) ??
-    blockRows().ordinalByRowId.get(rowId);
+  const { ordinalOf, rowIdAt } = courierRowPlaces(transcriptWindow);
   return (earlier, later) => {
     const from = ordinalOf(earlier.id);
     if (from === undefined) return false;
@@ -289,11 +298,32 @@ export function courierRowsAdjacent(
     if (to === from + 1) return true;
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
-      const rowId =
-        skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal);
+      const rowId = rowIdAt(ordinal);
       if (rowId === undefined || !loaded.has(rowId)) return false;
     }
     return true;
+  };
+}
+
+/** Where rows stand in the transcript, and the rows that stand there. */
+export interface CourierRowPlaces {
+  readonly ordinalOf: (rowId: string) => number | undefined;
+  readonly rowIdAt: (ordinal: number) => string | undefined;
+}
+
+/** By the index, and by the loaded blocks for a row it does not name yet. */
+export function courierRowPlaces(
+  transcriptWindow: TranscriptWindow,
+): CourierRowPlaces {
+  const { skeleton, spans } = transcriptWindow;
+  let blocks: LoadedBlockRows | null = null;
+  const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
+  return {
+    ordinalOf: (rowId) =>
+      skeletonOrdinalByRowId(skeleton).get(rowId) ??
+      blockRows().ordinalByRowId.get(rowId),
+    rowIdAt: (ordinal) =>
+      skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal),
   };
 }
 
@@ -386,7 +416,7 @@ type HeldJoins = WeakMap<
 >;
 
 const exchangeJoins: HeldJoins = new WeakMap();
-const documentJoins: HeldJoins = new WeakMap();
+const changeJoins: HeldJoins = new WeakMap();
 
 function heldJoin(
   joins: HeldJoins,
@@ -502,47 +532,90 @@ function withOpeningExchange(
 }
 
 /**
- * A turn that opens with a documents line right after a turn that ended on
- * one, the same day, with nothing between them: one line, on the earlier
- * one's segment, naming each document once. The earlier turn is not drawn
- * when the joined line has nothing left to show and was its only segment.
+ * A turn that opens with a documents or a skills line right after a turn that
+ * ended on one of the same kind, with nothing between them: one line, on the
+ * earlier one's segment ({@link joinedChangesLine}).
  */
-function documentsJoined(
+function changesJoined(
   previous: JoinedRow,
   next: JoinedRow,
   adjacent: (earlier: ChatMessage, later: ChatMessage) => boolean,
 ): RowJoin | null {
-  const earlier = previous.row;
-  const row = next.row;
-  if (earlier.role !== "assistant" || row.role !== "assistant") return null;
-  const last = earlier.segments.at(-1);
-  const first = row.segments.at(0);
+  const joined =
+    heldJoin(changeJoins, previous.row, next.row) ??
+    joinedChangesRows(previous.row, next.row);
+  if (joined === null || !adjacent(previous.last, next.first)) return null;
+  return joinedRows(previous, next, joined);
+}
+
+/**
+ * The two rows of {@link changesJoined}, built, or `null` when their lines do
+ * not join. The earlier row is not drawn when the joined line has nothing left
+ * to show and was its only segment.
+ */
+function joinedChangesRows(
+  previous: ChatMessage,
+  next: ChatMessage,
+): HeldRows | null {
+  if (previous.role !== "assistant" || next.role !== "assistant") return null;
+  const last = previous.segments.at(-1);
+  const first = next.segments.at(0);
   if (last === undefined || first === undefined) return null;
-  const line = courierDocumentsOf(last);
-  const following = courierDocumentsOf(first);
-  if (line === null || following === null) return null;
-  const lineAt = courierSegmentTime(last);
-  const nextAt = courierSegmentTime(first);
-  if (lineAt === null || nextAt === null || !sameLocalDay(lineAt, nextAt)) {
+  const line = joinedChangesLine(last, first);
+  if (line === null) return null;
+  const kept = [...previous.segments.slice(0, -1), ...line];
+  const rest = next.segments.slice(1);
+  const rows = {
+    previous: kept.length === 0 ? null : { ...previous, segments: kept },
+    next: rest.length === 0 ? null : { ...next, segments: rest },
+  };
+  changeJoins.set(next, { previous, rows });
+  return rows;
+}
+
+/**
+ * A documents or a skills line and the next one of its kind, the same local
+ * day, as one line: a copy of `line` at its time, which the list compares, so
+ * it is drawn again with what it now says. Empty when the two leave nothing to
+ * show, and `null` when they do not join.
+ */
+function joinedChangesLine(
+  line: MessageSegment,
+  following: MessageSegment,
+): ReadonlyArray<MessageSegment> | null {
+  const lineAt = courierSegmentTime(line);
+  const followingAt = courierSegmentTime(following);
+  if (
+    lineAt === null ||
+    followingAt === null ||
+    !sameLocalDay(lineAt, followingAt)
+  ) {
     return null;
   }
-  if (!adjacent(previous.last, next.first)) return null;
-  const held = heldJoin(documentJoins, earlier, row);
-  if (held !== null) return joinedRows(previous, next, held);
-  const documents = joinedDocumentChanges(line.documents, following.documents);
-  const kept = earlier.segments.slice(0, -1);
-  if (documents.length > 0) {
-    // A segment of its own, which the list compares, so the line is drawn
-    // again with the documents it now names.
-    kept.push(timed(markCourierDocuments({ ...last }, { documents }), lineAt));
+  const documents = courierDocumentsOf(line);
+  const moreDocuments = courierDocumentsOf(following);
+  if (documents !== null && moreDocuments !== null) {
+    const joined = joinedDocumentChanges(
+      documents.documents,
+      moreDocuments.documents,
+    );
+    return joined.length === 0
+      ? []
+      : [
+          timed(
+            markCourierDocuments({ ...line }, { documents: joined }),
+            lineAt,
+          ),
+        ];
   }
-  const rest = row.segments.slice(1);
-  const rows = {
-    previous: kept.length === 0 ? null : { ...earlier, segments: kept },
-    next: rest.length === 0 ? null : { ...row, segments: rest },
-  };
-  documentJoins.set(row, { previous: earlier, rows });
-  return joinedRows(previous, next, rows);
+  const changes = courierSkillChangesOf(line);
+  const moreChanges = courierSkillChangesOf(following);
+  if (changes === null || moreChanges === null) return null;
+  const joined = joinedSkillChanges(changes, moreChanges);
+  if (joined === null) return null;
+  return joined.length === 0
+    ? []
+    : [timed(markCourierSkillChanges({ ...line }, joined), lineAt)];
 }
 
 /** The lines that took in a row standing between runs. */
@@ -736,9 +809,11 @@ function projectRow(
   }
   if (row.role === "system") return isUnsettledSetupLine(row) ? row : null;
   const segments = joinedExchangeLines(
-    documentLines(
-      row.segments.flatMap((segment) =>
-        projectSegment(segment, row, decision.exchangePeers),
+    skillLines(
+      documentLines(
+        row.segments.flatMap((segment) =>
+          projectSegment(segment, row, decision.exchangePeers),
+        ),
       ),
     ),
   );
@@ -864,6 +939,23 @@ function documentLines(
     lines.push(segment);
   }
   closeRun();
+  return lines;
+}
+
+/** Skill changes one after another, with nothing kept between them, as one line ({@link joinedChangesLine}). */
+function skillLines(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<MessageSegment> {
+  if (!segments.some((segment) => courierSkillChangesOf(segment) !== null)) {
+    return segments;
+  }
+  const lines: MessageSegment[] = [];
+  for (const segment of segments) {
+    const last = lines.at(-1);
+    const joined = last === undefined ? null : joinedChangesLine(last, segment);
+    if (joined === null) lines.push(segment);
+    else lines.splice(-1, 1, ...joined);
+  }
   return lines;
 }
 
@@ -994,7 +1086,7 @@ function projectToolSegment(
       : [];
   }
   if (segment.skillChange !== undefined) {
-    return [timed(skillLine(segment, segment.skillChange), segment.startedAt)];
+    return [skillLine(segment, segment.skillChange)];
   }
   return projectToolCard(segment, false);
 }
@@ -1009,7 +1101,8 @@ function projectToolCard(
     unclaimed &&
     (segment.deferredTriggerProposal !== undefined ||
       segment.triggerProposal !== undefined ||
-      segment.connectorProposal !== undefined)
+      segment.connectorProposal !== undefined ||
+      dashboardPreviewRequestId(segment) !== null)
   ) {
     return [timed(segment, segment.startedAt)];
   }
@@ -1021,20 +1114,29 @@ function projectToolCard(
   return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
-/** A copy of a skill card's segment, marked to draw as a line. */
+/** A copy of a skill card's segment, marked to draw as a line, at its call's start. */
 function skillLine(
   segment: ToolSegment,
   change: ToolCallSkillChange,
 ): ToolSegment {
-  return markCourierSkillChange({ ...segment }, change);
+  return timed(
+    markCourierSkillChanges({ ...segment }, [
+      {
+        ...change,
+        settles: isSkillSettlingToolName(segment.toolName),
+        blockId: segment.id,
+      },
+    ]),
+    segment.startedAt,
+  );
 }
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * sends, artifacts, proposals, sandbox and skill cards by the call's start, a
- * documents line by its first change, and the person's file-edit decision by
- * its event. A segment without a time is absent, and its turn's other times
- * stand around it.
+ * sends, artifacts, proposals, dashboard previews and sandbox cards by the
+ * call's start, a documents or a skills line by its first change, and the
+ * person's file-edit decision by its event. A segment without a time is
+ * absent, and its turn's other times stand around it.
  */
 const segmentTimes = new WeakMap<MessageSegment, number>();
 
@@ -1174,6 +1276,7 @@ const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
     courierLineOpensRun,
     courierExchangeOf,
     courierDocumentsOf,
+    courierSkillChangesOf,
   ];
 
 /**
@@ -1208,8 +1311,8 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * A subagent's artifact calls, proposals, sandbox cards, skill cards and
- * clean sends to the person, at any depth, in block order, each send as
+ * A subagent's artifact calls, proposals, dashboard previews, sandbox cards,
+ * skill cards and clean sends to the person, at any depth, in block order, each send as
  * the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.

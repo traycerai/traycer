@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   installLiveHarness,
   ENVIRONMENT_ID,
@@ -73,7 +74,9 @@ describe("ConnectorProposalLive GitHub", () => {
       catalogueId: "github",
     });
 
-    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect GitHub to Personal")),
+    ).toBeTruthy();
     const button = await screen.findByRole("button", { name: "Connect" });
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     expect(connect).not.toHaveBeenCalled();
@@ -139,7 +142,9 @@ describe("ConnectorProposalLive GitHub", () => {
       catalogueId: "github",
       directory: proposalDirectory,
     });
-    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect GitHub to Personal")),
+    ).toBeTruthy();
     const button = await screen.findByRole("button", { name: "Connect" });
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
 
@@ -180,7 +185,9 @@ describe("ConnectorProposalLive GitHub", () => {
       catalogueId: "github",
       directory: proposalDirectory,
     });
-    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect GitHub to Personal")),
+    ).toBeTruthy();
     const readsBefore = harness.servicesCalls.length;
     moved = true;
 
@@ -204,7 +211,9 @@ describe("ConnectorProposalLive GitHub", () => {
       catalogueId: "github",
       directory: proposalDirectory,
     });
-    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect GitHub to Personal")),
+    ).toBeTruthy();
     const own = holdNextServices();
     await pressConnect("GitHub");
     await own.asked();
@@ -336,7 +345,7 @@ describe("ConnectorProposalLive GitHub", () => {
           (request) => request.url.pathname === "/api/environments",
         ),
       ).toBe(true);
-      expect(screen.queryByText(/Connect GitHub to/)).toBeNull();
+      expect(screen.queryByText(markedLine(/Connect GitHub to/))).toBeNull();
       expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
       expect(screen.queryByText("Choose a GitHub account")).toBeNull();
     },
@@ -355,7 +364,7 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(await screen.findByText("Connected")).toBeTruthy();
     expect(screen.getByText("GitHub")).toBeTruthy();
     expect(screen.queryByText(/octo-1/)).toBeNull();
-    expect(screen.queryByText(/Connect GitHub to/)).toBeNull();
+    expect(screen.queryByText(markedLine(/Connect GitHub to/))).toBeNull();
   });
 
   it("keeps the Focused GitHub subject catalogue-only for a viewer", async () => {
@@ -369,7 +378,7 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(await screen.findByText("GitHub")).toBeTruthy();
     await waitFor(() => expect(harness.servicesCalls).toContain(PERSONAL_ID));
     await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
-    expect(screen.queryByText(/Connect GitHub to/)).toBeNull();
+    expect(screen.queryByText(markedLine(/Connect GitHub to/))).toBeNull();
     expect(screen.queryByText(/octo-1/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("Choose a GitHub account")).toBeNull();

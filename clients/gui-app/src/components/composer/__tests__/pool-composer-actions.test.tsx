@@ -386,6 +386,7 @@ function renderTaskModalActions(epicId: string, tabId: string) {
         hostId="origin-computer"
         releaseNamedHost={() => true}
         dismissPickerRef={{ current: null }}
+        inTile={false}
         onSubmitted={vi.fn()}
       />
     </QueryClientProvider>,

@@ -725,6 +725,8 @@ export interface ScreencastController {
   /** Only a single-finger mouse or wheel translation needs cancelling. */
   readonly cancelTouchForPinch: (pointerId: number) => boolean;
   readonly clearLocalArm: (notifyHost: boolean) => void;
+  /** The host ended this viewer: it answers nothing more. */
+  readonly noteViewerEnded: () => void;
   /**
    * Refs-and-host half of a disarm, with no React notification: the visibility
    * teardown needs the host told immediately while the render that can no
@@ -2239,12 +2241,16 @@ export function createScreencastController(options: {
   /**
    * The host can no longer answer what it was sent: each copy waiting for an
    * answer failed. One still queued waits on, to leave or be dropped with its
-   * queue (a reconnect that keeps the field sends it).
+   * queue (a reconnect that keeps the field sends it). `keepCuts` is for an arm
+   * lost on a live stream: the page may have deleted what it cut, and the host
+   * still answers with that text.
    */
-  const failSentCopies = (): void => {
-    const copies = [...sentCopies.values()];
-    sentCopies.clear();
-    for (const copy of copies) copy.fail();
+  const failSentCopies = (keepCuts: boolean): void => {
+    const failed = [...sentCopies].filter(
+      ([, copy]) => !keepCuts || !copy.cuts,
+    );
+    for (const [key] of failed) sentCopies.delete(key);
+    for (const [, copy] of failed) copy.fail();
   };
 
   /** The next touch the page gets closes the menu and the selection's UI. */
@@ -2259,11 +2265,6 @@ export function createScreencastController(options: {
     releaseSelectionHandle(false);
     pendingClears = 0;
     publishTouchGestures(NO_TOUCH_GESTURES);
-  };
-
-  const resetTouchGestures = (): void => {
-    failSentCopies();
-    clearTouchGestures();
   };
 
   /** Whether `revision` is the document the tile shows, now that it was named. */
@@ -2417,6 +2418,7 @@ export function createScreencastController(options: {
     let withdrawn = false;
     const text = new Promise<string>((resolve, reject) => {
       unsentCopies.set(frame, {
+        cuts: frame.action === "cut",
         resolve,
         fail: () => {
           reject(new Error("Nothing was copied."));
@@ -4476,7 +4478,8 @@ export function createScreencastController(options: {
     lastMuxInputSeq = null;
     unconsumedReliableSeq = null;
     gestureArmed = false;
-    resetTouchGestures();
+    failSentCopies(streamOpen && reason !== "reconnect");
+    clearTouchGestures();
     // The card answers only the current dialog, so dropping it takes the card
     // down: left up, it could never be answered, and the host's settle for it
     // would find nothing here to match.
@@ -8261,6 +8264,7 @@ export function createScreencastController(options: {
     },
     noteStreamOpened: (focused) => {
       if (streamOpen) {
+        failSentCopies(false);
         preserveFieldOnLoss = fieldIsFocused();
         rememberResumeField(true, true);
         resetLocalArmRefs(preserveFieldOnLoss ? "reconnect" : "disarm");
@@ -8453,6 +8457,10 @@ export function createScreencastController(options: {
       settlePressWaiters();
     },
     clearLocalArm,
+    noteViewerEnded: () => {
+      failSentCopies(false);
+      clearLocalArm(false);
+    },
     detachLocalArm,
     requestNav,
     releaseForwardedPageKeys,
@@ -8986,6 +8994,7 @@ type TouchMenuActionInput = Extract<
 >;
 
 interface PendingCopy {
+  readonly cuts: boolean;
   readonly resolve: (text: string) => void;
   /** Nothing reached the clipboard: the person is told once. */
   readonly fail: () => void;

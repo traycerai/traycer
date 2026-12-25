@@ -476,6 +476,7 @@ function Harness(props: {
     ownerId: null,
     claimsSend: false,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   const runner = useStagedSandboxRunner();
   useEffect(() => {
@@ -1488,6 +1489,7 @@ function DraftComposer(props: {
     ownerId: props.draftId,
     claimsSend: false,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -2767,6 +2769,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
         ownerId: null,
         claimsSend: false,
         chooseAnotherHostLabel: "Use This computer",
+        onChooseModel: undefined,
       });
       useStagedSandboxHandoff({
         surfaceKey: SURFACE,
@@ -3292,6 +3295,7 @@ function TabComposer(props: {
     ownerId: props.tabId,
     claimsSend: true,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -3984,6 +3988,7 @@ function AuthDraftComposer(props: {
           props.auth.isCommittedLocalIdentityAdmitted(accountId),
       };
     },
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -4378,6 +4383,7 @@ describe("useStagedSandboxSend's preparation", () => {
       ownerId: "draft-1",
       claimsSend: false,
       chooseAnotherHostLabel: "Use This computer",
+      onChooseModel: undefined,
     });
     useEffect(() => {
       latestSend = send;

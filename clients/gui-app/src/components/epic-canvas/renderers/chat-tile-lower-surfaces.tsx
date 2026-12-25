@@ -35,8 +35,7 @@ import {
   unconfirmedAccessNotice,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
-import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
+import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import {
@@ -194,6 +193,7 @@ import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-com
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
+import type { ChatSandboxStart } from "@/hooks/sandboxes/use-chat-sandbox-start";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
@@ -313,7 +313,7 @@ export interface ChatLowerAccessState {
   readonly restingSandbox?: ChatBoxSandbox;
   /** Why nobody sends from this box now because of its sandbox. */
   readonly sandboxSendRefusal?: string | null;
-  readonly onStartSandbox?: () => void;
+  readonly onStartSandbox?: ChatSandboxStart["start"];
   /**
    * Whether a message is parked while the host brings the chat's records back
    * (`useEvictedChatSend`), so the composer takes one even from the pool's
@@ -2483,9 +2483,7 @@ function ChatLiveMoveFailedNotice(props: {
   readonly onChangeHost: () => void;
 }): ReactNode {
   const { banner, epicId, chatId } = props;
-  const target = useHostOptions().hosts.find(
-    (host) => host.hostId === banner.targetHostId,
-  );
+  const targetAnswers = useHostAnswersNow(banner.targetHostId);
   const failedHeadline =
     banner.targetLabel !== null && banner.targetLabel.length > 0
       ? `Couldn't move to ${banner.targetLabel}.`
@@ -2506,11 +2504,7 @@ function ChatLiveMoveFailedNotice(props: {
           type="button"
           variant="outline"
           size="xs"
-          onClick={
-            target !== undefined && hostAnswersNow(target)
-              ? banner.retry
-              : props.onChangeHost
-          }
+          onClick={targetAnswers ? banner.retry : props.onChangeHost}
           data-testid="chat-live-move-retry"
         >
           Retry

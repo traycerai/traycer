@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   act,
   cleanup,
@@ -170,7 +171,7 @@ describe("RequestPermissionCard open", () => {
     });
     expect(within(shell).getByText("Needs you")).toBeDefined();
     expect(within(shell).getByText("Permission")).toBeDefined();
-    expect(within(shell).getByText("Use bash?")).toBeDefined();
+    expect(within(shell).getByText(markedLine("Use bash?"))).toBeDefined();
     expect(
       within(shell)
         .getAllByRole("button")
@@ -483,10 +484,12 @@ describe("RequestPermissionCard settled", () => {
 
       fireEvent.click(toggle);
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
-      expect(within(bubble).getByText("Use bash?")).toBeDefined();
+      expect(within(bubble).getByText(markedLine("Use bash?"))).toBeDefined();
       expect(within(bubble).getByText("psql -f 0042.sql")).toBeDefined();
       if (note !== null)
-        expect(within(bubble).getByText(`Your note: ${note}`)).toBeDefined();
+        expect(
+          within(bubble).getByText(markedLine(`Your note: ${note}`)),
+        ).toBeDefined();
 
       const footer = within(bubble)
         .getAllByRole("button")

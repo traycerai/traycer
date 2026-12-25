@@ -160,6 +160,7 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { startPageTextWaits } from "@/stores/sandboxes/opening-send-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
@@ -2378,9 +2379,10 @@ function keptOpenDraftId(
 /**
  * A draft whose close now would cut work short: anything its live editor
  * holds that is not settled (a send, an unwritten edit, a paste or upload
- * still being stored), the same in its stored body, or a send waiting for a
- * sandbox that the draft owns. The one guard for what ends a draft here:
- * the one-draft-tab rule's close and the Drafts list's delete.
+ * still being stored), the same in its stored body, a send waiting for a
+ * sandbox that the draft owns, or text typed on its opening chat. The one
+ * guard for what ends a draft here: the one-draft-tab rule's close and the
+ * Drafts list's delete.
  */
 export function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
   return (
@@ -2389,7 +2391,8 @@ export function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
     containsPendingFileAttachment(draft.content) ||
     Object.values(useStagedSandboxStore.getState().bySurface).some(
       (stage) => stage?.ownerId === draft.id && stage.sendTaken,
-    )
+    ) ||
+    startPageTextWaits(draft.id)
   );
 }
 
@@ -4780,8 +4783,15 @@ export function landingDraftIsDirty(draftId: string): boolean {
     .drafts.find((entry) => entry.id === draftId);
   return (
     draft !== undefined &&
-    draft.generation > draft.syncedGeneration &&
+    hasUnsyncedEdit(draft) &&
     landingDraftMayRestore(draftId)
+  );
+}
+
+/** An edit no host has confirmed, or text of its opening chat that will be one. */
+function hasUnsyncedEdit(draft: LandingDraftTab): boolean {
+  return (
+    draft.generation > draft.syncedGeneration || startPageTextWaits(draft.id)
   );
 }
 
@@ -5920,7 +5930,7 @@ export function dropForeignLandingMirrorsAbsent(
   for (const draft of drafts) {
     if (draft.adoption.state !== "adopted") continue;
     if (draft.adoption.hostId === hostId) continue;
-    if (draft.generation > draft.syncedGeneration) continue;
+    if (hasUnsyncedEdit(draft)) continue;
     // Listed by id AND owner: cloud ids are host-minted and a same id under
     // another host says nothing about this row. A row with no recorded
     // owner matches by id alone.
@@ -5946,7 +5956,7 @@ export function dropLandingAbsentFromList(
   for (const draft of drafts) {
     if (draft.adoption.state !== "adopted") continue;
     if (draft.adoption.hostId !== hostId) continue;
-    if (draft.generation > draft.syncedGeneration) continue;
+    if (hasUnsyncedEdit(draft)) continue;
     if (listedIds.has(draft.id) || !landingDraftMayRestore(draft.id)) continue;
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
   }

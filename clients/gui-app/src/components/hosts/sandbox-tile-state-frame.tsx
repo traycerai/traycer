@@ -294,6 +294,7 @@ function SandboxTileOverlayLayer(props: {
                 summary={summary}
                 verb={overlay.verb}
                 label={overlay.label}
+                variant="default"
               />
             ) : (
               <SandboxTileRowMissing />
@@ -348,10 +349,11 @@ function SandboxTileListRetry({
   );
 }
 
-function SandboxTileWakeButton(props: {
+export function SandboxTileWakeButton(props: {
   readonly summary: SandboxSummary;
   readonly verb: SandboxLifecycleVerb;
   readonly label: string;
+  readonly variant: "default" | "ghost";
 }): ReactNode {
   const verb = useSandboxVerb(props.summary);
   const operation = useSandboxOperation(props.summary.id);
@@ -370,6 +372,7 @@ function SandboxTileWakeButton(props: {
       <Button
         type="button"
         size="sm"
+        variant={props.variant}
         disabled={pending}
         data-testid="sandbox-tile-overlay-wake"
         onClick={() => verb.mutate(props.verb)}

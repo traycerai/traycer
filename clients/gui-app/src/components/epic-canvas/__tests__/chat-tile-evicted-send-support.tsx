@@ -47,7 +47,8 @@ import {
   installLegendListViewportMetrics,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { setHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
-import { composerContentImageRootHashes } from "@/lib/composer/composer-content-image-roots";
+import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
+import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
   subscribeSentChatMessages,
   type SentChatMessage,
@@ -797,7 +798,7 @@ export function rowsWithText(text: string): HTMLElement[] {
 }
 
 export function imageRootHeld(): boolean {
-  return composerContentImageRootHashes().includes(HASH);
+  return heldComposerContents().flatMap(blobHashesFromContent).includes(HASH);
 }
 
 export function textInContent(content: JsonContent): string {
