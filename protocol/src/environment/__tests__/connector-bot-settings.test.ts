@@ -603,28 +603,39 @@ describe("connector binding wire", () => {
 
 describe("the answer about Linear's unnamed bot", () => {
   const bot = { taskId: "task-1", botOwnerKey: "owner-1", botChatId: "c-1" };
-  const named = {
+  const older = {
     kind: "bot",
     bot,
     name: "Reviewer",
     stored: true,
     canChange: true,
   };
+  const choice = { bot, name: "Reviewer" };
 
   it.each([
-    named,
+    { ...older, choices: [choice] },
     { kind: "nobody", canChange: false },
     { kind: "none", canChange: false },
   ])("is read as $kind, without a newer server's keys", (answer) => {
     expect(connectorUnnamedBotResponseSchema.parse(answer)).toStrictEqual(
       answer,
     );
+    const later = { ...bot, later: true };
     expect(
       connectorUnnamedBotResponseReaderSchema.parse({
         ...answer,
         later: true,
-        ...(answer.kind === "bot" && { bot: { ...bot, later: true } }),
+        ...(answer.kind === "bot" && {
+          bot: later,
+          choices: [{ ...choice, bot: later, later: true }],
+        }),
       }),
     ).toStrictEqual(answer);
+  });
+
+  it("is read from a server that doesn't list the choices", () => {
+    expect(connectorUnnamedBotResponseReaderSchema.parse(older)).toStrictEqual(
+      older,
+    );
   });
 });
