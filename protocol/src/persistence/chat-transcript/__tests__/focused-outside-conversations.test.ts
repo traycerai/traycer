@@ -8,7 +8,11 @@ import { personRecordCopy } from "@traycer/protocol/persistence/chat-transcript/
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
-import { externalMessageEventSchema } from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
+  connectorLineSchema,
+  externalMessageEventSchema,
+  RECEIVED_TRIGGERS_MAX,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   EXTERNAL_MESSAGE,
   STAMPS,
@@ -84,6 +88,25 @@ function drawnIds(body: FocusedTurnBody): readonly string[] {
 
 beforeEach(() => {
   resetBlockSeq();
+});
+
+describe("what a receiver gets, on its line", () => {
+  const line = {
+    kind: "receiver",
+    provider: "pagerduty",
+    receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+  };
+
+  it.each([
+    { name: "a later kind", gets: { later: true } },
+    { name: "no trigger", gets: [] },
+    {
+      name: "more triggers than a card lists",
+      gets: Array.from({ length: RECEIVED_TRIGGERS_MAX + 1 }, () => "words"),
+    },
+  ])("reads as absent for $name, and keeps the line", ({ gets }) => {
+    expect(connectorLineSchema.parse({ ...line, gets })).toEqual(line);
+  });
 });
 
 describe("the bots view and conversations outside Traycer", () => {

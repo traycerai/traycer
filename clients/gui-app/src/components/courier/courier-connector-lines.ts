@@ -49,11 +49,33 @@ export function isTriggerConnectorLineOnly(segment: {
   );
 }
 
+/** One of the bot's chats that gets a service's events now, for its card. */
+export interface HandedOver {
+  readonly chatId: string;
+  readonly name: string;
+  readonly gets: NonNullable<
+    Extract<ConnectorLine, { kind: "receiver" }>["gets"]
+  >;
+}
+
+/** What `line` says as a card, `null` where it stays a quiet line. */
+export function handedOver(line: DrawnConnectorLine): HandedOver | null {
+  if (line.kind !== "receiver" || rowProvider(line.provider) === null)
+    return null;
+  const { receiver, gets } = line;
+  if (receiver === null || gets === undefined) return null;
+  const name = receiver.name.trim();
+  return name === "" ? null : { chatId: receiver.chatId, name, gets };
+}
+
 /** A line's own words, as it draws them and find reads them. */
 export function connectorLineText(
   line: DrawnConnectorLine,
   botName: string | null,
 ): string {
+  // Its card marks only the name of the chat for find.
+  const handed = handedOver(line);
+  if (handed !== null) return handed.name;
   // Its card is live, and marks only the service's name for find.
   if (line.kind === "watching" && rowProvider(line.provider) !== null)
     return connectorProviderLabel(line.provider);
